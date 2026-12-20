@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="iso-8859-1"?>
+<!--
+     The FreeBSD Documentation Project
+
+     $FreeBSD$
+-->
+<informaltable frame="none" pgwide="1">
+  <tgroup cols="3">
+    <colspec colwidth="40%"/>
+    <colspec colwidth="30%"/>
+    <colspec colwidth="30%"/>
+    <thead>
+      <row>
+	<entry>Errata</entry>
+	<entry>Date</entry>
+	<entry>Topic</entry>
+      </row>
+    </thead>
+
+    <tbody>
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-14:10.tzdata.asc">FreeBSD-EN-14:10.tzdata</link></entry>
+	<entry>21&nbsp;October&nbsp;2014</entry>
+	<entry><para>Time zone data file update</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-14:11.crypt.asc">FreeBSD-EN-14:11.crypt</link></entry>
+	<entry>21&nbsp;October&nbsp;2014</entry>
+	<entry><para>Change &man.crypt.3; default hashing algorithm
+	    back to DES</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-14:12.zfs.asc">FreeBSD-EN-14:12.zfs</link></entry>
+	<entry>11&nbsp;November&nbsp;2014</entry>
+	<entry><para>Fix NFSv4 and ZFS cache consistency
+	    issue</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-14:13.freebsd-update.asc">FreeBSD-EN-14:13.freebsd-update</link></entry>
+	<entry>23&nbsp;December&nbsp;2014</entry>
+	<entry><para>Fixed directory deletion issue in
+	    &man.freebsd-update.8;</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:01.vt.asc">FreeBSD-EN-15:01.vt</link></entry>
+	<entry>25&nbsp;February&nbsp;2015</entry>
+	<entry><para>&man.vt.4; crash with improper ioctl
+	    parameters</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:02.openssl.asc">FreeBSD-EN-15:02.openssl</link></entry>
+	<entry>25&nbsp;February&nbsp;2015</entry>
+	<entry><para>OpenSSL update</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:03.freebsd-update.asc">FreeBSD-EN-15:03.freebsd-update</link></entry>
+	<entry>25&nbsp;February&nbsp;2015</entry>
+	<entry><para>&man.freebsd-update.8; updates libraries in
+	    suboptimal order</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:04.freebsd-update.asc">FreeBSD-EN-15:04.freebsd-update</link></entry>
+	<entry>13&nbsp;May&nbsp;2015</entry>
+	<entry><para>&man.freebsd-update.8; does not ensure the
+	    previous upgrade has completed</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:06.file.asc">FreeBSD-EN-15:06.file</link></entry>
+	<entry>9&nbsp;June&nbsp;2015</entry>
+	<entry><para>Multiple denial of service issues</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:08.sendmail.asc">FreeBSD-EN-15:08.sendmail</link></entry>
+	<entry>30&nbsp;June&nbsp;2015 (revised)</entry>
+	<entry><para>Sendmail TLS/DH interoperability improvement</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:09.xlocale.asc">FreeBSD-EN-15:09.xlocale</link></entry>
+	<entry>30&nbsp;June&nbsp;2015</entry>
+	<entry><para>Fix inconsistency between locale and rune locale states</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:15.pkg.asc">FreeBSD-EN-15:15.pkg</link></entry>
+	<entry>25&nbsp;August&nbsp;2015</entry>
+	<entry><para>Insufficient check of supported &man.pkg.7;
+	  signature methods.</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:18.pkg.asc">FreeBSD-EN-15:18.pkg</link></entry>
+	<entry>16&nbsp;September&nbsp;2015</entry>
+	<entry><para>Implement <literal>pubkey</literal> support for
+	    &man.pkg.7; bootstrap.</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:19.kqueue.asc">FreeBSD-EN-15:19.kqueue</link></entry>
+	<entry>4&nbsp;November&nbsp;2015</entry>
+	<entry><para>&man.kqueue.2; write events never fire for files
+	    larger than 2GB.</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-15:20.vm.asc">FreeBSD-EN-15:20.vm</link></entry>
+	<entry>4&nbsp;November&nbsp;2015</entry>
+	<entry><para>Applications exiting due to segmentation
+	    violation on a correct memory address.</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-16:02.pf.asc">FreeBSD-EN-16:02.pf</link></entry>
+	<entry>14&nbsp;January&nbsp;2016</entry>
+	<entry><para>Invalid TCP checksum issue.</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-16:03.yplib.asc">FreeBSD-EN-16:03.yplib</link></entry>
+	<entry>14&nbsp;January&nbsp;2016</entry>
+	<entry><para><application>YP/NIS</application> library
+	    bug.</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-16:08.zfs.asc">FreeBSD-EN-16:08.zfs</link></entry>
+	<entry>4&nbsp;May&nbsp;2016</entry>
+	<entry><para>Memory leak in ZFS</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-16:09.freebsd-update.asc">FreeBSD-EN-16:09.freebsd-update</link></entry>
+	<entry>25&nbsp;July&nbsp;2016</entry>
+	<entry><para>Fix &man.freebsd-update.8; support of
+	    &os;&nbsp;11.0-RELEASE</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-16:19.tzcode.asc">FreeBSD-EN-16:19.tzcode</link></entry>
+	<entry>6&nbsp;December&nbsp;2016</entry>
+	<entry><para>Fix warnings about invalid timezone
+	    abbreviations</para></entry>
+      </row>
+
+      <row>
+	<entry><link
+	    xlink:href="&security.url;/FreeBSD-EN-16:20.tzdata.asc">FreeBSD-EN-16:20.tzdata</link></entry>
+	<entry>6&nbsp;December&nbsp;2016</entry>
+	<entry><para>Update timezone database
+	    information</para></entry>
+      </row>
+    </tbody>
+  </tgroup>
+</informaltable>
