@@ -140,6 +140,7 @@ __FBSDID("$FreeBSD$");
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 
+#include <dev/ps4/aeolia_pcie.h>
 #include <dev/msk/if_mskreg.h>
 
 MODULE_DEPEND(msk, pci, 1, 1, 1);
@@ -234,7 +235,9 @@ static const struct msk_product {
 	{ VENDORID_DLINK, DEVICEID_DLINK_DGE560SX,
 	    "D-Link 560SX Gigabit Ethernet" },
 	{ VENDORID_DLINK, DEVICEID_DLINK_DGE560T,
-	    "D-Link 560T Gigabit Ethernet" }
+	    "D-Link 560T Gigabit Ethernet" },
+	{ PCI_VENDOR_SONY, PCI_DEVICE_AEOLIA_AGBE,
+	    "Sony Aeolia Gigabit Ethernet" }
 };
 
 static const char *model_name[] = {
@@ -248,6 +251,8 @@ static const char *model_name[] = {
         "Yukon Ultra 2",
         "Yukon Unknown",
         "Yukon Optima",
+        "Yukon Optima Prime",
+        "Yukon Optima 2",
 };
 
 static int mskc_probe(device_t);
@@ -551,14 +556,15 @@ msk_miibus_statchg(device_t dev)
 		CSR_WRITE_4(sc, MR_ADDR(sc_if->msk_port, GMAC_CTRL), gmac);
 
 		/* Enable PHY interrupt for FIFO underrun/overflow. */
-		msk_phy_writereg(sc_if, PHY_ADDR_MARV,
+		msk_phy_writereg(sc_if, sc_if->msk_phyaddr,
 		    PHY_MARV_INT_MASK, PHY_M_IS_FIFO_ERROR);
 	} else {
 		/*
 		 * Link state changed to down.
 		 * Disable PHY interrupts.
 		 */
-		msk_phy_writereg(sc_if, PHY_ADDR_MARV, PHY_MARV_INT_MASK, 0);
+		msk_phy_writereg(sc_if, sc_if->msk_phyaddr,
+		    PHY_MARV_INT_MASK, 0);
 		/* Disable Rx/Tx MAC. */
 		gmac = GMAC_READ_2(sc, sc_if->msk_port, GM_GP_CTRL);
 		if ((gmac & (GM_GPCR_RX_ENA | GM_GPCR_TX_ENA)) != 0) {
@@ -1189,6 +1195,9 @@ mskc_probe(device_t dev)
 
 	vendor = pci_get_vendor(dev);
 	devid = pci_get_device(dev);
+	if (vendor == PCI_VENDOR_SONY && devid == PCI_DEVICE_AEOLIA_AGBE &&
+	    pci_get_slot(dev) != 0)
+		return (ENXIO);
 	mp = msk_products;
 	for (i = 0; i < nitems(msk_products); i++, mp++) {
 		if (vendor == mp->msk_vendorid && devid == mp->msk_deviceid) {
@@ -1252,6 +1261,26 @@ msk_phy_power(struct msk_softc *sc, int mode)
 
 	switch (mode) {
 	case MSK_PHY_POWERUP:
+		if (pci_get_vendor(sc->msk_dev) == PCI_VENDOR_SONY) {
+			/* Orbis 12.00 Aeolia GbE PHY/MAC powerup sequence. */
+			CSR_WRITE_4(sc, MR_ADDR(0, GMAC_LINK_CTRL),
+			    GMLC_RST_SET);
+			CSR_WRITE_4(sc, MR_ADDR(0, GMAC_LINK_CTRL),
+			    GMLC_RST_CLR);
+			CSR_WRITE_4(sc, MR_ADDR(0, GPHY_CTRL), GPC_RST_SET);
+			DELAY(12000);
+			CSR_WRITE_4(sc, MR_ADDR(0, GPHY_CTRL), GPC_RST_CLR);
+			if (sc->msk_hw_id == CHIP_ID_YUKON_PRM) {
+				CSR_WRITE_4(sc, 0x0060, 0x00032100);
+				CSR_WRITE_4(sc, 0x0064, 0x00000006);
+				CSR_WRITE_4(sc, 0x0068, 0x00063b9c);
+				CSR_WRITE_4(sc, 0x006c, 0x00000300);
+			}
+			CSR_WRITE_4(sc, B2_Y2_CLK_CTRL, Y2_CLK_DIV_DIS);
+			CSR_WRITE_2(sc, B2_Y2_CLK_GATE,
+			    CSR_READ_2(sc, B2_Y2_CLK_GATE) & 0xf8ff);
+			break;
+		}
 		/* Switch power to VCC (WA for VAUX problem). */
 		CSR_WRITE_1(sc, B0_POWER_CTRL,
 		    PC_VAUX_ENA | PC_VCC_ENA | PC_VAUX_OFF | PC_VCC_ON);
@@ -1418,9 +1447,11 @@ mskc_reset(struct msk_softc *sc)
 
 	/* Reset GPHY/GMAC Control */
 	for (i = 0; i < sc->msk_num_port; i++) {
-		/* GPHY Control reset. */
-		CSR_WRITE_1(sc, MR_ADDR(i, GPHY_CTRL), GPC_RST_SET);
-		CSR_WRITE_1(sc, MR_ADDR(i, GPHY_CTRL), GPC_RST_CLR);
+		if (pci_get_vendor(sc->msk_dev) != PCI_VENDOR_SONY) {
+			/* GPHY Control reset. */
+			CSR_WRITE_1(sc, MR_ADDR(i, GPHY_CTRL), GPC_RST_SET);
+			CSR_WRITE_1(sc, MR_ADDR(i, GPHY_CTRL), GPC_RST_CLR);
+		}
 		/* GMAC Control reset. */
 		CSR_WRITE_4(sc, MR_ADDR(i, GMAC_CTRL), GMC_RST_SET);
 		CSR_WRITE_4(sc, MR_ADDR(i, GMAC_CTRL), GMC_RST_CLR);
@@ -1435,7 +1466,8 @@ mskc_reset(struct msk_softc *sc)
 	if (sc->msk_hw_id == CHIP_ID_YUKON_SUPR &&
 	    sc->msk_hw_rev > CHIP_REV_YU_SU_B0)
 		CSR_PCI_WRITE_4(sc, PCI_OUR_REG_3, PCI_CLK_MACSEC_DIS);
-	if (sc->msk_hw_id == CHIP_ID_YUKON_OPT && sc->msk_hw_rev == 0) {
+	if (sc->msk_hw_id == CHIP_ID_YUKON_OPT && sc->msk_hw_rev == 0 &&
+	    pci_get_vendor(sc->msk_dev) != PCI_VENDOR_SONY) {
 		/* Disable PCIe PHY powerdown(reg 0x80, bit7). */
 		CSR_WRITE_4(sc, Y2_PEX_PHY_DATA, (0x0080 << 16) | 0x0080);
 	}
@@ -1611,6 +1643,8 @@ msk_attach(device_t dev)
 	sc_if->msk_port = port;
 	sc_if->msk_softc = sc;
 	sc_if->msk_flags = sc->msk_pflags;
+	sc_if->msk_phyaddr = (pci_get_vendor(sc->msk_dev) == PCI_VENDOR_SONY) ?
+	    1 : PHY_ADDR_MARV;
 	sc->msk_if[port] = sc_if;
 	/* Setup Tx/Rx queue register offsets. */
 	if (port == MSK_PORT_A) {
@@ -1671,6 +1705,18 @@ msk_attach(device_t dev)
 	MSK_IF_LOCK(sc_if);
 	for (i = 0; i < ETHER_ADDR_LEN; i++)
 		eaddr[i] = CSR_READ_1(sc, B2_MAC_1 + (port * 8) + i);
+	if (pci_get_vendor(sc->msk_dev) == PCI_VENDOR_SONY &&
+	    ((eaddr[0] == 0 && eaddr[1] == 0 && eaddr[2] == 0 &&
+	      eaddr[3] == 0 && eaddr[4] == 0 && eaddr[5] == 0) ||
+	     (eaddr[0] == 0xff && eaddr[1] == 0xff && eaddr[2] == 0xff &&
+	      eaddr[3] == 0xff && eaddr[4] == 0xff && eaddr[5] == 0xff))) {
+		eaddr[0] = 0x02;
+		eaddr[1] = 0x04;
+		eaddr[2] = 0x10;
+		eaddr[3] = 0x4d;
+		eaddr[4] = 0x90;
+		eaddr[5] = 0x9e;
+	}
 
 	/*
 	 * Call MI attach routine.  Can't hold locks when calling into ether_*.
@@ -1717,11 +1763,17 @@ msk_attach(device_t dev)
 	 */
 	MSK_IF_UNLOCK(sc_if);
 	error = mii_attach(dev, &sc_if->msk_miibus, ifp, msk_mediachange,
-	    msk_mediastatus, BMSR_DEFCAPMASK, PHY_ADDR_MARV, MII_OFFSET_ANY,
-	    mmd->mii_flags);
+	    msk_mediastatus, BMSR_DEFCAPMASK, sc_if->msk_phyaddr,
+	    MII_OFFSET_ANY, mmd->mii_flags);
+	if (error != 0 && pci_get_vendor(sc->msk_dev) == PCI_VENDOR_SONY) {
+		error = mii_attach(dev, &sc_if->msk_miibus, ifp,
+		    msk_mediachange, msk_mediastatus, BMSR_DEFCAPMASK,
+		    MII_PHY_ANY, MII_OFFSET_ANY, mmd->mii_flags);
+	}
 	if (error != 0) {
 		device_printf(sc_if->msk_if_dev, "attaching PHYs failed\n");
-		ether_ifdetach(ifp);
+		if (!cold)
+			ether_ifdetach(ifp);
 		error = ENXIO;
 		goto fail;
 	}
@@ -1788,7 +1840,7 @@ mskc_attach(device_t dev)
 	sc->msk_hw_rev = (CSR_READ_1(sc, B2_MAC_CFG) >> 4) & 0x0f;
 	/* Bail out if chip is not recognized. */
 	if (sc->msk_hw_id < CHIP_ID_YUKON_XL ||
-	    sc->msk_hw_id > CHIP_ID_YUKON_OPT ||
+	    sc->msk_hw_id > CHIP_ID_YUKON_OP_2 ||
 	    sc->msk_hw_id == CHIP_ID_YUKON_UNKNOWN) {
 		device_printf(dev, "unknown device: id=0x%02x, rev=0x%02x\n",
 		    sc->msk_hw_id, sc->msk_hw_rev);
@@ -1905,6 +1957,8 @@ mskc_attach(device_t dev)
 		sc->msk_pflags |= MSK_FLAG_JUMBO;
 		break;
 	case CHIP_ID_YUKON_OPT:
+	case CHIP_ID_YUKON_PRM:
+	case CHIP_ID_YUKON_OP_2:
 		sc->msk_clock = 125;	/* 125 MHz */
 		sc->msk_pflags |= MSK_FLAG_JUMBO | MSK_FLAG_DESCV2;
 		break;
@@ -1914,19 +1968,31 @@ mskc_attach(device_t dev)
 	}
 
 	/* Allocate IRQ resources. */
-	msic = pci_msi_count(dev);
-	if (bootverbose)
-		device_printf(dev, "MSI count : %d\n", msic);
-	if (legacy_intr != 0)
-		msi_disable = 1;
-	if (msi_disable == 0 && msic > 0) {
-		msir = 1;
-		if (pci_alloc_msi(dev, &msir) == 0) {
-			if (msir == 1) {
-				sc->msk_pflags |= MSK_FLAG_MSI;
-				sc->msk_irq_spec = msk_irq_spec_msi;
-			} else
-				pci_release_msi(dev);
+	if (pci_get_vendor(dev) == PCI_VENDOR_SONY &&
+	    pci_get_device(dev) == PCI_DEVICE_AEOLIA_AGBE) {
+		int rid = 0;
+
+		if (apcie_assign_msi(dev, AEOLIA_FUNC_ID_GBE, &rid) != 0) {
+			device_printf(dev, "couldn't assign Aeolia GbE MSI\n");
+			error = ENXIO;
+			goto fail;
+		}
+		sc->msk_irq_spec = msk_irq_spec_legacy;
+	} else {
+		msic = pci_msi_count(dev);
+		if (bootverbose)
+			device_printf(dev, "MSI count : %d\n", msic);
+		if (legacy_intr != 0)
+			msi_disable = 1;
+		if (msi_disable == 0 && msic > 0) {
+			msir = 1;
+			if (pci_alloc_msi(dev, &msir) == 0) {
+				if (msir == 1) {
+					sc->msk_pflags |= MSK_FLAG_MSI;
+					sc->msk_irq_spec = msk_irq_spec_msi;
+				} else
+					pci_release_msi(dev);
+			}
 		}
 	}
 
@@ -2009,6 +2075,9 @@ mskc_attach(device_t dev)
 		device_printf(dev, "couldn't set up interrupt handler\n");
 		goto fail;
 	}
+	if (pci_get_vendor(dev) == PCI_VENDOR_SONY &&
+	    pci_get_device(dev) == PCI_DEVICE_AEOLIA_AGBE)
+		apcie_unmask_msi(AEOLIA_FUNC_ID_GBE);
 fail:
 	if (error != 0)
 		mskc_detach(dev);
@@ -2165,7 +2234,8 @@ msk_status_dma_alloc(struct msk_softc *sc)
 	error = bus_dma_tag_create(
 		    bus_get_dma_tag(sc->msk_dev),	/* parent */
 		    MSK_STAT_ALIGN, 0,		/* alignment, boundary */
-		    BUS_SPACE_MAXADDR,		/* lowaddr */
+		    (pci_get_vendor(sc->msk_dev) == PCI_VENDOR_SONY) ?
+			0x7fffffffUL : BUS_SPACE_MAXADDR, /* lowaddr */
 		    BUS_SPACE_MAXADDR,		/* highaddr */
 		    NULL, NULL,			/* filter, filterarg */
 		    stat_sz,			/* maxsize */
@@ -2236,7 +2306,8 @@ msk_txrx_dma_alloc(struct msk_if_softc *sc_if)
 	error = bus_dma_tag_create(
 		    bus_get_dma_tag(sc_if->msk_if_dev),	/* parent */
 		    1, 0,			/* alignment, boundary */
-		    BUS_SPACE_MAXADDR,		/* lowaddr */
+		    (pci_get_vendor(sc_if->msk_softc->msk_dev) ==
+			PCI_VENDOR_SONY) ? 0x7fffffffUL : BUS_SPACE_MAXADDR,
 		    BUS_SPACE_MAXADDR,		/* highaddr */
 		    NULL, NULL,			/* filter, filterarg */
 		    BUS_SPACE_MAXSIZE_32BIT,	/* maxsize */
@@ -3411,8 +3482,8 @@ msk_intr_phy(struct msk_if_softc *sc_if)
 {
 	uint16_t status;
 
-	msk_phy_readreg(sc_if, PHY_ADDR_MARV, PHY_MARV_INT_STAT);
-	status = msk_phy_readreg(sc_if, PHY_ADDR_MARV, PHY_MARV_INT_STAT);
+	msk_phy_readreg(sc_if, sc_if->msk_phyaddr, PHY_MARV_INT_STAT);
+	status = msk_phy_readreg(sc_if, sc_if->msk_phyaddr, PHY_MARV_INT_STAT);
 	/* Handle FIFO Underrun/Overflow? */
 	if ((status & PHY_M_IS_FIFO_ERROR))
 		device_printf(sc_if->msk_if_dev,
@@ -4212,7 +4283,7 @@ msk_stop(struct msk_if_softc *sc_if)
 	/* Disable all GMAC interrupt. */
 	CSR_WRITE_1(sc, MR_ADDR(sc_if->msk_port, GMAC_IRQ_MSK), 0);
 	/* Disable PHY interrupt. */
-	msk_phy_writereg(sc_if, PHY_ADDR_MARV, PHY_MARV_INT_MASK, 0);
+	msk_phy_writereg(sc_if, sc_if->msk_phyaddr, PHY_MARV_INT_MASK, 0);
 
 	/* Disable the RAM Interface Arbiter. */
 	CSR_WRITE_1(sc, MR_ADDR(sc_if->msk_port, TXA_CTRL), TXA_DIS_ARB);

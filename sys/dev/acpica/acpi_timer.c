@@ -204,6 +204,10 @@ acpi_timer_probe(device_t dev)
 	j += acpi_timer_test();
     if (bootverbose)
 	printf(" -> %d\n", j);
+    if (j == 0) {
+	bus_release_resource(dev, rtype, rid, acpi_timer_reg);
+	return (ENXIO);
+    }
     if (j == 10) {
 	acpi_timer_timecounter.tc_name = "ACPI-fast";
 	acpi_timer_timecounter.tc_get_timecount = acpi_timer_get_timecount;

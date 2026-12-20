@@ -42,6 +42,9 @@ __FBSDID("$FreeBSD$");
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 
+#include <dev/ps4/aeolia_pcie.h>
+#include <dev/ps4/ps4_sdio.h>
+
 #include <machine/bus.h>
 #include <machine/resource.h>
 #include <machine/stdarg.h>
@@ -106,6 +109,8 @@ static const struct sdhci_device {
 	{ 0x2381197B, 	0xffff,	"JMicron JMB38X SD",
 	    SDHCI_QUIRK_32BIT_DMA_SIZE |
 	    SDHCI_QUIRK_RESET_AFTER_REQUEST },
+	{ PCI_DEVID_AEOLIA_SDHCI, 0xffff, "Sony Aeolia SDHCI",
+	    SDHCI_QUIRK_FORCE_DMA },
 	{ 0,		0xffff,	NULL,
 	    0 }
 };
@@ -118,6 +123,7 @@ struct sdhci_slot {
 	u_char		num;		/* Slot number */
 	u_char		opt;		/* Slot options */
 #define SDHCI_HAVE_DMA		1
+	u_char		version;	/* SDHCI spec version */
 	uint32_t	max_clk;	/* Max possible freq */
 	uint32_t	timeout_clk;	/* Timeout freq */
 	struct resource	*mem_res;	/* Memory resource */
@@ -144,6 +150,8 @@ struct sdhci_slot {
 #define CMD_STARTED		1
 #define STOP_STARTED		2
 #define SDHCI_USE_DMA		4	/* Use DMA for this req. */
+	void		(*card_irq_cb)(void *);
+	void		*card_irq_arg;
 	struct mtx	mtx;		/* Slot mutex */
 };
 
@@ -388,16 +396,31 @@ sdhci_set_clock(struct sdhci_slot *slot, uint32_t clock)
 	if (clock == 0)
 		return;
 	/* Looking for highest freq <= clock. */
-	res = slot->max_clk;
-	for (clk = 1; clk < 256; clk <<= 1) {
-		if (res <= clock)
-			break;
-		res >>= 1;
+	if (slot->version >= SDHCI_SPEC_300) {
+		uint32_t div;
+
+		if (slot->max_clk <= clock)
+			div = 0;
+		else {
+			for (div = 1; div < 1023; div++) {
+				if ((slot->max_clk / (2 * div)) <= clock)
+					break;
+			}
+		}
+		clk = ((div & 0xff) << SDHCI_DIVIDER_SHIFT) |
+		    (((div >> 8) & 0x03) << SDHCI_DIVIDER_HI_SHIFT);
+	} else {
+		res = slot->max_clk;
+		for (clk = 1; clk < 256; clk <<= 1) {
+			if (res <= clock)
+				break;
+			res >>= 1;
+		}
+		/* Divider 1:1 is 0x00, 2:1 is 0x01, 256:1 is 0x80 ... */
+		clk >>= 1;
+		/* Now we have got divider, set it. */
+		clk <<= SDHCI_DIVIDER_SHIFT;
 	}
-	/* Divider 1:1 is 0x00, 2:1 is 0x01, 256:1 is 0x80 ... */
-	clk >>= 1;
-	/* Now we have got divider, set it. */
-	clk <<= SDHCI_DIVIDER_SHIFT;
 	WR2(slot, SDHCI_CLOCK_CONTROL, clk);
 	/* Enable clock. */
 	clk |= SDHCI_CLOCK_INT_EN;
@@ -460,12 +483,14 @@ sdhci_read_block_pio(struct sdhci_slot *slot)
 {
 	uint32_t data;
 	char *buffer;
-	size_t left;
+	size_t left, blksz;
 
 	buffer = slot->curcmd->data->data;
 	buffer += slot->offset;
 	/* Transfer one block at a time. */
-	left = min(512, slot->curcmd->data->len - slot->offset);
+	blksz = slot->curcmd->data->block_size ?
+	    slot->curcmd->data->block_size : 512;
+	left = min(blksz, slot->curcmd->data->len - slot->offset);
 	slot->offset += left;
 
 	/* If we are too fast, broken controllers return zeroes. */
@@ -503,12 +528,14 @@ sdhci_write_block_pio(struct sdhci_slot *slot)
 {
 	uint32_t data = 0;
 	char *buffer;
-	size_t left;
+	size_t left, blksz;
 
 	buffer = slot->curcmd->data->data;
 	buffer += slot->offset;
 	/* Transfer one block at a time. */
-	left = min(512, slot->curcmd->data->len - slot->offset);
+	blksz = slot->curcmd->data->block_size ?
+	    slot->curcmd->data->block_size : 512;
+	left = min(blksz, slot->curcmd->data->len - slot->offset);
 	slot->offset += left;
 
 	/* Handle unalligned and alligned buffer cases. */
@@ -605,6 +632,8 @@ sdhci_probe(device_t dev)
 	
 	model = (uint32_t)pci_get_device(dev) << 16;
 	model |= (uint32_t)pci_get_vendor(dev) & 0x0000ffff;
+	if (model == PCI_DEVID_AEOLIA_SDHCI && pci_get_slot(dev) != 0)
+		return (ENXIO);
 	subvendor = pci_get_subvendor(dev);
 	class = pci_get_class(dev);
 	subclass = pci_get_subclass(dev);
@@ -640,6 +669,8 @@ sdhci_attach(device_t dev)
 	sc->dev = dev;
 	model = (uint32_t)pci_get_device(dev) << 16;
 	model |= (uint32_t)pci_get_vendor(dev) & 0x0000ffff;
+	if (model == PCI_DEVID_AEOLIA_SDHCI && pci_get_slot(dev) != 0)
+		return (ENXIO);
 	subvendor = pci_get_subvendor(dev);
 	class = pci_get_class(dev);
 	subclass = pci_get_subclass(dev);
@@ -657,9 +688,14 @@ sdhci_attach(device_t dev)
 	if (sc->quirks & SDHCI_QUIRK_LOWER_FREQUENCY)
 		sdhci_lower_frequency(dev);
 	/* Read slots info from PCI registers. */
-	slots = pci_read_config(dev, PCI_SLOT_INFO, 1);
-	bar = PCI_SLOT_INFO_FIRST_BAR(slots);
-	slots = PCI_SLOT_INFO_SLOTS(slots);
+	if (model == PCI_DEVID_AEOLIA_SDHCI) {
+		slots = 1;
+		bar = 0;
+	} else {
+		slots = pci_read_config(dev, PCI_SLOT_INFO, 1);
+		bar = PCI_SLOT_INFO_FIRST_BAR(slots);
+		slots = PCI_SLOT_INFO_SLOTS(slots);
+	}
 	if (slots > 6 || bar > 5) {
 		device_printf(dev, "Incorrect slots information (%d, %d).\n",
 		    slots, bar);
@@ -667,6 +703,13 @@ sdhci_attach(device_t dev)
 	}
 	/* Allocate IRQ. */
 	sc->irq_rid = 0;
+	if (model == PCI_DEVID_AEOLIA_SDHCI) {
+		if (apcie_assign_msi(dev, AEOLIA_FUNC_ID_SDHCI,
+		    &sc->irq_rid) != 0) {
+			device_printf(dev, "Can't assign Aeolia SDHCI MSI\n");
+			return (ENXIO);
+		}
+	}
 	sc->irq_res = bus_alloc_resource_any(dev, SYS_RES_IRQ, &sc->irq_rid,
 	    RF_SHAREABLE | RF_ACTIVE);
 	if (sc->irq_res == NULL) {
@@ -692,7 +735,9 @@ sdhci_attach(device_t dev)
 		}
 		/* Allocate DMA tag. */
 		err = bus_dma_tag_create(bus_get_dma_tag(dev),
-		    DMA_BLOCK_SIZE, 0, BUS_SPACE_MAXADDR_32BIT,
+		    DMA_BLOCK_SIZE, 0,
+		    (model == PCI_DEVID_AEOLIA_SDHCI) ?
+			0x7fffffffUL : BUS_SPACE_MAXADDR_32BIT,
 		    BUS_SPACE_MAXADDR, NULL, NULL,
 		    DMA_BLOCK_SIZE, 1, DMA_BLOCK_SIZE,
 		    BUS_DMA_ALLOCNOW, NULL, NULL,
@@ -721,10 +766,16 @@ sdhci_attach(device_t dev)
 		}
 		/* Initialize slot. */
 		sdhci_init(slot);
+		slot->version = (RD2(slot, SDHCI_HOST_VERSION) >>
+		    SDHCI_SPEC_VER_SHIFT) & SDHCI_SPEC_VER_MASK;
 		caps = RD4(slot, SDHCI_CAPABILITIES);
 		/* Calculate base clock frequency. */
-		slot->max_clk =
-			(caps & SDHCI_CLOCK_BASE_MASK) >> SDHCI_CLOCK_BASE_SHIFT;
+		if (slot->version >= SDHCI_SPEC_300)
+			slot->max_clk = (caps & SDHCI_CLOCK_V3_BASE_MASK) >>
+			    SDHCI_CLOCK_BASE_SHIFT;
+		else
+			slot->max_clk = (caps & SDHCI_CLOCK_BASE_MASK) >>
+			    SDHCI_CLOCK_BASE_SHIFT;
 		if (slot->max_clk == 0) {
 			device_printf(dev, "Hardware doesn't specify base clock "
 			    "frequency.\n");
@@ -740,7 +791,12 @@ sdhci_attach(device_t dev)
 		if (caps & SDHCI_TIMEOUT_CLK_UNIT)
 			slot->timeout_clk *= 1000;
 
-		slot->host.f_min = slot->max_clk / 256;
+		if (slot->version >= SDHCI_SPEC_300) {
+			slot->host.f_min = slot->max_clk / 2046;
+			if (slot->host.f_min < 400000 && slot->max_clk >= 400000)
+				slot->host.f_min = 400000;
+		} else
+			slot->host.f_min = slot->max_clk / 256;
 		slot->host.f_max = slot->max_clk;
 		slot->host.host_ocr = 0;
 		if (caps & SDHCI_CAN_VDD_330)
@@ -789,6 +845,13 @@ sdhci_attach(device_t dev)
 	    NULL, sdhci_intr, sc, &sc->intrhand);
 	if (err)
 		device_printf(dev, "Can't setup IRQ\n");
+	else if (model == PCI_DEVID_AEOLIA_SDHCI) {
+		apcie_unmask_msi(AEOLIA_FUNC_ID_SDHCI);
+		slot_printf(&sc->slots[0], "caps=0x%08x present=0x%08x max_clk=%uMHz\n",
+		    RD4(&sc->slots[0], SDHCI_CAPABILITIES),
+		    RD4(&sc->slots[0], SDHCI_PRESENT_STATE),
+		    sc->slots[0].max_clk / 1000000);
+	}
 	pci_enable_busmaster(dev);
 	/* Process cards detection. */
 	for (i = 0; i < sc->num_slots; i++) {
@@ -899,13 +962,20 @@ sdhci_set_transfer_mode(struct sdhci_slot *slot,
 	struct mmc_data *data)
 {
 	uint16_t mode;
+	size_t blksz, blkcnt;
 
 	if (data == NULL)
 		return;
 
-	mode = SDHCI_TRNS_BLK_CNT_EN;
-	if (data->len > 512)
-		mode |= SDHCI_TRNS_MULTI;
+	blksz = data->block_size ? data->block_size : 512;
+	blkcnt = data->block_count ? data->block_count :
+	    ((data->len + blksz - 1) / blksz);
+
+	mode = 0;
+	if (blkcnt > 1 || (data->flags & MMC_DATA_MULTI))
+		mode |= SDHCI_TRNS_MULTI | SDHCI_TRNS_BLK_CNT_EN;
+	else if (data->block_size == 0)
+		mode |= SDHCI_TRNS_BLK_CNT_EN;
 	if (data->flags & MMC_DATA_READ)
 		mode |= SDHCI_TRNS_READ;
 	if (slot->req->stop)
@@ -1094,8 +1164,8 @@ sdhci_start_data(struct sdhci_slot *slot, struct mmc_data *data)
 	    (data->len <= 512))
 		slot->flags &= ~SDHCI_USE_DMA;
 	/* Some controllers require even block sizes. */
-	if ((slot->sc->quirks & SDHCI_QUIRK_32BIT_DMA_SIZE) &&
-	    ((data->len) & 0x3))
+	if (((slot->sc->quirks & SDHCI_QUIRK_32BIT_DMA_SIZE) ||
+	    data->block_size != 0) && ((data->len) & 0x3))
 		slot->flags &= ~SDHCI_USE_DMA;
 	/* Load DMA buffer. */
 	if (slot->flags & SDHCI_USE_DMA) {
@@ -1117,11 +1187,19 @@ sdhci_start_data(struct sdhci_slot *slot, struct mmc_data *data)
 	}
 	/* Current data offset for both PIO and DMA. */
 	slot->offset = 0;
-	/* Set block size and request IRQ on 4K border. */
-	WR2(slot, SDHCI_BLOCK_SIZE,
-	    SDHCI_MAKE_BLKSZ(DMA_BOUNDARY, (data->len < 512)?data->len:512));
-	/* Set block count. */
-	WR2(slot, SDHCI_BLOCK_COUNT, (data->len + 511) / 512);
+	{
+		size_t blksz, blkcnt;
+
+		blksz = data->block_size ? data->block_size :
+		    ((data->len < 512) ? data->len : 512);
+		blkcnt = data->block_count ? data->block_count :
+		    ((data->len + blksz - 1) / blksz);
+		/* Set block size and request IRQ on 4K border. */
+		WR2(slot, SDHCI_BLOCK_SIZE,
+		    SDHCI_MAKE_BLKSZ(DMA_BOUNDARY, blksz));
+		/* Set block count. */
+		WR2(slot, SDHCI_BLOCK_COUNT, blkcnt);
+	}
 }
 
 static void
@@ -1391,6 +1469,8 @@ sdhci_intr(void *arg)
 	for (i = 0; i < sc->num_slots; i++) {
 		struct sdhci_slot *slot = &sc->slots[i];
 		uint32_t intmask;
+		void (*card_cb)(void *) = NULL;
+		void *card_arg = NULL;
 		
 		SDHCI_LOCK(slot);
 		/* Read slot interrupt status. */
@@ -1447,6 +1527,15 @@ sdhci_intr(void *arg)
 			    "Card is consuming too much power!\n");
 			intmask &= ~SDHCI_INT_BUS_POWER;
 		}
+		/* Handle SDIO card interrupt (level-triggered). */
+		if (intmask & SDHCI_INT_CARD_INT) {
+			slot->intmask &= ~SDHCI_INT_CARD_INT;
+			WR4(slot, SDHCI_SIGNAL_ENABLE, slot->intmask);
+			WR4(slot, SDHCI_INT_ENABLE, slot->intmask);
+			card_cb = slot->card_irq_cb;
+			card_arg = slot->card_irq_arg;
+			intmask &= ~SDHCI_INT_CARD_INT;
+		}
 		/* The rest is unknown. */
 		if (intmask) {
 			WR4(slot, SDHCI_INT_STATUS, intmask);
@@ -1456,7 +1545,43 @@ sdhci_intr(void *arg)
 		}
 		
 		SDHCI_UNLOCK(slot);
+		if (card_cb != NULL)
+			card_cb(card_arg);
 	}
+}
+
+void
+sdhci_ps4_set_card_irq(device_t sdhci_dev, void (*cb)(void *), void *arg)
+{
+	struct sdhci_softc *sc = device_get_softc(sdhci_dev);
+	struct sdhci_slot *slot;
+
+	if (sc == NULL || sc->num_slots < 1)
+		return;
+	slot = &sc->slots[0];
+	SDHCI_LOCK(slot);
+	slot->card_irq_cb = cb;
+	slot->card_irq_arg = arg;
+	SDHCI_UNLOCK(slot);
+}
+
+void
+sdhci_ps4_enable_card_irq(device_t sdhci_dev, int enable)
+{
+	struct sdhci_softc *sc = device_get_softc(sdhci_dev);
+	struct sdhci_slot *slot;
+
+	if (sc == NULL || sc->num_slots < 1)
+		return;
+	slot = &sc->slots[0];
+	SDHCI_LOCK(slot);
+	if (enable)
+		slot->intmask |= SDHCI_INT_CARD_INT;
+	else
+		slot->intmask &= ~SDHCI_INT_CARD_INT;
+	WR4(slot, SDHCI_INT_ENABLE, slot->intmask);
+	WR4(slot, SDHCI_SIGNAL_ENABLE, slot->intmask);
+	SDHCI_UNLOCK(slot);
 }
 
 static int

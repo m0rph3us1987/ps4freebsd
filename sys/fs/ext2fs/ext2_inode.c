@@ -76,6 +76,8 @@ ext2_update(struct vnode *vp, int waitfor)
 	ASSERT_VOP_ELOCKED(vp, "ext2_update");
 	ext2_itimes(vp);
 	ip = VTOI(vp);
+	if (ip == NULL)
+		return (0);
 	if ((ip->i_flag & IN_MODIFIED) == 0 && waitfor == 0)
 		return (0);
 	ip->i_flag &= ~(IN_LAZYACCESS | IN_LAZYMOD | IN_MODIFIED);
@@ -481,6 +483,9 @@ ext2_inactive(struct vop_inactive_args *ap)
 	struct thread *td = ap->a_td;
 	int mode, error = 0;
 
+	if (ip == NULL)
+		return (0);
+
 	/*
 	 * Ignore inodes related to stale file handles.
 	 */
@@ -516,6 +521,10 @@ ext2_reclaim(struct vop_reclaim_args *ap)
 	struct vnode *vp = ap->a_vp;
 
 	ip = VTOI(vp);
+	if (ip == NULL) {
+		vnode_destroy_vobject(vp);
+		return (0);
+	}
 	if (ip->i_flag & IN_LAZYMOD) {
 		ip->i_flag |= IN_MODIFIED;
 		ext2_update(vp, 0);

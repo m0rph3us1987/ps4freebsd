@@ -6,7 +6,10 @@ SEARCH_DIR("/usr/lib");
 SECTIONS
 {
   /* Read-only sections, merged into text segment: */
-  kernphys = CONSTANT (MAXPAGESIZE);
+  /* The PS4 console does not map the whole low memory (see
+   * docs/ps4-boot-contract.md): the image goes right after the hole of the
+   * direct map of the kernel, at [0x680000, 0x700000). */
+  kernphys = 0x700000;
   . = kernbase + kernphys + SIZEOF_HEADERS;
   .interp         : { *(.interp) }
   .hash           : { *(.hash) }

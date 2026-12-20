@@ -604,6 +604,17 @@ pci_read_device(device_t pcib, int d, int b, int s, int f, size_t size)
 	devlist_entry = NULL;
 
 	if (REG(PCIR_DEVVENDOR, 4) != 0xfffffffful) {
+#ifdef PS4_EARLY_CONSOLE
+		/*
+		 * Sony Aeolia aliases its PCI functions (vendor 0x104d) across
+		 * slots 1..31; only slot 0 (funcs 0..7) and slot 1 func 2
+		 * (AHCI) are real.  Skip aliased duplicates so pci(4) does not
+		 * touch or disable their shared BARs/command registers.
+		 */
+		if (b == 0 && (REG(PCIR_DEVVENDOR, 4) & 0xffff) == 0x104d &&
+		    (s > 1 || (s == 1 && f != 2)))
+			return (NULL);
+#endif
 		devlist_entry = malloc(size, M_DEVBUF, M_WAITOK | M_ZERO);
 
 		cfg = &devlist_entry->cfg;

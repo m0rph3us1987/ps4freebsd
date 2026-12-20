@@ -82,6 +82,9 @@ __FBSDID("$FreeBSD$");
 #include <vm/vm_param.h>
 
 #include <x86/isa/isa.h>
+#ifdef PS4_EARLY_CONSOLE
+#include <dev/ps4/aeolia_pcie.h>
+#endif
 
 static void	cpu_reset_real(void);
 #ifdef SMP
@@ -641,6 +644,10 @@ cpu_reset_real()
 	int b;
 
 	disable_intr();
+
+#ifdef PS4_EARLY_CONSOLE
+	apcie_icc_reboot();
+#endif
 
 	/*
 	 * Attempt to do a CPU reset via the keyboard controller,

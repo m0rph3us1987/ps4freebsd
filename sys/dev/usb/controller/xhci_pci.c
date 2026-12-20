@@ -121,6 +121,8 @@ xhci_pci_match(device_t self)
 	case 0xa01b177d:
 		return ("Cavium ThunderX USB 3.0 controller");
 
+	case 0x90a4104d:	/* Sony Aeolia xHCI (handled by aeolia_xhci) */
+		return (NULL);
 	default:
 		break;
 	}

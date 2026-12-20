@@ -443,7 +443,8 @@ ns8250_bus_attach(struct uart_softc *sc)
 
 	ns8250_clrint(bas);
 	ns8250->ier = uart_getreg(bas, REG_IER) & ns8250->ier_mask;
-	ns8250->ier |= ns8250->ier_rxbits;
+	if (!sc->sc_polled)
+		ns8250->ier |= ns8250->ier_rxbits;
 	uart_setreg(bas, REG_IER, ns8250->ier);
 	uart_barrier(bas);
 	
@@ -589,6 +590,20 @@ ns8250_bus_ipend(struct uart_softc *sc)
 
 	bas = &sc->sc_bas;
 	uart_lock(sc->sc_hwmtx);
+	if (sc->sc_polled) {
+		ipend = 0;
+		lsr = uart_getreg(bas, REG_LSR);
+		if (lsr & LSR_OE)
+			ipend |= SER_INT_OVERRUN;
+		if (lsr & LSR_BI)
+			ipend |= SER_INT_BREAK;
+		if (lsr & LSR_RXRDY)
+			ipend |= SER_INT_RXREADY;
+		if (sc->sc_txbusy && (lsr & LSR_THRE))
+			ipend |= SER_INT_TXIDLE;
+		uart_unlock(sc->sc_hwmtx);
+		return (ipend);
+	}
 	iir = uart_getreg(bas, REG_IIR);
 	if (iir & IIR_NOPEND) {
 		uart_unlock(sc->sc_hwmtx);
@@ -860,8 +875,10 @@ ns8250_bus_transmit(struct uart_softc *sc)
 	uart_lock(sc->sc_hwmtx);
 	while ((uart_getreg(bas, REG_LSR) & LSR_THRE) == 0)
 		;
-	uart_setreg(bas, REG_IER, ns8250->ier | IER_ETXRDY);
-	uart_barrier(bas);
+	if (!sc->sc_polled) {
+		uart_setreg(bas, REG_IER, ns8250->ier | IER_ETXRDY);
+		uart_barrier(bas);
+	}
 	for (i = 0; i < sc->sc_txdatasz; i++) {
 		uart_setreg(bas, REG_DATA, sc->sc_txbuf[i]);
 		uart_barrier(bas);

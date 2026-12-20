@@ -1,0 +1,102 @@
+#
+# PS4 -- FreeBSD kernel configuration for the Sony PlayStation 4
+#
+# The PS4 is an AMD APU without any standard PC bus topology: the devices
+# sit behind SCE's interrupt fabric and are not enumerable by a standard
+# kernel.  This configuration therefore keeps the device set as small as
+# the hardware allows:
+#
+#   * the ACPI bus is required: the MADT is the only source for the local
+#     APIC, and the local APIC timer is the kernel's clock event source;
+#   * the memory mapped UART is the only console (see uart_bus_ps4.c);
+#   * there is no PCI, ISA, ATA, SCSI, USB or NVMe support, because the
+#     corresponding hardware is either absent or not reachable.
+#
+# For more information on this file, please read the config(5) manual page.
+#
+# $FreeBSD$
+#
+
+cpu		HAMMER
+ident		PS4
+hints		"PS4.hints"
+
+makeoptions	DEBUG=-g		# Build kernel with gdb(1) debug symbols
+
+options 	SCHED_ULE		# ULE scheduler
+options 	PREEMPTION		# Enable kernel thread preemption
+options 	INET			# InterNETworking
+options 	INET6			# IPv6 communications protocols
+options 	FFS			# Berkeley Fast Filesystem
+options 	SOFTUPDATES		# Enable FFS soft updates support
+options 	UFS_ACL			# Support for access control lists
+options 	MSDOSFS			# MSDOS Filesystem (FAT32 on USB)
+options 	EXT2FS			# EXT2 Filesystem (rootfs.img / md_root)
+options 	TMPFS			# Writable in-memory /tmp and /var/run
+options 	MD_ROOT			# MD is a potential root device
+options 	MD_ROOT_SIZE=1024	# 1MB embedded bootstrap rootfs
+options 	PROCFS			# Process filesystem (requires PSEUDOFS)
+options 	PSEUDOFS		# Pseudo-filesystem framework
+options 	PRINTF_BUFR_SIZE=128	# Prevent printf output being interspersed.
+options 	KDB			# Kernel debugger related code
+options 	DDB			# Kernel debugger (for backtraces)
+options 	KDB_TRACE		# Print a stack trace for a panic
+options 	PS4_EARLY_CONSOLE	# Early UART console output
+options 	INCLUDE_CONFIG_FILE     # Include this file in kernel
+options 	SMP			# Symmetric MultiProcessor Kernel
+options 	GEOM_PART_GPT		# GUID Partition Tables
+options 	GEOM_PS4CRYPT		# PS4 AES-128-XTS /user partition
+
+# Bus support.
+#
+# The ACPI bus provides the MADT, which is where the kernel learns about
+# the local APICs.  Without it there is no local APIC, no local APIC timer
+# and therefore no clock event source at all.
+device		acpi
+
+# The PCI support is only present so that the kernel links: the ACPI
+# subsystem and the root nexus use the PCI configuration space accessors
+# and the MSI helpers.  The SoC has no PCI bus and no PCI devices, so the
+# PCI bus finds nothing during probing.
+device		pci
+
+# Storage & USB (PS4 SATA AHCI + Aeolia xHCI + CAM)
+device		ahci			# AHCI-compatible SATA controllers
+device		scbus			# SCSI bus (required for ATA/SCSI)
+device		ada			# Direct Access (SATA/AHCI)
+device		da			# Direct Access (USB mass storage)
+device		xhci			# XHCI PCI->USB3.0 interface
+device		usb			# USB Bus (required)
+device		umass			# Disks/Mass storage - Requires scbus and da
+
+# Network (Aeolia Marvell Yukon2 GbE) & SDIO (Aeolia SDHCI -> WiFi/BT)
+device		miibus			# MII bus support
+device		msk			# Marvell/SysKonnect Yukon II Gigabit Ethernet
+device		sdhci			# SD Host Controller Interface
+device		mmc			# MMC/SD bus
+
+# GPU HDMI framebuffer & console (Liverpool DCE8 + MN86471A + USB input)
+device		vt			# Newcons graphical console + /dev/fb0
+device		kbdmux			# Keyboard multiplexer
+device		ukbd			# USB HID keyboard
+device		ums			# USB mouse
+device		uhid			# USB HID devices (DualShock 4, etc.)
+
+# Serial (COM) ports.
+#
+# The PS4 UART is memory mapped and has no interrupt support in the
+# kernel; it is attached as a polled console by uart_bus_ps4.c.
+device		ps4bus
+device		uart
+
+# Pseudo devices.
+device		loop			# Network loopback
+device		random			# Entropy device
+device		ether			# Ethernet support
+device		md			# Memory "disks"
+device		pty			# BSD-style compatibility pseudo ttys
+
+# The `bpf' device enables the Berkeley Packet Filter.
+# Be aware of the administrative consequences of enabling this!
+# Note that 'bpf' is required for DHCP.
+device		bpf			# Berkeley packet filter

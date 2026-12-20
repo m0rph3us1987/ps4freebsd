@@ -49,6 +49,9 @@ __FBSDID("$FreeBSD$");
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pcireg.h>
 #include "ahci.h"
+#ifdef PS4_EARLY_CONSOLE
+#include <dev/ps4/aeolia_pcie.h>
+#endif
 
 #include <cam/cam.h>
 #include <cam/cam_ccb.h>
@@ -139,6 +142,7 @@ static const struct {
 	"\015NOMSI"
 } ahci_ids[] = {
 	{0x43801002, 0x00, "AMD SB600",	AHCI_Q_NOMSI},
+	{0x909f104d, 0x00, "Sony Aeolia",	0},
 	{0x43901002, 0x00, "AMD SB7x0/SB8x0/SB9x0",	0},
 	{0x43911002, 0x00, "AMD SB7x0/SB8x0/SB9x0",	0},
 	{0x43921002, 0x00, "AMD SB7x0/SB8x0/SB9x0",	0},
@@ -400,6 +404,8 @@ ahci_probe(device_t dev)
 		    ahci_ids[i].rev <= revid &&
 		    (valid || (force_ahci == 1 &&
 		     !(ahci_ids[i].quirks & AHCI_Q_NOFORCE)))) {
+			if (devid == 0x909f104d && pci_get_slot(dev) != 1)
+				return (ENXIO);
 			/* Do not attach JMicrons with single PCI function. */
 			if (pci_get_vendor(dev) == 0x197b &&
 			    (pci_read_config(dev, 0xdf, 1) & 0x40) == 0)
@@ -745,6 +751,15 @@ ahci_setup_interrupt(device_t dev)
 	else if (msi > 1)
 		msi = pci_msi_count(dev);
 	/* Allocate MSI if needed/present. */
+#ifdef PS4_EARLY_CONSOLE
+	if (pci_get_devid(dev) == PCI_DEVID_AEOLIA_AAHCI) {
+		int rid = 0;
+
+		apcie_assign_msi(dev, AEOLIA_FUNC_ID_AHCI, &rid);
+		msi = 0;
+		ctlr->numirqs = 1;
+	} else
+#endif
 	if (msi && pci_alloc_msi(dev, &msi) == 0) {
 		ctlr->numirqs = msi;
 	} else {
@@ -787,6 +802,10 @@ ahci_setup_interrupt(device_t dev)
 			    "ch%d" : "%d", i);
 		}
 	}
+#ifdef PS4_EARLY_CONSOLE
+	if (pci_get_devid(dev) == PCI_DEVID_AEOLIA_AAHCI)
+		apcie_unmask_msi(AEOLIA_FUNC_ID_AHCI);
+#endif
 	return (0);
 }
 

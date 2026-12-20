@@ -54,6 +54,9 @@ __FBSDID("$FreeBSD$");
 #include <machine/apicvar.h>
 #include <machine/specialreg.h>
 #include <dev/pci/pcivar.h>
+#ifdef PS4_EARLY_CONSOLE
+#include <dev/ps4/aeolia_pcie.h>
+#endif
 
 /* Fields in address for Intel MSI messages. */
 #define	MSI_INTEL_ADDR_DEST		0x000ff000
@@ -263,6 +266,9 @@ msi_assign_cpu(struct intsrc *isrc, u_int apic_id)
 	}
 	BUS_REMAP_INTR(device_get_parent(msi->msi_dev), msi->msi_dev,
 	    msi->msi_irq);
+#ifdef PS4_EARLY_CONSOLE
+	apcie_remap_msi(msi->msi_irq, INTEL_ADDR(msi), INTEL_DATA(msi));
+#endif
 
 	/*
 	 * Free the old vector after the new one is established.  This is done

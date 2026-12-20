@@ -242,9 +242,9 @@ static int
 uart_intr(void *arg)
 {
 	struct uart_softc *sc = arg;
-	int flag = 0, ipend;
+	int flag = 0, ipend, limit = 16;
 
-	while (!sc->sc_leaving && (ipend = UART_IPEND(sc)) != 0) {
+	while (!sc->sc_leaving && limit-- > 0 && (ipend = UART_IPEND(sc)) != 0) {
 		flag = 1;
 		if (ipend & SER_INT_OVERRUN)
 			uart_intr_overrun(sc);
@@ -258,6 +258,17 @@ uart_intr(void *arg)
 			uart_intr_txidle(sc);		
 	}
 	return((flag)?FILTER_HANDLED:FILTER_STRAY);
+}
+
+static void
+uart_poll_tick(void *arg)
+{
+	struct uart_softc *sc = arg;
+
+	if (!sc->sc_leaving) {
+		uart_intr(sc);
+		callout_reset(&sc->sc_timer, 1, uart_poll_tick, sc);
+	}
 }
 
 serdev_intr_t *
@@ -520,6 +531,10 @@ uart_bus_attach(device_t dev)
 
 	sc->sc_leaving = 0;
 	uart_intr(sc);
+	if (sc->sc_polled) {
+		callout_init(&sc->sc_timer, CALLOUT_MPSAFE);
+		callout_reset(&sc->sc_timer, 1, uart_poll_tick, sc);
+	}
 	return (0);
 
  fail:
@@ -546,6 +561,8 @@ uart_bus_detach(device_t dev)
 	sc = device_get_softc(dev);
 
 	sc->sc_leaving = 1;
+	if (sc->sc_polled)
+		callout_drain(&sc->sc_timer);
 
 	if (sc->sc_sysdev != NULL)
 		sc->sc_sysdev->hwmtx = NULL;

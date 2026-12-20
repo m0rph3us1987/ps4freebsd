@@ -139,9 +139,11 @@ ENTRY(bcopy)
 END(bcopy)
 
 /*
- * Note: memcpy does not support overlapping copies
+ * Note: memcpy does not support overlapping copies.
+ * Return dst (%rdi) in %rax per C99/ABI (modern GCC relies on this).
  */
 ENTRY(memcpy)
+	movq	%rdi,%rax
 	movq	%rdx,%rcx
 	shrq	$3,%rcx				/* copy by 64-bit words */
 	cld					/* copy forwards */

@@ -405,9 +405,11 @@ crypto/des/des_ecb.c		optional crypto | ipsec | netsmb
 crypto/des/des_setkey.c		optional crypto | ipsec | netsmb
 crypto/rc4/rc4.c		optional netgraph_mppc_encryption | kgssapi
 crypto/rijndael/rijndael-alg-fst.c optional crypto | geom_bde | \
-					 ipsec | random | wlan_ccmp
+					 geom_ps4crypt | ipsec | random | \
+					 wlan_ccmp
 crypto/rijndael/rijndael-api-fst.c optional geom_bde | random
-crypto/rijndael/rijndael-api.c	optional crypto | ipsec | wlan_ccmp
+crypto/rijndael/rijndael-api.c	optional crypto | geom_ps4crypt | ipsec | \
+					 wlan_ccmp
 crypto/sha1.c			optional carp | crypto | ipsec | \
 					 netgraph_mppc_encryption | sctp
 crypto/sha2/sha2.c		optional crypto | geom_bde | ipsec | random | \
@@ -1967,6 +1969,13 @@ dev/uart/uart_bus_fdt.c		optional uart fdt
 dev/uart/uart_bus_isa.c		optional uart isa
 dev/uart/uart_bus_pccard.c	optional uart pccard
 dev/uart/uart_bus_pci.c		optional uart pci
+dev/uart/uart_bus_ps4.c		optional uart ps4bus
+dev/ps4/aeolia_pcie.c		optional ps4bus pci
+dev/ps4/if_mwifiex.c		optional ps4bus mmc sdhci
+dev/ps4/ps4_bt.c		optional ps4bus mmc sdhci
+dev/ps4/sd8797_fw.S		optional ps4bus mmc sdhci
+dev/ps4/ps4_fb.c		optional ps4bus pci vt
+amd64/amd64/ps4_console.c		optional ps4bus
 dev/uart/uart_bus_puc.c		optional uart puc
 dev/uart/uart_bus_scc.c		optional uart scc
 dev/uart/uart_core.c		optional uart
@@ -2357,6 +2366,7 @@ geom/mirror/g_mirror.c		optional geom_mirror
 geom/mirror/g_mirror_ctl.c	optional geom_mirror
 geom/mountver/g_mountver.c	optional geom_mountver
 geom/multipath/g_multipath.c	optional geom_multipath
+geom/geom_ps4crypt.c		optional geom_ps4crypt
 geom/nop/g_nop.c		optional geom_nop
 geom/part/g_part.c		standard
 geom/part/g_part_if.m		standard

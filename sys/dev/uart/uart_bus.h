@@ -33,6 +33,7 @@
 #include "opt_uart.h"
 #endif
 
+#include <sys/callout.h>
 #include <sys/serial.h>
 #include <sys/timepps.h>
 
@@ -120,6 +121,7 @@ struct uart_softc {
 
 	/* Upper layer data. */
 	void		*sc_softih;
+	struct callout	sc_timer;
 	uint32_t	sc_ttypend;
 	union {
 		/* TTY specific data. */

@@ -66,7 +66,7 @@ static void run_interrupt_driven_config_hooks(void);
  * If we wait too long for an interrupt-driven config hook to return, print
  * a diagnostic.
  */
-#define	WARNING_INTERVAL_SECS	60
+#define	WARNING_INTERVAL_SECS	5
 static void
 run_interrupt_driven_config_hooks_warning(int warned)
 {

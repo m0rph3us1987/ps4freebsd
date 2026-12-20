@@ -1,0 +1,12 @@
+# $FreeBSD$
+#
+# Device hints for the PS4 kernel.
+#
+# The PS4 bus owns the memory mapped UART.  It hangs off the root nexus,
+# which provides the resource manager and the kernel mapping for the
+# memory space resource.
+hint.ps4bus.0.at="nexus"
+
+# The UART itself is a child of the PS4 bus.  It is memory mapped and
+# polled; there is no interrupt resource for it.
+hint.uart.0.at="ps4bus"

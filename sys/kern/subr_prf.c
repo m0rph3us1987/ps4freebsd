@@ -35,6 +35,9 @@
  */
 
 #include <sys/cdefs.h>
+#ifdef PS4_EARLY_CONSOLE
+#include <machine/ps4_console.h>
+#endif
 __FBSDID("$FreeBSD$");
 
 #include "opt_ddb.h"
@@ -397,6 +400,16 @@ putbuf(int c, struct putchar_arg *ap)
 		/* Output direct to the console. */
 		if (ap->flags & TOCONS)
 			cnputc(c);
+#ifdef PS4_EARLY_CONSOLE
+		/*
+		 * The console of the PS4 only attaches once the kernel runs
+		 * on its own page tables, so the early boot of the kernel
+		 * would be silent.  The early console writes to the UART of
+		 * the console directly and stays quiet once the console of
+		 * the kernel is attached.
+		 */
+		ps4_console_putc(c);
+#endif
 
 		if (ap->flags & TOLOG)
 			msglogchar(c, ap->pri);
@@ -419,8 +432,12 @@ putbuf(int c, struct putchar_arg *ap)
 					msgbuf_addstr(&consmsgbuf, -1,
 					    ap->p_bufr, /*filter_cr*/ 0);
 
-				if ((constty == NULL) ||(always_console_output))
+				if ((constty == NULL) ||(always_console_output)) {
 					cnputs(ap->p_bufr);
+#ifdef PS4_EARLY_CONSOLE
+					ps4_console_puts(ap->p_bufr);
+#endif
+				}
 			}
 
 			ap->p_next = ap->p_bufr;

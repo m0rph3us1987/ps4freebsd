@@ -158,7 +158,7 @@ CFLAGS+=	-ffreestanding
 #
 .if ${MK_SSP} != "no" && ${MACHINE_CPUARCH} != "ia64" && \
     ${MACHINE_CPUARCH} != "arm" && ${MACHINE_CPUARCH} != "mips"
-CFLAGS+=	-fstack-protector
+CFLAGS+=	-fstack-protector -mstack-protector-guard=global
 .endif
 
 #

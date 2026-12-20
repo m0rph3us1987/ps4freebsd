@@ -154,6 +154,8 @@ struct mmc_command {
 struct mmc_data {
 	size_t len;		/* size of the data */
 	size_t xfer_len;
+	size_t block_size;	/* SDIO/custom block size (0 => default 512) */
+	size_t block_count;	/* SDIO/custom block count (0 => computed) */
 	void *data;		/* data buffer */
 	uint32_t	flags;
 #define	MMC_DATA_WRITE	(1UL << 0)

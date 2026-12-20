@@ -364,7 +364,7 @@ acpi_install_wakeup_handler(struct acpi_softc *sc)
 	uint64_t	*pt4, *pt3, *pt2;
 	int		i;
 
-	if (wakeaddr != NULL)
+	if (sc == NULL || wakeaddr != NULL)
 		return;
 
 	wakeaddr = acpi_alloc_wakeup_handler();

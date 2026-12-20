@@ -93,6 +93,11 @@ PMC_SOFT_DEFINE( , , page_fault, write);
 #include <machine/smp.h>
 #endif
 #include <machine/tss.h>
+#ifdef PS4_EARLY_CONSOLE
+#include <x86/apicreg.h>
+#include <machine/apicvar.h>
+extern volatile lapic_t *lapic;
+#endif
 
 #ifdef KDTRACE_HOOKS
 #include <sys/dtrace_bsd.h>
@@ -222,6 +227,23 @@ trap(struct trapframe *frame)
 #endif
 
 	if (type == T_RESERVED) {
+#ifdef PS4_EARLY_CONSOLE
+		if (cold && lapic != NULL &&
+		    (lapic->isr0 | lapic->isr1 | lapic->isr2 | lapic->isr3 |
+		     lapic->isr4 | lapic->isr5 | lapic->isr6 | lapic->isr7) != 0) {
+			static int stale_irq_count;
+
+			if (stale_irq_count++ < 32) {
+				printf("PS4: EOI stale LAPIC ISR "
+				    "(%08x %08x %08x %08x %08x %08x %08x %08x)\n",
+				    lapic->isr0, lapic->isr1, lapic->isr2,
+				    lapic->isr3, lapic->isr4, lapic->isr5,
+				    lapic->isr6, lapic->isr7);
+				lapic->eoi = 0;
+				goto out;
+			}
+		}
+#endif
 		trap_fatal(frame, 0);
 		goto out;
 	}

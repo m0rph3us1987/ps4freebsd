@@ -365,7 +365,7 @@ nexus_acpi_attach(device_t dev)
 		panic("failed to add acpi0 device");
 
 	error = bus_generic_attach(dev);
-	if (error == 0)
+	if (error == 0 && device_is_attached(acpi_dev))
 		acpi_install_wakeup_handler(device_get_softc(acpi_dev));
 
 	return (error);

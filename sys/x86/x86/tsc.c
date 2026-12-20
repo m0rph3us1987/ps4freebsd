@@ -47,6 +47,12 @@ __FBSDID("$FreeBSD$");
 #include <machine/cputypes.h>
 #include <machine/md_var.h>
 #include <machine/specialreg.h>
+#ifdef PS4_EARLY_CONSOLE
+#include <vm/vm.h>
+#include <vm/pmap.h>
+#include <machine/pmap.h>
+#include <machine/vmparam.h>
+#endif
 
 #include "cpufreq_if.h"
 
@@ -245,11 +251,84 @@ tsc_freq_intel(void)
 	}
 }
 
+#ifdef PS4_EARLY_CONSOLE
+#define	PS4_DEFAULT_TSC_FREQ	1594000000ULL
+#define	PS4_EMC_TIMER_BASE	0xd0281000ULL
+#define	PS4_EMC_TIMER_VALUE	0x28
+
+static uint32_t
+ps4_emctimer_read(volatile uint32_t *base)
+{
+	uint32_t t1, t2;
+
+	t1 = base[PS4_EMC_TIMER_VALUE / 4];
+	for (;;) {
+		t2 = base[PS4_EMC_TIMER_VALUE / 4];
+		if (t1 == t2)
+			return (t1);
+		t1 = t2;
+	}
+}
+
+static void
+tsc_freq_ps4(void)
+{
+	volatile uint32_t *emc;
+	uint64_t tsc1, tsc2;
+	uint32_t t1, t2;
+
+	/*
+	 * PS4 has no legacy i8254 PIT, so DELAY() cannot use getit().
+	 * Mark TSC invariant and calibrate against Aeolia's 32.768 kHz EMC
+	 * timer before anything calls DELAY().
+	 */
+	tsc_is_invariant = 1;
+	if (cpu_feature & CPUID_SSE2)
+		tsc_timecounter.tc_get_timecount = tsc_get_timecount_mfence;
+
+	emc = (volatile uint32_t *)PHYS_TO_DMAP(PS4_EMC_TIMER_BASE);
+	emc[0x84 / 4] &= ~1U;
+	tsc1 = rdtsc();
+	while ((rdtsc() - tsc1) < (PS4_DEFAULT_TSC_FREQ / 3000))
+		;
+	emc[0x00 / 4] |= 1U;
+	emc[0x84 / 4] |= 1U;
+
+	t1 = ps4_emctimer_read(emc);
+	tsc1 = rdtsc();
+	while (ps4_emctimer_read(emc) == t1) {
+		if ((rdtsc() - tsc1) > (PS4_DEFAULT_TSC_FREQ / 10)) {
+			tsc_freq = PS4_DEFAULT_TSC_FREQ;
+			if (bootverbose)
+				printf("PS4 EMC timer timeout, assuming TSC clock: %ju Hz\n",
+				    (intmax_t)tsc_freq);
+			return;
+		}
+	}
+
+	t1 = ps4_emctimer_read(emc);
+	while ((t2 = ps4_emctimer_read(emc)) == t1)
+		;
+	tsc1 = rdtsc();
+	while ((ps4_emctimer_read(emc) - t2) < 1024)
+		;
+	tsc2 = rdtsc();
+
+	tsc_freq = (tsc2 - tsc1) * 32;
+	if (bootverbose)
+		printf("PS4 TSC clock: %ju Hz\n", (intmax_t)tsc_freq);
+}
+#endif
+
 static void
 probe_tsc_freq(void)
 {
 	u_int regs[4];
 	uint64_t tsc1, tsc2;
+
+#ifdef PS4_EARLY_CONSOLE
+	tsc_freq_ps4();
+#endif
 
 	if (cpu_high >= 6) {
 		do_cpuid(6, regs);
@@ -312,6 +391,11 @@ probe_tsc_freq(void)
 			tsc_freq_intel();
 		return;
 	}
+
+#ifdef PS4_EARLY_CONSOLE
+	if (tsc_freq != 0)
+		return;
+#endif
 
 	if (bootverbose)
 	        printf("Calibrating TSC clock ... ");
@@ -575,7 +659,8 @@ init_TSC_tc(void)
 	 * environments, so it is set to a negative quality in those cases.
 	 */
 	if (mp_ncpus > 1)
-		tsc_timecounter.tc_quality = test_tsc();
+		tsc_timecounter.tc_quality = smp_started ? test_tsc() :
+		    (tsc_is_invariant ? 1000 : -100);
 	else if (tsc_is_invariant)
 		tsc_timecounter.tc_quality = 1000;
 	max_freq >>= tsc_shift;
@@ -609,7 +694,7 @@ init:
 		tc_init(&tsc_timecounter);
 	}
 }
-SYSINIT(tsc_tc, SI_SUB_SMP, SI_ORDER_ANY, init_TSC_tc, NULL);
+SYSINIT(tsc_tc, SI_SUB_CLOCKS, SI_ORDER_FIRST, init_TSC_tc, NULL);
 
 /*
  * When cpufreq levels change, find out about the (new) max frequency.  We

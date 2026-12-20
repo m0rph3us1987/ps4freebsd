@@ -1684,6 +1684,9 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 	char *env;
 	size_t kstack0_sz;
 
+	printf("hammer_time: the kernel is up (the metadata is at 0x%lx, the "
+	    "stack at 0x%lx)\n", (long)modulep, (long)physfree);
+
 	thread0.td_kstack = physfree + KERNBASE;
 	thread0.td_kstack_pages = KSTACK_PAGES;
 	kstack0_sz = thread0.td_kstack_pages * PAGE_SIZE;
@@ -1701,6 +1704,8 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 	kmdp = preload_search_by_type("elf kernel");
 	if (kmdp == NULL)
 		kmdp = preload_search_by_type("elf64 kernel");
+	printf("hammer_time: the metadata of the kernel is at 0x%lx\n",
+	    (long)kmdp);
 	boothowto = MD_FETCH(kmdp, MODINFOMD_HOWTO, int);
 	kern_envp = MD_FETCH(kmdp, MODINFOMD_ENVP, char *) + KERNBASE;
 #ifdef DDB
@@ -1856,6 +1861,7 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 	wrmsr(MSR_STAR, msr);
 	wrmsr(MSR_SF_MASK, PSL_NT|PSL_T|PSL_I|PSL_C|PSL_D);
 
+	printf("hammer_time: the memory map is read\n");
 	getmemsize(kmdp, physfree);
 	init_param2(physmem);
 
@@ -1913,6 +1919,36 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 #endif
 
 	cpu_probe_amdc1e();
+
+#ifdef PS4_EARLY_CONSOLE
+	/*
+	 * Quiesce the Orbis Radeon GPU Interrupt Handler (IH) ring and
+	 * AMD IOMMU before VM allocates physical memory (e.g. 0x0544xxxx),
+	 * otherwise the GPU keeps DMA-writing 60 Hz IH ring entries over
+	 * kernel structures such as buffer_map.
+	 */
+	{
+		volatile uint32_t *gpu = (volatile uint32_t *)PHYS_TO_DMAP(0xe4800000UL);
+		volatile uint64_t *iommu = (volatile uint64_t *)PHYS_TO_DMAP(0xfc000000UL);
+		uint32_t ih_rb_cntl, ih_rb_base, ih_cntl, intr_cntl;
+
+		ih_rb_cntl = gpu[0x3e00 / 4];
+		ih_rb_base = gpu[0x3e04 / 4];
+		ih_cntl    = gpu[0x3e18 / 4];
+		intr_cntl  = gpu[0x5468 / 4];
+
+		gpu[0x3e00 / 4] = ih_rb_cntl & ~((1u << 0) | (1u << 8)); /* !IH_RB_ENABLE, !WPTR_WB */
+		gpu[0x3e18 / 4] = ih_cntl & ~(1u << 0);                  /* !ENABLE_INTR */
+		gpu[0x3e08 / 4] = 0;                                     /* IH_RB_RPTR */
+		gpu[0x3e0c / 4] = 0;                                     /* IH_RB_WPTR */
+		gpu[0x5468 / 4] = intr_cntl & ~(1u << 8);                /* !GEN_IH_INT_EN */
+		iommu[0x18 / 8] = 0;                                     /* Disable IOMMU/EventLog */
+		mfence();
+
+		printf("PS4: quiesced GPU IH (cntl=0x%08x base=0x%08x ih=0x%08x)\n",
+		    ih_rb_cntl, ih_rb_base, ih_cntl);
+	}
+#endif
 
 	/* Location of kernel stack for locore */
 	return ((u_int64_t)thread0.td_pcb);

@@ -77,6 +77,9 @@
  */
 
 #include <sys/cdefs.h>
+#ifdef PS4_EARLY_CONSOLE
+#include <machine/ps4_console.h>
+#endif
 __FBSDID("$FreeBSD$");
 
 /*
@@ -635,6 +638,14 @@ pmap_bootstrap(vm_paddr_t *firstaddr)
 	/* XXX do %cr0 as well */
 	load_cr4(rcr4() | CR4_PGE | CR4_PSE);
 	load_cr3(KPML4phys);
+#ifdef PS4_EARLY_CONSOLE
+	/*
+	 * The identity map of the handover is gone with the change of the
+	 * CR3: the early console of the PS4 now has to reach the UART
+	 * through the direct map of the kernel.
+	 */
+	ps4_console_remap();
+#endif
 	if (cpu_stdext_feature & CPUID_STDEXT_SMEP)
 		load_cr4(rcr4() | CR4_SMEP);
 
