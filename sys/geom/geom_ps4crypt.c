@@ -32,7 +32,7 @@
  * Reads the 32-byte EAP HDD key from the kernel environment variable
  * "ps4.eap_hdd_key" (64 hex chars), tastes GPT partitions for a valid
  * UFS2 superblock after AES-128-XTS decryption, and exposes the decrypted
- * partition read-only as /dev/ps4user0.
+ * partition (read/write) as /dev/<part>.ps4.
  */
 
 #include <sys/cdefs.h>
@@ -64,6 +64,7 @@ static MALLOC_DEFINE(M_PS4CRYPT, "ps4crypt", "PS4 HDD crypto data");
 struct g_ps4crypt_softc {
 	rijndael_ctx		sc_key1;
 	rijndael_ctx		sc_key2;
+	struct g_consumer	*sc_cp;
 	struct mtx		sc_queue_mtx;
 	struct bio_queue_head	sc_queue;
 	struct proc		*sc_worker;
@@ -153,13 +154,85 @@ ps4crypt_xts_decrypt_sector(const struct g_ps4crypt_softc *sc, uint64_t sector,
 }
 
 static void
+ps4crypt_xts_encrypt_sector(const struct g_ps4crypt_softc *sc, uint64_t sector,
+    const uint8_t *src, uint8_t *dst)
+{
+	uint8_t tweak[PS4CRYPT_XTS_BLKSIZE];
+	uint8_t block[PS4CRYPT_XTS_BLKSIZE];
+	uint32_t blk;
+	u_int i, carry_in, carry_out;
+
+	le64enc(tweak, sector);
+	bzero(tweak + 8, 8);
+	rijndael_encrypt(&sc->sc_key2, tweak, tweak);
+
+	for (blk = 0; blk < PS4CRYPT_SECTOR_SIZE / PS4CRYPT_XTS_BLKSIZE; blk++) {
+		const uint8_t *sp = src + blk * PS4CRYPT_XTS_BLKSIZE;
+		uint8_t *dp = dst + blk * PS4CRYPT_XTS_BLKSIZE;
+
+		for (i = 0; i < PS4CRYPT_XTS_BLKSIZE; i++)
+			block[i] = sp[i] ^ tweak[i];
+
+		rijndael_encrypt(&sc->sc_key1, block, dp);
+
+		for (i = 0; i < PS4CRYPT_XTS_BLKSIZE; i++)
+			dp[i] ^= tweak[i];
+
+		carry_in = 0;
+		for (i = 0; i < PS4CRYPT_XTS_BLKSIZE; i++) {
+			carry_out = tweak[i] & 0x80;
+			tweak[i] = (uint8_t)((tweak[i] << 1) |
+			    (carry_in ? 1 : 0));
+			carry_in = carry_out;
+		}
+		if (carry_in)
+			tweak[0] ^= PS4CRYPT_XTS_ALPHA;
+	}
+	bzero(block, sizeof(block));
+	bzero(tweak, sizeof(tweak));
+}
+
+static int
+ps4crypt_self_test(const struct g_ps4crypt_softc *sc)
+{
+	uint8_t plain[PS4CRYPT_SECTOR_SIZE];
+	uint8_t enc[PS4CRYPT_SECTOR_SIZE];
+	uint8_t dec[PS4CRYPT_SECTOR_SIZE];
+	u_int i;
+
+	for (i = 0; i < sizeof(plain); i++)
+		plain[i] = (uint8_t)((i * 37) ^ 0x5a);
+
+	ps4crypt_xts_encrypt_sector(sc, 0x12345ULL, plain, enc);
+	if (bcmp(plain, enc, sizeof(plain)) == 0)
+		return (EIO);
+	bcopy(enc, dec, sizeof(dec));
+	ps4crypt_xts_decrypt_sector(sc, 0x12345ULL, dec);
+	if (bcmp(plain, dec, sizeof(plain)) != 0)
+		return (EIO);
+	return (0);
+}
+
+static void
+g_ps4crypt_write_done(struct bio *cbp)
+{
+	void *buf;
+
+	buf = cbp->bio_driver1;
+	cbp->bio_driver1 = NULL;
+	if (buf != NULL)
+		free(buf, M_PS4CRYPT);
+	g_std_done(cbp);
+}
+
+static void
 g_ps4crypt_worker(void *arg)
 {
 	struct g_ps4crypt_softc *sc = arg;
 	struct bio *cbp, *pbp;
 	uint64_t sector;
 	off_t off;
-	uint8_t *data;
+	uint8_t *data, *buf;
 	int error;
 
 	for (;;) {
@@ -178,6 +251,23 @@ g_ps4crypt_worker(void *arg)
 		mtx_unlock(&sc->sc_queue_mtx);
 
 		pbp = cbp->bio_parent;
+		if (cbp->bio_cmd == BIO_WRITE) {
+			buf = malloc(cbp->bio_length, M_PS4CRYPT, M_WAITOK);
+			sector = (uint64_t)(cbp->bio_offset /
+			    PS4CRYPT_SECTOR_SIZE);
+			data = (uint8_t *)cbp->bio_data;
+			for (off = 0; off < cbp->bio_length;
+			    off += PS4CRYPT_SECTOR_SIZE, sector++) {
+				ps4crypt_xts_encrypt_sector(sc, sector,
+				    data + off, buf + off);
+			}
+			cbp->bio_data = (caddr_t)buf;
+			cbp->bio_driver1 = buf;
+			cbp->bio_done = g_ps4crypt_write_done;
+			g_io_request(cbp, sc->sc_cp);
+			continue;
+		}
+
 		error = cbp->bio_error;
 		if (error == 0 && cbp->bio_cmd == BIO_READ) {
 			sector = (uint64_t)(cbp->bio_offset /
@@ -237,9 +327,32 @@ g_ps4crypt_start(struct bio *bp)
 		cbp->bio_done = g_ps4crypt_read_done;
 		g_io_request(cbp, cp);
 		break;
-	case BIO_WRITE:
+	case BIO_WRITE: {
+		struct g_ps4crypt_softc *sc;
+
+		if ((bp->bio_offset % PS4CRYPT_SECTOR_SIZE) != 0 ||
+		    (bp->bio_length % PS4CRYPT_SECTOR_SIZE) != 0) {
+			g_io_deliver(bp, EINVAL);
+			return;
+		}
+		sc = gp->softc;
+		if (sc == NULL) {
+			g_io_deliver(bp, ENXIO);
+			return;
+		}
+		cbp = g_clone_bio(bp);
+		if (cbp == NULL) {
+			g_io_deliver(bp, ENOMEM);
+			return;
+		}
+		mtx_lock(&sc->sc_queue_mtx);
+		bioq_insert_tail(&sc->sc_queue, cbp);
+		wakeup(&sc->sc_queue);
+		mtx_unlock(&sc->sc_queue_mtx);
+		break;
+	}
 	case BIO_DELETE:
-		g_io_deliver(bp, EROFS);
+		g_io_deliver(bp, EOPNOTSUPP);
 		break;
 	case BIO_FLUSH:
 	case BIO_GETATTR:
@@ -263,14 +376,11 @@ g_ps4crypt_access(struct g_provider *pp, int dr, int dw, int de)
 	struct g_geom *gp;
 	struct g_consumer *cp;
 
-	if (dw > 0)
-		return (EROFS);
-
 	gp = pp->geom;
 	cp = LIST_FIRST(&gp->consumer);
 	if (cp == NULL)
 		return (ENXIO);
-	return (g_access(cp, dr, 0, de));
+	return (g_access(cp, dr, dw, de));
 }
 
 static void
@@ -364,6 +474,14 @@ g_ps4crypt_taste(struct g_class *mp, struct g_provider *pp, int flags __unused)
 		goto fail;
 	}
 
+	if (ps4crypt_self_test(sc) != 0) {
+		printf("GEOM_PS4CRYPT: XTS roundtrip self-test failed on %s\n",
+		    pp->name);
+		g_detach(cp);
+		goto fail;
+	}
+
+	sc->sc_cp = cp;
 	mtx_init(&sc->sc_queue_mtx, "ps4crypt", NULL, MTX_DEF);
 	bioq_init(&sc->sc_queue);
 	error = kproc_create(g_ps4crypt_worker, sc, &sc->sc_worker, 0, 0,
@@ -378,7 +496,7 @@ g_ps4crypt_taste(struct g_class *mp, struct g_provider *pp, int flags __unused)
 	newpp->mediasize = pp->mediasize;
 	newpp->sectorsize = PS4CRYPT_SECTOR_SIZE;
 	g_error_provider(newpp, 0);
-	printf("GEOM_PS4CRYPT: attached %s as /dev/%s (%ju MB)\n",
+	printf("GEOM_PS4CRYPT: attached %s as /dev/%s (%ju MB, rw)\n",
 	    pp->name, newpp->name, (uintmax_t)(pp->mediasize >> 20));
 	return (gp);
 

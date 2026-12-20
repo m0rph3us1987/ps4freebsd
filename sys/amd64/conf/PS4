@@ -30,8 +30,10 @@ options 	INET6			# IPv6 communications protocols
 options 	FFS			# Berkeley Fast Filesystem
 options 	SOFTUPDATES		# Enable FFS soft updates support
 options 	UFS_ACL			# Support for access control lists
+options 	UFS_DIRHASH		# Improve performance on big directories
 options 	MSDOSFS			# MSDOS Filesystem (FAT32 on USB)
 options 	EXT2FS			# EXT2 Filesystem (rootfs.img / md_root)
+options 	NULLFS			# Loopback mount (/host inside install.img)
 options 	TMPFS			# Writable in-memory /tmp and /var/run
 options 	MD_ROOT			# MD is a potential root device
 options 	MD_ROOT_SIZE=1024	# 1MB embedded bootstrap rootfs
