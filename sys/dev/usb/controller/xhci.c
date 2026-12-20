@@ -582,9 +582,13 @@ xhci_init(struct xhci_softc *sc, device_t self, uint8_t dma32)
 		sc->sc_ctx_is_64_byte = 0;
 	}
 
-	/* get DMA bits */
-	sc->sc_bus.dma_bits = (XHCI_HCS0_AC64(temp) &&
-	    xhcidma32 == 0 && dma32 == 0) ? 64 : 32;
+	/* get DMA bits (values 24..64 override directly, e.g. 31-bit Aeolia) */
+	if (dma32 >= 24 && dma32 <= 64) {
+		sc->sc_bus.dma_bits = dma32;
+	} else {
+		sc->sc_bus.dma_bits = (XHCI_HCS0_AC64(temp) &&
+		    xhcidma32 == 0 && dma32 == 0) ? 64 : 32;
+	}
 
 	device_printf(self, "%d bytes context size, %d-bit DMA\n",
 	    sc->sc_ctx_is_64_byte ? 64 : 32, (int)sc->sc_bus.dma_bits);

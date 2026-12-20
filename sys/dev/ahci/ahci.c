@@ -531,10 +531,14 @@ ahci_attach(device_t dev)
 	mtx_init(&ctlr->em_mtx, "AHCI EM lock", NULL, MTX_DEF);
 	ctlr->emloc = ATA_INL(ctlr->r_mem, AHCI_EM_LOC);
 
-	/* Create controller-wide DMA tag. */
+	/*
+	 * Create controller-wide DMA tag.  Sony Aeolia AHCI DMA is limited to
+	 * 31-bit physical addresses (< 2 GiB), so clamp lowaddr to 0x7fffffff.
+	 */
 	if (bus_dma_tag_create(bus_get_dma_tag(dev), 0, 0,
-	    (ctlr->caps & AHCI_CAP_64BIT) ? BUS_SPACE_MAXADDR :
-	    BUS_SPACE_MAXADDR_32BIT, BUS_SPACE_MAXADDR, NULL, NULL,
+	    (pci_get_vendor(dev) == 0x104d) ? 0x7fffffffUL :
+	    ((ctlr->caps & AHCI_CAP_64BIT) ? BUS_SPACE_MAXADDR :
+	    BUS_SPACE_MAXADDR_32BIT), BUS_SPACE_MAXADDR, NULL, NULL,
 	    BUS_SPACE_MAXSIZE, BUS_SPACE_UNRESTRICTED, BUS_SPACE_MAXSIZE,
 	    0, NULL, NULL, &ctlr->dma_tag)) {
 		bus_release_resource(dev, SYS_RES_MEMORY, ctlr->r_rid,

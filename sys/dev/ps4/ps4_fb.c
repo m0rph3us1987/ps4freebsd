@@ -56,6 +56,7 @@ __FBSDID("$FreeBSD$");
 #include <sys/proc.h>
 #include <sys/rman.h>
 #include <sys/sx.h>
+#include <sys/sysctl.h>
 
 #include <machine/bus.h>
 #include <machine/cpufunc.h>
@@ -237,12 +238,29 @@ __FBSDID("$FreeBSD$");
 #define MN_VMUTECNT_MUTE_NORMAL		2u
 
 /*
- * Safe physical GDDR5 address for our framebuffer (4 GiB, well above FreeBSD's
- * < 2 GiB system RAM window).
+ * Safe physical GDDR5 address for GPU VRAM (4 GiB, above the 2 GiB low RAM
+ * window and 2 GiB PCIe MMIO hole).  Actual size is passed by the loader via
+ * ps4.vram_base / ps4.vram_size / ps4.vram_gb in kenv (default: 6128 MiB).
  */
 #define PS4_VRAM_SAFE_PHYS		0x100000000ULL
 #define PS4_VRAM_FALLBACK_MC		0x0f00000000ULL
-#define PS4_VRAM_FALLBACK_SIZE		0x40000000ULL	/* 1 GiB */
+#define PS4_VRAM_MAX_SIZE		0x017f000000ULL	/* 6128 MiB */
+#define PS4_VRAM_MIN_SIZE		0x40000000ULL	/* 1 GiB */
+
+static uint64_t ps4_vram_phys_base = PS4_VRAM_SAFE_PHYS;
+static uint64_t ps4_vram_size = PS4_VRAM_MAX_SIZE;
+static uint64_t ps4_vram_mc_base = PS4_VRAM_FALLBACK_MC;
+static u_int ps4_vram_mb = (u_int)(PS4_VRAM_MAX_SIZE >> 20);
+
+SYSCTL_NODE(_hw, OID_AUTO, ps4, CTLFLAG_RD, 0, "Sony PS4 hardware");
+SYSCTL_UQUAD(_hw_ps4, OID_AUTO, vram_base, CTLFLAG_RD,
+    &ps4_vram_phys_base, 0, "Reserved GPU VRAM physical base address");
+SYSCTL_UQUAD(_hw_ps4, OID_AUTO, vram_size, CTLFLAG_RD,
+    &ps4_vram_size, 0, "Reserved GPU VRAM size in bytes");
+SYSCTL_UINT(_hw_ps4, OID_AUTO, vram_mb, CTLFLAG_RD,
+    &ps4_vram_mb, 0, "Reserved GPU VRAM size in MiB");
+SYSCTL_UQUAD(_hw_ps4, OID_AUTO, vram_mc_base, CTLFLAG_RD,
+    &ps4_vram_mc_base, 0, "GPU MC aperture base address for VRAM");
 
 static const uint32_t ps4_crtc_offsets[6] = {
 	0x0000,				/* CRTC0 */
@@ -1029,7 +1047,10 @@ ps4fb_attach(device_t dev)
 	int bar0_rid;
 	uint32_t fb_loc, fb_off, hdp_base, hdp_info, memsize, bif_en;
 	uint32_t sys_lo, sys_hi;
-	uint64_t mc_start, mc_end, mc_size, phys_off;
+	uint64_t mc_start, mc_end, phys_off;
+	uint64_t vram_phys, vram_sz;
+	quad_t qval;
+	int vram_gb;
 	volatile uint32_t *fb32;
 	uint32_t test_rd;
 	int i, err;
@@ -1086,7 +1107,6 @@ ps4fb_attach(device_t dev)
 
 	mc_start = (uint64_t)(fb_loc & 0xffffu) << 24;
 	mc_end   = (((uint64_t)((fb_loc >> 16) & 0xffffu)) << 24) | 0xffffffULL;
-	mc_size  = (mc_end > mc_start) ? (mc_end - mc_start + 1) : 0;
 	phys_off = (uint64_t)fb_off << 22;
 
 	device_printf(dev,
@@ -1158,26 +1178,49 @@ ps4fb_attach(device_t dev)
 		sc->fb_map_size = sc->bar0_size;
 
 	/*
-	 * Choose a GPU MC VRAM address guaranteed to land in unused high GDDR5
-	 * (>= 2 GiB physical), so writes never collide with FreeBSD's RAM.
+	 * Synchronize the GPU MC VRAM aperture with the loader's high GDDR5
+	 * reservation (ps4.vram_base / ps4.vram_size / ps4.vram_gb in kenv).
+	 * Default is 6128 MiB at physical 4 GiB (leaving ~2 GiB low RAM for
+	 * FreeBSD); when ps4.vram_gb=1..5 is configured in env.txt, the GPU
+	 * aperture is sized strictly to the reserved VRAM carve-out so it can
+	 * never overlap FreeBSD's high system RAM.
 	 */
-	if (mc_size >= sc->fb_map_size && phys_off >= 0x80000000ULL) {
-		sc->fb_mc_addr = mc_start;
-	} else if (phys_off < PS4_VRAM_SAFE_PHYS &&
-	    mc_size >= (PS4_VRAM_SAFE_PHYS - phys_off) + sc->fb_map_size) {
-		sc->fb_mc_addr = mc_start + (PS4_VRAM_SAFE_PHYS - phys_off);
-	} else {
-		/*
-		 * Configure a clean 1 GiB VRAM aperture backed by physical
-		 * GDDR5 at 4 GiB (0x100000000), matching ps4-kexec's layout.
-		 */
-		uint64_t fb_top = PS4_VRAM_FALLBACK_MC + PS4_VRAM_FALLBACK_SIZE - 1;
+	vram_phys = PS4_VRAM_SAFE_PHYS;
+	vram_sz = PS4_VRAM_MAX_SIZE;
+	if (getenv_quad("ps4.vram_base", &qval) != 0 &&
+	    qval >= (quad_t)PS4_VRAM_SAFE_PHYS &&
+	    ((uint64_t)qval & 0x3fffffULL) == 0)
+		vram_phys = (uint64_t)qval;
+
+	if (getenv_quad("ps4.vram_size", &qval) != 0 &&
+	    qval >= (quad_t)PS4_VRAM_MIN_SIZE &&
+	    (uint64_t)qval <= PS4_VRAM_MAX_SIZE &&
+	    ((uint64_t)qval & 0xffffffULL) == 0) {
+		vram_sz = (uint64_t)qval;
+	} else if (TUNABLE_INT_FETCH("ps4.vram_gb", &vram_gb)) {
+		if (vram_gb < 1)
+			vram_gb = 1;
+		if (vram_gb >= 6)
+			vram_sz = PS4_VRAM_MAX_SIZE;
+		else
+			vram_sz = ((uint64_t)vram_gb) << 30;
+	}
+
+	ps4_vram_phys_base = vram_phys;
+	ps4_vram_size = vram_sz;
+	ps4_vram_mc_base = PS4_VRAM_FALLBACK_MC;
+	ps4_vram_mb = (u_int)(vram_sz >> 20);
+
+	{
+		uint64_t fb_top = PS4_VRAM_FALLBACK_MC + vram_sz - 1;
 		uint32_t new_loc = (uint32_t)(((fb_top >> 24) << 16) |
 		    (PS4_VRAM_FALLBACK_MC >> 24));
 
 		device_printf(dev,
-		    "reprogramming MC_VM_FB_LOCATION=0x%08x FB_OFFSET=0x%jx (4GB phys)\n",
-		    new_loc, (uintmax_t)PS4_VRAM_SAFE_PHYS);
+		    "VRAM aperture: phys=0x%jx size=%uMB MC=[0x%jx..0x%jx] loc=0x%08x\n",
+		    (uintmax_t)vram_phys, (u_int)(vram_sz >> 20),
+		    (uintmax_t)PS4_VRAM_FALLBACK_MC, (uintmax_t)fb_top,
+		    new_loc);
 		ps4fb_wreg(sc, VGA_RENDER_CONTROL, 0);
 		ps4fb_wreg(sc, VGA_HDP_CONTROL, VGA_MEMORY_DISABLE);
 		ps4fb_wreg(sc, MC_VM_FB_LOCATION, 0);
@@ -1188,9 +1231,9 @@ ps4fb_attach(device_t dev)
 		    (uint32_t)(fb_top >> 12));
 		ps4fb_wreg(sc, MC_VM_FB_LOCATION, new_loc);
 		ps4fb_wreg(sc, MC_VM_FB_OFFSET,
-		    (uint32_t)(PS4_VRAM_SAFE_PHYS >> 22));
+		    (uint32_t)(vram_phys >> 22));
 		ps4fb_wreg(sc, CONFIG_MEMSIZE,
-		    (uint32_t)(PS4_VRAM_FALLBACK_SIZE >> 20));
+		    (uint32_t)(vram_sz >> 20));
 		ps4fb_wreg(sc, MC_VM_AGP_BASE, 0);
 		ps4fb_wreg(sc, MC_VM_AGP_TOP, 0x0fffffffu);
 		ps4fb_wreg(sc, MC_VM_AGP_BOT, 0x0fffffffu);

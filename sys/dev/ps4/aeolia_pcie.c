@@ -615,7 +615,8 @@ aeolia_xhci_attach(device_t dev)
 		sc->sc_io_hdl = rman_get_bushandle(sc->sc_io_res);
 		sc->sc_io_size = rman_get_size(sc->sc_io_res);
 
-		if (xhci_init(sc, dev, 1) != 0) {
+		/* Sony Aeolia PCIe DMA is limited to 31-bit physical addresses (< 2 GiB). */
+		if (xhci_init(sc, dev, 31) != 0) {
 			bus_release_resource(dev, SYS_RES_MEMORY, rid,
 			    sc->sc_io_res);
 			sc->sc_io_res = NULL;
