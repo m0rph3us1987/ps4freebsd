@@ -187,15 +187,63 @@ __FBSDID("$FreeBSD$");
 
 /* DIG / DP encoder blocks (offsets 0x0000, 0x0c00, 0x9800) */
 #define DIG_FE_CNTL			0x7000
+#define HDMI_AUDIO_PACKET_CONTROL	0x7038
+#define  HDMI_AUDIO_DELAY_EN(x)		(((x) & 3u) << 4)
+#define  HDMI_AUDIO_PACKETS_PER_LINE(x)	(((x) & 0x1fu) << 16)
+#define AFMT_AUDIO_PACKET_CONTROL2	0x7080
+#define  AFMT_AUDIO_CHANNEL_ENABLE(x)	(((x) & 0xffu) << 8)
+#define AFMT_60958_0			0x7104
+#define  AFMT_60958_CS_CHANNEL_L(x)	(((x) & 0xfu) << 20)
+#define AFMT_60958_1			0x7108
+#define  AFMT_60958_CS_CHANNEL_R(x)	(((x) & 0xfu) << 20)
+#define AFMT_60958_2			0x7120
+#define AFMT_AUDIO_PACKET_CONTROL	0x712c
+#define  AFMT_AUDIO_SAMPLE_SEND		(1u << 0)
+#define  AFMT_RESET_FIFO_WHEN_AUDIO_DIS	(1u << 11)
+#define  AFMT_60958_CS_UPDATE		(1u << 26)
+#define AFMT_INFOFRAME_CONTROL0		0x7134
+#define  AFMT_AUDIO_INFO_UPDATE		(1u << 7)
+#define AFMT_AUDIO_SRC_CONTROL		0x713c
 #define DIG_BE_CNTL			0x7140
+#define DP_SEC_CNTL			0x7280
+#define  DP_SEC_STREAM_ENABLE		(1u << 0)
+#define  DP_SEC_ASP_ENABLE		(1u << 4)
+#define  DP_SEC_ATP_ENABLE		(1u << 8)
+#define  DP_SEC_AIP_ENABLE		(1u << 12)
+#define DP_SEC_AUD_N			0x7294
+#define DP_SEC_TIMESTAMP		0x72a4
+#define  DP_SEC_TIMESTAMP_MODE(x)	(((x) & 0x3u) << 0)
 #define DP_VID_STREAM_CNTL		0x730c
 #define  DP_VID_STREAM_ENABLE		(1u << 0)
+
+/* DCE8 Audio DTO & Azalia Endpoint registers */
+#define DENTIST_DISPCLK_CNTL		0x0490
+#define DCCG_AUDIO_DTO_SOURCE		0x05ac
+#define  DCCG_AUDIO_DTO_SEL		(1u << 4)
+#define DCE8_DCCG_AUDIO_DTO1_PHASE	0x05b8
+#define DCE8_DCCG_AUDIO_DTO1_MODULE	0x05bc
+#define AZ_F0_CODEC_ENDPOINT_INDEX	0x5e00
+#define AZ_F0_CODEC_ENDPOINT_DATA	0x5e04
+#define  AZ_PIN_STRIDE			0x18
+#define  AZ_ENDPOINT_REG_WRITE_EN	(1u << 8)
+#define  AZ_PIN_CHANNEL_SPEAKER		0x25
+#define   AZ_HDMI_CONNECTION		(1u << 16)
+#define   AZ_DP_CONNECTION		(1u << 17)
+#define  AZ_PIN_AUDIO_DESCRIPTOR0	0x28	/* LPCM SAD */
+#define  AZ_PIN_RESPONSE_LIPSYNC	0x37
+#define  AZ_PIN_HOT_PLUG_CONTROL	0x54
+#define   AZ_AUDIO_ENABLED		(1u << 31)
+#define  AZ_PIN_CONFIG_DEFAULT		0x56
+#define AZ_LVP_AUDIO_EN0		0x13404
+#define AZ_LVP_AUDIO_EN1		0x1340c
 
 /* Panasonic MN86471A DP->HDMI bridge registers (over Aeolia ICC 0x10:0) */
 #define MN_TSYSCTRL			0x7005
 #define MN_TSRST			0x7006
 #define  MN_TSRST_ENCSRST		(1u << 1)
+#define  MN_TSRST_FIFOSRST		(1u << 2)
 #define  MN_TSRST_HDCPSRST		(1u << 4)
+#define  MN_TSRST_AUDSRST		(1u << 6)
 #define MN_TMONREG			0x7008
 #define  MN_TMONREG_HPD			(1u << 3)
 #define  MN_TMONREG_RXSENSE_N		(1u << 4)	/* 0 = sink active */
@@ -225,8 +273,10 @@ __FBSDID("$FreeBSD$");
 #define MN_UPDCTRL			0x7011
 #define  MN_UPDCTRL_ALLUPD		(1u << 7)
 #define  MN_UPDCTRL_AVIIUPD		(1u << 6)
+#define  MN_UPDCTRL_AUDIUPD		(1u << 5)
 #define  MN_UPDCTRL_CLKUPD		(1u << 4)
 #define  MN_UPDCTRL_VIFUPD		(1u << 2)
+#define  MN_UPDCTRL_AUDUPD		(1u << 1)
 #define  MN_UPDCTRL_CSCUPD		(1u << 0)
 #define MN_VINCNT			0x7040
 #define  MN_VINCNT_VIF_FILEN		(1u << 6)
@@ -235,6 +285,7 @@ __FBSDID("$FreeBSD$");
 #define MN_OUTWSET			0x70c3
 #define MN_TSYSCTRL_HDMI		(1u << 7)
 #define MN_INFENA_AVIEN			(1u << 6)
+#define MN_INFENA_AUDIEN		(1u << 4)
 #define MN_VMUTECNT_MUTE_NORMAL		2u
 
 /*
@@ -711,6 +762,158 @@ mn86471a_enable_hdmi(struct ps4fb_softc *sc, uint8_t vic)
 }
 
 /*
+ * Enable Panasonic MN86471A DP->HDMI audio routing (48 kHz 2ch LPCM) and
+ * unmute HDMI audio sample packets (decoded from Orbis FW 12.00
+ * setAudioConfigForFlava / setAudioASPForFlava / sceHdmiSetAudioMute).
+ */
+static int
+mn86471a_enable_audio(struct ps4fb_softc *sc)
+{
+	struct mn_cq *q;
+	int ret;
+
+	q = malloc(sizeof(*q), M_TEMP, M_WAITOK | M_ZERO);
+	mn_cq_init(q, 4);
+
+	/* Route DisplayPort audio stream as 48 kHz 2-channel LPCM. */
+	mn_cq_writereg(q, 0x70b3, 0x00);
+	mn_cq_writereg(q, 0x70b7, 0x0b);
+	mn_cq_writereg(q, 0x70b8, 0x24);
+	mn_cq_mask(q, 0x70b9, 0x60, 0x60);	/* 2ch stereo */
+	mn_cq_mask(q, 0x70b6, 0x02, 0x0f);	/* 48 kHz IEC60958 rate */
+	mn_cq_mask(q, 0x70ba, 0x40, 0x70);	/* 48 kHz clock ratio */
+	mn_cq_mask(q, 0x70b2, 0x20, 0xe0);	/* 2ch audio layout */
+	mn_cq_mask(q, 0x7257, 0x00, 0xff);	/* Audio InfoFrame CA=0 (FL/FR) */
+	mn_cq_mask(q, 0x70b0, 0x01, 0x21);	/* LPCM mode */
+	mn_cq_mask(q, 0x70ba, 0x00, 0x88);
+	mn_cq_mask(q, 0x70b9, 0x01, 0x01);	/* LPCM enable bit */
+
+	/* Commit audio configuration + Audio InfoFrame update. */
+	mn_cq_writereg(q, 0x7204, 0x10);
+	mn_cq_writereg(q, MN_UPDCTRL,
+	    MN_UPDCTRL_ALLUPD | MN_UPDCTRL_AUDIUPD | MN_UPDCTRL_AUDUPD);
+	mn_cq_wait_set(q, 0x7096, 0x80);
+	mn_cq_writereg(q, 0x7096, 0xff);
+
+	/* Enable HDMI Audio InfoFrame, reset audio FIFO, and unmute + enable ASP. */
+	mn_cq_mask(q, MN_INFENA, MN_INFENA_AUDIEN, MN_INFENA_AUDIEN);
+	mn_cq_mask(q, MN_TSRST, MN_TSRST_FIFOSRST, MN_TSRST_FIFOSRST);
+	mn_cq_mask(q, 0x70b1, 0xc0, 0xc4);
+
+	ret = mn_cq_exec(q);
+	free(q, M_TEMP);
+
+	if (ret < 0) {
+		device_printf(sc->dev, "MN86471A: enable audio failed (%d)\n", ret);
+		return (ret);
+	}
+	device_printf(sc->dev,
+	    "MN86471A: HDMI audio enabled (48kHz 2ch LPCM, ASP unmuted)\n");
+	return (0);
+}
+
+static inline void
+ps4fb_az_wreg(struct ps4fb_softc *sc, int pin, uint32_t reg, uint32_t val)
+{
+	uint32_t off = (uint32_t)pin * AZ_PIN_STRIDE;
+
+	ps4fb_wreg(sc, AZ_F0_CODEC_ENDPOINT_INDEX + off,
+	    AZ_ENDPOINT_REG_WRITE_EN | (reg & 0xffu));
+	ps4fb_wreg(sc, AZ_F0_CODEC_ENDPOINT_DATA + off, val);
+}
+
+static uint32_t
+ps4fb_decode_dfs_div(uint32_t div)
+{
+
+	if (div >= 8 && div < 64)
+		return ((div - 8) * 25 + 200);
+	if (div >= 64 && div < 96)
+		return ((div - 64) * 50 + 1600);
+	if (div >= 96 && div < 128)
+		return ((div - 96) * 100 + 3200);
+	return (0);
+}
+
+/*
+ * Configure AMD Liverpool DCE8 Azalia endpoints (ELD/SAD/pins), DisplayPort
+ * audio DTO1 clock, AFMT channel routing, and DP Secondary Stream Engine.
+ */
+static void
+ps4fb_init_dce8_audio(struct ps4fb_softc *sc)
+{
+	uint32_t off = ps4_crtc_offsets[sc->active_crtc];
+	uint32_t dentist, raw_div, dfs_div, dto_mod, pkt_ctl;
+
+	/*
+	 * 1. Azalia endpoint pin defaults & ELD/SAD capabilities:
+	 *    Pin 0 = HDMI via DisplayPort (connected, 2..8ch LPCM 32..192 kHz)
+	 *    Pin 1 = unused (Not Connected so snd_hda skips it)
+	 *    Pin 2 = rear Optical S/PDIF (always enabled)
+	 */
+	ps4fb_wreg(sc, AZ_LVP_AUDIO_EN0, 1);
+	ps4fb_wreg(sc, AZ_LVP_AUDIO_EN1, 1);
+
+	ps4fb_az_wreg(sc, 0, AZ_PIN_CONFIG_DEFAULT, 0x185600f0u);
+	ps4fb_az_wreg(sc, 0, AZ_PIN_CHANNEL_SPEAKER,
+	    AZ_DP_CONNECTION | AZ_HDMI_CONNECTION | 0x05u);
+	ps4fb_az_wreg(sc, 0, AZ_PIN_AUDIO_DESCRIPTOR0, 0x7f077f07u);
+	ps4fb_az_wreg(sc, 0, AZ_PIN_RESPONSE_LIPSYNC, 0);
+	ps4fb_az_wreg(sc, 0, AZ_PIN_HOT_PLUG_CONTROL, AZ_AUDIO_ENABLED);
+
+	ps4fb_az_wreg(sc, 1, AZ_PIN_CONFIG_DEFAULT, 0x500000f0u);
+	ps4fb_az_wreg(sc, 1, AZ_PIN_HOT_PLUG_CONTROL, 0);
+
+	ps4fb_az_wreg(sc, 2, AZ_PIN_CONFIG_DEFAULT, 0x014510f0u);
+	ps4fb_az_wreg(sc, 2, AZ_PIN_HOT_PLUG_CONTROL, AZ_AUDIO_ENABLED);
+
+	/*
+	 * 2. DCE8 DisplayPort audio DTO1 clock (24 MHz derived from dprefclk,
+	 *    matching radeon dce6_dp_audio_set_dto for 3.6 GHz GPU PLL VCO).
+	 */
+	dentist = ps4fb_rreg(sc, DENTIST_DISPCLK_CNTL);
+	raw_div = (dentist >> 24) & 0x7fu;
+	dfs_div = ps4fb_decode_dfs_div(raw_div);
+	dto_mod = (dfs_div != 0) ? (uint32_t)(360000000ULL / dfs_div) : 654545u;
+
+	ps4fb_wreg(sc, DCCG_AUDIO_DTO_SOURCE,
+	    DCCG_AUDIO_DTO_SEL | ((uint32_t)sc->active_crtc & 0x7u));
+	ps4fb_wreg(sc, DCE8_DCCG_AUDIO_DTO1_PHASE, 24000u);
+	ps4fb_wreg(sc, DCE8_DCCG_AUDIO_DTO1_MODULE, dto_mod);
+
+	/*
+	 * 3. DCE8 AFMT packet routing and DisplayPort Secondary Stream Engine
+	 *    (Audio Sample Packets, Audio Timestamp Packets, Audio InfoFrames).
+	 */
+	ps4fb_wreg(sc, AFMT_AUDIO_SRC_CONTROL + off, 0);	/* Pin 0 */
+	ps4fb_wreg(sc, AFMT_INFOFRAME_CONTROL0 + off, AFMT_AUDIO_INFO_UPDATE);
+	ps4fb_wreg(sc, AFMT_60958_0 + off, AFMT_60958_CS_CHANNEL_L(1));
+	ps4fb_wreg(sc, AFMT_60958_1 + off, AFMT_60958_CS_CHANNEL_R(2));
+	ps4fb_wreg(sc, AFMT_60958_2 + off,
+	    (3u << 0) | (4u << 4) | (5u << 8) |
+	    (6u << 12) | (7u << 16) | (8u << 20));
+	ps4fb_wreg(sc, AFMT_AUDIO_PACKET_CONTROL2 + off,
+	    AFMT_AUDIO_CHANNEL_ENABLE(0xff));
+	ps4fb_wreg(sc, HDMI_AUDIO_PACKET_CONTROL + off,
+	    HDMI_AUDIO_DELAY_EN(1) | HDMI_AUDIO_PACKETS_PER_LINE(3));
+
+	pkt_ctl = ps4fb_rreg(sc, AFMT_AUDIO_PACKET_CONTROL + off);
+	pkt_ctl |= AFMT_RESET_FIFO_WHEN_AUDIO_DIS | AFMT_60958_CS_UPDATE |
+	    AFMT_AUDIO_SAMPLE_SEND;
+	ps4fb_wreg(sc, AFMT_AUDIO_PACKET_CONTROL + off, pkt_ctl);
+
+	ps4fb_wreg(sc, DP_SEC_TIMESTAMP + off, DP_SEC_TIMESTAMP_MODE(1));
+	ps4fb_wreg(sc, DP_SEC_CNTL + off,
+	    DP_SEC_STREAM_ENABLE | DP_SEC_ASP_ENABLE |
+	    DP_SEC_ATP_ENABLE | DP_SEC_AIP_ENABLE);
+
+	device_printf(sc->dev,
+	    "DCE8 audio configured: CRTC%d DTO1=24000/%u (dentist=0x%08x div=%u) DP_SEC=0x%08x\n",
+	    sc->active_crtc, dto_mod, dentist, dfs_div,
+	    ps4fb_rreg(sc, DP_SEC_CNTL + off));
+}
+
+/*
  * Monitor HDMI Hot-Plug Detect (TMONREG bit 3) and TMDS output state so
  * turning the monitor off and back on (or unplugging/replugging HDMI) cleanly
  * restores video output.
@@ -791,6 +994,7 @@ ps4fb_hpd_thread(void *arg)
 					break;
 				sx_xlock(&sc->mn_sx);
 				if (mn86471a_enable_hdmi(sc, sc->hdmi_vic) == 0) {
+					(void)mn86471a_enable_audio(sc);
 					ps4fb_hdp_flush(sc);
 					need_reinit = 0;
 					r700b = r7020 = vmute = infena = 0xff;
@@ -1285,9 +1489,12 @@ ps4fb_attach(device_t dev)
 
 	/* Flip active DCE8 CRTC to our linear 32bpp framebuffer. */
 	ps4fb_program_crtc(sc);
-	/* Bring up MN86471A HDMI TMDS transmitter and unmute video. */
+	/* Configure DCE8 Azalia endpoints, DP audio DTO1, and DP SEC engine. */
+	ps4fb_init_dce8_audio(sc);
+	/* Bring up MN86471A HDMI TMDS transmitter, unmute video, and enable audio. */
 	sx_xlock(&sc->mn_sx);
-	(void)mn86471a_enable_hdmi(sc, sc->hdmi_vic);
+	if (mn86471a_enable_hdmi(sc, sc->hdmi_vic) == 0)
+		(void)mn86471a_enable_audio(sc);
 	(void)mn86471a_read_reg(MN_TMONREG, &sc->init_tmon);
 	sx_xunlock(&sc->mn_sx);
 

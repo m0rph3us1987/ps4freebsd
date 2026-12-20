@@ -82,6 +82,10 @@ device		ukbd			# USB HID keyboard
 device		ums			# USB mouse
 device		uhid			# USB HID devices (DualShock 4, etc.)
 
+# Audio (AMD Liverpool HDA 1002:9921 -> HDMI & Optical S/PDIF)
+device		sound			# Generic sound driver (OSS /dev/dsp*)
+device		snd_hda			# Intel/AMD High Definition Audio
+
 # Serial (COM) ports.
 #
 # The PS4 UART is memory mapped and has no interrupt support in the
