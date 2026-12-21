@@ -154,10 +154,21 @@ __FBSDID("$FreeBSD$");
 #define PRESCALE_OVL_CONTROL		0x68c4	/* mm 0x1a31: bit 4=BYPASS */
 #define INPUT_CSC_CONTROL		0x68d4	/* mm 0x1a35: 0=BYPASS */
 #define OUTPUT_CSC_CONTROL		0x68f0	/* mm 0x1a3c: 0=BYPASS */
+#define DENORM_CONTROL			0x6940	/* mm 0x1a50: 0=unity 12b */
 #define DEGAMMA_CONTROL			0x6960	/* mm 0x1a58: 0=BYPASS */
 #define GAMUT_REMAP_CONTROL		0x6964	/* mm 0x1a59: 0=BYPASS */
 #define CUR_CONTROL			0x6998
+#define DC_LUT_RW_MODE			0x69e0	/* mm 0x1a78 */
+#define DC_LUT_RW_INDEX			0x69e4	/* mm 0x1a79 */
+#define DC_LUT_30_COLOR			0x69f0	/* mm 0x1a7c */
+#define DC_LUT_WRITE_EN_MASK		0x69f8	/* mm 0x1a7e */
 #define DC_LUT_CONTROL			0x6a00	/* mm 0x1a80 */
+#define DC_LUT_BLACK_OFFSET_BLUE	0x6a04	/* mm 0x1a81 */
+#define DC_LUT_BLACK_OFFSET_GREEN	0x6a08	/* mm 0x1a82 */
+#define DC_LUT_BLACK_OFFSET_RED		0x6a0c	/* mm 0x1a83 */
+#define DC_LUT_WHITE_OFFSET_BLUE	0x6a10	/* mm 0x1a84 */
+#define DC_LUT_WHITE_OFFSET_GREEN	0x6a14	/* mm 0x1a85 */
+#define DC_LUT_WHITE_OFFSET_RED		0x6a18	/* mm 0x1a86 */
 #define REGAMMA_CONTROL			0x6a80	/* mm 0x1aa0: 0=BYPASS */
 #define ALPHA_CONTROL			0x6af0	/* mm 0x1abc */
 #define CIK_LB_DESKTOP_HEIGHT		0x6b0c
@@ -184,6 +195,8 @@ __FBSDID("$FreeBSD$");
 #define MASTER_UPDATE_MODE		0x6ef8
 #define CRTC_BLACK_COLOR		0x6f30	/* mm 0x1bcc */
 #define FMT_CONTROL			0x6fb8	/* mm 0x1bee */
+#define FMT_BIT_DEPTH_CONTROL		0x6fc8	/* mm 0x1bf2 */
+#define FMT_CLAMP_CONTROL		0x6fe4	/* mm 0x1bf9 */
 
 /* DIG / DP encoder blocks (offsets 0x0000, 0x0c00, 0x9800) */
 #define DIG_FE_CNTL			0x7000
@@ -213,6 +226,7 @@ __FBSDID("$FreeBSD$");
 #define DP_SEC_AUD_N			0x7294
 #define DP_SEC_TIMESTAMP		0x72a4
 #define  DP_SEC_TIMESTAMP_MODE(x)	(((x) & 0x3u) << 0)
+#define DP_PIXEL_FORMAT			0x7304	/* mm 0x1cc1 */
 #define DP_VID_STREAM_CNTL		0x730c
 #define  DP_VID_STREAM_ENABLE		(1u << 0)
 
@@ -730,7 +744,8 @@ mn86471a_enable_hdmi(struct ps4fb_softc *sc, uint8_t vic)
 	    MN_UPDCTRL_CLKUPD | MN_UPDCTRL_VIFUPD | MN_UPDCTRL_CSCUPD);
 	mn_cq_wait_set(q, 0x7096, 0x80);
 
-	mn_cq_mask(q, 0x7216, 0x00, 0x80);
+	/* Set AVI InfoFrame Byte 3 to Full-Range RGB (Q1:Q0 = 10, 0x08). */
+	mn_cq_writereg(q, 0x7216, 0x08);
 	mn_cq_writereg(q, 0x7218, 0x00);
 
 	mn_cq_writereg(q, 0x7096, 0xff);
@@ -1154,21 +1169,50 @@ ps4fb_program_crtc(struct ps4fb_softc *sc)
 	ps4fb_wreg(sc, GRPH_PRIMARY_SURFACE_ADDR + off, lo);
 	ps4fb_wreg(sc, GRPH_SECONDARY_SURFACE_ADDR + off, lo);
 
-	/* Linear 32bpp XRGB8888 (0x00RRGGBB in LE memory), clean bypass color pipe. */
+	/*
+	 * Linear 32bpp XRGB8888 (0x00RRGGBB in LE memory), clean 8bpc Full-Range
+	 * color pipeline matching ps4-linux dce5/dce8_crtc_load_lut: load a
+	 * linear 256-entry 10-bit DC_LUT, clear DENORM_CONTROL (Orbis leaves
+	 * DENORM_14BIT_OUT=1 which severely darkens midtones), and disable
+	 * Orbis's Limited-Range (16..235) clamping and random dithering.
+	 */
 	ps4fb_wreg(sc, GRPH_CONTROL + off, grph_cntl);
 	ps4fb_wreg(sc, GRPH_SWAP_CONTROL + off, 0);
 	tmp = ps4fb_rreg(sc, GRPH_LUT_10BIT_BYPASS_CONTROL + off);
 	ps4fb_wreg(sc, GRPH_LUT_10BIT_BYPASS_CONTROL + off,
-	    tmp | LUT_10BIT_BYPASS_EN);
+	    tmp & ~LUT_10BIT_BYPASS_EN);
 
 	ps4fb_wreg(sc, INPUT_CSC_CONTROL + off, 0);
 	ps4fb_wreg(sc, PRESCALE_GRPH_CONTROL + off, 0x10);
 	ps4fb_wreg(sc, PRESCALE_OVL_CONTROL + off, 0x10);
-	ps4fb_wreg(sc, INPUT_GAMMA_CONTROL + off, 0x11); /* BYPASS grph+ovl */
+	ps4fb_wreg(sc, INPUT_GAMMA_CONTROL + off, 0); /* USE_LUT */
+
+	ps4fb_wreg(sc, DC_LUT_CONTROL + off, 0);
+	ps4fb_wreg(sc, DC_LUT_BLACK_OFFSET_BLUE + off, 0);
+	ps4fb_wreg(sc, DC_LUT_BLACK_OFFSET_GREEN + off, 0);
+	ps4fb_wreg(sc, DC_LUT_BLACK_OFFSET_RED + off, 0);
+	ps4fb_wreg(sc, DC_LUT_WHITE_OFFSET_BLUE + off, 0xffff);
+	ps4fb_wreg(sc, DC_LUT_WHITE_OFFSET_GREEN + off, 0xffff);
+	ps4fb_wreg(sc, DC_LUT_WHITE_OFFSET_RED + off, 0xffff);
+	ps4fb_wreg(sc, DC_LUT_RW_MODE + off, 0);
+	ps4fb_wreg(sc, DC_LUT_WRITE_EN_MASK + off, 0x7);
+	ps4fb_wreg(sc, DC_LUT_RW_INDEX + off, 0);
+	for (i = 0; i < 256; i++) {
+		uint32_t v = ((uint32_t)i << 2) | ((uint32_t)i >> 6);
+		ps4fb_wreg(sc, DC_LUT_30_COLOR + off,
+		    (v << 20) | (v << 10) | v);
+	}
+
 	ps4fb_wreg(sc, DEGAMMA_CONTROL + off, 0);
 	ps4fb_wreg(sc, GAMUT_REMAP_CONTROL + off, 0);
 	ps4fb_wreg(sc, REGAMMA_CONTROL + off, 0);
 	ps4fb_wreg(sc, OUTPUT_CSC_CONTROL + off, 0);
+	ps4fb_wreg(sc, DENORM_CONTROL + off, 0);
+
+	/* Clean 8bpc Full-Range RGB output (no TV 16..235 clamp or dither). */
+	ps4fb_wreg(sc, FMT_CLAMP_CONTROL + off, 0);
+	ps4fb_wreg(sc, FMT_BIT_DEPTH_CONTROL + off, 0x00000021u);
+	ps4fb_wreg(sc, DP_PIXEL_FORMAT + off, 0x01000000u);
 
 	ps4fb_wreg(sc, GRPH_SURFACE_OFFSET_X + off, 0);
 	ps4fb_wreg(sc, GRPH_SURFACE_OFFSET_Y + off, 0);
