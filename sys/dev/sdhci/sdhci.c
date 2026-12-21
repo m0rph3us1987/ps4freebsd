@@ -138,7 +138,8 @@ struct sdhci_slot {
 	struct mmc_request *req;	/* Current request */
 	struct mmc_command *curcmd;	/* Current command of current request */
 	
-	uint32_t	intmask;	/* Current interrupt mask */
+	uint32_t	intmask;	/* Current interrupt signal mask */
+	uint32_t	int_enable;	/* Current interrupt status enable mask */
 	uint32_t	clock;		/* Current clock freq. */
 	size_t		offset;		/* Data buffer offset */
 	uint8_t		hostctrl;	/* Current host control register */
@@ -357,7 +358,8 @@ sdhci_init(struct sdhci_slot *slot)
 	    SDHCI_INT_DATA_AVAIL | SDHCI_INT_SPACE_AVAIL |
 	    SDHCI_INT_DMA_END | SDHCI_INT_DATA_END | SDHCI_INT_RESPONSE |
 	    SDHCI_INT_ACMD12ERR;
-	WR4(slot, SDHCI_INT_ENABLE, slot->intmask);
+	slot->int_enable = slot->intmask;
+	WR4(slot, SDHCI_INT_ENABLE, slot->int_enable);
 	WR4(slot, SDHCI_SIGNAL_ENABLE, slot->intmask);
 }
 
@@ -1471,77 +1473,87 @@ sdhci_intr(void *arg)
 		uint32_t intmask;
 		void (*card_cb)(void *) = NULL;
 		void *card_arg = NULL;
+		int iter;
 		
 		SDHCI_LOCK(slot);
-		/* Read slot interrupt status. */
-		intmask = RD4(slot, SDHCI_INT_STATUS);
-		if (intmask == 0 || intmask == 0xffffffff) {
-			SDHCI_UNLOCK(slot);
-			continue;
-		}
-		if (sdhci_debug > 2)
-			slot_printf(slot, "Interrupt %#x\n", intmask);
+		/*
+		 * Drain all pending interrupt status bits before returning so
+		 * edge-triggered PCIe MSI (Aeolia) cannot miss an event that
+		 * latches while another interrupt bit is still asserted.
+		 */
+		for (iter = 0; iter < 16; iter++) {
+			/* Read slot interrupt status. */
+			intmask = RD4(slot, SDHCI_INT_STATUS);
+			if (intmask == 0 || intmask == 0xffffffff)
+				break;
+			intmask &= slot->int_enable | SDHCI_INT_ERROR;
+			if (intmask == 0)
+				break;
+			if (sdhci_debug > 2)
+				slot_printf(slot, "Interrupt %#x\n", intmask);
 
-		/* Handle card presence interrupts. */
-		if (intmask & (SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE)) {
-			WR4(slot, SDHCI_INT_STATUS, intmask & 
-			    (SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE));
+			/* Handle card presence interrupts. */
+			if (intmask & (SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE)) {
+				WR4(slot, SDHCI_INT_STATUS, intmask & 
+				    (SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE));
 
-			if (intmask & SDHCI_INT_CARD_REMOVE) {
-				if (bootverbose || sdhci_debug)
-					slot_printf(slot, "Card removed\n");
-				callout_stop(&slot->card_callout);
-				taskqueue_enqueue(taskqueue_swi_giant,
-				    &slot->card_task);
+				if (intmask & SDHCI_INT_CARD_REMOVE) {
+					if (bootverbose || sdhci_debug)
+						slot_printf(slot, "Card removed\n");
+					callout_stop(&slot->card_callout);
+					taskqueue_enqueue(taskqueue_swi_giant,
+					    &slot->card_task);
+				}
+				if (intmask & SDHCI_INT_CARD_INSERT) {
+					if (bootverbose || sdhci_debug)
+						slot_printf(slot, "Card inserted\n");
+					callout_reset(&slot->card_callout, hz / 2,
+					    sdhci_card_delay, slot);
+				}
+				intmask &= ~(SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE);
 			}
-			if (intmask & SDHCI_INT_CARD_INSERT) {
-				if (bootverbose || sdhci_debug)
-					slot_printf(slot, "Card inserted\n");
-				callout_reset(&slot->card_callout, hz / 2,
-				    sdhci_card_delay, slot);
+			/* Handle command interrupts. */
+			if (intmask & SDHCI_INT_CMD_MASK) {
+				WR4(slot, SDHCI_INT_STATUS, intmask & SDHCI_INT_CMD_MASK);
+				sdhci_cmd_irq(slot, intmask & SDHCI_INT_CMD_MASK);
 			}
-			intmask &= ~(SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE);
-		}
-		/* Handle command interrupts. */
-		if (intmask & SDHCI_INT_CMD_MASK) {
-			WR4(slot, SDHCI_INT_STATUS, intmask & SDHCI_INT_CMD_MASK);
-			sdhci_cmd_irq(slot, intmask & SDHCI_INT_CMD_MASK);
-		}
-		/* Handle data interrupts. */
-		if (intmask & SDHCI_INT_DATA_MASK) {
-			WR4(slot, SDHCI_INT_STATUS, intmask & SDHCI_INT_DATA_MASK);
-			sdhci_data_irq(slot, intmask & SDHCI_INT_DATA_MASK);
-		}
-		/* Handle AutoCMD12 error interrupt. */
-		if (intmask & SDHCI_INT_ACMD12ERR) {
-			WR4(slot, SDHCI_INT_STATUS, SDHCI_INT_ACMD12ERR);
-			sdhci_acmd_irq(slot);
-		}
-		intmask &= ~(SDHCI_INT_CMD_MASK | SDHCI_INT_DATA_MASK);
-		intmask &= ~SDHCI_INT_ACMD12ERR;
-		intmask &= ~SDHCI_INT_ERROR;
-		/* Handle bus power interrupt. */
-		if (intmask & SDHCI_INT_BUS_POWER) {
-			WR4(slot, SDHCI_INT_STATUS, SDHCI_INT_BUS_POWER);
-			slot_printf(slot,
-			    "Card is consuming too much power!\n");
-			intmask &= ~SDHCI_INT_BUS_POWER;
-		}
-		/* Handle SDIO card interrupt (level-triggered). */
-		if (intmask & SDHCI_INT_CARD_INT) {
-			slot->intmask &= ~SDHCI_INT_CARD_INT;
-			WR4(slot, SDHCI_SIGNAL_ENABLE, slot->intmask);
-			WR4(slot, SDHCI_INT_ENABLE, slot->intmask);
-			card_cb = slot->card_irq_cb;
-			card_arg = slot->card_irq_arg;
-			intmask &= ~SDHCI_INT_CARD_INT;
-		}
-		/* The rest is unknown. */
-		if (intmask) {
-			WR4(slot, SDHCI_INT_STATUS, intmask);
-			slot_printf(slot, "Unexpected interrupt 0x%08x.\n",
-			    intmask);
-			sdhci_dumpregs(slot);
+			/* Handle data interrupts. */
+			if (intmask & SDHCI_INT_DATA_MASK) {
+				WR4(slot, SDHCI_INT_STATUS, intmask & SDHCI_INT_DATA_MASK);
+				sdhci_data_irq(slot, intmask & SDHCI_INT_DATA_MASK);
+			}
+			/* Handle AutoCMD12 error interrupt. */
+			if (intmask & SDHCI_INT_ACMD12ERR) {
+				WR4(slot, SDHCI_INT_STATUS, SDHCI_INT_ACMD12ERR);
+				sdhci_acmd_irq(slot);
+			}
+			intmask &= ~(SDHCI_INT_CMD_MASK | SDHCI_INT_DATA_MASK);
+			intmask &= ~SDHCI_INT_ACMD12ERR;
+			intmask &= ~SDHCI_INT_ERROR;
+			/* Handle bus power interrupt. */
+			if (intmask & SDHCI_INT_BUS_POWER) {
+				WR4(slot, SDHCI_INT_STATUS, SDHCI_INT_BUS_POWER);
+				slot_printf(slot,
+				    "Card is consuming too much power!\n");
+				intmask &= ~SDHCI_INT_BUS_POWER;
+			}
+			/* Handle SDIO card interrupt (level-triggered). */
+			if (intmask & SDHCI_INT_CARD_INT) {
+				slot->intmask &= ~SDHCI_INT_CARD_INT;
+				slot->int_enable &= ~SDHCI_INT_CARD_INT;
+				WR4(slot, SDHCI_SIGNAL_ENABLE, slot->intmask);
+				WR4(slot, SDHCI_INT_ENABLE, slot->int_enable);
+				card_cb = slot->card_irq_cb;
+				card_arg = slot->card_irq_arg;
+				intmask &= ~SDHCI_INT_CARD_INT;
+			}
+			/* The rest is unknown. */
+			if (intmask) {
+				WR4(slot, SDHCI_INT_STATUS, intmask);
+				slot_printf(slot, "Unexpected interrupt 0x%08x.\n",
+				    intmask);
+				sdhci_dumpregs(slot);
+			}
 		}
 		
 		SDHCI_UNLOCK(slot);
@@ -1575,11 +1587,14 @@ sdhci_ps4_enable_card_irq(device_t sdhci_dev, int enable)
 		return;
 	slot = &sc->slots[0];
 	SDHCI_LOCK(slot);
-	if (enable)
+	if (enable) {
 		slot->intmask |= SDHCI_INT_CARD_INT;
-	else
+		slot->int_enable |= SDHCI_INT_CARD_INT;
+	} else {
 		slot->intmask &= ~SDHCI_INT_CARD_INT;
-	WR4(slot, SDHCI_INT_ENABLE, slot->intmask);
+		slot->int_enable &= ~SDHCI_INT_CARD_INT;
+	}
+	WR4(slot, SDHCI_INT_ENABLE, slot->int_enable);
 	WR4(slot, SDHCI_SIGNAL_ENABLE, slot->intmask);
 	SDHCI_UNLOCK(slot);
 }

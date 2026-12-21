@@ -39,6 +39,9 @@ options 	MD_ROOT			# MD is a potential root device
 options 	MD_ROOT_SIZE=1024	# 1MB embedded bootstrap rootfs
 options 	PROCFS			# Process filesystem (requires PSEUDOFS)
 options 	PSEUDOFS		# Pseudo-filesystem framework
+options 	SYSVSHM			# SYSV-style shared memory (Xorg MIT-SHM)
+options 	SYSVSEM			# SYSV-style semaphores
+options 	SYSVMSG			# SYSV-style message queues
 options 	PRINTF_BUFR_SIZE=128	# Prevent printf output being interspersed.
 options 	KDB			# Kernel debugger related code
 options 	DDB			# Kernel debugger (for backtraces)

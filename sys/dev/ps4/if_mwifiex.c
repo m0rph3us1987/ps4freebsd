@@ -498,7 +498,7 @@ mw_handle_event(struct mwifiex_softc *sc, uint32_t ev)
 }
 
 static void
-mw_process_sdio_int(struct mwifiex_softc *sc, int reenable_irq)
+mw_process_sdio_int(struct mwifiex_softc *sc, int reenable_irq, int refresh_wr)
 {
 	uint8_t ireg;
 	uint16_t rd_bitmap;
@@ -512,10 +512,8 @@ mw_process_sdio_int(struct mwifiex_softc *sc, int reenable_irq)
 		return;
 
 	ireg = sc->mp_regs[SD87XX_REG_HOST_INT_STATUS];
-	if (ireg == 0)
-		return;
 
-	if (ireg & SD87XX_DN_LD_HOST_INT) {
+	if (refresh_wr || (ireg & SD87XX_DN_LD_HOST_INT)) {
 		sc->mp_wr_bitmap = (uint16_t)sc->mp_regs[SD87XX_REG_WR_BITMAP_L] |
 		    ((uint16_t)sc->mp_regs[SD87XX_REG_WR_BITMAP_U] << 8);
 	}
@@ -666,7 +664,9 @@ mw_send_cmd_worker(struct mwifiex_softc *sc, uint16_t cmd_id,
 			mtx_unlock_spin(&sc->work_mtx);
 		}
 
-		mw_process_sdio_int(sc, got_irq);
+		if (got_irq)
+			ps4_bt_service(sc->mmc_dev);
+		mw_process_sdio_int(sc, got_irq, 0);
 		if (sc->wait_cmd_done) {
 			sc->wait_cmd_id = 0;
 			if (resp_len_out != NULL)
@@ -1042,15 +1042,13 @@ mw_drain_tx(struct mwifiex_softc *sc)
 			continue;
 		}
 
-		/* Refresh wr_bitmap once if current port appears busy. */
-		if ((sc->mp_wr_bitmap & (1u << sc->curr_wr_port)) == 0) {
-			if (ps4_sdio_cmd53(sc->mmc_dev, 0, 1, 0, 0, 0,
-			    sc->mp_regs, 1, MWIFIEX_MAX_MP_REGS) == 0) {
-				sc->mp_wr_bitmap =
-				    (uint16_t)sc->mp_regs[SD87XX_REG_WR_BITMAP_L] |
-				    ((uint16_t)sc->mp_regs[SD87XX_REG_WR_BITMAP_U] << 8);
-			}
-		}
+		/*
+		 * Refresh wr_bitmap via mw_process_sdio_int() so that reading
+		 * mp_regs (which resets HOST_INT_STATUS on read) also services
+		 * any pending RX packets or firmware events.
+		 */
+		if ((sc->mp_wr_bitmap & (1u << sc->curr_wr_port)) == 0)
+			mw_process_sdio_int(sc, 0, 1);
 		if ((sc->mp_wr_bitmap & (1u << sc->curr_wr_port)) == 0)
 			break;
 
@@ -1442,7 +1440,7 @@ mwifiex_kthread(void *arg)
 		if (got_irq) {
 			/* Clear BT Func 2 IRQ before Func 1 re-enables Card IRQ. */
 			ps4_bt_service(sc->mmc_dev);
-			mw_process_sdio_int(sc, 1);
+			mw_process_sdio_int(sc, 1, 0);
 		}
 
 		if (wop != NULL) {
