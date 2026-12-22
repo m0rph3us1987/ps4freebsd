@@ -1,12 +1,11 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+SUBDIR.${MK_TESTS}+= tests
 
-SUBDIR=	${_zfs} ${_zpool}
+SUBDIR.${MK_ZFS}+= \
+	zfs \
+	zpool
 
-.if ${MK_ZFS} != "no"
-_zfs=	zfs
-_zpool=	zpool
-.endif
+SUBDIR_PARALLEL=
 
 .include <bsd.subdir.mk>

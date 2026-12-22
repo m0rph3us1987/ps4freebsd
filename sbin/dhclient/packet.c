@@ -2,7 +2,9 @@
 
 /* Packet assembly code, originally contributed by Archie Cobbs. */
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1995, 1996, 1999 The Internet Software Consortium.
  * All rights reserved.
  *
@@ -41,8 +43,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "dhcpd.h"
 
 #include <netinet/in_systm.h>
@@ -55,15 +55,10 @@ __FBSDID("$FreeBSD$");
 u_int32_t	checksum(unsigned char *, unsigned, u_int32_t);
 u_int32_t	wrapsum(u_int32_t);
 
-void	assemble_ethernet_header(struct interface_info *, unsigned char *,
-	    int *, struct hardware *);
-ssize_t	decode_ethernet_header(struct interface_info *, unsigned char *,
-	    int bufix, struct hardware *);
-
 u_int32_t
 checksum(unsigned char *buf, unsigned nbytes, u_int32_t sum)
 {
-	int i;
+	unsigned i;
 
 	/* Checksum all the pairs of bytes first... */
 	for (i = 0; i < (nbytes & ~1U); i += 2) {
@@ -95,14 +90,11 @@ wrapsum(u_int32_t sum)
 
 void
 assemble_hw_header(struct interface_info *interface, unsigned char *buf,
-    int *bufix, struct hardware *to)
+    size_t *bufix)
 {
 	struct ether_header eh;
 
-	if (to != NULL && to->hlen == 6) /* XXX */
-		memcpy(eh.ether_dhost, to->haddr, sizeof(eh.ether_dhost));
-	else
-		memset(eh.ether_dhost, 0xff, sizeof(eh.ether_dhost));
+	memset(eh.ether_dhost, 0xff, sizeof(eh.ether_dhost));
 	if (interface->hw_address.hlen == sizeof(eh.ether_shost))
 		memcpy(eh.ether_shost, interface->hw_address.haddr,
 		    sizeof(eh.ether_shost));
@@ -116,8 +108,8 @@ assemble_hw_header(struct interface_info *interface, unsigned char *buf,
 }
 
 void
-assemble_udp_ip_header(unsigned char *buf, int *bufix, u_int32_t from,
-    u_int32_t to, unsigned int port, unsigned char *data, int len)
+assemble_udp_ip_header(unsigned char *buf, size_t *bufix, u_int32_t from,
+    u_int32_t to, unsigned int port, unsigned char *data, size_t len)
 {
 	struct ip ip;
 	struct udphdr udp;
@@ -135,17 +127,6 @@ assemble_udp_ip_header(unsigned char *buf, int *bufix, u_int32_t from,
 	ip.ip_dst.s_addr = to;
 
 	ip.ip_sum = wrapsum(checksum((unsigned char *)&ip, sizeof(ip), 0));
-
-	/*
-	 * While the BPF -- used for broadcasts -- expects a "true" IP header
-	 * with all the bytes in network byte order, the raw socket interface
-	 * which is used for unicasts expects the ip_len field to be in host
-	 * byte order.  In both cases, the checksum has to be correct, so this
-	 * is as good a place as any to turn the bytes around again.
-	 */
-	if (to != INADDR_BROADCAST)
-		ip.ip_len = ntohs(ip.ip_len);
-
 	memcpy(&buf[*bufix], &ip, sizeof(ip));
 	*bufix += sizeof(ip);
 
@@ -154,17 +135,20 @@ assemble_udp_ip_header(unsigned char *buf, int *bufix, u_int32_t from,
 	udp.uh_ulen = htons(sizeof(udp) + len);
 	memset(&udp.uh_sum, 0, sizeof(udp.uh_sum));
 
-	udp.uh_sum = wrapsum(checksum((unsigned char *)&udp, sizeof(udp),
-	    checksum(data, len, checksum((unsigned char *)&ip.ip_src,
+	udp.uh_sum = wrapsum(checksum(data, len, checksum((unsigned char *)&udp,
+	    sizeof(udp), checksum((unsigned char *)&ip.ip_src,
 	    2 * sizeof(ip.ip_src),
 	    IPPROTO_UDP + (u_int32_t)ntohs(udp.uh_ulen)))));
+
+	if (udp.uh_sum == htons(0))
+		udp.uh_sum = htons(0xffff);
 
 	memcpy(&buf[*bufix], &udp, sizeof(udp));
 	*bufix += sizeof(udp);
 }
 
 ssize_t
-decode_hw_header(unsigned char *buf, int bufix, struct hardware *from)
+decode_hw_header(unsigned char *buf, size_t bufix, struct hardware *from)
 {
 	struct ether_header eh;
 
@@ -174,24 +158,30 @@ decode_hw_header(unsigned char *buf, int bufix, struct hardware *from)
 	from->htype = ARPHRD_ETHER;
 	from->hlen = sizeof(eh.ether_shost);
 
-	return (sizeof(eh));
+	return (sizeof(eh) + (ntohs(eh.ether_type) == ETHERTYPE_VLAN ?
+	    ETHER_VLAN_ENCAP_LEN : 0));
 }
 
 ssize_t
-decode_udp_ip_header(unsigned char *buf, int bufix, struct sockaddr_in *from,
-    unsigned char *data, int buflen)
+decode_udp_ip_header(unsigned char *buf, size_t bufix, struct sockaddr_in *from,
+    unsigned char *data, size_t buflen)
 {
 	struct ip *ip;
 	struct udphdr *udp;
 	u_int32_t ip_len = (buf[bufix] & 0xf) << 2;
-	u_int32_t sum, usum;
+	u_int32_t sum, usum, pseudo_sum;
 	static int ip_packets_seen;
 	static int ip_packets_bad_checksum;
 	static int udp_packets_seen;
 	static int udp_packets_bad_checksum;
 	static int udp_packets_length_checked;
 	static int udp_packets_length_overflow;
-	int len = 0;
+	unsigned int len = 0;
+
+	if (ip_len < sizeof(*ip) || buflen < ip_len + sizeof(*udp)) {
+		debug("invalid ip length %u", ip_len);
+		return (-1);
+	}
 
 	ip = (struct ip *)(buf + bufix);
 	udp = (struct udphdr *)(buf + bufix + ip_len);
@@ -200,7 +190,7 @@ decode_udp_ip_header(unsigned char *buf, int bufix, struct sockaddr_in *from,
 	ip_packets_seen++;
 	if (wrapsum(checksum(buf + bufix, ip_len, 0)) != 0) {
 		ip_packets_bad_checksum++;
-		if (ip_packets_seen > 4 &&
+		if (ip_packets_seen > 4 && ip_packets_bad_checksum != 0 &&
 		    (ip_packets_seen / ip_packets_bad_checksum) < 2) {
 			note("%d bad IP checksums seen in %d packets",
 			    ip_packets_bad_checksum, ip_packets_seen);
@@ -210,7 +200,7 @@ decode_udp_ip_header(unsigned char *buf, int bufix, struct sockaddr_in *from,
 	}
 
 	if (ntohs(ip->ip_len) != buflen)
-		debug("ip length %d disagrees with bytes received %d.",
+		debug("ip length %d disagrees with bytes received %zu.",
 		    ntohs(ip->ip_len), buflen);
 
 	memcpy(&from->sin_addr, &ip->ip_src, 4);
@@ -221,8 +211,15 @@ decode_udp_ip_header(unsigned char *buf, int bufix, struct sockaddr_in *from,
 	 * we're not supposed to do a checksum.
 	 */
 	if (!data) {
+		unsigned int ulen;
+
+		ulen = ntohs(udp->uh_ulen);
+		if ((size_t)ulen < sizeof(*udp)) {
+			debug("invalid UDP length %d.", ulen);
+			return (-1);
+		}
+		len = ulen - sizeof(*udp);
 		data = buf + bufix + ip_len + sizeof(*udp);
-		len = ntohs(udp->uh_ulen) - sizeof(*udp);
 		udp_packets_length_checked++;
 		if (len + data > buf + bufix + buflen) {
 			udp_packets_length_overflow++;
@@ -242,23 +239,37 @@ decode_udp_ip_header(unsigned char *buf, int bufix, struct sockaddr_in *from,
 	}
 
 	usum = udp->uh_sum;
-	udp->uh_sum = 0;
-
-	sum = wrapsum(checksum((unsigned char *)udp, sizeof(*udp),
-	    checksum(data, len, checksum((unsigned char *)&ip->ip_src,
-	    2 * sizeof(ip->ip_src),
-	    IPPROTO_UDP + (u_int32_t)ntohs(udp->uh_ulen)))));
-
 	udp_packets_seen++;
-	if (usum && usum != sum) {
-		udp_packets_bad_checksum++;
-		if (udp_packets_seen > 4 &&
-		    (udp_packets_seen / udp_packets_bad_checksum) < 2) {
-			note("%d bad udp checksums in %d packets",
-			    udp_packets_bad_checksum, udp_packets_seen);
-			udp_packets_seen = udp_packets_bad_checksum = 0;
+
+	if (usum != htons(0)) {
+		udp->uh_sum = 0;
+
+		pseudo_sum = checksum((unsigned char *)&ip->ip_src,
+		    2 * sizeof(ip->ip_src),
+		    IPPROTO_UDP + (u_int32_t)ntohs(udp->uh_ulen));
+		sum = wrapsum(checksum(data, len,
+		    checksum((unsigned char *)udp, sizeof(*udp), pseudo_sum)));
+		if (sum == htons(0))
+			sum = htons(0xffff);
+
+		/*
+		 * In addition to accepting UDP packets with the correct
+		 * checksum in the checksum field, accept also the ones which
+		 * have the correct pseudo header checksum in the checksum
+		 * field. This allows to process UDP packets, which have been
+		 * marked for transmit checksum offloading by the sender side.
+		 */
+		if (usum != sum && usum != htons(pseudo_sum & 0x0000ffff)) {
+			udp_packets_bad_checksum++;
+			if (udp_packets_seen > 4 &&
+			    udp_packets_bad_checksum != 0 &&
+			    (udp_packets_seen / udp_packets_bad_checksum) < 2) {
+				note("%d bad udp checksums in %d packets",
+				    udp_packets_bad_checksum, udp_packets_seen);
+				udp_packets_seen = udp_packets_bad_checksum = 0;
+			}
+			return (-1);
 		}
-		return (-1);
 	}
 
 	memcpy(&from->sin_port, &udp->uh_sport, sizeof(udp->uh_sport));

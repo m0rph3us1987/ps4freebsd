@@ -27,11 +27,9 @@
  * SUCH DAMAGE.
  *
  * Textual conventions for OctetStrings
- *
- * $FreeBSD$
  */
 
-#include <sys/param.h> 
+#include <sys/param.h>
 #include <sys/queue.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -266,13 +264,13 @@ parse_octetstring(struct snmp_value *value, char *val)
 		return (-1);
 	}
 
-	value->v.octetstring.len = len;
-
-	if((value->v.octetstring.octets = malloc(len)) == NULL) {
-		syslog(LOG_ERR,"malloc failed: %s", strerror(errno));
+	if ((value->v.octetstring.octets = malloc(len)) == NULL) {
+		value->v.octetstring.len = 0;
+		syslog(LOG_ERR, "malloc failed: %s", strerror(errno));
 		return (-1);
 	}
 
+	value->v.octetstring.len = len;
 	memcpy(value->v.octetstring.octets, val, len);
 	value->syntax = SNMP_SYNTAX_OCTETSTRING;
 
@@ -338,7 +336,7 @@ static char *
 snmp_date2asn_oid(char *str, struct asn_oid *oid)
 {
 	char *endptr, *ptr;
-	static const char UTC[3] = "UTC";
+	static const char UTC[3] __nonstring = "UTC";
 	int32_t saved_errno;
 	uint32_t v;
 
@@ -364,6 +362,7 @@ snmp_date2asn_oid(char *str, struct asn_oid *oid)
 	/* 'MM-' */
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0)
 		goto error;
@@ -377,6 +376,7 @@ snmp_date2asn_oid(char *str, struct asn_oid *oid)
 	/* 'DD,' */
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0)
 		goto error;
@@ -390,6 +390,7 @@ snmp_date2asn_oid(char *str, struct asn_oid *oid)
 	/* 'HH:' */
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0)
 		goto error;
@@ -403,6 +404,7 @@ snmp_date2asn_oid(char *str, struct asn_oid *oid)
 	/* 'MM:' */
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0)
 		goto error;
@@ -416,6 +418,7 @@ snmp_date2asn_oid(char *str, struct asn_oid *oid)
 	/* 'SS.' */
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0)
 		goto error;
@@ -429,6 +432,7 @@ snmp_date2asn_oid(char *str, struct asn_oid *oid)
 	/* 'M(mseconds),' */
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0)
 		goto error;
@@ -454,6 +458,7 @@ snmp_date2asn_oid(char *str, struct asn_oid *oid)
 	/* 'HH:' */
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0)
 		goto error;
@@ -467,6 +472,7 @@ snmp_date2asn_oid(char *str, struct asn_oid *oid)
 	/* 'MM' - last one - ignore endptr here. */
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0)
 		goto error;
@@ -562,7 +568,7 @@ parse_dateandtime(struct snmp_value *sv, char *val)
 	date[10] = v;
 
 	if ((sv->v.octetstring.octets = malloc(SNMP_DATETIME_OCTETS)) == NULL) {
-		warnx("malloc() failed - %s", strerror(errno));
+		warn("malloc() failed");
 		return (-1);
 	}
 
@@ -618,7 +624,7 @@ snmp_addr2asn_oid(char *str, struct asn_oid *oid)
 			return (NULL);
 		}
 		if (*endptr != ':') {
-			warnx("Failed adding oid - %s",str);
+			warnx("Failed adding oid - %s", str);
 			return (NULL);
 		}
 		if (snmp_suboid_append(oid, (asn_subid_t) v) < 0)
@@ -671,7 +677,7 @@ parse_physaddress(struct snmp_value *sv, char *val)
 	phys_addr[5] = v;
 
 	if ((sv->v.octetstring.octets = malloc(SNMP_PHYSADDR_OCTETS)) == NULL) {
-		syslog(LOG_ERR,"malloc failed: %s", strerror(errno));
+		syslog(LOG_ERR, "malloc failed: %s", strerror(errno));
 		return (-1);
 	}
 
@@ -725,6 +731,7 @@ snmp_ntp_ts2asn_oid(char *str, struct asn_oid *oid)
 
 	ptr = str;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0 || (v / 1000) > 9) {
 		warnx("Integer value %s not supported", str);
@@ -734,7 +741,7 @@ snmp_ntp_ts2asn_oid(char *str, struct asn_oid *oid)
 		errno = saved_errno;
 
 	if (*endptr != '.') {
-		warnx("Failed adding oid - %s",str);
+		warnx("Failed adding oid - %s", str);
 		return (NULL);
 	}
 
@@ -749,6 +756,7 @@ snmp_ntp_ts2asn_oid(char *str, struct asn_oid *oid)
 
 	ptr = endptr + 1;
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 10);
 	if (errno != 0 || (v / 1000) > 9) {
 		warnx("Integer value %s not supported", str);
@@ -776,6 +784,7 @@ parse_ntp_ts(struct snmp_value *sv, char *val)
 	uint8_t	ntp_ts[SNMP_NTP_TS_OCTETS];
 
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(val, &endptr, 10);
 	if (errno != 0 || (v / 1000) > 9) {
 		errno = saved_errno;
@@ -797,6 +806,7 @@ parse_ntp_ts(struct snmp_value *sv, char *val)
 	val = endptr + 1;
 
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(val, &endptr, 10);
 	if (errno != 0 || (v / 1000) > 9) {
 		errno = saved_errno;
@@ -812,7 +822,7 @@ parse_ntp_ts(struct snmp_value *sv, char *val)
 	}
 
 	if ((sv->v.octetstring.octets = malloc(SNMP_NTP_TS_OCTETS)) == NULL) {
-		syslog(LOG_ERR,"malloc failed: %s", strerror(errno));
+		syslog(LOG_ERR, "malloc failed: %s", strerror(errno));
 		return (-1);
 	}
 
@@ -879,8 +889,8 @@ snmp_bridgeid2oct(char *str, struct asn_oid *oid)
 	ptr = str;
 	/* Read the priority. */
 	saved_errno = errno;
-	v = strtoul(ptr, &endptr, 10);
 	errno = 0;
+	v = strtoul(ptr, &endptr, 10);
 
 	if (v > SNMP_MAX_BRIDGE_PRIORITY || errno != 0 || *endptr != '.') {
 		errno = saved_errno;
@@ -897,6 +907,7 @@ snmp_bridgeid2oct(char *str, struct asn_oid *oid)
 	ptr = endptr + 1;
 	for (i = 0; i < 5; i++) {
 		saved_errno = errno;
+		errno = 0;
 		v = strtoul(ptr, &endptr, 16);
 		errno = saved_errno;
 		if (v > 0xff) {
@@ -914,6 +925,7 @@ snmp_bridgeid2oct(char *str, struct asn_oid *oid)
 
 	/* The last one - don't check the ending char here. */
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 16);
 	errno = saved_errno;
 	if (v > 0xff) {
@@ -938,7 +950,6 @@ parse_bridge_id(struct snmp_value *sv, char *string)
 	saved_errno = errno;
 	errno = 0;
 	v = strtoul(string, &endptr, 10);
-	errno = saved_errno;
 
 	if (v > SNMP_MAX_BRIDGE_PRIORITY || errno != 0 || *endptr != '.') {
 		errno = saved_errno;
@@ -974,7 +985,7 @@ parse_bridge_id(struct snmp_value *sv, char *string)
 	bridge_id[7] = v;
 
 	if ((sv->v.octetstring.octets = malloc(SNMP_BRIDGEID_OCTETS)) == NULL) {
-		syslog(LOG_ERR,"malloc failed: %s", strerror(errno));
+		syslog(LOG_ERR, "malloc failed: %s", strerror(errno));
 		return (-1);
 	}
 
@@ -1026,8 +1037,8 @@ snmp_bport_id2oct(char *str, struct asn_oid *oid)
 	ptr = str;
 	/* Read the priority. */
 	saved_errno = errno;
-	v = strtoul(ptr, &endptr, 10);
 	errno = 0;
+	v = strtoul(ptr, &endptr, 10);
 
 	if (v > SNMP_MAX_BPORT_PRIORITY || errno != 0 || *endptr != '.') {
 		errno = saved_errno;
@@ -1039,6 +1050,7 @@ snmp_bport_id2oct(char *str, struct asn_oid *oid)
 		return (NULL);
 
 	saved_errno = errno;
+	errno = 0;
 	v = strtoul(ptr, &endptr, 16);
 	errno = saved_errno;
 
@@ -1065,7 +1077,6 @@ parse_bport_id(struct snmp_value *value, char *string)
 	saved_errno = errno;
 	errno = 0;
 	v = strtoul(string, &endptr, 10);
-	errno = saved_errno;
 
 	if (v > SNMP_MAX_BPORT_PRIORITY || errno != 0 || *endptr != '.') {
 		errno = saved_errno;
@@ -1085,7 +1096,7 @@ parse_bport_id(struct snmp_value *value, char *string)
 	bport_id[1] = v;
 
 	if ((value->v.octetstring.octets = malloc(SNMP_BPORT_OCTETS)) == NULL) {
-		syslog(LOG_ERR,"malloc failed: %s", strerror(errno));
+		syslog(LOG_ERR, "malloc failed: %s", strerror(errno));
 		return (-1);
 	}
 
@@ -1130,7 +1141,7 @@ parse_bport_id(struct snmp_value *value, char *string)
  **************************************************************
  * TODO: FIXME!!! syrinx: Since we do not support checking the
  * consistency of a varbinding based on the value of a previous
- * one, try to guess the type of address based on the 
+ * one, try to guess the type of address based on the
  * OctetString SIZE - 4 for IPv4, 16 for IPv6, others currently
  * not supported.
  */
@@ -1165,7 +1176,7 @@ snmp_oct2inetaddr(uint32_t len, char *octets, char *buf)
 	}
 
 	if (inet_ntop(af, ip, buf, SNMP_INADDRS_STRSZ) == NULL) {
-		warnx("inet_ntop failed - %s", strerror(errno));
+		warn("inet_ntop failed");
 		return (NULL);
 	}
 
@@ -1217,7 +1228,7 @@ snmp_bits2oct(char *str, struct asn_oid *oid)
 
 	v = strtoull(str, &endptr, 16);
 	if (errno != 0) {
-		warnx("Bad BITS value %s - %s", str, strerror(errno));
+		warn("Bad BITS value %s", str);
 		errno = saved_errno;
 		return (NULL);
 	}
@@ -1257,7 +1268,7 @@ parse_bits(struct snmp_value *value, char *string)
 	v = strtoull(string, &endptr, 16);
 
 	if (errno != 0) {
-		warnx("Bad BITS value %s - %s", string, strerror(errno));
+		warn("Bad BITS value %s", string);
 		errno = saved_errno;
 		return (-1);
 	}

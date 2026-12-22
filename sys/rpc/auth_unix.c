@@ -1,6 +1,8 @@
 /*	$NetBSD: auth_unix.c,v 1.18 2000/07/06 03:03:30 christos Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2009, Sun Microsystems, Inc.
  * All rights reserved.
  *
@@ -28,13 +30,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#if defined(LIBC_SCCS) && !defined(lint)
-static char *sccsid2 = "@(#)auth_unix.c 1.19 87/08/11 Copyr 1984 Sun Micro";
-static char *sccsid = "@(#)auth_unix.c	2.2 88/08/01 4.0 RPCSRC";
-#endif
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * auth_unix.c, Implements UNIX style authentication parameters.
  *
@@ -74,7 +70,7 @@ static bool_t authunix_refresh (AUTH *, void *);
 static void authunix_destroy (AUTH *);
 static void marshal_new_auth (AUTH *);
 
-static struct auth_ops authunix_ops = {
+static const struct auth_ops authunix_ops = {
 	.ah_nextverf =		authunix_nextverf,
 	.ah_marshal =		authunix_marshal,
 	.ah_validate =		authunix_validate,
@@ -255,9 +251,7 @@ authunix_marshal(AUTH *auth, uint32_t xid, XDR *xdrs, struct mbuf *args)
 	if (!XDR_PUTBYTES(xdrs, au->au_marshed, au->au_mpos))
 		return (FALSE);
 
-	xdrmbuf_append(xdrs, args);
-
-	return (TRUE);
+	return (xdr_putmbuf(xdrs, args));
 }
 
 static bool_t

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: MIT-CMU
+ *
  * Mach Operating System
  * Copyright (c) 1991,1990 Carnegie Mellon University
  * All Rights Reserved.
@@ -31,11 +33,9 @@
  * Lexical analyzer.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/libkern.h>
+#include <sys/lock.h>
 
 #include <ddb/ddb.h>
 #include <ddb/db_lex.h>
@@ -43,13 +43,13 @@ __FBSDID("$FreeBSD$");
 static char	db_line[DB_MAXLINE];
 static char *	db_lp, *db_endlp;
 
-static int	db_lex(void);
+static int	db_lex(int);
 static void 	db_flush_line(void);
 static int 	db_read_char(void);
 static void 	db_unread_char(int);
 
 int
-db_read_line()
+db_read_line(void)
 {
 	int	i;
 
@@ -88,24 +88,18 @@ db_get_line(void)
 }
 
 static void
-db_flush_line()
+db_flush_line(void)
 {
 	db_lp = db_line;
 	db_endlp = db_line;
 }
 
-static int	db_look_char = 0;
-
 static int
-db_read_char()
+db_read_char(void)
 {
 	int	c;
 
-	if (db_look_char != 0) {
-	    c = db_look_char;
-	    db_look_char = 0;
-	}
-	else if (db_lp >= db_endlp)
+	if (db_lp >= db_endlp)
 	    c = -1;
 	else
 	    c = *db_lp++;
@@ -113,32 +107,45 @@ db_read_char()
 }
 
 static void
-db_unread_char(c)
-	int c;
+db_unread_char(int c)
 {
-	db_look_char = c;
+
+	if (c == -1) {
+		/* Unread EOL at EOL is okay. */
+		if (db_lp < db_endlp)
+			db_error("db_unread_char(-1) before end of line\n");
+	} else {
+		if (db_lp > db_line) {
+			db_lp--;
+			if (*db_lp != c)
+				db_error("db_unread_char() wrong char\n");
+		} else {
+			db_error("db_unread_char() at beginning of line\n");
+		}
+	}
 }
 
 static int	db_look_token = 0;
 
 void
-db_unread_token(t)
-	int	t;
+db_unread_token(int t)
 {
 	db_look_token = t;
 }
 
 int
-db_read_token()
+db_read_token_flags(int flags)
 {
 	int	t;
+
+	MPASS((flags & ~(DRT_VALID_FLAGS_MASK)) == 0);
 
 	if (db_look_token) {
 	    t = db_look_token;
 	    db_look_token = 0;
 	}
 	else
-	    t = db_lex();
+	    t = db_lex(flags);
 	return (t);
 }
 
@@ -148,30 +155,57 @@ char	db_tok_string[TOK_STRING_SIZE];
 db_expr_t	db_radix = 16;
 
 void
-db_flush_lex()
+db_flush_lex(void)
 {
 	db_flush_line();
-	db_look_char = 0;
 	db_look_token = 0;
 }
 
 static int
-db_lex()
+db_lex(int flags)
 {
-	int	c;
+	int	c, n, radix_mode;
+	bool	lex_wspace, lex_hex_numbers;
+
+	switch (flags & DRT_RADIX_MASK) {
+	case DRT_DEFAULT_RADIX:
+		radix_mode = -1;
+		break;
+	case DRT_OCTAL:
+		radix_mode = 8;
+		break;
+	case DRT_DECIMAL:
+		radix_mode = 10;
+		break;
+	case DRT_HEXADECIMAL:
+		radix_mode = 16;
+		break;
+	}
+
+	lex_wspace = ((flags & DRT_WSPACE) != 0);
+	lex_hex_numbers = ((flags & DRT_HEX) != 0);
 
 	c = db_read_char();
-	while (c <= ' ' || c > '~') {
+	for (n = 0; c <= ' ' || c > '~'; n++) {
 	    if (c == '\n' || c == -1)
 		return (tEOL);
 	    c = db_read_char();
 	}
+	if (lex_wspace && n != 0) {
+	    db_unread_char(c);
+	    return (tWSPACE);
+	}
 
-	if (c >= '0' && c <= '9') {
+	if ((c >= '0' && c <= '9') ||
+	   (lex_hex_numbers &&
+	   ((c >= 'a' && c <= 'f') ||
+	   (c >= 'A' && c <= 'F')))) {
 	    /* number */
 	    int	r, digit = 0;
 
-	    if (c > '0')
+	    if (radix_mode != -1)
+		r = radix_mode;
+	    else if (c != '0')
 		r = db_radix;
 	    else {
 		c = db_read_char();
@@ -274,6 +308,10 @@ db_lex()
 	    case '/':
 		return (tSLASH);
 	    case '=':
+		c = db_read_char();
+		if (c == '=')
+		    return (tLOG_EQ);
+		db_unread_char(c);
 		return (tEQ);
 	    case '%':
 		return (tPCT);
@@ -290,21 +328,52 @@ db_lex()
 	    case '$':
 		return (tDOLLAR);
 	    case '!':
+		c = db_read_char();
+		if (c == '='){
+			return (tLOG_NOT_EQ);
+		}
+		db_unread_char(c);
 		return (tEXCL);
+	    case ':':
+		c = db_read_char();
+		if (c == ':')
+			return (tCOLONCOLON);
+		db_unread_char(c);
+		return (tCOLON);
 	    case ';':
 		return (tSEMI);
+	    case '&':
+		c = db_read_char();
+		if (c == '&')
+		    return (tLOG_AND);
+		db_unread_char(c);
+		return (tBIT_AND);
+	    case '|':
+		c = db_read_char();
+		if (c == '|')
+		    return (tLOG_OR);
+		db_unread_char(c);
+		return (tBIT_OR);
 	    case '<':
 		c = db_read_char();
 		if (c == '<')
 		    return (tSHIFT_L);
+		if (c == '=') 
+		    return (tLESS_EQ);
 		db_unread_char(c);
-		break;
+		return (tLESS);
 	    case '>':
 		c = db_read_char();
 		if (c == '>')
 		    return (tSHIFT_R);
+		if (c == '=')
+		    return (tGREATER_EQ);
 		db_unread_char(c);
-		break;
+		return (tGREATER);
+	    case '?':
+		return (tQUESTION);
+	    case '~':
+		return (tBIT_NOT);
 	    case -1:
 		return (tEOF);
 	}

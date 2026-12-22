@@ -1,7 +1,10 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2002 Poul-Henning Kamp
  * Copyright (c) 2002 Networks Associates Technology, Inc.
  * All rights reserved.
+ * Copyright (c) 2022 Alexander Motin <mav@FreeBSD.org>
  *
  * This software was developed for the FreeBSD Project by Poul-Henning Kamp
  * and NAI Labs, the Security Research Division of Network Associates, Inc.
@@ -33,24 +36,14 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_geom.h"
-
 #include <sys/param.h>
 #include <sys/systm.h>
-#include <sys/kernel.h>
-#include <sys/sysctl.h>
-#include <sys/bio.h>
 #include <sys/conf.h>
-#include <sys/disk.h>
+#include <sys/fcntl.h>
 #include <sys/malloc.h>
-#include <sys/sysctl.h>
+#include <sys/priv.h>
 #include <sys/sbuf.h>
-
-#include <sys/lock.h>
-#include <sys/mutex.h>
+#include <sys/stdarg.h>
 
 #include <vm/vm.h>
 #include <vm/vm_extern.h>
@@ -60,16 +53,17 @@ __FBSDID("$FreeBSD$");
 #define GCTL_TABLE 1
 #include <geom/geom_ctl.h>
 
-#include <machine/stdarg.h>
-
 static d_ioctl_t g_ctl_ioctl;
 
 static struct cdevsw g_ctl_cdevsw = {
 	.d_version =	D_VERSION,
-	.d_flags =	D_NEEDGIANT,
+	.d_flags =	0,
 	.d_ioctl =	g_ctl_ioctl,
 	.d_name =	"g_ctl",
 };
+
+CTASSERT(GCTL_PARAM_RD == VM_PROT_READ);
+CTASSERT(GCTL_PARAM_WR == VM_PROT_WRITE);
 
 void
 g_ctl_init(void)
@@ -77,10 +71,6 @@ g_ctl_init(void)
 
 	make_dev_credf(MAKEDEV_ETERNAL, &g_ctl_cdevsw, 0, NULL,
 	    UID_ROOT, GID_OPERATOR, 0640, PATH_GEOM_CTL);
-	KASSERT(GCTL_PARAM_RD == VM_PROT_READ,
-		("GCTL_PARAM_RD != VM_PROT_READ"));
-	KASSERT(GCTL_PARAM_WR == VM_PROT_WRITE,
-		("GCTL_PARAM_WR != VM_PROT_WRITE"));
 }
 
 /*
@@ -99,18 +89,79 @@ gctl_error(struct gctl_req *req, const char *fmt, ...)
 	if (sbuf_done(req->serror)) {
 		if (!req->nerror)
 			req->nerror = EEXIST;
+#ifdef DIAGNOSTIC
+		printf("gctl_error: buffer closed, message discarded.\n");
+#endif
 		return (req->nerror);
 	}
 	if (!req->nerror)
 		req->nerror = EINVAL;
 
+	/* If this is the last of several messages, indent it on a new line */
+	if (sbuf_len(req->serror) > 0)
+		sbuf_cat(req->serror, "\n\t");
 	va_start(ap, fmt);
 	sbuf_vprintf(req->serror, fmt, ap);
 	va_end(ap);
+	gctl_post_messages(req);
+	return (req->nerror);
+}
+
+/*
+ * The gctl_error() function will only report a single message.
+ * Commands that handle multiple devices may want to report a
+ * message for each of the devices. The gctl_msg() function
+ * can be called multiple times to post messages. When done
+ * the application must either call gctl_post_messages() or
+ * call gctl_error() to cause the messages to be reported to
+ * the calling process.
+ *
+ * The errno argument should be zero if it is an informational
+ * message or an errno value (EINVAL, EBUSY, etc) if it is an error.
+ * If any of the messages has a non-zero errno, the utility will
+ * EXIT_FAILURE. If only informational messages (with zero errno)
+ * are posted, the utility will EXIT_SUCCESS.
+ */
+void
+gctl_msg(struct gctl_req *req, int errno, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (req == NULL)
+		return;
+	if (sbuf_done(req->serror)) {
+#ifdef DIAGNOSTIC
+		printf("gctl_msg: buffer closed, message discarded.\n");
+#endif
+		return;
+	}
+	if (req->nerror == 0)
+		req->nerror = errno;
+	/* Put second and later messages indented on a new line */
+	if (sbuf_len(req->serror) > 0)
+		sbuf_cat(req->serror, "\n\t");
+	va_start(ap, fmt);
+	sbuf_vprintf(req->serror, fmt, ap);
+	va_end(ap);
+}
+
+/*
+ * Post the messages to the user.
+ */
+void
+gctl_post_messages(struct gctl_req *req)
+{
+
+	if (sbuf_done(req->serror)) {
+#ifdef DIAGNOSTIC
+		printf("gctl_post_messages: message buffer already closed.\n");
+#endif
+		return;
+	}
 	sbuf_finish(req->serror);
 	if (g_debugflags & G_F_CTLDUMP)
-		printf("gctl %p error \"%s\"\n", req, sbuf_data(req->serror));
-	return (req->nerror);
+		printf("gctl %p message(s) \"%s\"\n", req,
+		    sbuf_data(req->serror));
 }
 
 /*
@@ -136,6 +187,12 @@ gctl_copyin(struct gctl_req *req)
 	struct gctl_req_arg *ap;
 	char *p;
 	u_int i;
+
+	if (req->narg > GEOM_CTL_ARG_MAX) {
+		gctl_error(req, "too many arguments");
+		req->arg = NULL;
+		return;
+	}
 
 	ap = geom_alloc_copyin(req, req->arg, req->narg * sizeof(*ap));
 	if (ap == NULL) {
@@ -171,14 +228,18 @@ gctl_copyin(struct gctl_req *req)
 			gctl_error(req, "negative param length");
 			break;
 		}
-		p = geom_alloc_copyin(req, ap[i].value, ap[i].len);
-		if (p == NULL)
-			break;
-		if ((ap[i].flag & GCTL_PARAM_ASCII) &&
-		    p[ap[i].len - 1] != '\0') {
-			gctl_error(req, "unterminated param value");
-			g_free(p);
-			break;
+		if (ap[i].flag & GCTL_PARAM_RD) {
+			p = geom_alloc_copyin(req, ap[i].value, ap[i].len);
+			if (p == NULL)
+				break;
+			if ((ap[i].flag & GCTL_PARAM_ASCII) &&
+			    p[ap[i].len - 1] != '\0') {
+				gctl_error(req, "unterminated param value");
+				g_free(p);
+				break;
+			}
+		} else {
+			p = g_malloc(ap[i].len, M_WAITOK | M_ZERO);
 		}
 		ap[i].kvalue = p;
 		ap[i].flag |= GCTL_PARAM_VALUEKERNEL;
@@ -228,13 +289,13 @@ gctl_free(struct gctl_req *req)
 }
 
 static void
-gctl_dump(struct gctl_req *req)
+gctl_dump(struct gctl_req *req, const char *what)
 {
 	struct gctl_req_arg *ap;
 	u_int i;
 	int j;
 
-	printf("Dump of gctl request at %p:\n", req);
+	printf("Dump of gctl %s at %p:\n", what, req);
 	if (req->nerror > 0) {
 		printf("  nerror:\t%d\n", req->nerror);
 		if (sbuf_len(req->serror) > 0)
@@ -309,7 +370,7 @@ gctl_set_param_err(struct gctl_req *req, const char *param, void const *ptr,
 }
 
 void *
-gctl_get_param(struct gctl_req *req, const char *param, int *len)
+gctl_get_param_flags(struct gctl_req *req, const char *param, int flags, int *len)
 {
 	u_int i;
 	void *p;
@@ -319,7 +380,7 @@ gctl_get_param(struct gctl_req *req, const char *param, int *len)
 		ap = &req->arg[i];
 		if (strcmp(param, ap->name))
 			continue;
-		if (!(ap->flag & GCTL_PARAM_RD))
+		if ((ap->flag & flags) != flags)
 			continue;
 		p = ap->kvalue;
 		if (len != NULL)
@@ -329,46 +390,55 @@ gctl_get_param(struct gctl_req *req, const char *param, int *len)
 	return (NULL);
 }
 
+void *
+gctl_get_param(struct gctl_req *req, const char *param, int *len)
+{
+
+	return (gctl_get_param_flags(req, param, GCTL_PARAM_RD, len));
+}
+
 char const *
 gctl_get_asciiparam(struct gctl_req *req, const char *param)
 {
-	u_int i;
 	char const *p;
-	struct gctl_req_arg *ap;
+	int len;
 
-	for (i = 0; i < req->narg; i++) {
-		ap = &req->arg[i];
-		if (strcmp(param, ap->name))
-			continue;
-		if (!(ap->flag & GCTL_PARAM_RD))
-			continue;
-		p = ap->kvalue;
-		if (ap->len < 1) {
-			gctl_error(req, "No length argument (%s)", param);
-			return (NULL);
-		}
-		if (p[ap->len - 1] != '\0') {
-			gctl_error(req, "Unterminated argument (%s)", param);
-			return (NULL);
-		}
-		return (p);
+	p = gctl_get_param_flags(req, param, GCTL_PARAM_RD, &len);
+	if (p == NULL)
+		return (NULL);
+	if (len < 1) {
+		gctl_error(req, "Argument without length (%s)", param);
+		return (NULL);
 	}
-	return (NULL);
+	if (p[len - 1] != '\0') {
+		gctl_error(req, "Unterminated argument (%s)", param);
+		return (NULL);
+	}
+	return (p);
 }
 
 void *
-gctl_get_paraml(struct gctl_req *req, const char *param, int len)
+gctl_get_paraml_opt(struct gctl_req *req, const char *param, int len)
 {
 	int i;
 	void *p;
 
 	p = gctl_get_param(req, param, &i);
-	if (p == NULL)
-		gctl_error(req, "Missing %s argument", param);
-	else if (i != len) {
+	if (i != len) {
 		p = NULL;
 		gctl_error(req, "Wrong length %s argument", param);
 	}
+	return (p);
+}
+
+void *
+gctl_get_paraml(struct gctl_req *req, const char *param, int len)
+{
+	void *p;
+
+	p = gctl_get_paraml_opt(req, param, len);
+	if (p == NULL)
+		gctl_error(req, "Missing %s argument", param);
 	return (p);
 }
 
@@ -379,33 +449,33 @@ gctl_get_class(struct gctl_req *req, char const *arg)
 	struct g_class *cp;
 
 	p = gctl_get_asciiparam(req, arg);
-	if (p == NULL)
+	if (p == NULL) {
+		gctl_error(req, "Missing %s argument", arg);
 		return (NULL);
+	}
 	LIST_FOREACH(cp, &g_classes, class) {
 		if (!strcmp(p, cp->name))
 			return (cp);
 	}
+	gctl_error(req, "Class not found: \"%s\"", p);
 	return (NULL);
 }
 
 struct g_geom *
-gctl_get_geom(struct gctl_req *req, struct g_class *mpr, char const *arg)
+gctl_get_geom(struct gctl_req *req, struct g_class *mp, char const *arg)
 {
 	char const *p;
-	struct g_class *mp;
 	struct g_geom *gp;
 
+	MPASS(mp != NULL);
 	p = gctl_get_asciiparam(req, arg);
-	if (p == NULL)
+	if (p == NULL) {
+		gctl_error(req, "Missing %s argument", arg);
 		return (NULL);
-	LIST_FOREACH(mp, &g_classes, class) {
-		if (mpr != NULL && mpr != mp)
-			continue;
-		LIST_FOREACH(gp, &mp->geom, geom) {
-			if (!strcmp(p, gp->name))
-				return (gp);
-		}
 	}
+	LIST_FOREACH(gp, &mp->geom, geom)
+		if (!strcmp(p, gp->name))
+			return (gp);
 	gctl_error(req, "Geom not found: \"%s\"", p);
 	return (NULL);
 }
@@ -417,8 +487,10 @@ gctl_get_provider(struct gctl_req *req, char const *arg)
 	struct g_provider *pp;
 
 	p = gctl_get_asciiparam(req, arg);
-	if (p == NULL)
+	if (p == NULL) {
+		gctl_error(req, "Missing '%s' argument", arg);
 		return (NULL);
+	}
 	pp = g_provider_by_name(p);
 	if (pp != NULL)
 		return (pp);
@@ -427,21 +499,82 @@ gctl_get_provider(struct gctl_req *req, char const *arg)
 }
 
 static void
-g_ctl_req(void *arg, int flag __unused)
+g_ctl_getxml(struct gctl_req *req, struct g_class *mp)
 {
-	struct g_class *mp;
-	struct gctl_req *req;
-	char const *verb;
+	const char *name;
+	char *buf;
+	struct sbuf *sb;
+	int len, i = 0, n = 0, *parents;
+	struct g_geom *gp, **gps;
+	struct g_consumer *cp;
 
-	g_topology_assert();
-	req = arg;
-	mp = gctl_get_class(req, "class");
-	if (mp == NULL) {
-		gctl_error(req, "Class not found");
+	parents = gctl_get_paraml(req, "parents", sizeof(*parents));
+	if (parents == NULL)
+		return;
+	name = gctl_get_asciiparam(req, "arg0");
+	n = 0;
+	LIST_FOREACH(gp, &mp->geom, geom) {
+		if (name && strcmp(gp->name, name) != 0)
+			continue;
+		n++;
+		if (*parents) {
+			LIST_FOREACH(cp, &gp->consumer, consumer)
+				n++;
+		}
+	}
+	gps = g_malloc((n + 1) * sizeof(*gps), M_WAITOK);
+	i = 0;
+	LIST_FOREACH(gp, &mp->geom, geom) {
+		if (name && strcmp(gp->name, name) != 0)
+			continue;
+		gps[i++] = gp;
+		if (*parents) {
+			LIST_FOREACH(cp, &gp->consumer, consumer) {
+				if (cp->provider != NULL)
+					gps[i++] = cp->provider->geom;
+			}
+		}
+	}
+	KASSERT(i == n, ("different number of geoms found (%d != %d)",
+	    i, n));
+	gps[i] = 0;
+
+	buf = gctl_get_param_flags(req, "output", GCTL_PARAM_WR, &len);
+	if (buf == NULL) {
+		gctl_error(req, "output parameter missing");
+		g_free(gps);
 		return;
 	}
-	if (mp->ctlreq == NULL) {
-		gctl_error(req, "Class takes no requests");
+	sb = sbuf_new(NULL, buf, len, SBUF_FIXEDLEN | SBUF_INCLUDENUL);
+	g_conf_specific(sb, gps);
+	gctl_set_param(req, "output", buf, 0);
+	if (sbuf_error(sb))
+		gctl_error(req, "output buffer overflow");
+	sbuf_delete(sb);
+	g_free(gps);
+}
+
+struct g_ctl_req_args {
+	struct gctl_req *req;
+	int fflag;
+};
+
+static void
+g_ctl_req(void *arg, int flag __unused)
+{
+	struct g_ctl_req_args *args = arg;
+	struct gctl_req *req = args->req;
+	struct g_class *mp;
+	char const *verb;
+	int fflag = args->fflag;
+
+	g_topology_assert();
+	mp = gctl_get_class(req, "class");
+	if (mp == NULL)
+		return;
+	if ((fflag & FREAD) == 0) {
+		req->nerror = EPERM;
+		gctl_error(req, "Read access required");
 		return;
 	}
 	verb = gctl_get_param(req, "verb", NULL);
@@ -449,18 +582,28 @@ g_ctl_req(void *arg, int flag __unused)
 		gctl_error(req, "Verb missing");
 		return;
 	}
-	mp->ctlreq(req, mp, verb);
+	if (strcmp(verb, "getxml") == 0) {
+		g_ctl_getxml(req, mp);
+	} else if (mp->ctlreq == NULL) {
+		gctl_error(req, "Class takes no requests");
+	} else {
+		if ((fflag & FWRITE) == 0) {
+			req->nerror = EPERM;
+			gctl_error(req, "Write access required");
+			return;
+		}
+		mp->ctlreq(req, mp, verb);
+	}
 	g_topology_assert();
 }
 
-
 static int
-g_ctl_ioctl_ctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag, struct thread *td)
+g_ctl_ioctl_ctl(struct cdev *dev, u_long cmd, void *data, int fflag, struct thread *td)
 {
-	struct gctl_req *req;
+	struct g_ctl_req_args args = { .req = data, .fflag = fflag };
+	struct gctl_req *req = data;
 	int nerror;
 
-	req = (void *)data;
 	req->nerror = 0;
 	/* It is an error if we cannot return an error text */
 	if (req->lerror < 2)
@@ -478,16 +621,22 @@ g_ctl_ioctl_ctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag, struct th
 		gctl_copyin(req);
 
 		if (g_debugflags & G_F_CTLDUMP)
-			gctl_dump(req);
+			gctl_dump(req, "request");
 
 		if (!req->nerror) {
-			g_waitfor_event(g_ctl_req, req, M_WAITOK, NULL);
+			g_waitfor_event(g_ctl_req, &args, M_WAITOK, NULL);
+
+			if (g_debugflags & G_F_CTLDUMP)
+				gctl_dump(req, "result");
+
 			gctl_copyout(req);
 		}
 	}
 	if (sbuf_done(req->serror)) {
-		copyout(sbuf_data(req->serror), req->error,
+		nerror = copyout(sbuf_data(req->serror), req->error,
 		    imin(req->lerror, sbuf_len(req->serror) + 1));
+		if (nerror != 0 && req->nerror == 0)
+			req->nerror = nerror;
 	}
 
 	nerror = req->nerror;
@@ -500,9 +649,21 @@ g_ctl_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag, struct thread
 {
 	int error;
 
-	switch(cmd) {
+#ifdef COMPAT_FREEBSD14
+	/*
+	 * Prior to FreeBSD 15, read-only access to geom.ctl granted
+	 * unrestricted access to all GEOM verbs, and libgeom opened
+	 * geom.ctl read-only.  To avoid putting the user in a situation
+	 * where their older binaries cannot configure GEOM on a newer
+	 * kernel, we set the FWRITE bit if unset, but only for an
+	 * already-privileged process (e.g. geli(8) during boot).
+	 */
+	if ((fflag & FWRITE) == 0 && priv_check(td, PRIV_GEOM) == 0)
+		fflag |= FWRITE;
+#endif /* COMPAT_FREEBSD14 */
+	switch (cmd) {
 	case GEOM_CTL:
-		error = g_ctl_ioctl_ctl(dev, cmd, data, fflag, td);
+		error = g_ctl_ioctl_ctl(dev, cmd, (void *)data, fflag, td);
 		break;
 	default:
 		error = ENOIOCTL;

@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2001-2002 Chris D. Faulhaber
  * All rights reserved.
  *
@@ -23,9 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/types.h>
 #include "namespace.h"
@@ -74,7 +73,6 @@ _entry_matches(const acl_entry_t a, const acl_entry_t b)
 int
 acl_delete_entry(acl_t acl, acl_entry_t entry_d)
 {
-	struct acl *acl_int;
 	struct acl_entry entry_int;
 	int i, j, found = 0;
 
@@ -82,8 +80,6 @@ acl_delete_entry(acl_t acl, acl_entry_t entry_d)
 		errno = EINVAL;
 		return (-1);
 	}
-
-	acl_int = &acl->ats_acl;
 
 	if (_entry_brand(entry_d) != _acl_brand(acl)) {
 		errno = EINVAL;
@@ -111,7 +107,7 @@ acl_delete_entry(acl_t acl, acl_entry_t entry_d)
 			    sizeof(struct acl_entry));
 			acl->ats_cur_entry = 0;
 			
-			/* Continue with the loop to remove all maching entries. */
+			/* Continue with the loop to remove all matching entries. */
 			found = 1;
 		} else
 			i++;

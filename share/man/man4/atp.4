@@ -25,8 +25,6 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd February 24, 2014
 .Dt ATP 4
 .Os
@@ -38,6 +36,7 @@ To compile this driver into the kernel, place the following lines into
 your kernel configuration file:
 .Bd -ragged -offset indent
 .Cd "device atp"
+.Cd "device hid"
 .Cd "device usb"
 .Ed
 .Pp
@@ -50,7 +49,8 @@ atp_load="YES"
 The
 .Nm
 driver provides support for the Apple Internal Trackpad device found in many
-Apple laptops. Older (Fountain/Geyser) and the newer (Wellspring) trackpad
+Apple laptops.
+Older (Fountain/Geyser) and the newer (Wellspring) trackpad
 families are all supported through a unified driver.
 .Pp
 The driver simulates a three\-button mouse using multi\-finger tap detection.
@@ -154,4 +154,4 @@ types.
 The
 .Nm
 driver was written by
-.An Rohit Grover Aq rgrover1@gmail.com .
+.An Rohit Grover Aq Mt rgrover1@gmail.com .

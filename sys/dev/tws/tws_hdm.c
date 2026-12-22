@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2010, LSI Corp.
  * All rights reserved.
  * Author : Manjunath Ranganathaiah
@@ -30,15 +32,11 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
  * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
-
 
 #include <dev/tws/tws.h>
 #include <dev/tws/tws_services.h>
 #include <dev/tws/tws_hdm.h>
-
 
 int tws_use_32bit_sgls=0;
 extern u_int64_t mfa_base;
@@ -82,7 +80,7 @@ void tws_display_ctlr_info(struct tws_softc *sc);
 int 
 tws_init_ctlr(struct tws_softc *sc)
 {
-    u_int64_t reg;
+    u_int64_t reg __tws_debug;
     u_int32_t regh, regl;
 
     TWS_TRACE_DEBUG(sc, "entry", sc, sc->is64bit);
@@ -94,12 +92,11 @@ tws_init_ctlr(struct tws_softc *sc)
         
     }
 
-
     while( 1 ) {
         regh = tws_read_reg(sc, TWS_I2O0_IOPOBQPH, 4);
         regl = tws_read_reg(sc, TWS_I2O0_IOPOBQPL, 4);
         reg = (((u_int64_t)regh) << 32) | regl;
-        TWS_TRACE_DEBUG(sc, "host outbound clenup",reg, regl);
+        TWS_TRACE_DEBUG(sc, "host outbound cleanup",reg, regl);
         if ( regh == TWS_FIFO_EMPTY32 )
             break;
     } 
@@ -161,7 +158,7 @@ tws_init_connect(struct tws_softc *sc, u_int16_t mcreadits )
     req->error_code = TWS_REQ_RET_INVALID;
     req->cb = NULL;
     req->ccb_ptr = NULL;
-    req->thandle.callout = NULL;
+    callout_stop(&req->timeout);
     req->next = req->prev = NULL;
     req->state = TWS_REQ_STATE_BUSY;
 #endif // 0
@@ -272,7 +269,6 @@ tws_send_generic_cmd(struct tws_softc *sc, u_int8_t opcode)
 
 }
 
-
 int
 tws_submit_command(struct tws_softc *sc, struct tws_request *req)
 {
@@ -312,21 +308,18 @@ tws_submit_command(struct tws_softc *sc, struct tws_request *req)
         TWS_TRACE_DEBUG(sc, "inbound fifo empty", mfa, 0);
 
         /* 
-         * Generaly we should not get here.
+         * Generally we should not get here.
          * If the fifo was empty we can't do any thing much 
          * retry later 
          */
         return(TWS_REQ_RET_PEND_NOMFA);
-
     }
 
 #ifndef TWS_PULL_MODE_ENABLE
     for (int i=mfa; i<(sizeof(struct tws_command_packet)+ mfa - 
                             sizeof( struct tws_command_header)); i++) {
-
         bus_space_write_1(sc->bus_mfa_tag, sc->bus_mfa_handle,i, 
                                ((u_int8_t *)&req->cmd_pkt->cmd)[i-mfa]);
-
     }
 #endif
 
@@ -369,7 +362,6 @@ tws_get_response(struct tws_softc *sc, u_int16_t *req_id, u_int64_t *mfa)
 
     if ( out_mfa == TWS_FIFO_EMPTY32 ) {
         return(false);
-
     }
     out_mfa = out_mfa << 32;
     val = tws_read_reg(sc, TWS_I2O0_HOBQPL, 4);
@@ -387,9 +379,6 @@ tws_get_response(struct tws_softc *sc, u_int16_t *req_id, u_int64_t *mfa)
     return(true);
 }
 
-
-
-
 u_int16_t
 tws_poll4_response(struct tws_softc *sc, u_int64_t *mfa)
 {
@@ -399,7 +388,6 @@ tws_poll4_response(struct tws_softc *sc, u_int64_t *mfa)
     endt = TWS_LOCAL_TIME + TWS_POLL_TIMEOUT;
     do {
         if(tws_get_response(sc, &req_id, mfa)) {
-
             if ( req_id == TWS_INVALID_REQID ) {
                 TWS_TRACE_DEBUG(sc, "invalid req_id", 0, req_id);
                 return(TWS_INVALID_REQID);
@@ -428,7 +416,7 @@ tws_turn_on_interrupts(struct tws_softc *sc)
 {
 
     TWS_TRACE_DEBUG(sc, "entry", 0, 0);
-    /* turn on responce and db interrupt only */
+    /* turn on response and db interrupt only */
     tws_write_reg(sc, TWS_I2O0_HIMASK, TWS_BIT0, 4);
 
 }

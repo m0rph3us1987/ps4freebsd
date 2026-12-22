@@ -1,6 +1,8 @@
 /*-
  * Routines for handling the integrated RAID features LSI MPT Fusion adapters.
  *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2005, WHEEL Sp. z o.o.
  * Copyright (c) 2005 Justin T. Gibbs.
  * All rights reserved.
@@ -41,8 +43,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/mpt/mpt.h>
 #include <dev/mpt/mpt_raid.h>
 
@@ -57,9 +57,8 @@ __FBSDID("$FreeBSD$");
 
 #include <sys/callout.h>
 #include <sys/kthread.h>
+#include <sys/stdarg.h>
 #include <sys/sysctl.h>
-
-#include <machine/stdarg.h>
 
 struct mpt_raid_action_result
 {
@@ -105,7 +104,7 @@ static int mpt_raid_reply_frame_handler(struct mpt_softc *mpt, request_t *req,
 static int mpt_spawn_raid_thread(struct mpt_softc *mpt);
 static void mpt_terminate_raid_thread(struct mpt_softc *mpt);
 static void mpt_raid_thread(void *arg);
-static timeout_t mpt_raid_timer;
+static callout_func_t mpt_raid_timer;
 #if 0
 static void mpt_enable_vol(struct mpt_softc *mpt,
 			   struct mpt_raid_volume *mpt_vol, int enable);
@@ -284,7 +283,7 @@ mpt_raid_attach(struct mpt_softc *mpt)
 		mpt_prt(mpt, "Unable to spawn RAID thread!\n");
 		goto cleanup;
 	}
- 
+
 	MPT_LOCK(mpt);
 	handler.reply_handler = mpt_raid_reply_handler;
 	error = mpt_register_handler(mpt, MPT_HANDLER_REPLY, handler,
@@ -294,6 +293,7 @@ mpt_raid_attach(struct mpt_softc *mpt)
 		goto cleanup;
 	}
 
+	memset(&csa, 0, sizeof(csa));
 	xpt_setup_ccb(&csa.ccb_h, mpt->path, 5);
 	csa.ccb_h.func_code = XPT_SASYNC_CB;
 	csa.event_enable = AC_FOUND_DEVICE;
@@ -334,6 +334,7 @@ mpt_raid_detach(struct mpt_softc *mpt)
 	handler.reply_handler = mpt_raid_reply_handler;
 	mpt_deregister_handler(mpt, MPT_HANDLER_REPLY, handler,
 			       raid_handler_id);
+	memset(&csa, 0, sizeof(csa));
 	xpt_setup_ccb(&csa.ccb_h, mpt->path, /*priority*/5);
 	csa.ccb_h.func_code = XPT_SASYNC_CB;
 	csa.event_enable = 0;
@@ -558,7 +559,7 @@ mpt_raid_reply_frame_handler(struct mpt_softc *mpt, request_t *req,
 	reply = (MSG_RAID_ACTION_REPLY *)reply_frame;
 	req->IOCStatus = le16toh(reply->IOCStatus);
 	rap = (MSG_RAID_ACTION_REQUEST *)req->req_vbuf;
-	
+
 	switch (rap->Action) {
 	case MPI_RAID_ACTION_QUIESCE_PHYS_IO:
 		mpt_prt(mpt, "QUIESCE PHYSIO DONE\n");
@@ -595,7 +596,7 @@ mpt_issue_raid_req(struct mpt_softc *mpt, struct mpt_raid_volume *vol,
 	rap->Function = MPI_FUNCTION_RAID_ACTION;
 	rap->VolumeID = vol->config_page->VolumeID;
 	rap->VolumeBus = vol->config_page->VolumeBus;
-	if (disk != 0)
+	if (disk != NULL)
 		rap->PhysDiskNum = disk->config_page.PhysDiskNum;
 	else
 		rap->PhysDiskNum = 0xFF;
@@ -673,7 +674,6 @@ mpt_raid_thread(void *arg)
 	firstrun = 1;
 	MPT_LOCK(mpt);
 	while (mpt->shutdwn_raid == 0) {
-
 		if (mpt->raid_wakeup == 0) {
 			mpt_sleep(mpt, &mpt->raid_volumes, PUSER, "idle", 0);
 			continue;
@@ -782,7 +782,7 @@ mpt_raid_quiesce_disk(struct mpt_softc *mpt, struct mpt_raid_disk *mpt_disk,
 }
 #endif
 
-/* XXX Ignores that there may be multiple busses/IOCs involved. */
+/* XXX Ignores that there may be multiple buses/IOCs involved. */
 cam_status
 mpt_map_physdisk(struct mpt_softc *mpt, union ccb *ccb, target_id_t *tgt)
 {
@@ -799,7 +799,7 @@ mpt_map_physdisk(struct mpt_softc *mpt, union ccb *ccb, target_id_t *tgt)
 	return (-1);
 }
 
-/* XXX Ignores that there may be multiple busses/IOCs involved. */
+/* XXX Ignores that there may be multiple buses/IOCs involved. */
 int
 mpt_is_raid_member(struct mpt_softc *mpt, target_id_t tgt)
 {
@@ -815,10 +815,10 @@ mpt_is_raid_member(struct mpt_softc *mpt, target_id_t tgt)
 			return (1);
 	}
 	return (0);
-	
+
 }
 
-/* XXX Ignores that there may be multiple busses/IOCs involved. */
+/* XXX Ignores that there may be multiple buses/IOCs involved. */
 int
 mpt_is_raid_volume(struct mpt_softc *mpt, target_id_t tgt)
 {
@@ -830,7 +830,7 @@ mpt_is_raid_volume(struct mpt_softc *mpt, target_id_t tgt)
 	}
 	ioc_vol = mpt->ioc_page2->RaidVolume;
 	ioc_last_vol = ioc_vol + mpt->ioc_page2->NumActiveVolumes;
-	for (;ioc_vol != ioc_last_vol; ioc_vol++) {
+	for (; ioc_vol != ioc_last_vol; ioc_vol++) {
 		if (ioc_vol->VolumeID == tgt) {
 			return (1);
 		}
@@ -996,7 +996,6 @@ mpt_verify_resync_rate(struct mpt_softc *mpt, struct mpt_raid_volume *mpt_vol)
 	     & MPI_RAIDVOL0_SETTING_PRIORITY_RESYNC;
 	if (vol_pg->ResyncRate != 0
 	 && vol_pg->ResyncRate != mpt->raid_resync_rate) {
-
 		req = mpt_get_request(mpt, /*sleep_ok*/TRUE);
 		if (req == NULL) {
 			mpt_vol_prt(mpt, mpt_vol, "mpt_verify_resync_rate: "
@@ -1071,6 +1070,7 @@ mpt_adjust_queue_depth(struct mpt_softc *mpt, struct mpt_raid_volume *mpt_vol,
 {
 	struct ccb_relsim crs;
 
+	memset(&crs, 0, sizeof(crs));
 	xpt_setup_ccb(&crs.ccb_h, path, /*priority*/5);
 	crs.ccb_h.func_code = XPT_REL_SIMQ;
 	crs.ccb_h.flags = CAM_DEV_QFREEZE;
@@ -1384,9 +1384,7 @@ mpt_refresh_raid_data(struct mpt_softc *mpt)
 		mpt_disk->flags |= MPT_RDF_REFERENCED;
 		if ((mpt_disk->flags & (MPT_RDF_ACTIVE|MPT_RDF_UP2DATE))
 		 != (MPT_RDF_ACTIVE|MPT_RDF_UP2DATE)) {
-
 			mpt_refresh_raid_disk(mpt, mpt_disk, ioc_disk);
-
 		}
 		mpt_disk->flags |= MPT_RDF_ACTIVE;
 		mpt->raid_rescan++;
@@ -1408,7 +1406,7 @@ mpt_refresh_raid_data(struct mpt_softc *mpt)
 
 	ioc_vol = mpt->ioc_page2->RaidVolume;
 	ioc_last_vol = ioc_vol + mpt->ioc_page2->NumActiveVolumes;
-	for (;ioc_vol != ioc_last_vol; ioc_vol++) {
+	for (; ioc_vol != ioc_last_vol; ioc_vol++) {
 		struct mpt_raid_volume *mpt_vol;
 
 		mpt_vol = mpt->raid_volumes + ioc_vol->VolumePageNumber;
@@ -1420,7 +1418,6 @@ mpt_refresh_raid_data(struct mpt_softc *mpt)
 		  != (MPT_RVF_ACTIVE|MPT_RVF_UP2DATE))
 		 || (vol_pg->VolumeStatus.Flags
 		   & MPI_RAIDVOL0_STATUS_FLAG_RESYNC_IN_PROGRESS) != 0) {
-
 			mpt_refresh_raid_vol(mpt, mpt_vol, ioc_vol);
 		}
 		mpt_vol->flags |= MPT_RVF_ACTIVE;
@@ -1499,7 +1496,6 @@ mpt_refresh_raid_data(struct mpt_softc *mpt)
 		left = MPT_U64_2_SCALAR(mpt_vol->sync_progress.BlocksRemaining);
 		total = MPT_U64_2_SCALAR(mpt_vol->sync_progress.TotalBlocks);
 		if (vol_pg->ResyncRate != 0) {
-
 			prio = ((u_int)vol_pg->ResyncRate * 100000) / 0xFF;
 			mpt_vol_prt(mpt, mpt_vol, "Rate %d.%d%%\n",
 			    prio / 1000, prio % 1000);
@@ -1537,7 +1533,6 @@ mpt_refresh_raid_data(struct mpt_softc *mpt)
 		}
 
 		if ((mpt_disk->flags & MPT_RDF_ANNOUNCED) == 0) {
-
 			mpt_announce_disk(mpt, mpt_disk);
 			mpt_disk->flags |= MPT_RVF_ANNOUNCED;
 		}
@@ -1716,7 +1711,6 @@ mpt_raid_set_vol_mwce(struct mpt_softc *mpt, mpt_raid_mwce_t mwce)
 		mwce = vol_pg->VolumeSettings.Settings
 		     & MPI_RAIDVOL0_SETTING_WRITE_CACHING_ENABLE;
 		if (force_full_resync && resyncing && mwce) {
-
 			/*
 			 * XXX disable/enable volume should force a resync,
 			 *     but we'll need to queice, drain, and restart
@@ -1750,8 +1744,6 @@ mpt_raid_sysctl_vol_member_wce(SYSCTL_HANDLER_ARGS)
 	u_int size;
 	u_int i;
 
-	GIANT_REQUIRED;
-
 	mpt = (struct mpt_softc *)arg1;
 	str = mpt_vol_mwce_strs[mpt->raid_mwce_setting];
 	error = SYSCTL_OUT(req, str, strlen(str) + 1);
@@ -1784,8 +1776,6 @@ mpt_raid_sysctl_vol_resync_rate(SYSCTL_HANDLER_ARGS)
 	u_int raid_resync_rate;
 	int error;
 
-	GIANT_REQUIRED;
-
 	mpt = (struct mpt_softc *)arg1;
 	raid_resync_rate = mpt->raid_resync_rate;
 
@@ -1803,8 +1793,6 @@ mpt_raid_sysctl_vol_queue_depth(SYSCTL_HANDLER_ARGS)
 	struct mpt_softc *mpt;
 	u_int raid_queue_depth;
 	int error;
-
-	GIANT_REQUIRED;
 
 	mpt = (struct mpt_softc *)arg1;
 	raid_queue_depth = mpt->raid_queue_depth;
@@ -1824,19 +1812,19 @@ mpt_raid_sysctl_attach(struct mpt_softc *mpt)
 	struct sysctl_oid *tree = device_get_sysctl_tree(mpt->dev);
 
 	SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-			"vol_member_wce", CTLTYPE_STRING | CTLFLAG_RW, mpt, 0,
-			mpt_raid_sysctl_vol_member_wce, "A",
-			"volume member WCE(On,Off,On-During-Rebuild,NC)");
+	    "vol_member_wce", CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE,
+	    mpt, 0, mpt_raid_sysctl_vol_member_wce, "A",
+	    "volume member WCE(On,Off,On-During-Rebuild,NC)");
 
 	SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-			"vol_queue_depth", CTLTYPE_INT | CTLFLAG_RW, mpt, 0,
-			mpt_raid_sysctl_vol_queue_depth, "I",
-			"default volume queue depth");
+	    "vol_queue_depth", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
+	    mpt, 0, mpt_raid_sysctl_vol_queue_depth, "I",
+	    "default volume queue depth");
 
 	SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-			"vol_resync_rate", CTLTYPE_INT | CTLFLAG_RW, mpt, 0,
-			mpt_raid_sysctl_vol_resync_rate, "I",
-			"volume resync priority (0 == NC, 1 - 255)");
+	    "vol_resync_rate", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
+	    mpt, 0, mpt_raid_sysctl_vol_resync_rate, "I",
+	    "volume resync priority (0 == NC, 1 - 255)");
 	SYSCTL_ADD_UINT(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
 			"nonoptimal_volumes", CTLFLAG_RD,
 			&mpt->raid_nonopt_volumes, 0,

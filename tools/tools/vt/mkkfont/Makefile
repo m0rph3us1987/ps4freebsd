@@ -1,6 +1,4 @@
 PROG=	mkkfont
-MAN1=
-
-WARNS?=	6
+MAN=
 
 .include <bsd.prog.mk>

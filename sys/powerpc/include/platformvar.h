@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005 Peter Grehan
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _MACHINE_PLATFORMVAR_H_
@@ -81,7 +81,8 @@ typedef struct platform_kobj	*platform_t;
 typedef struct kobj_class	platform_def_t;
 #define platform_method_t	kobj_method_t
 
-#define PLATFORMMETHOD	KOBJMETHOD
+#define PLATFORMMETHOD		KOBJMETHOD
+#define	PLATFORMMETHOD_END	KOBJMETHOD_END
 
 #define PLATFORM_DEF(name)	DATA_SET(platform_set, name)
 

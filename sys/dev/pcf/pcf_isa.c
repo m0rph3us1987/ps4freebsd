@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2004 Joerg Wunsch
  *
  * derived from sys/i386/isa/pcf.c which is:
@@ -28,8 +30,6 @@
  * SUCH DAMAGE.
  */
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Hardware driver for a Philips PCF8584 I2C bus controller sitting
  * on a generic ISA bus.
@@ -78,10 +78,8 @@ static device_method_t pcf_isa_methods[] = {
 	DEVMETHOD(iicbus_write,		pcf_write),
 	DEVMETHOD(iicbus_read,		pcf_read),
 	DEVMETHOD(iicbus_reset,		pcf_rst_card),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
-
-static devclass_t pcf_isa_devclass;
 
 static driver_t pcf_isa_driver = {
 	PCF_NAME,
@@ -100,7 +98,7 @@ pcf_isa_identify(driver_t *driver, device_t parent)
 static int
 pcf_isa_probe(device_t dev)
 {
-	u_long		start, count;
+	rman_res_t	start, count;
 	u_int		rid = 0, port, error;
 
 	/* skip PnP probes */
@@ -109,10 +107,10 @@ pcf_isa_probe(device_t dev)
 
 	/* The port address must be explicitly specified */
 	bus_get_resource(dev, SYS_RES_IOPORT, rid, &start, &count);
-	if ((error = resource_int_value(PCF_NAME, 0, "port", &port) != 0))
+	if ((error = resource_int_value(PCF_NAME, 0, "port", &port)) != 0)
 		return (error);
 
-	/* Probe is only successfull for the specified base io */
+	/* Probe is only successful for the specified base io */
 	if (port != (u_int)start)
 		return (ENXIO);
 
@@ -162,11 +160,11 @@ pcf_isa_attach(device_t dev)
 		}
 	}
 
-	if ((sc->iicbus = device_add_child(dev, "iicbus", -1)) == NULL)
+	if ((sc->iicbus = device_add_child(dev, "iicbus", DEVICE_UNIT_ANY)) == NULL)
 		device_printf(dev, "could not allocate iicbus instance\n");
 
 	/* probe and attach the iicbus */
-	bus_generic_attach(dev);
+	bus_attach_children(dev);
 
 	return (0);
 
@@ -194,9 +192,6 @@ pcf_isa_detach(device_t dev)
 	if ((rv = bus_generic_detach(dev)) != 0)
 		return (rv);
 
-	if ((rv = device_delete_child(dev, sc->iicbus)) != 0)
-		return (rv);
-
 	if (sc->res_irq != 0) {
 		bus_teardown_intr(dev, sc->res_irq, sc->intr_cookie);
 		bus_release_resource(dev, SYS_RES_IRQ, sc->rid_irq, sc->res_irq);
@@ -208,4 +203,4 @@ pcf_isa_detach(device_t dev)
 	return (0);
 }
 
-DRIVER_MODULE(pcf_isa, isa, pcf_isa_driver, pcf_isa_devclass, 0, 0);
+DRIVER_MODULE(pcf_isa, isa, pcf_isa_driver, 0, 0);

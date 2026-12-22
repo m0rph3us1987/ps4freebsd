@@ -9,12 +9,9 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)ex_set.c	10.7 (Berkeley) 3/6/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
+#include <sys/time.h>
 
 #include <bitstring.h>
 #include <limits.h>
@@ -26,12 +23,10 @@ static const char sccsid[] = "@(#)ex_set.c	10.7 (Berkeley) 3/6/96";
  * ex_set -- :set
  *	Ex set option.
  *
- * PUBLIC: int ex_set __P((SCR *, EXCMD *));
+ * PUBLIC: int ex_set(SCR *, EXCMD *);
  */
 int
-ex_set(sp, cmdp)
-	SCR *sp;
-	EXCMD *cmdp;
+ex_set(SCR *sp, EXCMD *cmdp)
 {
 	switch(cmdp->argc) {
 	case 0:

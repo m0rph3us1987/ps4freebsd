@@ -22,14 +22,13 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef __ACPI_HPET_H__
 #define	__ACPI_HPET_H__
 
 #define HPET_MEM_WIDTH		0x400	/* Expected memory region size */
+#define HPET_MEM_MIN_WIDTH	0x100	/* Minimum memory region size */
 
 /* General registers */
 #define HPET_CAPABILITIES	0x0	/* General capabilities and ID */
@@ -63,5 +62,16 @@
 #define	HPET_TIMER_FSB_ADDR(x)	((x) * 0x20 + 0x114)
 
 #define	HPET_MIN_CYCLES		128	/* Period considered reliable. */
+
+#ifdef _KERNEL
+struct timecounter;
+struct vdso_timehands;
+struct vdso_timehands32;
+
+uint32_t hpet_vdso_timehands(struct vdso_timehands *vdso_th,
+    struct timecounter *tc);
+uint32_t hpet_vdso_timehands32(struct vdso_timehands32 *vdso_th32,
+    struct timecounter *tc);
+#endif
 
 #endif /* !__ACPI_HPET_H__ */

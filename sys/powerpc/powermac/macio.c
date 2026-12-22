@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2002 by Peter Grehan. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -44,7 +44,6 @@
 
 #include <machine/bus.h>
 #include <machine/intr_machdep.h>
-#include <machine/pmap.h>
 #include <machine/resource.h>
 #include <machine/vmparam.h>
 
@@ -53,6 +52,7 @@
 #include <dev/ofw/openfirm.h>
 
 #include <powerpc/powermac/maciovar.h>
+#include <powerpc/powermac/platform_powermac.h>
 
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pcireg.h>
@@ -69,6 +69,9 @@ struct macio_softc {
 	/* FCR registers */
 	int          sc_memrid;
 	struct resource	*sc_memr;
+
+	/* GPIO offsets */
+	int          sc_timebase;
 };
 
 static MALLOC_DEFINE(M_MACIO, "macio", "macio device information");
@@ -77,16 +80,25 @@ static int  macio_probe(device_t);
 static int  macio_attach(device_t);
 static int  macio_print_child(device_t dev, device_t child);
 static void macio_probe_nomatch(device_t, device_t);
+static struct rman *macio_get_rman(device_t, int, u_int);
 static struct   resource *macio_alloc_resource(device_t, device_t, int, int *,
-					       u_long, u_long, u_long, u_int);
-static int  macio_activate_resource(device_t, device_t, int, int,
-				    struct resource *);
-static int  macio_deactivate_resource(device_t, device_t, int, int,
-				      struct resource *);
-static int  macio_release_resource(device_t, device_t, int, int,
-				   struct resource *);
+					       rman_res_t, rman_res_t, rman_res_t,
+					       u_int);
+static int  macio_adjust_resource(device_t, device_t, struct resource *,
+				  rman_res_t, rman_res_t);
+static int  macio_activate_resource(device_t, device_t, struct resource *);
+static int  macio_deactivate_resource(device_t, device_t, struct resource *);
+static int  macio_release_resource(device_t, device_t, struct resource *);
+static int  macio_map_resource(device_t, device_t, struct resource *,
+			       struct resource_map_request *,
+			       struct resource_map *);
+static int  macio_unmap_resource(device_t, device_t, struct resource *,
+				 struct resource_map *);
 static struct resource_list *macio_get_resource_list (device_t, device_t);
 static ofw_bus_get_devinfo_t macio_get_devinfo;
+#if !defined(__powerpc64__) && defined(SMP)
+static void macio_freeze_timebase(device_t, bool);
+#endif
 
 /*
  * Bus interface definition
@@ -99,20 +111,24 @@ static device_method_t macio_methods[] = {
 	DEVMETHOD(device_shutdown,      bus_generic_shutdown),
 	DEVMETHOD(device_suspend,       bus_generic_suspend),
 	DEVMETHOD(device_resume,        bus_generic_resume),
-	
+
 	/* Bus interface */
 	DEVMETHOD(bus_print_child,      macio_print_child),
 	DEVMETHOD(bus_probe_nomatch,    macio_probe_nomatch),
 	DEVMETHOD(bus_setup_intr,       bus_generic_setup_intr),
 	DEVMETHOD(bus_teardown_intr,    bus_generic_teardown_intr),	
 
+	DEVMETHOD(bus_get_rman,		macio_get_rman),
         DEVMETHOD(bus_alloc_resource,   macio_alloc_resource),
+	DEVMETHOD(bus_adjust_resource,	macio_adjust_resource),
         DEVMETHOD(bus_release_resource, macio_release_resource),
         DEVMETHOD(bus_activate_resource, macio_activate_resource),
         DEVMETHOD(bus_deactivate_resource, macio_deactivate_resource),
+	DEVMETHOD(bus_map_resource,	macio_map_resource),
+	DEVMETHOD(bus_unmap_resource,	macio_unmap_resource),
         DEVMETHOD(bus_get_resource_list, macio_get_resource_list),	
 
-	DEVMETHOD(bus_child_pnpinfo_str, ofw_bus_gen_child_pnpinfo_str),
+	DEVMETHOD(bus_child_pnpinfo,	ofw_bus_gen_child_pnpinfo),
 
 	/* ofw_bus interface */
 	DEVMETHOD(ofw_bus_get_devinfo,	macio_get_devinfo),
@@ -121,7 +137,6 @@ static device_method_t macio_methods[] = {
 	DEVMETHOD(ofw_bus_get_name,	ofw_bus_gen_get_name),
 	DEVMETHOD(ofw_bus_get_node,	ofw_bus_gen_get_node),
 	DEVMETHOD(ofw_bus_get_type,	ofw_bus_gen_get_type),
-
 	{ 0, 0 }
 };
 
@@ -131,9 +146,7 @@ static driver_t macio_pci_driver = {
 	sizeof(struct macio_softc)
 };
 
-devclass_t macio_devclass;
-
-DRIVER_MODULE(macio, pci, macio_pci_driver, macio_devclass, 0, 0);
+EARLY_DRIVER_MODULE(macio, pci, macio_pci_driver, 0, 0, BUS_PASS_BUS);
 
 /*
  * PCI ID search table
@@ -184,7 +197,6 @@ macio_get_quirks(const char *name)
         return (0);
 }
 
-
 /*
  * Add an interrupt to the dev's resource list if present
  */
@@ -201,14 +213,10 @@ macio_add_intr(phandle_t devnode, struct macio_devinfo *dinfo)
 		return;
 	}
 
-	if (OF_searchprop(devnode, "#interrupt-cells", &icells, sizeof(icells))
-	    <= 0)
-		icells = 1;
-
-	nintr = OF_getprop_alloc(devnode, "interrupts", sizeof(*intr), 
+	nintr = OF_getprop_alloc_multi(devnode, "interrupts", sizeof(*intr), 
 		(void **)&intr);
 	if (nintr == -1) {
-		nintr = OF_getprop_alloc(devnode, "AAPL,interrupts", 
+		nintr = OF_getprop_alloc_multi(devnode, "AAPL,interrupts", 
 			sizeof(*intr), (void **)&intr);
 		if (nintr == -1)
 			return;
@@ -221,6 +229,10 @@ macio_add_intr(phandle_t devnode, struct macio_devinfo *dinfo)
 	    <= 0)
 		panic("Interrupt but no interrupt parent!\n");
 
+	if (OF_getprop(OF_node_from_xref(iparent), "#interrupt-cells", &icells,
+	    sizeof(icells)) <= 0)
+		icells = 1;
+
 	for (i = 0; i < nintr; i+=icells) {
 		u_int irq = MAP_IRQ(iparent, intr[i]);
 
@@ -232,16 +244,47 @@ macio_add_intr(phandle_t devnode, struct macio_devinfo *dinfo)
 	}
 }
 
-
 static void
 macio_add_reg(phandle_t devnode, struct macio_devinfo *dinfo)
 {
-	struct	macio_reg *reg;
-	int	i, nreg;
+	struct		macio_reg *reg, *regp;
+	phandle_t 	child;
+	char		buf[8];
+	int		i, layout_id = 0, nreg, res;
 
-	nreg = OF_getprop_alloc(devnode, "reg", sizeof(*reg), (void **)&reg);
+	nreg = OF_getprop_alloc_multi(devnode, "reg", sizeof(*reg), (void **)&reg);
 	if (nreg == -1)
 		return;
+
+        /*
+         *  Some G5's have broken properties in the i2s-a area. If so we try
+         *  to fix it. Right now we know of two different cases, one for
+         *  sound layout-id 36 and the other one for sound layout-id 76.
+         *  What is missing is the base address for the memory addresses.
+         *  We take them from the parent node (i2s) and use the size
+         *  information from the child. 
+         */
+
+        if (reg[0].mr_base == 0) {
+		child = OF_child(devnode);
+		while (child != 0) {
+			res = OF_getprop(child, "name", buf, sizeof(buf));
+			if (res > 0 && strcmp(buf, "sound") == 0)
+				break;
+			child = OF_peer(child);
+		}
+
+                res = OF_getprop(child, "layout-id", &layout_id,
+				sizeof(layout_id));
+
+                if (res > 0 && (layout_id == 36 || layout_id == 76)) {
+                        res = OF_getprop_alloc_multi(OF_parent(devnode), "reg",
+						sizeof(*regp), (void **)&regp);
+                        reg[0] = regp[0];
+                        reg[1].mr_base = regp[1].mr_base;
+                        reg[2].mr_base = regp[1].mr_base + reg[1].mr_size;
+                }
+        } 
 
 	for (i = 0; i < nreg; i++) {
 		resource_list_add(&dinfo->mdi_resources, SYS_RES_MEMORY, i,
@@ -258,7 +301,7 @@ macio_probe(device_t dev)
 {
         int i;
         u_int32_t devid;
-	
+
         devid = pci_get_devid(dev);
         for (i = 0; macio_pci_devlist[i].mpd_desc != NULL; i++) {
                 if (devid == macio_pci_devlist[i].mpd_devid) {
@@ -266,7 +309,7 @@ macio_probe(device_t dev)
                         return (0);
                 }
         }
-	
+
         return (ENXIO);	
 }
 
@@ -284,11 +327,12 @@ macio_attach(device_t dev)
 	phandle_t  subchild;
         device_t cdev;
         u_int reg[3];
+	char compat[32];
 	int error, quirks;
 
 	sc = device_get_softc(dev);
 	root = sc->sc_node = ofw_bus_get_node(dev);
-	
+
 	/*
 	 * Locate the device node and it's base address
 	 */
@@ -296,6 +340,9 @@ macio_attach(device_t dev)
 		       reg, sizeof(reg)) < (ssize_t)sizeof(reg)) {
 		return (ENXIO);
 	}
+
+	/* Used later to see if we have to enable the I2S part. */
+	OF_getprop(root, "compatible", compat, sizeof(compat));
 
 	sc->sc_base = reg[2];
 	sc->sc_size = MACIO_REG_SIZE;
@@ -345,7 +392,7 @@ macio_attach(device_t dev)
 			for (subchild = OF_child(child); subchild != 0;
 			    subchild = OF_peer(subchild))
 				macio_add_intr(subchild, dinfo);
-		cdev = device_add_child(dev, NULL, -1);
+		cdev = device_add_child(dev, NULL, DEVICE_UNIT_ANY);
 		if (cdev == NULL) {
 			device_printf(dev, "<%s>: device_add_child failed\n",
 			    dinfo->mdi_obdinfo.obd_name);
@@ -361,7 +408,8 @@ macio_attach(device_t dev)
 			continue;
 
 		if (strcmp(ofw_bus_get_name(cdev), "bmac") == 0 ||
-		    strcmp(ofw_bus_get_compat(cdev), "bmac+") == 0) {
+		    (ofw_bus_get_compat(cdev) != NULL &&
+		    strcmp(ofw_bus_get_compat(cdev), "bmac+") == 0)) {
 			uint32_t fcr;
 
 			fcr = bus_read_4(sc->sc_memr, HEATHROW_FCR);
@@ -378,11 +426,44 @@ macio_attach(device_t dev)
 			
 			bus_write_4(sc->sc_memr, HEATHROW_FCR, fcr);
 		}
+
+		/*
+		 * Make sure the I2S0 and the I2S0_CLK are enabled.
+		 * On certain G5's they are not.
+		 */
+		if ((strcmp(ofw_bus_get_name(cdev), "i2s") == 0) &&
+		    (strcmp(compat, "K2-Keylargo") == 0)) {
+			uint32_t fcr1;
+
+			fcr1 = bus_read_4(sc->sc_memr, KEYLARGO_FCR1);
+			fcr1 |= FCR1_I2S0_CLK_ENABLE | FCR1_I2S0_ENABLE;
+			bus_write_4(sc->sc_memr, KEYLARGO_FCR1, fcr1);
+		}
 	}
 
-	return (bus_generic_attach(dev));
-}
+#if !defined(__powerpc64__) && defined(SMP)
+	/*
+	 * Detect an SMP G4 machine.
+	 *
+	 * On SMP G4, timebase freeze is via a GPIO on macio.
+	 *
+	 * When we are on an SMP G4, we need to install a handler to
+	 * perform timebase freeze/unfreeze on behalf of the platform.
+	 */
+	if ((child = OF_finddevice("/cpus/PowerPC,G4@0")) != -1 &&
+	    OF_peer(child) != -1) {
+		if (OF_getprop(child, "timebase-enable", &sc->sc_timebase,
+		    sizeof(sc->sc_timebase)) <= 0)
+			sc->sc_timebase = KEYLARGO_GPIO_BASE + 0x09;
+		powermac_register_timebase(dev, macio_freeze_timebase);
+                device_printf(dev, "GPIO timebase control at 0x%x\n",
+		    sc->sc_timebase);
+	}
+#endif
 
+	bus_attach_children(dev);
+	return (0);
+}
 
 static int
 macio_print_child(device_t dev, device_t child)
@@ -396,14 +477,13 @@ macio_print_child(device_t dev, device_t child)
 
         retval += bus_print_child_header(dev, child);
 
-        retval += resource_list_print_type(rl, "mem", SYS_RES_MEMORY, "%#lx");
-        retval += resource_list_print_type(rl, "irq", SYS_RES_IRQ, "%ld");
+        retval += resource_list_print_type(rl, "mem", SYS_RES_MEMORY, "%#jx");
+        retval += resource_list_print_type(rl, "irq", SYS_RES_IRQ, "%jd");
 
         retval += bus_print_child_footer(dev, child);
 
         return (retval);
 }
-
 
 static void
 macio_probe_nomatch(device_t dev, device_t child)
@@ -419,30 +499,37 @@ macio_probe_nomatch(device_t dev, device_t child)
 		if ((type = ofw_bus_get_type(child)) == NULL)
 			type = "(unknown)";
 		device_printf(dev, "<%s, %s>", type, ofw_bus_get_name(child));
-		resource_list_print_type(rl, "mem", SYS_RES_MEMORY, "%#lx");
-		resource_list_print_type(rl, "irq", SYS_RES_IRQ, "%ld");
+		resource_list_print_type(rl, "mem", SYS_RES_MEMORY, "%#jx");
+		resource_list_print_type(rl, "irq", SYS_RES_IRQ, "%jd");
 		printf(" (no driver attached)\n");
 	}
 }
 
+static struct rman *
+macio_get_rman(device_t bus, int type, u_int flags)
+{
+	struct		macio_softc *sc;
+
+	sc = device_get_softc(bus);
+	switch (type) {
+	case SYS_RES_MEMORY:
+	case SYS_RES_IOPORT:
+		return (&sc->sc_mem_rman);
+	default:
+		return (NULL);
+	}
+}
 
 static struct resource *
 macio_alloc_resource(device_t bus, device_t child, int type, int *rid,
-		     u_long start, u_long end, u_long count, u_int flags)
+		     rman_res_t start, rman_res_t end, rman_res_t count,
+		     u_int flags)
 {
-	struct		macio_softc *sc;
-	int		needactivate;
-	struct		resource *rv;
-	struct		rman *rm;
-	u_long		adjstart, adjend, adjcount;
+	rman_res_t	adjstart, adjend, adjcount;
 	struct		macio_devinfo *dinfo;
 	struct		resource_list_entry *rle;
 
-	sc = device_get_softc(bus);
 	dinfo = device_get_ivars(child);
-
-	needactivate = flags & RF_ACTIVE;
-	flags &= ~RF_ACTIVE;
 
 	switch (type) {
 	case SYS_RES_MEMORY:
@@ -471,8 +558,8 @@ macio_alloc_resource(device_t bus, device_t child, int type, int *rid,
 
 		adjcount = adjend - adjstart;
 
-		rm = &sc->sc_mem_rman;
-		break;
+		return (bus_generic_rman_alloc_resource(bus, child, type, rid,
+		    adjstart, adjend, adjcount, flags));
 
 	case SYS_RES_IRQ:
 		/* Check for passthrough from subattachments like macgpio */
@@ -504,89 +591,125 @@ macio_alloc_resource(device_t bus, device_t child, int type, int *rid,
 			      device_get_nameunit(child));
 		return (NULL);
 	}
-
-	rv = rman_reserve_resource(rm, adjstart, adjend, adjcount, flags,
-	    child);
-	if (rv == NULL) {
-		device_printf(bus,
-		    "failed to reserve resource %#lx - %#lx (%#lx) for %s\n",
-		    adjstart, adjend, adjcount, device_get_nameunit(child));
-		return (NULL);
-	}
-
-	rman_set_rid(rv, *rid);
-
-	if (needactivate) {
-		if (bus_activate_resource(child, type, *rid, rv) != 0) {
-                        device_printf(bus,
-				      "failed to activate resource for %s\n",
-				      device_get_nameunit(child));
-			rman_release_resource(rv);
-			return (NULL);
-                }
-        }
-
-	return (rv);
 }
 
-
 static int
-macio_release_resource(device_t bus, device_t child, int type, int rid,
-		       struct resource *res)
+macio_adjust_resource(device_t bus, device_t child, struct resource *r,
+    rman_res_t start, rman_res_t end)
 {
-	if (rman_get_flags(res) & RF_ACTIVE) {
-		int error = bus_deactivate_resource(child, type, rid, res);
-		if (error)
-			return error;
+	switch (rman_get_type(r)) {
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		return (bus_generic_rman_adjust_resource(bus, child, r, start,
+		    end));
+	case SYS_RES_IRQ:
+		return (bus_generic_adjust_resource(bus, child, r, start, end));
+	default:
+		return (EINVAL);
 	}
-
-	return (rman_release_resource(res));
 }
 
+static int
+macio_release_resource(device_t bus, device_t child, struct resource *res)
+{
+	switch (rman_get_type(res)) {
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		return (bus_generic_rman_release_resource(bus, child, res));
+	case SYS_RES_IRQ:
+		return (bus_generic_rl_release_resource(bus, child, res));
+	default:
+		return (EINVAL);
+	}
+}
 
 static int
-macio_activate_resource(device_t bus, device_t child, int type, int rid,
-			   struct resource *res)
+macio_activate_resource(device_t bus, device_t child, struct resource *res)
 {
+	switch (rman_get_type(res)) {
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		return (bus_generic_rman_activate_resource(bus, child, res));
+	case SYS_RES_IRQ:
+		return (bus_generic_activate_resource(bus, child, res));
+	default:
+		return (EINVAL);
+	}
+}
+
+static int
+macio_deactivate_resource(device_t bus, device_t child, struct resource *res)
+{
+	switch (rman_get_type(res)) {
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		return (bus_generic_rman_deactivate_resource(bus, child, res));
+	case SYS_RES_IRQ:
+		return (bus_generic_deactivate_resource(bus, child, res));
+	default:
+		return (EINVAL);
+	}
+}
+
+static int
+macio_map_resource(device_t bus, device_t child, struct resource *r,
+    struct resource_map_request *argsp, struct resource_map *map)
+{
+	struct resource_map_request args;
 	struct macio_softc *sc;
-	void    *p;
+	rman_res_t length, start;
+	int error;
+
+	/* Resources must be active to be mapped. */
+	if (!(rman_get_flags(r) & RF_ACTIVE))
+		return (ENXIO);
+
+	/* Mappings are only supported on I/O and memory resources. */
+	switch (rman_get_type(r)) {
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		break;
+	default:
+		return (EINVAL);
+	}
+
+	resource_init_map_request(&args);
+	error = resource_validate_map_request(r, argsp, &args, &start, &length);
+	if (error)
+		return (error);
+
+	if (bootverbose)
+		printf("nexus mapdev: start %jx, len %jd\n",
+		    (uintmax_t)start, (uintmax_t)length);
 
 	sc = device_get_softc(bus);
-
-	if (type == SYS_RES_IRQ)
-                return (bus_activate_resource(bus, type, rid, res));
-
-	if ((type == SYS_RES_MEMORY) || (type == SYS_RES_IOPORT)) {
-		p = pmap_mapdev((vm_offset_t)rman_get_start(res) + sc->sc_base,
-				(vm_size_t)rman_get_size(res));
-		if (p == NULL)
-			return (ENOMEM);
-		rman_set_virtual(res, p);
-		rman_set_bustag(res, &bs_le_tag);
-		rman_set_bushandle(res, (u_long)p);
-	}
-
-	return (rman_activate_resource(res));
+	map->r_vaddr = pmap_mapdev_attr((vm_paddr_t)start + sc->sc_base,
+	    length, args.memattr);
+	if (map->r_vaddr == NULL)
+		return (ENOMEM);
+	map->r_size = length;
+	map->r_bustag = &bs_le_tag;
+	map->r_bushandle = (bus_space_handle_t)map->r_vaddr;
+	return (0);
 }
-
 
 static int
-macio_deactivate_resource(device_t bus, device_t child, int type, int rid,
-			  struct resource *res)
+macio_unmap_resource(device_t bus, device_t child, struct resource *r,
+    struct resource_map *map)
 {
-        /*
-         * If this is a memory resource, unmap it.
-         */
-        if ((type == SYS_RES_MEMORY) || (type == SYS_RES_IOPORT)) {
-		u_int32_t psize;
-
-		psize = rman_get_size(res);
-		pmap_unmapdev((vm_offset_t)rman_get_virtual(res), psize);
+	/*
+	 * If this is a memory resource, unmap it.
+	 */
+	switch (rman_get_type(r)) {
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		pmap_unmapdev(map->r_vaddr, map->r_size);
+		break;
+	default:
+		return (EINVAL);
 	}
-
-	return (rman_deactivate_resource(res));
+	return (0);
 }
-
 
 static struct resource_list *
 macio_get_resource_list (device_t dev, device_t child)
@@ -605,3 +728,62 @@ macio_get_devinfo(device_t dev, device_t child)
 	dinfo = device_get_ivars(child);
 	return (&dinfo->mdi_obdinfo);
 }
+
+int
+macio_enable_wireless(device_t dev, bool enable)
+{
+	struct macio_softc *sc = device_get_softc(dev);
+	uint32_t x;
+
+	if (enable) {
+		x = bus_read_4(sc->sc_memr, KEYLARGO_FCR2);
+		x |= 0x4;
+		bus_write_4(sc->sc_memr, KEYLARGO_FCR2, x);
+
+		/* Enable card slot. */
+		bus_write_1(sc->sc_memr, KEYLARGO_GPIO_BASE + 0x0f, 5);
+		DELAY(1000);
+		bus_write_1(sc->sc_memr, KEYLARGO_GPIO_BASE + 0x0f, 4);
+		DELAY(1000);
+		x = bus_read_4(sc->sc_memr, KEYLARGO_FCR2);
+		x &= ~0x80000000;
+
+		bus_write_4(sc->sc_memr, KEYLARGO_FCR2, x);
+		/* out8(gpio + 0x10, 4); */
+
+		bus_write_1(sc->sc_memr, KEYLARGO_EXTINT_GPIO_REG_BASE + 0x0b, 0);
+		bus_write_1(sc->sc_memr, KEYLARGO_EXTINT_GPIO_REG_BASE + 0x0a, 0x28);
+		bus_write_1(sc->sc_memr, KEYLARGO_EXTINT_GPIO_REG_BASE + 0x0d, 0x28);
+		bus_write_1(sc->sc_memr, KEYLARGO_GPIO_BASE + 0x0d, 0x28);
+		bus_write_1(sc->sc_memr, KEYLARGO_GPIO_BASE + 0x0e, 0x28);
+		bus_write_4(sc->sc_memr, 0x1c000, 0);
+
+		/* Initialize the card. */
+		bus_write_4(sc->sc_memr, 0x1a3e0, 0x41);
+		x = bus_read_4(sc->sc_memr, KEYLARGO_FCR2);
+		x |= 0x80000000;
+		bus_write_4(sc->sc_memr, KEYLARGO_FCR2, x);
+	} else {
+		x = bus_read_4(sc->sc_memr, KEYLARGO_FCR2);
+		x &= ~0x4;
+		bus_write_4(sc->sc_memr, KEYLARGO_FCR2, x);
+		/* out8(gpio + 0x10, 0); */
+	}
+
+	return (0);
+}
+
+#if !defined(__powerpc64__) && defined(SMP)
+static void
+macio_freeze_timebase(device_t dev, bool freeze)
+{
+	struct macio_softc *sc = device_get_softc(dev);
+
+	if (freeze) {
+		bus_write_1(sc->sc_memr, sc->sc_timebase, 4);
+	} else {
+		bus_write_1(sc->sc_memr, sc->sc_timebase, 0);
+	}
+	bus_read_1(sc->sc_memr, sc->sc_timebase);
+}
+#endif

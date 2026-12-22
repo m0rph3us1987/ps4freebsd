@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Joseph Koshy
  * All rights reserved.
  *
@@ -22,19 +24,18 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _DEV_HWPMC_CORE_H_
 #define	_DEV_HWPMC_CORE_H_ 1
 
-/*
- * Fixed-function PMCs.
- */
-struct pmc_md_iaf_op_pmcallocate {
-	uint16_t	pm_iaf_flags;	/* additional flags */
-};
+#define	IA32_PERF_CAPABILITIES		0x345
+#define	PERFCAP_LBR_FORMAT		0x003f
+#define	PERFCAP_PEBS_TRAP		0x0040
+#define	PERFCAP_PEBS_SAVEARCH		0x0080
+#define	PERFCAP_PEBS_RECFORMAT		0x0f00
+#define	PERFCAP_SMM_FREEZE		0x1000
+#define	PERFCAP_FW_WRITE		0x2000	/* full width write aliases */
 
 #define	IAF_OS		0x1
 #define	IAF_USR		0x2
@@ -45,12 +46,12 @@ struct pmc_md_iaf_op_pmcallocate {
  * Programmable PMCs.
  */
 struct pmc_md_iap_op_pmcallocate {
-	uint32_t	pm_iap_config;
+	uint64_t	pm_iap_config;
 	uint64_t	pm_iap_rsp;
 };
 
 #define	IAP_EVSEL(C)	((C) & 0xFF)
-#define	IAP_UMASK(C)	((C) & 0xFF00)
+#define	IAP_UMASK(C)	(((C) & 0xFF) << 8)
 #define	IAP_USR		(1 << 16)
 #define	IAP_OS		(1 << 17)
 #define	IAP_EDGE	(1 << 18)
@@ -59,6 +60,9 @@ struct pmc_md_iap_op_pmcallocate {
 #define	IAP_EN		(1 << 22)
 #define	IAP_INV		(1 << 23)
 #define	IAP_CMASK(C)	(((C) & 0xFF) << 24)
+
+#define	IAP_EVSEL_GET(C)	((C) & 0xFF)
+#define	IAP_UMASK_GET(C)	(((C) & 0xFF00) >> 8)
 
 #define	IA_OFFCORE_RSP_MASK_I7WM	0x000000F7FF
 #define	IA_OFFCORE_RSP_MASK_SBIB	0x3F807F8FFF
@@ -69,9 +73,8 @@ struct pmc_md_iap_op_pmcallocate {
  * Fixed-function counters.
  */
 
-#define	IAF_MASK				0xF
+#define	IAF_MASK				0x000000010000000f
 
-#define	IAF_COUNTER_MASK			0x0000ffffffffffff
 #define	IAF_CTR0				0x309
 #define	IAF_CTR1				0x30A
 #define	IAF_CTR2				0x30B
@@ -80,37 +83,50 @@ struct pmc_md_iap_op_pmcallocate {
  * The IAF_CTRL MSR is laid out in the following way.
  *
  * Bit Position    Use
- * 63 - 12         Reserved (do not touch)
+ * 63 - 45         Reserved (do not touch)
+ * 44              Ctr 3 Adaptive Record (v5)
+ * 43 - 41         Reserved (do not touch)
+ * 40              Ctr 2 Adaptive Record (v5)
+ * 39 - 37         Reserved (do not touch)
+ * 36              Ctr 1 Adaptive Record (v5)
+ * 35 - 33         Reserved (do not touch)
+ * 32              Ctr 0 Adaptive Record (v5)
+ * 15              Ctr 3 PMI
+ * 14              Ctr 3 Any Thread (v3)
+ * 13-12           Ctr 3 Enable
  * 11              Ctr 2 PMI
- * 10              Reserved (do not touch)
+ * 10              Ctr 2 Any Thread (v3)
  * 9-8             Ctr 2 Enable
  * 7               Ctr 1 PMI
- * 6               Reserved (do not touch)
+ * 6               Ctr 1 Any Thread (v3)
  * 5-4             Ctr 1 Enable
  * 3               Ctr 0 PMI
- * 2               Reserved (do not touch)
+ * 2               Ctr 0 Any Thread (v3)
  * 1-0             Ctr 0 Enable (3: All Levels, 2: User, 1: OS, 0: Disable)
  */
 
 #define	IAF_OFFSET				32
 #define	IAF_CTRL				0x38D
-#define	IAF_CTRL_MASK				0x0000000000000bbb
 
 /*
  * Programmable counters.
  */
 
 #define	IAP_PMC0				0x0C1
+#define	IAP_A_PMC0				0x4C1
 
 /*
  * IAP_EVSEL(n) is laid out in the following way.
  *
  * Bit Position    Use
- * 63-31           Reserved (do not touch)
+ * 63-35           Reserved (do not touch)
+ * 34              Adaptive Record (v5)
+ * 33              IN_TX (v3)
+ * 32              IN_TXCP (v3)
  * 31-24           Counter Mask
  * 23              Invert
  * 22              Enable
- * 21              Reserved (do not touch)
+ * 21              Any Thread (v3)
  * 20              APIC Interrupt Enable
  * 19              Pin Control
  * 18              Edge Detect
@@ -120,7 +136,6 @@ struct pmc_md_iap_op_pmcallocate {
  * 7-0             Event Select
  */
 
-#define	IAP_EVSEL_MASK				0x00000000ffdfffff
 #define	IAP_EVSEL0				0x186
 
 /*
@@ -132,29 +147,32 @@ struct pmc_md_iap_op_pmcallocate {
 #define	IA_GLOBAL_CTRL				0x38F
 
 /*
- * IA_GLOBAL_CTRL is layed out in the following way.
+ * IA_GLOBAL_CTRL is laid out in the following way.
  * 
  * Bit Position    Use
- * 63-35           Reserved (do not touch)
+ * 63-49           Reserved (do not touch)
+ * 48              Perf Metrics Enable (v5)
+ * 47-36           Reserved (do not touch)
+ * 35              IAF Counter 3 Enable
  * 34              IAF Counter 2 Enable
  * 33              IAF Counter 1 Enable
  * 32              IAF Counter 0 Enable
  * 31-0            Depends on programmable counters
  */
 
-/* The mask is only for the fixed porttion of the register. */
-#define	IAF_GLOBAL_CTRL_MASK			0x0000000700000000
-
-/* The mask is only for the programmable porttion of the register. */
-#define IAP_GLOBAL_CTRL_MASK			0x00000000ffffffff
-
-/* The mask is for both the fixed and programmable porttions of the register. */
-#define IA_GLOBAL_CTRL_MASK			0x00000007ffffffff
-
 #define	IA_GLOBAL_OVF_CTRL			0x390
+#define	IA_GLOBAL_STATUS_RESET			0x390
+#define	IA_GLOBAL_STATUS_SET			0x391		/* v4 */
 
 #define	IA_GLOBAL_STATUS_FLAG_CONDCHG		(1ULL << 63)
 #define	IA_GLOBAL_STATUS_FLAG_OVFBUF		(1ULL << 62)
+#define	IA_GLOBAL_STATUS_FLAG_OVFUNCORE		(1ULL << 61)	/* v3 */
+#define	IA_GLOBAL_STATUS_FLAG_ASCI		(1ULL << 60)	/* v4 */
+#define	IA_GLOBAL_STATUS_FLAG_CTR_FRZ		(1ULL << 59)	/* v4 */
+#define	IA_GLOBAL_STATUS_FLAG_LBP_FRZ		(1ULL << 58)	/* v4 */
+#define	IA_GLOBAL_STATUS_FLAG_TRACETOPAPMI	(1ULL << 55)	/* v4 */
+
+#define	IA_GLOBAL_INUSE				0x392		/* v4 */
 
 /*
  * Offcore response configuration.
@@ -167,7 +185,7 @@ struct pmc_md_iaf_pmc {
 };
 
 struct pmc_md_iap_pmc {
-	uint32_t	pm_iap_evsel;
+	uint64_t	pm_iap_evsel;
 	uint64_t	pm_iap_rsp;
 };
 
@@ -175,15 +193,14 @@ struct pmc_md_iap_pmc {
  * Prototypes.
  */
 
-int	pmc_core_initialize(struct pmc_mdep *_md, int _maxcpu);
+int	pmc_core_initialize(struct pmc_mdep *_md, int _maxcpu,
+	    int _version_override);
 void	pmc_core_finalize(struct pmc_mdep *_md);
 
 int	pmc_iaf_initialize(struct pmc_mdep *_md, int _maxcpu, int _npmc, int _width);
-void	pmc_iaf_finalize(struct pmc_mdep *_md);
 
 int	pmc_iap_initialize(struct pmc_mdep *_md, int _maxcpu, int _npmc, int _width,
 	    int _flags);
-void	pmc_iap_finalize(struct pmc_mdep *_md);
 
 #endif	/* _KERNEL */
 #endif	/* _DEV_HWPMC_CORE_H */

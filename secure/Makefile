@@ -1,37 +1,39 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+SUBDIR= lib .WAIT \
+	libexec usr.bin usr.sbin
+SUBDIR_PARALLEL=
 
-SUBDIR= lib libexec usr.bin usr.sbin
+SUBDIR.${MK_TESTS}+= tests
+
+SUBDIR.${MK_CAROOT}+= caroot
 
 # These are the programs which depend on crypto, but not Kerberos.
 SPROGS=	lib/libfetch lib/libpam lib/libradius lib/libtelnet	\
 	bin/ed libexec/telnetd usr.bin/fetch usr.bin/telnet	\
-	usr.sbin/pkg_install usr.sbin/ppp usr.sbin/tcpdump/tcpdump
+	usr.sbin/ppp usr.sbin/tcpdump/tcpdump
 .if ${MK_SENDMAIL} != "no"
 SPROGS+=usr.sbin/sendmail
 .endif
 
 # This target is used to rebuild these programs with crypto.
-secure:
+secure: .MAKE .PHONY
 .for entry in ${SPROGS}
-	cd ${.CURDIR}/../${entry}; \
+	cd ${.CURDIR:H}/${entry}; \
 	${MAKE} cleandir; \
 	${MAKE} obj; \
-	${MAKE} depend; \
 	${MAKE} all; \
 	${MAKE} install
 .endfor
 
 # This target is used to rebuild these programs without crypto.
-insecure:
+insecure: .MAKE .PHONY
 .for entry in ${SPROGS}
-	cd ${.CURDIR}/../${entry}; \
-	${MAKE} -DWITHOUT_CRYPT cleandir; \
-	${MAKE} -DWITHOUT_CRYPT obj; \
-	${MAKE} -DWITHOUT_CRYPT depend; \
-	${MAKE} -DWITHOUT_CRYPT all; \
-	${MAKE} -DWITHOUT_CRYPT install
+	cd ${.CURDIR:H}/${entry}; \
+	${MAKE} MK_CRYPT=no cleandir; \
+	${MAKE} MK_CRYPT=no obj; \
+	${MAKE} MK_CRYPT=no all; \
+	${MAKE} MK_CRYPT=no install
 .endfor
 
 .include <bsd.subdir.mk>

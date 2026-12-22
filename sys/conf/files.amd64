@@ -1,93 +1,52 @@
 # This file tells config what files go into building a kernel,
 # files marked standard are always included.
 #
-# $FreeBSD$
 #
+
+# common files stuff between i386 and amd64
+include 	"conf/files.x86"
+
 # The long compile-with and dependency lines are required because of
 # limitations in config: backslash-newline doesn't work in strings, and
 # dependency lines other than the first are silently ignored.
 #
 #
-linux32_genassym.o		optional	compat_linux32		\
-	dependency 	"$S/amd64/linux32/linux32_genassym.c"		\
-	compile-with	"${CC} ${CFLAGS:N-fno-common} -c ${.IMPSRC}"	\
-	no-obj no-implicit-rule						\
-	clean		"linux32_genassym.o"
+elf-vdso.so.o			standard				\
+	dependency	"$S/amd64/amd64/sigtramp.S assym.inc $S/conf/vdso_amd64.ldscript $S/tools/amd64_vdso.sh" \
+	compile-with	"env AWK='${AWK}' NM='${NM}' LD='${LD}' CC='${CC}' OBJCOPY='${OBJCOPY}' ELFDUMP='${ELFDUMP}' S='${S}' sh $S/tools/amd64_vdso.sh" \
+	no-ctfconvert	\
+	no-implicit-rule before-depend	\
+	clean		"elf-vdso.so.o elf-vdso.so.1 vdso_offsets.h sigtramp.pico"
 #
-linux32_assym.h			optional	compat_linux32		\
-	dependency 	"$S/kern/genassym.sh linux32_genassym.o"	\
-	compile-with	"sh $S/kern/genassym.sh linux32_genassym.o > ${.TARGET}" \
-	no-obj no-implicit-rule before-depend				\
-	clean		"linux32_assym.h"
+elf-vdso32.so.o			optional	compat_freebsd32		\
+	dependency	"$S/amd64/ia32/ia32_sigtramp.S ia32_assym.h $S/conf/vdso_amd64_ia32.ldscript $S/tools/amd64_ia32_vdso.sh" \
+	compile-with	"env AWK='${AWK}' NM='${NM}' LD='${LD}' CC='${CC}' OBJCOPY='${OBJCOPY}' ELFDUMP='${ELFDUMP}' S='${S}' sh $S/tools/amd64_ia32_vdso.sh" \
+	no-ctfconvert	\
+	no-implicit-rule before-depend	\
+	clean		"elf-vdso32.so.o elf-vdso32.so.1 vdso_ia32_offsets.h ia32_sigtramp.pico"
 #
 ia32_genassym.o			standard				\
-	dependency 	"$S/compat/ia32/ia32_genassym.c"		\
-	compile-with	"${CC} ${CFLAGS:N-fno-common} -c ${.IMPSRC}"	\
+	dependency 	"$S/compat/ia32/ia32_genassym.c offset.inc"		\
+	compile-with	"${CC} ${CFLAGS:N-flto*:N-fno-common:N-fsanitize*:N-fno-sanitize*} -fcommon -c ${.IMPSRC}" \
 	no-obj no-implicit-rule						\
 	clean		"ia32_genassym.o"
 #
 ia32_assym.h			standard				\
 	dependency 	"$S/kern/genassym.sh ia32_genassym.o"		\
-	compile-with	"env NM='${NM}' sh $S/kern/genassym.sh ia32_genassym.o > ${.TARGET}" \
+	compile-with	"env NM='${NM}' NMFLAGS='${NMFLAGS}' sh $S/kern/genassym.sh ia32_genassym.o > ${.TARGET}" \
 	no-obj no-implicit-rule before-depend				\
 	clean		"ia32_assym.h"
 #
-font.h				optional	sc_dflt_font		\
-	compile-with	"uudecode < /usr/share/syscons/fonts/${SC_DFLT_FONT}-8x16.fnt && file2c 'static u_char dflt_font_16[16*256] = {' '};' < ${SC_DFLT_FONT}-8x16 > font.h && uudecode < /usr/share/syscons/fonts/${SC_DFLT_FONT}-8x14.fnt && file2c 'static u_char dflt_font_14[14*256] = {' '};' < ${SC_DFLT_FONT}-8x14 >> font.h && uudecode < /usr/share/syscons/fonts/${SC_DFLT_FONT}-8x8.fnt && file2c 'static u_char dflt_font_8[8*256] = {' '};' < ${SC_DFLT_FONT}-8x8 >> font.h"									\
-	no-obj no-implicit-rule before-depend				\
-	clean		"font.h ${SC_DFLT_FONT}-8x14 ${SC_DFLT_FONT}-8x16 ${SC_DFLT_FONT}-8x8"
-#
-atkbdmap.h			optional	atkbd_dflt_keymap	\
-	compile-with	"/usr/sbin/kbdcontrol -L ${ATKBD_DFLT_KEYMAP} | sed -e 's/^static keymap_t.* = /static keymap_t key_map = /' -e 's/^static accentmap_t.* = /static accentmap_t accent_map = /' > atkbdmap.h"			\
-	no-obj no-implicit-rule before-depend				\
-	clean		"atkbdmap.h"
-#
-ukbdmap.h			optional	ukbd_dflt_keymap	\
-	compile-with	"/usr/sbin/kbdcontrol -L ${UKBD_DFLT_KEYMAP} | sed -e 's/^static keymap_t.* = /static keymap_t key_map = /' -e 's/^static accentmap_t.* = /static accentmap_t accent_map = /' > ukbdmap.h"			\
-	no-obj no-implicit-rule before-depend				\
-	clean		"ukbdmap.h"
-#
-nvenetlib.o			optional	nve pci			\
-	dependency	"$S/contrib/dev/nve/amd64/nvenetlib.o.bz2.uu"	\
-	compile-with	"uudecode $S/contrib/dev/nve/amd64/nvenetlib.o.bz2.uu ; bzip2 -df nvenetlib.o.bz2" \
-	no-implicit-rule
-#
-os+%DIKED-nve.h		optional	nve pci			\
-	dependency	"$S/contrib/dev/nve/os.h"			\
-	compile-with	"sed -e 's/^.*#include.*phy\.h.*$$//' $S/contrib/dev/nve/os.h > os+%DIKED-nve.h" \
-	no-implicit-rule no-obj before-depend				\
-	clean		"os+%DIKED-nve.h"
-#
-hpt27xx_lib.o			optional	hpt27xx			\
-	dependency	"$S/dev/hpt27xx/amd64-elf.hpt27xx_lib.o.uu"	\
-	compile-with	"uudecode < $S/dev/hpt27xx/amd64-elf.hpt27xx_lib.o.uu" \
-	no-implicit-rule
-#
-hptmvraid.o			optional	hptmv			\
-	dependency	"$S/dev/hptmv/amd64-elf.raid.o.uu"	\
-	compile-with	"uudecode < $S/dev/hptmv/amd64-elf.raid.o.uu" \
-	no-implicit-rule
-#
-hptnr_lib.o			optional	hptnr			\
-	dependency	"$S/dev/hptnr/amd64-elf.hptnr_lib.o.uu"	\
-	compile-with	"uudecode < $S/dev/hptnr/amd64-elf.hptnr_lib.o.uu" \
-	no-implicit-rule
-#
-hptrr_lib.o			optional	hptrr			\
-	dependency	"$S/dev/hptrr/amd64-elf.hptrr_lib.o.uu"		\
-	compile-with	"uudecode < $S/dev/hptrr/amd64-elf.hptrr_lib.o.uu" \
-	no-implicit-rule
-#
 amd64/acpica/acpi_machdep.c	optional	acpi
-amd64/acpica/acpi_switch.S	optional	acpi
+amd64/acpica/acpi_wakeup.c	optional	acpi
 acpi_wakecode.o			optional	acpi			\
-	dependency	"$S/amd64/acpica/acpi_wakecode.S assym.s"	\
+	dependency	"$S/amd64/acpica/acpi_wakecode.S assym.inc"	\
 	compile-with	"${NORMAL_S}"					\
 	no-obj no-implicit-rule before-depend				\
 	clean		"acpi_wakecode.o"
 acpi_wakecode.bin		optional	acpi			\
 	dependency	"acpi_wakecode.o"				\
-	compile-with	"objcopy -S -O binary acpi_wakecode.o ${.TARGET}" \
+	compile-with	"${OBJCOPY} -S -O binary acpi_wakecode.o ${.TARGET}" \
 	no-obj no-implicit-rule	before-depend				\
 	clean		"acpi_wakecode.bin"
 acpi_wakecode.h			optional	acpi			\
@@ -101,150 +60,189 @@ acpi_wakedata.h			optional	acpi			\
 	no-obj no-implicit-rule	before-depend				\
 	clean		"acpi_wakedata.h"
 #
-amd64/acpica/acpi_wakeup.c	optional	acpi
-amd64/amd64/amd64_mem.c		optional	mem
 #amd64/amd64/apic_vector.S	standard
-amd64/amd64/atomic.c		standard
-amd64/amd64/autoconf.c		standard
 amd64/amd64/bios.c		standard
 amd64/amd64/bpf_jit_machdep.c	optional	bpf_jitter
+amd64/amd64/copyout.c		standard
 amd64/amd64/cpu_switch.S	standard
 amd64/amd64/db_disasm.c		optional	ddb
 amd64/amd64/db_interface.c	optional	ddb
 amd64/amd64/db_trace.c		optional	ddb
+amd64/amd64/efirt_machdep.c	optional	efirt
+amd64/amd64/efirt_support.S	optional	efirt
 amd64/amd64/elf_machdep.c	standard
 amd64/amd64/exception.S		standard
+amd64/amd64/exec_machdep.c	standard
 amd64/amd64/fpu.c		standard
 amd64/amd64/gdb_machdep.c	optional	gdb
-amd64/amd64/identcpu.c		standard
-amd64/amd64/in_cksum.c		optional	inet | inet6
 amd64/amd64/initcpu.c		standard
 amd64/amd64/io.c		optional	io
-amd64/amd64/legacy.c		standard
 amd64/amd64/locore.S		standard	no-obj
+amd64/amd64/xen-locore.S	optional	xenhvm \
+	compile-with "${NORMAL_S} -g0" \
+	no-ctfconvert
 amd64/amd64/machdep.c		standard
 amd64/amd64/mem.c		optional	mem
 amd64/amd64/minidump_machdep.c	standard
-amd64/amd64/mp_machdep.c	optional	smp
-amd64/amd64/mp_watchdog.c	optional	mp_watchdog smp
-amd64/amd64/mpboot.S		optional	smp
+amd64/amd64/mp_machdep.c	standard
+amd64/amd64/mpboot.S		standard
 amd64/amd64/pmap.c		standard
-amd64/amd64/prof_machdep.c	optional	profiling-routine
 amd64/amd64/ptrace_machdep.c	standard
-amd64/amd64/sigtramp.S		standard
-amd64/amd64/stack_machdep.c	optional	ddb | stack
 amd64/amd64/support.S		standard
 amd64/amd64/sys_machdep.c	standard
 amd64/amd64/trap.c		standard
 amd64/amd64/uio_machdep.c	standard
-amd64/amd64/uma_machdep.c	standard
 amd64/amd64/vm_machdep.c	standard
 amd64/pci/pci_cfgreg.c		optional	pci
-crypto/aesni/aesencdec_amd64.S	optional aesni
+cddl/dev/dtrace/amd64/dtrace_asm.S			optional dtrace compile-with "${DTRACE_S}"
+cddl/dev/dtrace/amd64/dtrace_subr.c			optional dtrace compile-with "${DTRACE_C}"
 crypto/aesni/aeskeys_amd64.S	optional aesni
-crypto/aesni/aesni.c		optional aesni
-crypto/aesni/aesni_wrap.c	optional aesni
-crypto/blowfish/bf_enc.c	optional	crypto | ipsec 
-crypto/des/des_enc.c		optional	crypto | ipsec | netsmb
-crypto/via/padlock.c		optional	padlock
-crypto/via/padlock_cipher.c	optional	padlock
-crypto/via/padlock_hash.c	optional	padlock
-dev/acpica/acpi_if.m		standard
-dev/acpi_support/acpi_wmi_if.m	standard
-dev/agp/agp_amd64.c		optional	agp
-dev/agp/agp_i810.c		optional	agp
-dev/agp/agp_intel.c		optional	agp
-dev/agp/agp_via.c		optional	agp
-dev/amdsbwd/amdsbwd.c		optional	amdsbwd
-dev/amdtemp/amdtemp.c		optional	amdtemp
-dev/arcmsr/arcmsr.c		optional	arcmsr pci
+crypto/des/des_enc.c		optional	netsmb
+crypto/openssl/amd64/aes-gcm-avx512.S	optional ossl
+crypto/openssl/amd64/aesni-x86_64.S	optional ossl
+crypto/openssl/amd64/aesni-gcm-x86_64.S	optional ossl
+crypto/openssl/amd64/chacha-x86_64.S	optional ossl
+crypto/openssl/amd64/ghash-x86_64.S	optional ossl
+crypto/openssl/amd64/poly1305-x86_64.S	optional ossl
+crypto/openssl/amd64/sha1-x86_64.S	optional ossl
+crypto/openssl/amd64/sha256-x86_64.S	optional ossl
+crypto/openssl/amd64/sha512-x86_64.S	optional ossl
+crypto/openssl/amd64/ossl_aes_gcm_avx512.c	optional ossl
+crypto/openssl/ossl_aes_gcm.c	optional ossl
+dev/amdgpio/amdgpio.c		optional	amdgpio
 dev/asmc/asmc.c			optional	asmc isa
-dev/atkbdc/atkbd.c		optional	atkbd atkbdc
-dev/atkbdc/atkbd_atkbdc.c	optional	atkbd atkbdc
-dev/atkbdc/atkbdc.c		optional	atkbdc
-dev/atkbdc/atkbdc_isa.c		optional	atkbdc isa
-dev/atkbdc/atkbdc_subr.c	optional	atkbdc
-dev/atkbdc/psm.c		optional	psm atkbdc
-dev/bxe/bxe.c                   optional	bxe pci
-dev/bxe/bxe_stats.c             optional	bxe pci
-dev/bxe/bxe_debug.c             optional	bxe pci
-dev/bxe/ecore_sp.c              optional	bxe pci
-dev/bxe/bxe_elink.c             optional	bxe pci
-dev/bxe/57710_init_values.c     optional	bxe pci
-dev/bxe/57711_init_values.c     optional	bxe pci
-dev/bxe/57712_init_values.c     optional	bxe pci
-dev/coretemp/coretemp.c		optional	coretemp
-dev/cpuctl/cpuctl.c		optional	cpuctl
-dev/dpms/dpms.c			optional	dpms
-# There are no systems with isa slots, so all ed isa entries should go..
-dev/ed/if_ed_3c503.c		optional	ed isa ed_3c503
-dev/ed/if_ed_isa.c		optional	ed isa
-dev/ed/if_ed_wd80x3.c		optional	ed isa
-dev/ed/if_ed_hpp.c		optional	ed isa ed_hpp
-dev/ed/if_ed_sic.c		optional	ed isa ed_sic
-dev/fb/fb.c			optional	fb | vga
-dev/fb/s3_pci.c			optional	s3pci
-dev/fb/vesa.c			optional	vga vesa
-dev/fb/vga.c			optional	vga
-dev/ichwd/ichwd.c		optional	ichwd
-dev/if_ndis/if_ndis.c		optional	ndis
-dev/if_ndis/if_ndis_pccard.c	optional	ndis pccard
-dev/if_ndis/if_ndis_pci.c	optional	ndis cardbus | ndis pci
-dev/if_ndis/if_ndis_usb.c	optional	ndis usb
-dev/io/iodev.c			optional	io
-dev/ipmi/ipmi.c			optional	ipmi
-dev/ipmi/ipmi_acpi.c		optional	ipmi acpi
-dev/ipmi/ipmi_isa.c		optional	ipmi isa
-dev/ipmi/ipmi_kcs.c		optional	ipmi
-dev/ipmi/ipmi_smic.c		optional	ipmi
-dev/ipmi/ipmi_smbus.c		optional	ipmi smbus
-dev/ipmi/ipmi_smbios.c		optional	ipmi
-dev/ipmi/ipmi_ssif.c		optional	ipmi smbus
-dev/ipmi/ipmi_pci.c		optional	ipmi pci
-dev/ipmi/ipmi_linux.c		optional	ipmi compat_linux32
-dev/fdc/fdc.c			optional	fdc
-dev/fdc/fdc_acpi.c		optional	fdc
-dev/fdc/fdc_isa.c		optional	fdc isa
-dev/fdc/fdc_pccard.c		optional	fdc pccard
-dev/hpt27xx/hpt27xx_os_bsd.c	optional	hpt27xx
-dev/hpt27xx/hpt27xx_osm_bsd.c	optional	hpt27xx
-dev/hpt27xx/hpt27xx_config.c	optional	hpt27xx
-dev/hptmv/entry.c		optional	hptmv
-dev/hptmv/mv.c			optional	hptmv
-dev/hptmv/gui_lib.c		optional	hptmv
-dev/hptmv/hptproc.c		optional	hptmv
-dev/hptmv/ioctl.c		optional	hptmv
-dev/hptnr/hptnr_os_bsd.c	optional	hptnr
-dev/hptnr/hptnr_osm_bsd.c	optional	hptnr
-dev/hptnr/hptnr_config.c	optional	hptnr
-dev/hptrr/hptrr_os_bsd.c	optional	hptrr
-dev/hptrr/hptrr_osm_bsd.c	optional	hptrr
-dev/hptrr/hptrr_config.c	optional	hptrr
-dev/hwpmc/hwpmc_amd.c		optional	hwpmc
-dev/hwpmc/hwpmc_intel.c		optional	hwpmc
-dev/hwpmc/hwpmc_core.c		optional	hwpmc
-dev/hwpmc/hwpmc_uncore.c	optional	hwpmc
-dev/hwpmc/hwpmc_piv.c		optional	hwpmc
-dev/hwpmc/hwpmc_tsc.c		optional	hwpmc
-dev/hwpmc/hwpmc_x86.c		optional	hwpmc
-dev/kbd/kbd.c			optional	atkbd | sc | ukbd | vt
-dev/lindev/full.c		optional	lindev
-dev/lindev/lindev.c		optional	lindev
-dev/nfe/if_nfe.c		optional	nfe pci
-dev/nvd/nvd.c			optional	nvd nvme
-dev/nve/if_nve.c		optional	nve pci
-dev/nvme/nvme.c			optional	nvme
-dev/nvme/nvme_ctrlr.c		optional	nvme
-dev/nvme/nvme_ctrlr_cmd.c	optional	nvme
-dev/nvme/nvme_ns.c		optional	nvme
-dev/nvme/nvme_ns_cmd.c		optional	nvme
-dev/nvme/nvme_qpair.c		optional	nvme
-dev/nvme/nvme_sysctl.c		optional	nvme
-dev/nvme/nvme_test.c		optional	nvme
-dev/nvme/nvme_util.c		optional	nvme
-dev/nvram/nvram.c		optional	nvram isa
-dev/random/ivy.c		optional	random rdrand_rng
-dev/random/nehemiah.c		optional	random padlock_rng
+dev/asmc/asmcmmio.c		optional	asmc isa
+dev/axgbe/if_axgbe_pci.c	optional	axp
+dev/axgbe/xgbe-desc.c		optional	axp
+dev/axgbe/xgbe-dev.c		optional	axp
+dev/axgbe/xgbe-drv.c		optional	axp
+dev/axgbe/xgbe-mdio.c		optional	axp
+dev/axgbe/xgbe-sysctl.c		optional	axp
+dev/axgbe/xgbe-txrx.c		optional	axp
+dev/axgbe/xgbe_osdep.c		optional	axp
+dev/axgbe/xgbe-i2c.c		optional	axp
+dev/axgbe/xgbe-phy-v2.c		optional	axp
+dev/enic/enic_res.c		optional	enic
+dev/enic/enic_txrx.c		optional	enic
+dev/enic/if_enic.c		optional	enic
+dev/enic/vnic_cq.c		optional	enic
+dev/enic/vnic_dev.c		optional	enic
+dev/enic/vnic_intr.c		optional	enic
+dev/enic/vnic_rq.c		optional	enic
+dev/enic/vnic_wq.c		optional	enic
+dev/ftgpio/ftgpio.c		optional	ftgpio superio
+dev/hyperv/vmbus/amd64/hyperv_machdep.c		optional	hyperv
+dev/hyperv/vmbus/amd64/vmbus_vector.S		optional	hyperv
+dev/hyperv/vmbus/hyperv_mmu.c			optional	hyperv
+dev/iavf/if_iavf_iflib.c	optional	iavf pci \
+	compile-with "${NORMAL_C} -I$S/dev/iavf"
+dev/iavf/iavf_lib.c		optional	iavf pci \
+	compile-with "${NORMAL_C} -I$S/dev/iavf"
+dev/iavf/iavf_osdep.c		optional	iavf pci \
+	compile-with "${NORMAL_C} -I$S/dev/iavf"
+dev/iavf/iavf_txrx_iflib.c	optional	iavf pci \
+	compile-with "${NORMAL_C} -I$S/dev/iavf"
+dev/iavf/iavf_common.c		optional	iavf pci \
+	compile-with "${NORMAL_C} -I$S/dev/iavf"
+dev/iavf/iavf_adminq.c		optional	iavf pci \
+	compile-with "${NORMAL_C} -I$S/dev/iavf"
+dev/iavf/iavf_vc_common.c	optional	iavf pci \
+	compile-with "${NORMAL_C} -I$S/dev/iavf"
+dev/iavf/iavf_vc_iflib.c	optional	iavf pci \
+	compile-with "${NORMAL_C} -I$S/dev/iavf"
+dev/ice/if_ice_iflib.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_lib.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_osdep.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_resmgr.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_strings.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_iflib_recovery_txrx.c	optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_iflib_txrx.c	optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_common.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_controlq.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_dcb.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_flex_pipe.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_flow.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_nvm.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_sched.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_switch.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_vlan_mode.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_fw_logging.c	optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_fwlog.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_rdma.c		optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/irdma_if.m		optional	ice pci \
+	compile-with "${NORMAL_M} -I$S/dev/ice"
+dev/ice/irdma_di_if.m		optional	ice pci \
+	compile-with "${NORMAL_M} -I$S/dev/ice"
+dev/ice/ice_ddp_common.c	optional	ice pci \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_iov.c	optional	ice pci pci_iov \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+dev/ice/ice_vf_mbx.c	optional	ice pci pci_iov \
+	compile-with "${NORMAL_C} -I$S/dev/ice"
+ice_ddp.c			optional ice_ddp	\
+	compile-with	"${AWK} -f $S/tools/fw_stub.awk ice_ddp.fw:ice_ddp:0x01032900 -mice_ddp -c${.TARGET}"	\
+	no-ctfconvert no-implicit-rule before-depend local	\
+	clean		"ice_ddp.c"
+ice_ddp.fwo			optional ice_ddp	\
+	dependency	"ice_ddp.fw"			\
+	compile-with	"${NORMAL_FWO}"			\
+	no-implicit-rule				\
+	clean		"ice_ddp.fwo"
+ice_ddp.fw			optional ice_ddp	\
+	dependency	"$S/contrib/dev/ice/ice-1.3.41.0.pkg" \
+	compile-with	"${CP} $S/contrib/dev/ice/ice-1.3.41.0.pkg ice_ddp.fw" \
+	no-obj no-implicit-rule				\
+	clean		"ice_ddp.fw"
+dev/ioat/ioat.c			optional	ioat pci
+dev/ioat/ioat_test.c		optional	ioat pci
+dev/ixl/if_ixl.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/ixl_pf_main.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/ixl_pf_iflib.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/ixl_pf_qmgr.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/ixl_pf_iov.c		optional	ixl pci  pci_iov \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/ixl_pf_i2c.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/ixl_txrx.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/i40e_osdep.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/i40e_lan_hmc.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/i40e_hmc.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/i40e_common.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/i40e_nvm.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/i40e_adminq.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ixl/i40e_dcb.c		optional	ixl pci \
+	compile-with "${NORMAL_C} -I$S/dev/ixl"
+dev/ncthwm/ncthwm.c		optional	ncthwm superio
 dev/qlxge/qls_dbg.c		optional	qlxge pci
 dev/qlxge/qls_dump.c		optional	qlxge pci
 dev/qlxge/qls_hw.c		optional	qlxge pci
@@ -264,176 +262,127 @@ dev/qlxgbe/ql_isr.c		optional	qlxgbe pci
 dev/qlxgbe/ql_misc.c		optional	qlxgbe pci
 dev/qlxgbe/ql_os.c		optional	qlxgbe pci
 dev/qlxgbe/ql_reset.c		optional	qlxgbe pci
-dev/sfxge/common/efx_bootcfg.c	optional sfxge inet pci
-dev/sfxge/common/efx_ev.c	optional sfxge inet pci
-dev/sfxge/common/efx_filter.c	optional sfxge inet pci
-dev/sfxge/common/efx_intr.c	optional sfxge inet pci
-dev/sfxge/common/efx_mac.c	optional sfxge inet pci
-dev/sfxge/common/efx_mcdi.c	optional sfxge inet pci
-dev/sfxge/common/efx_mon.c	optional sfxge inet pci
-dev/sfxge/common/efx_nic.c	optional sfxge inet pci
-dev/sfxge/common/efx_nvram.c	optional sfxge inet pci
-dev/sfxge/common/efx_phy.c	optional sfxge inet pci
-dev/sfxge/common/efx_port.c	optional sfxge inet pci
-dev/sfxge/common/efx_rx.c	optional sfxge inet pci
-dev/sfxge/common/efx_sram.c	optional sfxge inet pci
-dev/sfxge/common/efx_tx.c	optional sfxge inet pci
-dev/sfxge/common/efx_vpd.c	optional sfxge inet pci
-dev/sfxge/common/efx_wol.c	optional sfxge inet pci
-dev/sfxge/common/siena_mac.c	optional sfxge inet pci
-dev/sfxge/common/siena_mon.c	optional sfxge inet pci
-dev/sfxge/common/siena_nic.c	optional sfxge inet pci
-dev/sfxge/common/siena_nvram.c	optional sfxge inet pci
-dev/sfxge/common/siena_phy.c	optional sfxge inet pci
-dev/sfxge/common/siena_sram.c	optional sfxge inet pci
-dev/sfxge/common/siena_vpd.c	optional sfxge inet pci
-dev/sfxge/sfxge.c		optional sfxge inet pci
-dev/sfxge/sfxge_dma.c		optional sfxge inet pci
-dev/sfxge/sfxge_ev.c		optional sfxge inet pci
-dev/sfxge/sfxge_intr.c		optional sfxge inet pci
-dev/sfxge/sfxge_mcdi.c		optional sfxge inet pci
-dev/sfxge/sfxge_port.c		optional sfxge inet pci
-dev/sfxge/sfxge_rx.c		optional sfxge inet pci
-dev/sfxge/sfxge_tx.c		optional sfxge inet pci
-dev/sio/sio.c			optional	sio
-dev/sio/sio_isa.c		optional	sio isa
-dev/sio/sio_pccard.c		optional	sio pccard
-dev/sio/sio_pci.c		optional	sio pci
-dev/sio/sio_puc.c		optional	sio puc
-dev/speaker/spkr.c		optional	speaker
+dev/qlxgbe/ql_fw.c		optional	qlxgbe pci
+dev/qlxgbe/ql_boot.c		optional	qlxgbe pci
+dev/qlxgbe/ql_minidump.c	optional	qlxgbe pci
+dev/qlnx/qlnxe/ecore_cxt.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_dbg_fw_funcs.c optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_dcbx.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_dev.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_hw.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_init_fw_funcs.c optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_init_ops.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_int.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_l2.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_mcp.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_sp_commands.c optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_spq.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_sriov.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_vf.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_ll2.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_iwarp.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_rdma.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_roce.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/ecore_ooo.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/qlnx_rdma.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/qlnx_ioctl.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/qlnx/qlnxe/qlnx_os.c	optional	qlnxe pci \
+	compile-with "${LINUXKPI_C}"
+dev/sfxge/common/ef10_ev.c	optional	sfxge pci
+dev/sfxge/common/ef10_filter.c	optional	sfxge pci
+dev/sfxge/common/ef10_image.c	optional	sfxge pci
+dev/sfxge/common/ef10_intr.c	optional	sfxge pci
+dev/sfxge/common/ef10_mac.c	optional	sfxge pci
+dev/sfxge/common/ef10_mcdi.c	optional	sfxge pci
+dev/sfxge/common/ef10_nic.c	optional	sfxge pci
+dev/sfxge/common/ef10_nvram.c	optional	sfxge pci
+dev/sfxge/common/ef10_phy.c	optional	sfxge pci
+dev/sfxge/common/ef10_rx.c	optional	sfxge pci
+dev/sfxge/common/ef10_tx.c	optional	sfxge pci
+dev/sfxge/common/ef10_vpd.c	optional	sfxge pci
+dev/sfxge/common/efx_bootcfg.c	optional	sfxge pci
+dev/sfxge/common/efx_crc32.c	optional	sfxge pci
+dev/sfxge/common/efx_ev.c	optional	sfxge pci
+dev/sfxge/common/efx_filter.c	optional	sfxge pci
+dev/sfxge/common/efx_hash.c	optional	sfxge pci
+dev/sfxge/common/efx_intr.c	optional	sfxge pci
+dev/sfxge/common/efx_lic.c	optional	sfxge pci
+dev/sfxge/common/efx_mac.c	optional	sfxge pci
+dev/sfxge/common/efx_mcdi.c	optional	sfxge pci
+dev/sfxge/common/efx_mon.c	optional	sfxge pci
+dev/sfxge/common/efx_nic.c	optional	sfxge pci
+dev/sfxge/common/efx_nvram.c	optional	sfxge pci
+dev/sfxge/common/efx_phy.c	optional	sfxge pci
+dev/sfxge/common/efx_port.c	optional	sfxge pci
+dev/sfxge/common/efx_rx.c	optional	sfxge pci
+dev/sfxge/common/efx_sram.c	optional	sfxge pci
+dev/sfxge/common/efx_tunnel.c	optional	sfxge pci
+dev/sfxge/common/efx_tx.c	optional	sfxge pci
+dev/sfxge/common/efx_vpd.c	optional	sfxge pci
+dev/sfxge/common/hunt_nic.c	optional	sfxge pci
+dev/sfxge/common/mcdi_mon.c	optional	sfxge pci
+dev/sfxge/common/medford_nic.c	optional	sfxge pci
+dev/sfxge/common/medford2_nic.c	optional	sfxge pci
+dev/sfxge/common/siena_mac.c	optional	sfxge pci
+dev/sfxge/common/siena_mcdi.c	optional	sfxge pci
+dev/sfxge/common/siena_nic.c	optional	sfxge pci
+dev/sfxge/common/siena_nvram.c	optional	sfxge pci
+dev/sfxge/common/siena_phy.c	optional	sfxge pci
+dev/sfxge/common/siena_sram.c	optional	sfxge pci
+dev/sfxge/common/siena_vpd.c	optional	sfxge pci
+dev/sfxge/sfxge.c		optional	sfxge pci
+dev/sfxge/sfxge_dma.c		optional	sfxge pci
+dev/sfxge/sfxge_ev.c		optional	sfxge pci
+dev/sfxge/sfxge_intr.c		optional	sfxge pci
+dev/sfxge/sfxge_mcdi.c		optional	sfxge pci
+dev/sfxge/sfxge_nvram.c		optional	sfxge pci
+dev/sfxge/sfxge_port.c		optional	sfxge pci
+dev/sfxge/sfxge_rx.c		optional	sfxge pci
+dev/sfxge/sfxge_tx.c		optional	sfxge pci
+dev/smartpqi/smartpqi_cam.c     optional 	smartpqi
+dev/smartpqi/smartpqi_cmd.c     optional 	smartpqi
+dev/smartpqi/smartpqi_discovery.c	optional	smartpqi
+dev/smartpqi/smartpqi_event.c   optional 	smartpqi
+dev/smartpqi/smartpqi_features.c   optional 	smartpqi
+dev/smartpqi/smartpqi_helper.c  optional 	smartpqi
+dev/smartpqi/smartpqi_init.c    optional 	smartpqi
+dev/smartpqi/smartpqi_intr.c    optional 	smartpqi
+dev/smartpqi/smartpqi_ioctl.c   optional 	smartpqi
+dev/smartpqi/smartpqi_main.c    optional 	smartpqi
+dev/smartpqi/smartpqi_mem.c     optional 	smartpqi
+dev/smartpqi/smartpqi_misc.c    optional 	smartpqi
+dev/smartpqi/smartpqi_queue.c   optional 	smartpqi
+dev/smartpqi/smartpqi_request.c optional 	smartpqi
+dev/smartpqi/smartpqi_response.c	optional 	smartpqi
+dev/smartpqi/smartpqi_sis.c     optional 	smartpqi
+dev/smartpqi/smartpqi_tag.c     optional 	smartpqi
+dev/sume/if_sume.c		optional	sume
 dev/syscons/apm/apm_saver.c	optional	apm_saver apm
-dev/syscons/scterm-teken.c	optional	sc
-dev/syscons/scvesactl.c		optional	sc vga vesa
-dev/syscons/scvgarndr.c		optional	sc vga
-dev/syscons/scvtb.c		optional	sc
-dev/tpm/tpm.c			optional	tpm
-dev/tpm/tpm_acpi.c		optional	tpm acpi
-dev/tpm/tpm_isa.c		optional	tpm isa
-dev/uart/uart_cpu_amd64.c	optional	uart
-dev/viawd/viawd.c		optional	viawd
-dev/wbwd/wbwd.c			optional	wbwd
-dev/wpi/if_wpi.c		optional	wpi
-dev/isci/isci.c							optional isci
-dev/isci/isci_controller.c					optional isci
-dev/isci/isci_domain.c						optional isci
-dev/isci/isci_interrupt.c					optional isci
-dev/isci/isci_io_request.c					optional isci
-dev/isci/isci_logger.c						optional isci
-dev/isci/isci_oem_parameters.c					optional isci
-dev/isci/isci_remote_device.c					optional isci
-dev/isci/isci_sysctl.c						optional isci
-dev/isci/isci_task_request.c					optional isci
-dev/isci/isci_timer.c						optional isci
-dev/isci/scil/sati.c						optional isci
-dev/isci/scil/sati_abort_task_set.c				optional isci
-dev/isci/scil/sati_atapi.c					optional isci
-dev/isci/scil/sati_device.c					optional isci
-dev/isci/scil/sati_inquiry.c					optional isci
-dev/isci/scil/sati_log_sense.c					optional isci
-dev/isci/scil/sati_lun_reset.c					optional isci
-dev/isci/scil/sati_mode_pages.c					optional isci
-dev/isci/scil/sati_mode_select.c				optional isci
-dev/isci/scil/sati_mode_sense.c					optional isci
-dev/isci/scil/sati_mode_sense_10.c				optional isci
-dev/isci/scil/sati_mode_sense_6.c				optional isci
-dev/isci/scil/sati_move.c					optional isci
-dev/isci/scil/sati_passthrough.c				optional isci
-dev/isci/scil/sati_read.c					optional isci
-dev/isci/scil/sati_read_buffer.c				optional isci
-dev/isci/scil/sati_read_capacity.c				optional isci
-dev/isci/scil/sati_reassign_blocks.c				optional isci
-dev/isci/scil/sati_report_luns.c				optional isci
-dev/isci/scil/sati_request_sense.c				optional isci
-dev/isci/scil/sati_start_stop_unit.c				optional isci
-dev/isci/scil/sati_synchronize_cache.c				optional isci
-dev/isci/scil/sati_test_unit_ready.c				optional isci
-dev/isci/scil/sati_unmap.c					optional isci
-dev/isci/scil/sati_util.c					optional isci
-dev/isci/scil/sati_verify.c					optional isci
-dev/isci/scil/sati_write.c					optional isci
-dev/isci/scil/sati_write_and_verify.c				optional isci
-dev/isci/scil/sati_write_buffer.c				optional isci
-dev/isci/scil/sati_write_long.c					optional isci
-dev/isci/scil/sci_abstract_list.c				optional isci
-dev/isci/scil/sci_base_controller.c				optional isci
-dev/isci/scil/sci_base_domain.c					optional isci
-dev/isci/scil/sci_base_iterator.c				optional isci
-dev/isci/scil/sci_base_library.c				optional isci
-dev/isci/scil/sci_base_logger.c					optional isci
-dev/isci/scil/sci_base_memory_descriptor_list.c			optional isci
-dev/isci/scil/sci_base_memory_descriptor_list_decorator.c	optional isci
-dev/isci/scil/sci_base_object.c					optional isci
-dev/isci/scil/sci_base_observer.c				optional isci
-dev/isci/scil/sci_base_phy.c					optional isci
-dev/isci/scil/sci_base_port.c					optional isci
-dev/isci/scil/sci_base_remote_device.c				optional isci
-dev/isci/scil/sci_base_request.c				optional isci
-dev/isci/scil/sci_base_state_machine.c				optional isci
-dev/isci/scil/sci_base_state_machine_logger.c			optional isci
-dev/isci/scil/sci_base_state_machine_observer.c			optional isci
-dev/isci/scil/sci_base_subject.c				optional isci
-dev/isci/scil/sci_util.c					optional isci
-dev/isci/scil/scic_sds_controller.c				optional isci
-dev/isci/scil/scic_sds_library.c				optional isci
-dev/isci/scil/scic_sds_pci.c					optional isci
-dev/isci/scil/scic_sds_phy.c					optional isci
-dev/isci/scil/scic_sds_port.c					optional isci
-dev/isci/scil/scic_sds_port_configuration_agent.c		optional isci
-dev/isci/scil/scic_sds_remote_device.c				optional isci
-dev/isci/scil/scic_sds_remote_node_context.c			optional isci
-dev/isci/scil/scic_sds_remote_node_table.c			optional isci
-dev/isci/scil/scic_sds_request.c				optional isci
-dev/isci/scil/scic_sds_sgpio.c					optional isci
-dev/isci/scil/scic_sds_smp_remote_device.c			optional isci
-dev/isci/scil/scic_sds_smp_request.c				optional isci
-dev/isci/scil/scic_sds_ssp_request.c				optional isci
-dev/isci/scil/scic_sds_stp_packet_request.c			optional isci
-dev/isci/scil/scic_sds_stp_remote_device.c			optional isci
-dev/isci/scil/scic_sds_stp_request.c				optional isci
-dev/isci/scil/scic_sds_unsolicited_frame_control.c		optional isci
-dev/isci/scil/scif_sas_controller.c				optional isci
-dev/isci/scil/scif_sas_controller_state_handlers.c		optional isci
-dev/isci/scil/scif_sas_controller_states.c			optional isci
-dev/isci/scil/scif_sas_domain.c					optional isci
-dev/isci/scil/scif_sas_domain_state_handlers.c			optional isci
-dev/isci/scil/scif_sas_domain_states.c				optional isci
-dev/isci/scil/scif_sas_high_priority_request_queue.c		optional isci
-dev/isci/scil/scif_sas_internal_io_request.c			optional isci
-dev/isci/scil/scif_sas_io_request.c				optional isci
-dev/isci/scil/scif_sas_io_request_state_handlers.c		optional isci
-dev/isci/scil/scif_sas_io_request_states.c			optional isci
-dev/isci/scil/scif_sas_library.c				optional isci
-dev/isci/scil/scif_sas_remote_device.c				optional isci
-dev/isci/scil/scif_sas_remote_device_ready_substate_handlers.c	optional isci
-dev/isci/scil/scif_sas_remote_device_ready_substates.c		optional isci
-dev/isci/scil/scif_sas_remote_device_starting_substate_handlers.c		optional isci
-dev/isci/scil/scif_sas_remote_device_starting_substates.c	optional isci
-dev/isci/scil/scif_sas_remote_device_state_handlers.c		optional isci
-dev/isci/scil/scif_sas_remote_device_states.c			optional isci
-dev/isci/scil/scif_sas_request.c				optional isci
-dev/isci/scil/scif_sas_smp_activity_clear_affiliation.c		optional isci
-dev/isci/scil/scif_sas_smp_io_request.c				optional isci
-dev/isci/scil/scif_sas_smp_phy.c				optional isci
-dev/isci/scil/scif_sas_smp_remote_device.c			optional isci
-dev/isci/scil/scif_sas_stp_io_request.c				optional isci
-dev/isci/scil/scif_sas_stp_remote_device.c			optional isci
-dev/isci/scil/scif_sas_stp_task_request.c			optional isci
-dev/isci/scil/scif_sas_task_request.c				optional isci
-dev/isci/scil/scif_sas_task_request_state_handlers.c		optional isci
-dev/isci/scil/scif_sas_task_request_states.c			optional isci
-dev/isci/scil/scif_sas_timer.c					optional isci
-dev/virtio/virtio.c			optional	virtio
-dev/virtio/virtqueue.c			optional	virtio
-dev/virtio/virtio_bus_if.m		optional	virtio
-dev/virtio/virtio_if.m			optional	virtio
-dev/virtio/pci/virtio_pci.c		optional	virtio_pci
-dev/virtio/network/if_vtnet.c		optional	vtnet
-dev/virtio/block/virtio_blk.c		optional	virtio_blk
-dev/virtio/balloon/virtio_balloon.c	optional	virtio_balloon
-dev/virtio/scsi/virtio_scsi.c		optional	virtio_scsi
-isa/syscons_isa.c		optional	sc
-isa/vga_isa.c			optional	vga
-kern/kern_clocksource.c		standard
+dev/tpm/tpm_crb.c		optional	tpm acpi
+dev/p2sb/p2sb.c			optional	p2sb pci
+dev/p2sb/lewisburg_gpiocm.c	optional	lbggpiocm p2sb
+dev/p2sb/lewisburg_gpio.c	optional	lbggpio lbggpiocm
 kern/link_elf_obj.c		standard
 #
 # IA32 binary support
@@ -441,97 +390,65 @@ kern/link_elf_obj.c		standard
 #amd64/ia32/ia32_exception.S	optional	compat_freebsd32
 amd64/ia32/ia32_reg.c		optional	compat_freebsd32
 amd64/ia32/ia32_signal.c	optional	compat_freebsd32
-amd64/ia32/ia32_sigtramp.S	optional	compat_freebsd32
 amd64/ia32/ia32_syscall.c	optional	compat_freebsd32
 amd64/ia32/ia32_misc.c		optional	compat_freebsd32
-compat/freebsd32/freebsd32_ioctl.c	optional	compat_freebsd32
-compat/freebsd32/freebsd32_misc.c	optional	compat_freebsd32
-compat/freebsd32/freebsd32_syscalls.c	optional	compat_freebsd32
-compat/freebsd32/freebsd32_sysent.c	optional	compat_freebsd32
 compat/ia32/ia32_sysvec.c	optional	compat_freebsd32
-compat/linprocfs/linprocfs.c	optional	linprocfs
-compat/linsysfs/linsysfs.c	optional	linsysfs
-kern/imgact_elf32.c		optional	compat_freebsd32
 #
-# Linux/i386 binary support
+# x86 real mode BIOS emulator, required by dpms/pci/vesa
 #
-amd64/linux32/linux32_dummy.c	optional	compat_linux32
-amd64/linux32/linux32_locore.s	optional	compat_linux32		\
-	dependency 	"linux32_assym.h"
-amd64/linux32/linux32_machdep.c	optional	compat_linux32
-amd64/linux32/linux32_support.s	optional	compat_linux32		\
-	dependency 	"linux32_assym.h"
-amd64/linux32/linux32_sysent.c	optional	compat_linux32
-amd64/linux32/linux32_sysvec.c	optional	compat_linux32
-compat/linux/linux_emul.c	optional	compat_linux32
-compat/linux/linux_file.c	optional	compat_linux32
-compat/linux/linux_fork.c	optional	compat_linux32
-compat/linux/linux_futex.c	optional	compat_linux32
-compat/linux/linux_getcwd.c	optional	compat_linux32
-compat/linux/linux_ioctl.c	optional	compat_linux32
-compat/linux/linux_ipc.c	optional	compat_linux32
-compat/linux/linux_mib.c	optional	compat_linux32
-compat/linux/linux_misc.c	optional	compat_linux32
-compat/linux/linux_signal.c	optional	compat_linux32
-compat/linux/linux_socket.c	optional	compat_linux32
-compat/linux/linux_stats.c	optional	compat_linux32
-compat/linux/linux_sysctl.c	optional	compat_linux32
-compat/linux/linux_time.c	optional	compat_linux32
-compat/linux/linux_timer.c	optional	compat_linux32
-compat/linux/linux_uid16.c	optional	compat_linux32
-compat/linux/linux_util.c	optional	compat_linux32
-dev/amr/amr_linux.c		optional	compat_linux32 amr
-dev/mfi/mfi_linux.c		optional	compat_linux32 mfi
-#
-# Windows NDIS driver support
-#
-compat/ndis/kern_ndis.c		optional	ndisapi pci
-compat/ndis/kern_windrv.c	optional	ndisapi pci
-compat/ndis/subr_hal.c		optional	ndisapi pci
-compat/ndis/subr_ndis.c		optional	ndisapi pci
-compat/ndis/subr_ntoskrnl.c	optional	ndisapi pci
-compat/ndis/subr_pe.c		optional	ndisapi pci
-compat/ndis/subr_usbd.c		optional	ndisapi pci
-compat/ndis/winx64_wrap.S	optional	ndisapi pci
-#
-libkern/memmove.c		standard
-libkern/memset.c		standard
-#
-# x86 real mode BIOS emulator, required by atkbdc/dpms/vesa
-#
-compat/x86bios/x86bios.c	optional x86bios | atkbd | dpms | vesa
-contrib/x86emu/x86emu.c		optional x86bios | atkbd | dpms | vesa
-#
-# x86 shared code between IA32, AMD64 and PC98 architectures
-#
-x86/acpica/OsdEnvironment.c	optional	acpi
-x86/acpica/acpi_apm.c		optional	acpi
+compat/x86bios/x86bios.c	optional x86bios | dpms | pci | vesa
+contrib/x86emu/x86emu.c		optional x86bios | dpms | pci | vesa
+# Common files where we currently configure the system differently, but perhaps shouldn't
+# config(8) doesn't have a way to force standard options, so we've been inconsistent
+# about marking non-optional things 'standard'.
 x86/acpica/madt.c		optional	acpi
-x86/acpica/srat.c		optional	acpi
-x86/bios/smbios.c		optional	smbios
-x86/bios/vpd.c			optional	vpd
-x86/cpufreq/powernow.c		optional	cpufreq
-x86/cpufreq/est.c		optional	cpufreq
-x86/cpufreq/hwpstate.c		optional	cpufreq
-x86/cpufreq/p4tcc.c		optional	cpufreq
 x86/isa/atpic.c			optional	atpic isa
-x86/isa/atrtc.c			standard
-x86/isa/clock.c			standard
 x86/isa/elcr.c			optional	atpic isa | mptable
 x86/isa/isa.c			standard
 x86/isa/isa_dma.c		standard
-x86/isa/nmi.c			standard
-x86/isa/orm.c			optional	isa
-x86/pci/pci_bus.c		optional	pci
-x86/pci/qpi.c			optional	pci
-x86/x86/busdma_machdep.c	standard
-x86/x86/dump_machdep.c		standard
-x86/x86/intr_machdep.c		standard
+x86/pci/pci_early_quirks.c	optional	pci
 x86/x86/io_apic.c		standard
 x86/x86/local_apic.c		standard
-x86/x86/mca.c			standard
 x86/x86/mptable.c		optional	mptable
 x86/x86/mptable_pci.c		optional	mptable pci
 x86/x86/msi.c			optional	pci
-x86/x86/nexus.c			standard
-x86/x86/tsc.c			standard
+x86/xen/pv.c			optional	xenhvm
+
+# zfs blake3 hash support
+contrib/openzfs/module/icp/asm-x86_64/blake3/blake3_avx2.S      optional zfs compile-with "${ZFS_S}"
+contrib/openzfs/module/icp/asm-x86_64/blake3/blake3_avx512.S    optional zfs compile-with "${ZFS_S}"
+contrib/openzfs/module/icp/asm-x86_64/blake3/blake3_sse2.S      optional zfs compile-with "${ZFS_S}"
+contrib/openzfs/module/icp/asm-x86_64/blake3/blake3_sse41.S     optional zfs compile-with "${ZFS_S}"
+
+# zfs AVX2 implementation of aes-gcm from BoringSSL
+contrib/openzfs/module/icp/asm-x86_64/modes/aesni-gcm-avx2-vaes.S	optional zfs compile-with "${ZFS_S}"
+
+# zfs sha2 hash support
+zfs-sha256-x86_64.o		optional	zfs			\
+	dependency "$S/contrib/openzfs/module/icp/asm-x86_64/sha2/sha256-x86_64.S" \
+	compile-with	"${CC} -c ${ZFS_ASM_CFLAGS} -o ${.TARGET} ${WERROR} $S/contrib/openzfs/module/icp/asm-x86_64/sha2/sha256-x86_64.S" \
+	no-implicit-rule \
+	clean "zfs-sha256-x86_64.o"
+
+zfs-sha512-x86_64.o		optional	zfs			\
+	dependency "$S/contrib/openzfs/module/icp/asm-x86_64/sha2/sha512-x86_64.S" \
+	compile-with	"${CC} -c ${ZFS_ASM_CFLAGS} -o ${.TARGET} ${WERROR} $S/contrib/openzfs/module/icp/asm-x86_64/sha2/sha512-x86_64.S" \
+	no-implicit-rule \
+	clean "zfs-sha512-x86_64.o"
+
+# zfs checksums / zcommon
+contrib/openzfs/module/zcommon/zfs_fletcher_avx512.c		optional zfs compile-with "${ZFS_C}"
+contrib/openzfs/module/zcommon/zfs_fletcher_intel.c		optional zfs compile-with "${ZFS_C}"
+contrib/openzfs/module/zcommon/zfs_fletcher_sse.c		optional zfs compile-with "${ZFS_C}"
+
+contrib/openzfs/module/zfs/vdev_raidz_math_avx2.c		optional zfs compile-with "${ZFS_C}"
+contrib/openzfs/module/zfs/vdev_raidz_math_avx512bw.c		optional zfs compile-with "${ZFS_C}"
+contrib/openzfs/module/zfs/vdev_raidz_math_avx512f.c		optional zfs compile-with "${ZFS_C}"
+contrib/openzfs/module/zfs/vdev_raidz_math_sse2.c		optional zfs compile-with "${ZFS_C}"
+contrib/openzfs/module/zfs/vdev_raidz_math_ssse3.c		optional zfs compile-with "${ZFS_C}"
+# Clock calibration subroutine; uses floating-point arithmetic
+subr_clockcalib.o		standard				\
+	dependency	"$S/kern/subr_clockcalib.c"			\
+	compile-with	"${CC} -c ${CFLAGS:C/^-O2$/-O3/:N-nostdinc} ${WERROR} -mmmx -msse -msse2 ${.IMPSRC}" \
+	no-implicit-rule						\
+	clean		"subr_clockcalib.o"

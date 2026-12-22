@@ -10,7 +10,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -26,10 +26,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)dump.8	8.3 (Berkeley) 5/1/95
-.\" $FreeBSD$
-.\"
-.Dd February 24, 2006
+.Dd December 28, 2020
 .Dt DUMP 8
 .Os
 .Sh NAME
@@ -51,16 +48,6 @@
 .Ar filesystem
 .Nm
 .Fl W | Fl w
-.Pp
-.Nm rdump
-is an alternate name for
-.Nm .
-.Pp
-.in \" XXX
-(The
-.Bx 4.3
-option syntax is implemented for backward compatibility, but
-is not documented here.)
 .Sh DESCRIPTION
 The
 .Nm
@@ -96,6 +83,14 @@ The file system to be dumped is specified by the argument
 as either its device-special file or its mount point
 (if that is in a standard entry in
 .Pa /etc/fstab ) .
+.Pp
+.Nm
+may also be invoked as
+.Nm rdump .
+The
+.Bx 4.3
+option syntax is implemented for backward compatibility, but
+is not documented here.
 .Pp
 The following options are supported by
 .Nm :
@@ -136,9 +131,11 @@ Specify the cache size in megabytes.
 This will greatly improve performance
 at the cost of
 .Nm
-possibly not noticing changes in the file system between passes.
-It is
-recommended that you always use this option when dumping a snapshot.
+possibly not noticing changes in the file system between passes
+unless a snapshot is being used.
+The potential for performance improvement indicates that
+use of this option together with snapshots is the recommended
+course of action.
 Beware that
 .Nm
 forks, and the actual memory use may be larger than the specified cache
@@ -268,6 +265,12 @@ used to update a remote copy of a level 0 dump,
 since the date changes for each dump.
 This option sets both dates to the epoch, permitting
 rsync to be much more efficient when transferring a dump file.
+The
+.Fl r
+option can be used only to create level 0 dumps.
+A dump using the
+.Fl r
+option cannot be used as the basis for a later incremental dump.
 .It Fl R
 Be even more rsync-friendly.
 This option disables the storage of the actual inode access time
@@ -279,6 +282,12 @@ The
 .Fl R
 option also sets
 .Fl r .
+The
+.Fl R
+option can be used only to create level 0 dumps.
+A dump using the
+.Fl R
+option cannot be used as the basis for a later incremental dump.
 .It Fl S
 Display an estimate of the backup size and the number of
 tapes required, and exit without actually performing the dump.
@@ -516,7 +525,7 @@ Many, and verbose.
 A
 .Nm
 utility appeared in
-.At v6 .
+.At v4 .
 .Sh BUGS
 Fewer than 32 read errors on the file system are ignored, though all
 errors will generate a warning message.

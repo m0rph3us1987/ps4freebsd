@@ -22,9 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd March 7, 2011
+.Dd November 3, 2021
 .Dt COMPLEX 3
 .Os
 .Sh NAME
@@ -63,33 +61,54 @@ and
 .Fn cabsl "long double complex z" ,
 respectively.
 .de Cl
-.Bl -column "csqrt" "complex absolute value (i.e. norm, modulus, magnitude)"
+.Bl -column "csqrt" "complex absolute value (i.e., norm, modulus, magnitude)"
 .Em "Name	Description"
 ..
 .\" Section 7.3.5 - 7.3.7 of ISO C99 standard unimplemented, see BUGS
 .\" Section 7.3.8 of ISO C99 standard
 .Ss Absolute-value Functions
 .Cl
-cabs	complex absolute value (i.e. norm, modulus, magnitude)
+cabs	complex absolute value (i.e., norm, modulus, magnitude)
 csqrt	complex square root
 .El
 .Ss Exponential Function
 .Cl
 cexp	exponential base e
 .El
+.Ss Natural logarithm Function
+.Cl
+clog	natural logarithm
+.El
 .\" Section 7.3.9 of ISO C99 standard
 .Ss Manipulation Functions
 .Cl
-carg	compute the argument (i.e. phase angle)
+carg	compute the argument (i.e., phase angle)
 cimag	compute the imaginary part
 conj	compute the complex conjugate
 cproj	compute projection onto Riemann sphere
 creal	compute the real part
 .El
+.\" Section 7.3.5-6 of ISO C99 standard
+.Ss Trigonometric and Hyperbolic Functions
+.Cl
+cacos	arc cosine
+cacosh	arc hyperbolic cosine
+casin	arc sine
+casinh	arc hyperbolic sine
+catan	arc tangent
+catanh	arc hyperbolic tangent
+ccos	cosine
+ccosh	hyperbolic cosine
+cpow	power function
+csin	sine
+csinh	hyperbolic sine
+ctan	tangent
+ctanh	hyperbolic tangent
+.El
 .Sh SEE ALSO
-.Xr math 3 ,
 .Xr fenv 3 ,
 .Xr ieee 3 ,
+.Xr math 3 ,
 .Xr tgmath 3
 .Rs
 .%T "ISO/IEC 9899:TC3"
@@ -101,26 +120,8 @@ The
 functions described here conform to
 .St -isoC-99 .
 .Sh BUGS
-The inverse trigonometric and hyperbolic functions
-.Fn cacos ,
-.Fn cacosh ,
-.Fn casin ,
-.Fn casinh ,
-.Fn catan ,
-.Fn catanh ,
-.Fn ccos ,
-.Fn ccosh ,
-.Fn csin ,
-.Fn csinh ,
-.Fn ctan ,
+The power functions,
+.Fn cpowf, cpow ,
 and
-.Fn ctanh
-are not implemented.
-.Pp
-The logarithmic functions
-.Fn clog
-are not implemented.
-.Pp
-The power functions
-.Fn cpow
-are not implemented.
+.Fn cpowl ,
+are implemented, but the code was neither reviewed nor tested.

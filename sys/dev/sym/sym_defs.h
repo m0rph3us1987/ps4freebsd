@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  *  Device driver optimized for the Symbios/LSI 53C896/53C895A/53C1010 
  *  PCI-SCSI controllers.
  *
@@ -55,7 +57,6 @@
  * SUCH DAMAGE.
  */
 
-/* $FreeBSD$ */
 
 #ifndef SYM_DEFS_H
 #define SYM_DEFS_H
@@ -672,7 +673,6 @@ struct sym_tblsel {
 #define	SCR_ACK		0x00000040
 #define	SCR_ATN		0x00000008
 
-
 /*-----------------------------------------------------------
  *
  *	Memory to memory move
@@ -733,7 +733,6 @@ struct sym_tblsel {
 
 #define SCR_REG_REG(reg,op,data) \
         (0x78000000 | (SCR_REG_OFS(REG(reg))) | (op) | (((data)&0xff)<<8ul))
-
 
 #define      SCR_LOAD   0x00000000
 #define      SCR_SHL    0x01000000
@@ -812,7 +811,6 @@ struct sym_tblsel {
 #define SCR_STORE_REL(reg, n)	SCR_STORE_R(reg, SCR_NO_FLUSH2|SCR_DSA_REL2,n)
 #define SCR_STORE_ABS_F(reg, n)	SCR_STORE_R(reg, 0, n)
 #define SCR_STORE_REL_F(reg, n)	SCR_STORE_R(reg, SCR_DSA_REL2, n)
-
 
 /*-----------------------------------------------------------
  *

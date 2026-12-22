@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2008, 2009 Yahoo!, Inc.
  * All rights reserved.
  *
@@ -25,16 +27,17 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
-#include <sys/errno.h>
+#include <sys/param.h>
+
 #include <err.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <paths.h>
 #include "mfiutil.h"
 
 SET_DECLARE(MFI_DATASET(top), struct mfiutil_command);
@@ -43,15 +46,15 @@ MFI_TABLE(top, start);
 MFI_TABLE(top, stop);
 MFI_TABLE(top, abort);
 
-int mfi_unit;
-
+char *mfi_device = NULL;
 u_int mfi_opts;
+static int fw_name_width, fw_version_width, fw_date_width, fw_time_width;
 
 static void
 usage(void)
 {
 
-	fprintf(stderr, "usage: mfiutil [-de] [-u unit] <command> ...\n\n");
+	fprintf(stderr, "usage: %s [-de] [-D device] [-u unit] [-t type] <command> ...\n\n", getprogname());
 	fprintf(stderr, "Commands include:\n");
 	fprintf(stderr, "    version\n");
 	fprintf(stderr, "    show adapter              - display controller information\n");
@@ -78,7 +81,7 @@ usage(void)
 	fprintf(stderr, "    name <volume> <name>\n");
 	fprintf(stderr, "    volume progress <volume>  - display status of active operations\n");
 	fprintf(stderr, "    clear                     - clear volume configuration\n");
-	fprintf(stderr, "    create <type> [-v] <drive>[,<drive>[,...]] [<drive>[,<drive>[,...]]\n");
+	fprintf(stderr, "    create <type> [-v] [-s stripe_size] <drive>[,<drive>[,...]] [<drive>[,<drive>[,...]]\n");
 	fprintf(stderr, "    delete <volume>\n");
 	fprintf(stderr, "    add <drive> [volume]      - add a hot spare\n");
 	fprintf(stderr, "    remove <drive>            - remove a hot spare\n");
@@ -93,6 +96,8 @@ usage(void)
 	fprintf(stderr, "    flash <firmware>\n");
 	fprintf(stderr, "    start learn               - start a BBU relearn\n");
 	fprintf(stderr, "    bbu <setting> <value>     - set BBU properties\n");
+	fprintf(stderr, "    ctrlprop rebuild [rate]   - get/set the volume rebuild rate\n");
+	fprintf(stderr, "    ctrlprop alarm [0/1]      - enable/disable controller alarms\n");
 #ifdef DEBUG
 	fprintf(stderr, "    debug                     - debug 'show config'\n");
 	fprintf(stderr, "    dump                      - display 'saved' config\n");
@@ -117,10 +122,24 @@ int
 main(int ac, char **av)
 {
 	struct mfiutil_command **cmd;
-	int ch;
+	int ch, mfi_unit;
+	const char *pn, *mfi_type;
+	char *temp;
 
-	while ((ch = getopt(ac, av, "deu:")) != -1) {
+	mfi_unit = 0;
+
+	pn = getprogname();
+
+	if (strcmp(pn, "mrsasutil") == 0)
+		mfi_type = MRSAS_TYPE;
+	else
+		mfi_type = MFI_TYPE;
+
+	while ((ch = getopt(ac, av, "D:det:u:")) != -1) {
 		switch (ch) {
+		case 'D':
+			mfi_device = optarg;
+			break;
 		case 'd':
 			mfi_opts |= MFI_DNAME_DEVICE_ID;
 			break;
@@ -130,8 +149,24 @@ main(int ac, char **av)
 		case 'u':
 			mfi_unit = atoi(optarg);
 			break;
+		case 't':
+			mfi_type = optarg;
+			break;
 		case '?':
 			usage();
+		}
+	}
+
+	if (mfi_device == NULL) {
+		if (asprintf(&mfi_device, "%s%s%d", _PATH_DEV, mfi_type,
+		    mfi_unit) < 0)
+			errx(1, "Can't allocate memory for device name\n");
+	} else {
+		if (strncmp(mfi_device, _PATH_DEV, strlen(_PATH_DEV)) != 0) {
+			if (asprintf(&temp, "%s%s%d", _PATH_DEV, mfi_type,
+			    mfi_unit) < 0)
+				errx(1, "Can't allocate memory for device name\n");
+			mfi_device = temp;
 		}
 	}
 
@@ -152,4 +187,32 @@ main(int ac, char **av)
 	}
 	warnx("Unknown command %s.", av[0]);
 	return (1);
+}
+
+void
+scan_firmware(struct mfi_info_component *comp)
+{
+	int len;
+
+	len = strlen(comp->name);
+	if (fw_name_width < len)
+		fw_name_width = len;
+	len = strlen(comp->version);
+	if (fw_version_width < len)
+		fw_version_width = len;
+	len = strlen(comp->build_date);
+	if (fw_date_width < len)
+		fw_date_width = len;
+	len = strlen(comp->build_time);
+	if (fw_time_width < len)
+		fw_time_width = len;
+}
+
+void
+display_firmware(struct mfi_info_component *comp, const char *tag)
+{
+
+	printf("%-*s  %-*s  %-*s  %-*s  %s\n", fw_name_width, comp->name,
+	    fw_version_width, comp->version, fw_date_width, comp->build_date,
+	    fw_time_width, comp->build_time, tag);
 }

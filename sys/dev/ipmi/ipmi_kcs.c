@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 IronPort Systems Inc. <ambrisko@ironport.com>
  * All rights reserved.
  *
@@ -24,12 +26,10 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
+#include <sys/conf.h>
 #include <sys/condvar.h>
 #include <sys/eventhandler.h>
 #include <sys/kernel.h>
@@ -46,65 +46,55 @@ __FBSDID("$FreeBSD$");
 #include <dev/ipmi/ipmivars.h>
 #endif
 
+#define	POLLING_DELAY_MIN 4	/* Waits are 2-3 usecs on typical systems */
+#define	POLLING_DELAY_MAX 256
+
 static void	kcs_clear_obf(struct ipmi_softc *, int);
 static void	kcs_error(struct ipmi_softc *);
-static int	kcs_wait_for_ibf(struct ipmi_softc *, int);
-static int	kcs_wait_for_obf(struct ipmi_softc *, int);
+static int	kcs_wait_for_ibf(struct ipmi_softc *, bool);
+static int	kcs_wait_for_obf(struct ipmi_softc *, bool);
 
 static int
-kcs_wait_for_ibf(struct ipmi_softc *sc, int state)
+kcs_wait(struct ipmi_softc *sc, int value, int mask)
 {
 	int status, start = ticks;
+	int delay_usec = POLLING_DELAY_MIN;
 
 	status = INB(sc, KCS_CTL_STS);
-	if (state == 0) {
-		/* WAIT FOR IBF = 0 */
-		while (ticks - start < MAX_TIMEOUT && status & KCS_STATUS_IBF) {
-			DELAY(100);
-			status = INB(sc, KCS_CTL_STS);
-		}
-	} else {
-		/* WAIT FOR IBF = 1 */
-		while (ticks - start < MAX_TIMEOUT &&
-		    !(status & KCS_STATUS_IBF)) {
-			DELAY(100);
-			status = INB(sc, KCS_CTL_STS);
-		}
+	while (ticks - start < MAX_TIMEOUT && (status & mask) != value) {
+		/*
+		 * The wait delay is increased exponentially to avoid putting
+		 * significant load on I/O bus.
+		 */
+		DELAY(delay_usec);
+		status = INB(sc, KCS_CTL_STS);
+		if (delay_usec < POLLING_DELAY_MAX)
+			delay_usec *= 2;
 	}
 	return (status);
 }
 
 static int
-kcs_wait_for_obf(struct ipmi_softc *sc, int state)
+kcs_wait_for_ibf(struct ipmi_softc *sc, bool level)
 {
-	int status, start = ticks;
 
-	status = INB(sc, KCS_CTL_STS);
-	if (state == 0) {
-		/* WAIT FOR OBF = 0 */
-		while (ticks - start < MAX_TIMEOUT && status & KCS_STATUS_OBF) {
-			DELAY(100);
-			status = INB(sc, KCS_CTL_STS);
-		}
-	} else {
-		/* WAIT FOR OBF = 1 */
-		while (ticks - start < MAX_TIMEOUT &&
-		    !(status & KCS_STATUS_OBF)) {
-			DELAY(100);
-			status = INB(sc, KCS_CTL_STS);
-		}
-	}
-	return (status);
+	return (kcs_wait(sc, level ? KCS_STATUS_IBF : 0, KCS_STATUS_IBF));
+}
+
+static int
+kcs_wait_for_obf(struct ipmi_softc *sc, bool level)
+{
+
+	return (kcs_wait(sc, level ? KCS_STATUS_OBF : 0, KCS_STATUS_OBF));
 }
 
 static void
 kcs_clear_obf(struct ipmi_softc *sc, int status)
 {
-	int data;
 
 	/* Clear OBF */
 	if (status & KCS_STATUS_OBF) {
-		data = INB(sc, KCS_DATA);
+		INB(sc, KCS_DATA);
 	}
 }
 
@@ -148,7 +138,7 @@ kcs_error(struct ipmi_softc *sc)
 
 			/* Read error status */
 			data = INB(sc, KCS_DATA);
-			if (data != 0)
+			if (data != 0 && (data != 0xff || bootverbose))
 				device_printf(sc->ipmi_dev, "KCS error: %02x\n",
 				    data);
 
@@ -273,7 +263,6 @@ static int
 kcs_read_byte(struct ipmi_softc *sc, u_char *data)
 {
 	int status;
-	u_char dummy;
 
 	/* Wait for IBF = 0 */
 	status = kcs_wait_for_ibf(sc, 0);
@@ -303,7 +292,7 @@ kcs_read_byte(struct ipmi_softc *sc, u_char *data)
 			return (0);
 
 		/* Read Dummy */
-		dummy = INB(sc, KCS_DATA);
+		INB(sc, KCS_DATA);
 		return (2);
 	}
 
@@ -414,8 +403,10 @@ kcs_polled_request(struct ipmi_softc *sc, struct ipmi_request *req)
 
 	/* Next we read the completion code. */
 	if (kcs_read_byte(sc, &req->ir_compcode) != 1) {
-		device_printf(sc->ipmi_dev,
-		    "KCS: Failed to read completion code\n");
+		if (bootverbose) {
+			device_printf(sc->ipmi_dev,
+			    "KCS: Failed to read completion code\n");
+		}
 		goto fail;
 	}
 #ifdef KCS_DEBUG
@@ -497,7 +488,21 @@ kcs_startup(struct ipmi_softc *sc)
 }
 
 static int
-kcs_driver_request(struct ipmi_softc *sc, struct ipmi_request *req, int timo)
+kcs_driver_request_queue(struct ipmi_softc *sc, struct ipmi_request *req)
+{
+	int error;
+
+	IPMI_LOCK(sc);
+	ipmi_polled_enqueue_request_highpri(sc, req);
+	error = msleep(req, &sc->ipmi_requests_lock, 0, "ipmireq", 0);
+	if (error == 0)
+		error = req->ir_error;
+	IPMI_UNLOCK(sc);
+	return (error);
+}
+
+static int
+kcs_driver_request_poll(struct ipmi_softc *sc, struct ipmi_request *req)
 {
 	int i, ok;
 
@@ -510,6 +515,17 @@ kcs_driver_request(struct ipmi_softc *sc, struct ipmi_request *req, int timo)
 		req->ir_error = EIO;
 	return (req->ir_error);
 }
+
+static int
+kcs_driver_request(struct ipmi_softc *sc, struct ipmi_request *req)
+{
+
+	if (KERNEL_PANICKED() || dumping)
+		return (kcs_driver_request_poll(sc, req));
+	else
+		return (kcs_driver_request_queue(sc, req));
+}
+
 
 int
 ipmi_kcs_attach(struct ipmi_softc *sc)
@@ -550,7 +566,7 @@ ipmi_kcs_attach(struct ipmi_softc *sc)
 int
 ipmi_kcs_probe_align(struct ipmi_softc *sc)
 {
-	int data, status;
+	int status;
 
 	sc->ipmi_io_spacing = 1;
 retry:
@@ -592,7 +608,7 @@ retry:
 
 	/* Clear OBF */
 	if (status & KCS_STATUS_OBF)
-		data = INB(sc, KCS_DATA);
+		INB(sc, KCS_DATA);
 
 	/* 0x00 to DATA_IN */
 	OUTB(sc, KCS_DATA, 0);
@@ -612,7 +628,7 @@ retry:
 		}
 
 		/* Read error status. */
-		data = INB(sc, KCS_DATA);
+		INB(sc, KCS_DATA);
 
 		/* Write dummy READ to DATA_IN. */
 		OUTB(sc, KCS_DATA, KCS_DATA_IN_READ);
@@ -634,7 +650,7 @@ retry:
 
 		/* Clear OBF */
 		if (status & KCS_STATUS_OBF)
-			data = INB(sc, KCS_DATA);
+			INB(sc, KCS_DATA);
 	} else
 		device_printf(sc->ipmi_dev, "KCS probe: end state %x\n",
 		    KCS_STATUS_STATE(status));

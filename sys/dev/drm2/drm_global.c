@@ -29,8 +29,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/drm2/drmP.h>
 #include <dev/drm2/drm_global.h>
 
@@ -71,12 +69,15 @@ int drm_global_item_ref(struct drm_global_reference *ref)
 {
 	int ret;
 	struct drm_global_item *item = &glob[ref->global_type];
-	void *object;
 
 	sx_xlock(&item->mutex);
 	if (item->refcount == 0) {
 		item->object = malloc(ref->size, M_DRM_GLOBAL,
-		    M_WAITOK | M_ZERO);
+		    M_NOWAIT | M_ZERO);
+		if (unlikely(item->object == NULL)) {
+			ret = -ENOMEM;
+			goto out_err;
+		}
 
 		ref->object = item->object;
 		ret = ref->init(ref);
@@ -86,7 +87,6 @@ int drm_global_item_ref(struct drm_global_reference *ref)
 	}
 	++item->refcount;
 	ref->object = item->object;
-	object = item->object;
 	sx_xunlock(&item->mutex);
 	return 0;
 out_err:
@@ -94,6 +94,7 @@ out_err:
 	item->object = NULL;
 	return ret;
 }
+EXPORT_SYMBOL(drm_global_item_ref);
 
 void drm_global_item_unref(struct drm_global_reference *ref)
 {
@@ -109,3 +110,4 @@ void drm_global_item_unref(struct drm_global_reference *ref)
 	}
 	sx_xunlock(&item->mutex);
 }
+EXPORT_SYMBOL(drm_global_item_unref);

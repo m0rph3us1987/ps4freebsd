@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * Copyright (c) 2004 Topspin Communications.  All rights reserved.
  *
  * This software is available to you under a choice of one of two
@@ -30,6 +32,7 @@
  * SOFTWARE.
  */
 
+#include <sys/cdefs.h>
 #include <linux/err.h>
 #include <linux/seq_file.h>
 
@@ -258,7 +261,7 @@ static const struct file_operations ipoib_path_fops = {
 	.release = seq_release
 };
 
-void ipoib_create_debug_files(struct ifnet *dev)
+void ipoib_create_debug_files(if_t dev)
 {
 	struct ipoib_dev_priv *priv = dev->if_softc;
 	char name[IFNAMSIZ + sizeof "_path"];
@@ -276,7 +279,7 @@ void ipoib_create_debug_files(struct ifnet *dev)
 		ipoib_warn(priv, "failed to create path debug file\n");
 }
 
-void ipoib_delete_debug_files(struct ifnet *dev)
+void ipoib_delete_debug_files(if_t dev)
 {
 	struct ipoib_dev_priv *priv = dev->if_softc;
 

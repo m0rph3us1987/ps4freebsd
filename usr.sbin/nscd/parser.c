@@ -26,8 +26,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/time.h>
 
 #include <assert.h>
@@ -165,6 +163,38 @@ set_negative_time_to_live(struct configuration *config,
 		&lifetime, sizeof(struct timeval));
 
 	TRACE_OUT(set_negative_time_to_live);
+}
+
+static void
+set_positive_confidence_threshold(struct configuration *config,
+	const char *entry_name, int conf_thresh)
+{
+	struct configuration_entry *entry;
+
+	TRACE_IN(set_positive_conf_thresh);
+	assert(conf_thresh > 0);
+	assert(entry_name != NULL);
+
+	entry = find_create_entry(config, entry_name);
+	assert(entry != NULL);
+	entry->positive_cache_params.confidence_threshold = conf_thresh;
+
+	TRACE_OUT(set_positive_conf_thresh);
+}
+
+static void
+set_negative_confidence_threshold(struct configuration *config,
+	const char *entry_name, int conf_thresh)
+{
+	struct configuration_entry *entry;
+
+	TRACE_IN(set_negative_conf_thresh);
+	assert(conf_thresh > 0);
+	assert(entry_name != NULL);
+	entry = find_create_entry(config, entry_name);
+	assert(entry != NULL);
+	entry->negative_cache_params.confidence_threshold = conf_thresh;
+	TRACE_OUT(set_negative_conf_thresh);
 }
 
 /*
@@ -332,7 +362,7 @@ set_threads_num(struct configuration *config, int value)
 
 /*
  * The main configuration routine. Its implementation is hugely inspired by the
- * the same routine implementation in Solaris NSCD.
+ * same routine implementation in Solaris NSCD.
  */
 int
 parse_config_file(struct configuration *config,
@@ -343,6 +373,7 @@ parse_config_file(struct configuration *config,
 	char	*fields[128];
 	int	field_count, line_num, value;
 	int	res;
+	int	invalid_value;
 
 	TRACE_IN(parse_config_file);
 	assert(config != NULL);
@@ -356,6 +387,7 @@ parse_config_file(struct configuration *config,
 
 	res = 0;
 	line_num = 0;
+	invalid_value = 0;
 	memset(buffer, 0, sizeof(buffer));
 	while ((res == 0) && (fgets(buffer, sizeof(buffer) - 1, fin) != NULL)) {
 		field_count = strbreak(buffer, fields, sizeof(fields));
@@ -389,7 +421,21 @@ parse_config_file(struct configuration *config,
 			(strcmp(fields[0], "positive-time-to-live") == 0) &&
 			(check_cachename(fields[1]) == 0) &&
 			((value = get_number(fields[2], 0, -1)) != -1)) {
+				if (value <= 0) {
+					invalid_value = 1;
+					break;
+				}
 				set_positive_time_to_live(config,
+					fields[1], value);
+				continue;
+			} else if ((field_count == 3) &&
+			(strcmp(fields[0], "positive-confidence-threshold") == 0) &&
+			((value = get_number(fields[2], 1, -1)) != -1)) {
+				if (value <= 0) {
+					invalid_value = 1;
+					break;
+				}
+				set_positive_confidence_threshold(config,
 					fields[1], value);
 				continue;
 			} else if ((field_count == 3) &&
@@ -412,7 +458,21 @@ parse_config_file(struct configuration *config,
 			(strcmp(fields[0], "negative-time-to-live") == 0) &&
 			(check_cachename(fields[1]) == 0) &&
 			((value = get_number(fields[2], 0, -1)) != -1)) {
+				if (value <= 0) {
+					invalid_value = 1;
+					break;
+				}
 				set_negative_time_to_live(config,
+					fields[1], value);
+				continue;
+			} else if ((field_count == 3) &&
+			(strcmp(fields[0], "negative-confidence-threshold") == 0) &&
+			((value = get_number(fields[2], 1, -1)) != -1)) {
+				if (value <= 0) {
+					invalid_value = 1;
+					break;
+				}
+				set_negative_confidence_threshold(config,
 					fields[1], value);
 				continue;
 			} else if ((field_count == 3) &&
@@ -429,6 +489,10 @@ parse_config_file(struct configuration *config,
 			(strcmp(fields[0], "suggested-size") == 0) &&
 			(check_cachename(fields[1]) == 0) &&
 			((value = get_number(fields[2], 1, -1)) != -1)) {
+				if (value <= 0) {
+					invalid_value = 1;
+					break;
+				}
 				set_suggested_size(config, fields[1], value);
 				continue;
 			}
@@ -446,6 +510,10 @@ parse_config_file(struct configuration *config,
 			(strcmp(fields[0], "keep-hot-count") == 0) &&
 			(check_cachename(fields[1]) == 0) &&
 			((value = get_number(fields[2], 0, -1)) != -1)) {
+				if (value < 0) {
+					invalid_value = 1;
+					break;
+				}
 				set_keep_hot_count(config,
 					fields[1], value);
 				continue;
@@ -465,9 +533,16 @@ parse_config_file(struct configuration *config,
 			break;
 		}
 
-		LOG_ERR_2("config file parser", "error in file "
-			"%s on line %d", fname, line_num);
-		*error_str = "syntax error";
+		if (invalid_value != 0) {
+			LOG_ERR_2("Invalid value for parameter",
+				"error in file %s on line %d",
+				fname, line_num);
+			*error_str = "invalid value";
+		} else {
+			LOG_ERR_2("config file parser", "error in file "
+				"%s on line %d", fname, line_num);
+			*error_str = "syntax error";
+		}
 		*error_line = line_num;
 		res = -1;
 	}

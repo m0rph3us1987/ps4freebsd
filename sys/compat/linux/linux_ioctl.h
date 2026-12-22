@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Marcel Moolenaar
  * All rights reserved.
  *
@@ -6,26 +8,22 @@
  * modification, are permitted provided that the following conditions
  * are met:
  * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer 
- *    in this position and unchanged.
+ *    notice, this list of conditions and the following disclaimer.
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 3. The name of the author may not be used to endorse or promote products
- *    derived from this software without specific prior written permission.
  *
- * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
- * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
- * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
- * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
- * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
- * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
- * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
  */
 
 #ifndef _LINUX_IOCTL_H_
@@ -57,9 +55,11 @@
 #define	LINUX_BLKSECTSET	0x1266
 #define	LINUX_BLKSECTGET	0x1267
 #define	LINUX_BLKSSZGET		0x1268
+#define	LINUX_BLKGETSIZE64	0x1272
+#define	LINUX_BLKPBSZGET	0x127b
 
 #define LINUX_IOCTL_DISK_MIN    LINUX_BLKROSET
-#define LINUX_IOCTL_DISK_MAX    LINUX_BLKSSZGET
+#define LINUX_IOCTL_DISK_MAX    LINUX_BLKPBSZGET
 
 /*
  * hdio
@@ -198,7 +198,7 @@
 #define	LINUX_VT_SETMODE	0x5602
 #define	LINUX_VT_GETSTATE	0x5603
 #define	LINUX_VT_RELDISP	0x5605
-#define	LINUX_VT_ACTIVATE	0x5606  
+#define	LINUX_VT_ACTIVATE	0x5606
 #define	LINUX_VT_WAITACTIVE	0x5607
 
 #define	LINUX_IOCTL_CONSOLE_MIN	LINUX_KIOCSOUND
@@ -226,6 +226,7 @@
 #define	LINUX_SIOCGPGRP		0x8904
 #define	LINUX_SIOCATMARK	0x8905
 #define	LINUX_SIOCGSTAMP	0x8906
+#define	LINUX_SIOCGIFNAME	0x8910
 #define	LINUX_SIOCGIFCONF	0x8912
 #define	LINUX_SIOCGIFFLAGS	0x8913
 #define	LINUX_SIOCGIFADDR	0x8915
@@ -234,6 +235,8 @@
 #define	LINUX_SIOCGIFBRDADDR	0x8919
 #define	LINUX_SIOCGIFNETMASK	0x891b
 #define	LINUX_SIOCSIFNETMASK	0x891c
+#define	LINUX_SIOCGIFMETRIC	0x891d
+#define	LINUX_SIOCSIFMETRIC	0x891e
 #define	LINUX_SIOCGIFMTU	0x8921
 #define	LINUX_SIOCSIFMTU	0x8922
 #define	LINUX_SIOCSIFNAME	0x8923
@@ -249,7 +252,7 @@
 #define	LINUX_IOCTL_SOCKET_MAX	LINUX_SIOCGIFCOUNT
 
 /*
- * Device private ioctl calls 
+ * Device private ioctl calls
  */
 #define LINUX_SIOCDEVPRIVATE	0x89F0  /* to 89FF */
 #define LINUX_IOCTL_PRIVATE_MIN	LINUX_SIOCDEVPRIVATE
@@ -275,6 +278,7 @@
 #define	LINUX_SOUND_MIXER_WRITE_LINE1	0x4d0E
 #define	LINUX_SOUND_MIXER_WRITE_LINE2	0x4d0F
 #define	LINUX_SOUND_MIXER_WRITE_LINE3	0x4d10
+#define	LINUX_SOUND_MIXER_WRITE_MONITOR	0x4d18
 #define	LINUX_SOUND_MIXER_INFO		0x4d65
 #define	LINUX_OSS_GETVERSION		0x4d76
 #define	LINUX_SOUND_MIXER_READ_STEREODEVS	0x4dfb
@@ -379,8 +383,15 @@
 #define	LINUX_TIOCSBRK		0x5427
 #define	LINUX_TIOCCBRK		0x5428
 
+#define LINUX_TCGETS2		0x542A
+#define LINUX_TCSETS2		0x542B
+#define LINUX_TCSETSW2		0x542C
+#define LINUX_TCSETSF2		0x542D
+
 #define LINUX_TIOCGPTN		0x5430
 #define LINUX_TIOCSPTLCK	0x5431
+
+#define	LINUX_TIOCGPTPEER	0x5441
 
 #define	LINUX_FIONCLEX		0x5450
 #define	LINUX_FIOCLEX		0x5451
@@ -427,13 +438,14 @@
 /* In addition to the termio values */
 #define	LINUX_VSTART		8
 #define	LINUX_VSTOP		9
-#define	LINUX_VSUSP 		10
+#define	LINUX_VSUSP		10
 #define	LINUX_VEOL		11
 #define	LINUX_VREPRINT		12
 #define	LINUX_VDISCARD		13
 #define	LINUX_VWERASE		14
 #define	LINUX_VLNEXT		15
 #define	LINUX_VEOL2		16
+#define	LINUX_VSTATUS		18
 #define	LINUX_NCCS		19
 
 #define	LINUX_POSIX_VDISABLE	'\0'
@@ -455,6 +467,7 @@
 #define	LINUX_IXOFF		0x0001000
 
 #define	LINUX_IMAXBEL		0x0002000
+#define	LINUX_IUTF8		0x0004000
 
 /* Linux c_oflag masks */
 #define	LINUX_OPOST		0x0000001
@@ -493,6 +506,7 @@
 #define	LINUX_FF1		0x0008000
 
 #define	LINUX_CBAUD		0x0000100f
+#define	LINUX_CIBAUD		(LINUX_CBAUD << LINUX_IBSHIFT)
 
 #define	LINUX_B0		0x00000000
 #define	LINUX_B50		0x00000001
@@ -529,7 +543,11 @@
 #define	LINUX_HUPCL		0x00000400
 #define	LINUX_CLOCAL		0x00000800
 
+#define	LINUX_BOTHER		0x00001000
+
 #define	LINUX_CRTSCTS		0x80000000
+
+#define	LINUX_IBSHIFT		16
 
 /* Linux c_lflag masks */
 #define	LINUX_ISIG		0x00000001
@@ -579,13 +597,6 @@
 
 #define	LINUX_IOCTL_DRM_MIN	0x6400
 #define	LINUX_IOCTL_DRM_MAX	0x64ff
-
-/*
- * This doesn't really belong here, but I can't think of a better
- * place to put it.
- */
-struct ifnet;
-int		 linux_ifname(struct ifnet *, char *, size_t);
 
 /*
  * video
@@ -709,6 +720,11 @@ int		 linux_ifname(struct ifnet *, char *, size_t);
 #define LINUX_IOCTL_VIDEO2_MIN	LINUX_VIDIOC_QUERYCAP
 #define LINUX_IOCTL_VIDEO2_MAX	LINUX_VIDIOC_UNSUBSCRIBE_EVENT
 
+#define	LINUX_F2FS_IOC_GET_FEATURES		0xf50c /* 0x8004f50c */
+
+#define	LINUX_IOCTL_F2FS_MIN			0xf500
+#define	LINUX_IOCTL_F2FS_MAX	LINUX_F2FS_IOC_GET_FEATURES
+
 /*
  * Our libusb(8) calls emulated within linux(4).
  */
@@ -749,7 +765,84 @@ int		 linux_ifname(struct ifnet *, char *, size_t);
 #define	FBSD_LUSB_GET_POWER_USAGE	0xffdd
 #define	FBSD_LUSB_DEVICESTATS		0xffdc
 
-#define	FBSD_LUSB_MAX			0xffff
-#define	FBSD_LUSB_MIN			0xffdc
+#define	LINUX_IOCTL_FBSD_LUSB_MAX	0xffff
+#define	LINUX_IOCTL_FBSD_LUSB_MIN	0xffdc
+
+/*
+ * Linux btrfs clone operation
+ */
+#define LINUX_BTRFS_IOC_CLONE		0x9409 /* 0x40049409 */
+#define LINUX_FS_IOC_FIEMAP		0x660b
+
+/*
+ * Linux evdev ioctl min and max
+ */
+#define LINUX_IOCTL_EVDEV_MIN		0x4500
+#define LINUX_IOCTL_EVDEV_MAX		0x45ff
+#define LINUX_IOCTL_EVDEV_CLK		LINUX_CLOCK_REALTIME |	\
+	    LINUX_CLOCK_MONOTONIC |LINUX_CLOCK_BOOTTIME
+
+/*
+ * kcov(4) shims
+ */
+#define	LINUX_IOCTL_KCOV_MIN		0x6300
+#define	LINUX_IOCTL_KCOV_MAX		0x63ff
+#define	LINUX_KCOV_INIT_TRACE		0x6301
+#define	LINUX_KCOV_ENABLE		0x6364
+#define	LINUX_KCOV_DISABLE		0x6365
+#define	LINUX_KCOV_REMOTE_ENABLE	0x6366
+
+/*
+ * NVMe IOCTLs defined by Linux
+ */
+#define LINUX_NVME_IOCTL_ID		0x4e40
+#define LINUX_NVME_IOCTL_ADMIN_CMD	0x4e41
+#define LINUX_NVME_IOCTL_SUBMIT_IO	0x4e42
+#define LINUX_NVME_IOCTL_IO_CMD		0x4e43
+#define LINUX_NVME_IOCTL_RESET		0x4e44
+#define LINUX_NVME_IOCTL_SUBSYS_RESET	0x4e45
+#define LINUX_NVME_IOCTL_RESCAN		0x4e46
+
+#define LINUX_IOCTL_NVME_MIN	LINUX_NVME_IOCTL_ID
+#define LINUX_IOCTL_NVME_MAX	LINUX_NVME_IOCTL_RESCAN
+
+/*
+ * Pluggable ioctl handlers
+ */
+struct linux_ioctl_args;
+struct thread;
+
+typedef int linux_ioctl_function_t(struct thread *, struct linux_ioctl_args *);
+
+struct linux_ioctl_handler {
+	linux_ioctl_function_t *func;
+	int	low, high;
+};
+
+struct linux_ioctl_handler_element
+{
+	TAILQ_ENTRY(linux_ioctl_handler_element) list;
+	int	(*func)(struct thread *, struct linux_ioctl_args *);
+	int	low, high, span;
+};
+
+int	linux_ioctl_register_handler(struct linux_ioctl_handler *h);
+int	linux_ioctl_unregister_handler(struct linux_ioctl_handler *h);
+#ifdef COMPAT_LINUX32
+int	linux32_ioctl_register_handler(struct linux_ioctl_handler *h);
+int	linux32_ioctl_unregister_handler(struct linux_ioctl_handler *h);
+#endif
+
+#define LINUX_IOCTL_SET(n, low, high)				\
+static linux_ioctl_function_t n##_linux_ioctl;			\
+static struct linux_ioctl_handler n##_linux_handler = {		\
+	n##_linux_ioctl,					\
+	low,							\
+	high							\
+};								\
+SYSINIT(n##_ioctl_register, SI_SUB_KLD, SI_ORDER_MIDDLE,	\
+    linux_ioctl_register_handler, &n##_linux_handler);		\
+SYSUNINIT(n##_ioctl_unregister, SI_SUB_KLD, SI_ORDER_MIDDLE,	\
+    linux_ioctl_unregister_handler, &n##_linux_handler)
 
 #endif /* !_LINUX_IOCTL_H_ */

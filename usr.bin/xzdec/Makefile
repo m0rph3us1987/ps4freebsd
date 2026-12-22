@@ -1,4 +1,4 @@
-# $FreeBSD$
+PACKAGE=xz
 
 PROG=	xzdec
 
@@ -6,8 +6,8 @@ LINKS=	${BINDIR}/xzdec ${BINDIR}/lzdec
 
 MLINKS= xzdec.1 lzmadec.1
 
-XZDIR=	${.CURDIR}/../../contrib/xz/src
-LZMALIBDIR=	${.CURDIR}/../../lib/liblzma
+XZDIR=	${SRCTOP}/contrib/xz/src
+LZMALIBDIR=	${SRCTOP}/lib/liblzma
 
 .PATH: ${XZDIR}/xzdec
 
@@ -16,15 +16,13 @@ SRCS=	xzdec.c
 .PATH: ${XZDIR}/common
 
 SRCS+=	tuklib_progname.c \
-	tuklib_exit.c
-
-WARNS?=	3
+	tuklib_exit.c \
+	tuklib_mbstr_nonprint.c
 
 CFLAGS+=	-DHAVE_CONFIG_H \
 		-I${LZMALIBDIR} \
 		-I${XZDIR}/common
 
-DPADD=	${LIBLZMA}
-LDADD=	-llzma
+LIBADD=	lzma
 
 .include <bsd.prog.mk>

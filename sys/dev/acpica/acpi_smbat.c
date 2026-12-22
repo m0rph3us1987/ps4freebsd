@@ -25,8 +25,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_acpi.h"
 #include <sys/param.h>
 #include <sys/kernel.h>
@@ -46,9 +44,9 @@ struct acpi_smbat_softc {
 	uint8_t		sb_base_addr;
 	device_t	ec_dev;
 
-	struct acpi_bif	bif;
+	struct acpi_bix	bix;
 	struct acpi_bst	bst;
-	struct timespec	bif_lastupdated;
+	struct timespec	bix_lastupdated;
 	struct timespec	bst_lastupdated;
 };
 
@@ -57,12 +55,13 @@ static int	acpi_smbat_attach(device_t dev);
 static int	acpi_smbat_shutdown(device_t dev);
 static int	acpi_smbat_info_expired(struct timespec *lastupdated);
 static void	acpi_smbat_info_updated(struct timespec *lastupdated);
-static int	acpi_smbat_get_bif(device_t dev, struct acpi_bif *bif);
+static int	acpi_smbat_get_bix(device_t dev, void *, size_t);
 static int	acpi_smbat_get_bst(device_t dev, struct acpi_bst *bst);
 
 ACPI_SERIAL_DECL(smbat, "ACPI Smart Battery");
 
-static SYSCTL_NODE(_debug_acpi, OID_AUTO, batt, CTLFLAG_RD, NULL,
+static SYSCTL_NODE(_debug_acpi, OID_AUTO, batt,
+    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
     "Battery debugging");
 
 /* On some laptops with smart batteries, enabling battery monitoring
@@ -87,9 +86,9 @@ static device_method_t acpi_smbat_methods[] = {
 
 	/* ACPI battery interface */
 	DEVMETHOD(acpi_batt_get_status, acpi_smbat_get_bst),
-	DEVMETHOD(acpi_batt_get_info, acpi_smbat_get_bif),
+	DEVMETHOD(acpi_batt_get_info, acpi_smbat_get_bix),
 
-	{0, 0}
+	DEVMETHOD_END
 };
 
 static driver_t	acpi_smbat_driver = {
@@ -98,8 +97,7 @@ static driver_t	acpi_smbat_driver = {
 	sizeof(struct acpi_smbat_softc),
 };
 
-static devclass_t acpi_smbat_devclass;
-DRIVER_MODULE(acpi_smbat, acpi, acpi_smbat_driver, acpi_smbat_devclass, 0, 0);
+DRIVER_MODULE(acpi_smbat, acpi, acpi_smbat_driver, 0, 0);
 MODULE_DEPEND(acpi_smbat, acpi, 1, 1, 1);
 
 static int
@@ -107,16 +105,18 @@ acpi_smbat_probe(device_t dev)
 {
 	static char *smbat_ids[] = {"ACPI0001", "ACPI0005", NULL};
 	ACPI_STATUS status;
+	int rv;
 
-	if (acpi_disabled("smbat") ||
-	    ACPI_ID_PROBE(device_get_parent(dev), dev, smbat_ids) == NULL)
+	if (acpi_disabled("smbat"))
 		return (ENXIO);
+	rv = ACPI_ID_PROBE(device_get_parent(dev), dev, smbat_ids, NULL);
+	if (rv > 0)
+	  return (rv);
 	status = AcpiEvaluateObject(acpi_get_handle(dev), "_EC", NULL, NULL);
 	if (ACPI_FAILURE(status))
 		return (ENXIO);
-
 	device_set_desc(dev, "ACPI Smart Battery");
-	return (0);
+	return (rv);
 }
 
 static int
@@ -139,7 +139,7 @@ acpi_smbat_attach(device_t dev)
 		return (ENXIO);
 	}
 
-	timespecclear(&sc->bif_lastupdated);
+	timespecclear(&sc->bix_lastupdated);
 	timespecclear(&sc->bst_lastupdated);
 
 	if (acpi_battery_register(dev) != 0) {
@@ -170,7 +170,7 @@ acpi_smbat_info_expired(struct timespec *lastupdated)
 		return (TRUE);
 
 	getnanotime(&curtime);
-	timespecsub(&curtime, lastupdated);
+	timespecsub(&curtime, lastupdated, &curtime);
 	return (curtime.tv_sec < 0 ||
 	    curtime.tv_sec > acpi_battery_get_info_expire());
 }
@@ -345,7 +345,7 @@ acpi_smbat_get_bst(device_t dev, struct acpi_bst *bst)
 {
 	struct acpi_smbat_softc *sc;
 	int error;
-	uint32_t cap_units, factor;
+	uint32_t factor;
 	int16_t val;
 	uint8_t	addr;
 
@@ -362,13 +362,10 @@ acpi_smbat_get_bst(device_t dev, struct acpi_bst *bst)
 
 	if (acpi_smbus_read_2(sc, addr, SMBATT_CMD_BATTERY_MODE, &val))
 		goto out;
-	if (val & SMBATT_BM_CAPACITY_MODE) {
+	if (val & SMBATT_BM_CAPACITY_MODE)
 		factor = 10;
-		cap_units = ACPI_BIF_UNITS_MW;
-	} else {
+	else
 		factor = 1;
-		cap_units = ACPI_BIF_UNITS_MA;
-	}
 
 	/* get battery status */
 	if (acpi_smbus_read_2(sc, addr, SMBATT_CMD_BATTERY_STATUS, &val))
@@ -416,7 +413,7 @@ out:
 }
 
 static int
-acpi_smbat_get_bif(device_t dev, struct acpi_bif *bif)
+acpi_smbat_get_bix(device_t dev, void *bix, size_t len)
 {
 	struct acpi_smbat_softc *sc;
 	int error;
@@ -424,70 +421,76 @@ acpi_smbat_get_bif(device_t dev, struct acpi_bif *bif)
 	uint16_t val;
 	uint8_t addr;
 
+	if (len != sizeof(struct acpi_bix) &&
+	    len != sizeof(struct acpi_bif))
+		return (-1);
+
 	ACPI_SERIAL_BEGIN(smbat);
 
 	addr = SMBATT_ADDRESS;
 	error = ENXIO;
 	sc = device_get_softc(dev);
 
-	if (!acpi_smbat_info_expired(&sc->bif_lastupdated)) {
+	if (!acpi_smbat_info_expired(&sc->bix_lastupdated)) {
 		error = 0;
 		goto out;
 	}
+
+	sc->bix.rev = ACPI_BIX_REV_BIF;
 
 	if (acpi_smbus_read_2(sc, addr, SMBATT_CMD_BATTERY_MODE, &val))
 		goto out;
 	if (val & SMBATT_BM_CAPACITY_MODE) {
 		factor = 10;
-		sc->bif.units = ACPI_BIF_UNITS_MW;
+		sc->bix.units = ACPI_BIX_UNITS_MW;
 	} else {
 		factor = 1;
-		sc->bif.units = ACPI_BIF_UNITS_MA;
+		sc->bix.units = ACPI_BIX_UNITS_MA;
 	}
 
 	if (acpi_smbus_read_2(sc, addr, SMBATT_CMD_DESIGN_CAPACITY, &val))
 		goto out;
-	sc->bif.dcap = val * factor;
+	sc->bix.dcap = val * factor;
 
 	if (acpi_smbus_read_2(sc, addr, SMBATT_CMD_FULL_CHARGE_CAPACITY, &val))
 		goto out;
-	sc->bif.lfcap = val * factor;
-	sc->bif.btech = 1;		/* secondary (rechargeable) */
+	sc->bix.lfcap = val * factor;
+	sc->bix.btech = 1;		/* secondary (rechargeable) */
 
 	if (acpi_smbus_read_2(sc, addr, SMBATT_CMD_DESIGN_VOLTAGE, &val))
 		goto out;
-	sc->bif.dvol = val;
+	sc->bix.dvol = val;
 
-	sc->bif.wcap = sc->bif.dcap / 10;
-	sc->bif.lcap = sc->bif.dcap / 10;
+	sc->bix.wcap = sc->bix.dcap / 10;
+	sc->bix.lcap = sc->bix.dcap / 10;
 
-	sc->bif.gra1 = factor;	/* not supported */
-	sc->bif.gra2 = factor;	/* not supported */
+	sc->bix.gra1 = factor;	/* not supported */
+	sc->bix.gra2 = factor;	/* not supported */
 
 	if (acpi_smbus_read_multi_1(sc, addr, SMBATT_CMD_DEVICE_NAME,
-	    sc->bif.model, sizeof(sc->bif.model)))
+	    sc->bix.model, sizeof(sc->bix.model)))
 		goto out;
 
 	if (acpi_smbus_read_2(sc, addr, SMBATT_CMD_SERIAL_NUMBER, &val))
 		goto out;
-	snprintf(sc->bif.serial, sizeof(sc->bif.serial), "0x%04x", val);
+	snprintf(sc->bix.serial, sizeof(sc->bix.serial), "0x%04x", val);
 
 	if (acpi_smbus_read_multi_1(sc, addr, SMBATT_CMD_DEVICE_CHEMISTRY,
-	    sc->bif.type, sizeof(sc->bif.type)))
+	    sc->bix.type, sizeof(sc->bix.type)))
 		goto out;
 
 	if (acpi_smbus_read_multi_1(sc, addr, SMBATT_CMD_MANUFACTURER_DATA,
-	    sc->bif.oeminfo, sizeof(sc->bif.oeminfo)))
+	    sc->bix.oeminfo, sizeof(sc->bix.oeminfo)))
 		goto out;
 
 	/* XXX check if device was replugged during read? */
 
-	acpi_smbat_info_updated(&sc->bif_lastupdated);
+	acpi_smbat_info_updated(&sc->bix_lastupdated);
 	error = 0;
 
 out:
 	if (error == 0)
-		memcpy(bif, &sc->bif, sizeof(sc->bif));
+	    memcpy(bix, &sc->bix, len);
 	ACPI_SERIAL_END(smbat);
 	return (error);
 }

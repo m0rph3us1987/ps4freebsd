@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * ------+---------+---------+---------+---------+---------+---------+---------*
  * Copyright (c) 2001  - Garance Alistair Drosehn <gad@FreeBSD.org>.
  * All rights reserved.
@@ -32,8 +34,6 @@
  */
 
 #include "lp.cdefs.h"		/* A cross-platform version of <sys/cdefs.h> */
-__FBSDID("$FreeBSD$");
-
 #include <sys/types.h>
 
 #include <ctype.h>
@@ -82,6 +82,8 @@ skim_printcap(const char *pcap_fname, int verbosity)
 	enum {CMNT_LINE, ENTRY_LINE, TAB_LINE, TABERR_LINE} is_type, had_type;
 
 	skinf = malloc(sizeof(struct skiminfo));
+	if (skinf == NULL)
+		return (NULL);
 	memset(skinf, 0, sizeof(struct skiminfo));
 
 	pc_file = fopen(pcap_fname, "r");

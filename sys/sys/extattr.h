@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999-2001 Robert N. M. Watson
  * All rights reserved.
  *
@@ -24,8 +26,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 /*
  * Developed by the TrustedBSD Project.
@@ -53,14 +53,15 @@
  * char *extattr_namespace_names[] = EXTATTR_NAMESPACE_NAMES;
  */
 #define EXTATTR_NAMESPACE_NAMES { \
-	EXTATTR_NAMESPACE_EMPTY_STRING, \
-	EXTATTR_NAMESPACE_USER_STRING, \
-	EXTATTR_NAMESPACE_SYSTEM_STRING }
+	[EXTATTR_NAMESPACE_EMPTY] = EXTATTR_NAMESPACE_EMPTY_STRING, \
+	[EXTATTR_NAMESPACE_USER] = EXTATTR_NAMESPACE_USER_STRING, \
+	[EXTATTR_NAMESPACE_SYSTEM] = EXTATTR_NAMESPACE_SYSTEM_STRING }
+
+#define	EXTATTR_MAXNAMELEN	NAME_MAX
 
 #ifdef _KERNEL
 #include <sys/types.h>
 
-#define	EXTATTR_MAXNAMELEN	NAME_MAX
 struct thread;
 struct ucred;
 struct vnode;
@@ -92,11 +93,11 @@ ssize_t	extattr_list_file(const char *_path, int _attrnamespace, void *_data,
 	    size_t _nbytes);
 ssize_t	extattr_list_link(const char *_path, int _attrnamespace, void *_data,
 	    size_t _nbytes);
-int	extattr_set_fd(int _fd, int _attrnamespace, const char *_attrname,
+ssize_t	extattr_set_fd(int _fd, int _attrnamespace, const char *_attrname,
 	    const void *_data, size_t _nbytes);
-int	extattr_set_file(const char *_path, int _attrnamespace,
+ssize_t	extattr_set_file(const char *_path, int _attrnamespace,
 	    const char *_attrname, const void *_data, size_t _nbytes);
-int	extattr_set_link(const char *_path, int _attrnamespace,
+ssize_t	extattr_set_link(const char *_path, int _attrnamespace,
 	    const char *_attrname, const void *_data, size_t _nbytes);
 __END_DECLS
 

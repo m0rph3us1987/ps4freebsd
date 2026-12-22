@@ -30,9 +30,6 @@
  * 6.5 : Interrupt handling
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/kernel.h>
 #include <sys/bus.h>
@@ -156,23 +153,8 @@ AcpiOsInstallInterruptHandler(UINT32 InterruptNumber,
 	ai->ai_irq = bus_alloc_resource_any(sc->acpi_dev, SYS_RES_IRQ,
 	    &ai->ai_rid, RF_SHAREABLE | RF_ACTIVE);
 	if (ai->ai_irq == NULL) {
-#ifdef PS4_EARLY_CONSOLE
-		/*
-		 * PS4 has no legacy ISA I/O APIC for ACPI SCI IRQ 9.  Do not
-		 * fail acpi0 attach because of it so pcib0/pci0 still probe.
-		 */
-		device_printf(sc->acpi_dev,
-		    "ignoring unallocatable ACPI IRQ %u\n", InterruptNumber);
-		mtx_lock(&acpi_intr_lock);
-		SLIST_REMOVE(&acpi_intr_list, ai, acpi_intr, ai_link);
-		mtx_unlock(&acpi_intr_lock);
-		bus_delete_resource(sc->acpi_dev, SYS_RES_IRQ, ai->ai_rid);
-		free(ai, M_ACPIINTR);
-		return_ACPI_STATUS (AE_OK);
-#else
 		device_printf(sc->acpi_dev, "could not allocate interrupt\n");
 		goto error;
-#endif
 	}
 	if (bus_setup_intr(sc->acpi_dev, ai->ai_irq,
 	    INTR_TYPE_MISC | INTR_MPSAFE, acpi_intr_handler, NULL, ai,

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
  * Copyright (c) 1998 The NetBSD Foundation, Inc. All rights reserved.
  * Copyright (c) 1998 Lennart Augustsson. All rights reserved.
@@ -25,9 +27,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * USB Universal Host Controller driver.
  * Handles e.g. PIIX3 and PIIX4.
@@ -38,6 +37,9 @@ __FBSDID("$FreeBSD$");
  *             ftp://download.intel.com/design/intarch/datashts/29056201.pdf
  */
 
+#ifdef USB_GLOBAL_INCLUDE_FILE
+#include USB_GLOBAL_INCLUDE_FILE
+#else
 #include <sys/stdint.h>
 #include <sys/stddef.h>
 #include <sys/param.h>
@@ -73,25 +75,25 @@ __FBSDID("$FreeBSD$");
 
 #include <dev/usb/usb_controller.h>
 #include <dev/usb/usb_bus.h>
+#endif			/* USB_GLOBAL_INCLUDE_FILE */
+
 #include <dev/usb/controller/uhci.h>
 #include <dev/usb/controller/uhcireg.h>
 
 #define	alt_next next
 #define	UHCI_BUS2SC(bus) \
-   ((uhci_softc_t *)(((uint8_t *)(bus)) - \
-    ((uint8_t *)&(((uhci_softc_t *)0)->sc_bus))))
+	__containerof(bus, uhci_softc_t, sc_bus)
 
 #ifdef USB_DEBUG
 static int uhcidebug = 0;
 static int uhcinoloop = 0;
 
-static SYSCTL_NODE(_hw_usb, OID_AUTO, uhci, CTLFLAG_RW, 0, "USB uhci");
-SYSCTL_INT(_hw_usb_uhci, OID_AUTO, debug, CTLFLAG_RW | CTLFLAG_TUN,
+static SYSCTL_NODE(_hw_usb, OID_AUTO, uhci, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "USB uhci");
+SYSCTL_INT(_hw_usb_uhci, OID_AUTO, debug, CTLFLAG_RWTUN,
     &uhcidebug, 0, "uhci debug level");
-TUNABLE_INT("hw.usb.uhci.debug", &uhcidebug);
-SYSCTL_INT(_hw_usb_uhci, OID_AUTO, loop, CTLFLAG_RW | CTLFLAG_TUN,
+SYSCTL_INT(_hw_usb_uhci, OID_AUTO, loop, CTLFLAG_RWTUN,
     &uhcinoloop, 0, "uhci noloop");
-TUNABLE_INT("hw.usb.uhci.loop", &uhcinoloop);
 
 static void uhci_dumpregs(uhci_softc_t *sc);
 static void uhci_dump_tds(uhci_td_t *td);
@@ -121,7 +123,6 @@ static void uhci_dump_tds(uhci_td_t *td);
 #define	UHCI_INTR_ENDPT 1
 
 struct uhci_mem_layout {
-
 	struct usb_page_search buf_res;
 	struct usb_page_search fix_res;
 
@@ -134,7 +135,6 @@ struct uhci_mem_layout {
 };
 
 struct uhci_std_temp {
-
 	struct uhci_mem_layout ml;
 	uhci_td_t *td;
 	uhci_td_t *td_next;
@@ -148,11 +148,11 @@ struct uhci_std_temp {
 	uint8_t	last_frame;
 };
 
-extern struct usb_bus_methods uhci_bus_methods;
-extern struct usb_pipe_methods uhci_device_bulk_methods;
-extern struct usb_pipe_methods uhci_device_ctrl_methods;
-extern struct usb_pipe_methods uhci_device_intr_methods;
-extern struct usb_pipe_methods uhci_device_isoc_methods;
+static const struct usb_bus_methods uhci_bus_methods;
+static const struct usb_pipe_methods uhci_device_bulk_methods;
+static const struct usb_pipe_methods uhci_device_ctrl_methods;
+static const struct usb_pipe_methods uhci_device_intr_methods;
+static const struct usb_pipe_methods uhci_device_isoc_methods;
 
 static uint8_t	uhci_restart(uhci_softc_t *sc);
 static void	uhci_do_poll(struct usb_bus *);
@@ -216,7 +216,6 @@ uhci_mem_layout_fixup(struct uhci_mem_layout *ml, struct uhci_td *td)
 	usbd_get_page(ml->buf_pc, ml->buf_offset, &ml->buf_res);
 
 	if (ml->buf_res.length < td->len) {
-
 		/* need to do a fixup */
 
 		usbd_get_page(ml->fix_pc, 0, &ml->fix_res);
@@ -259,7 +258,6 @@ uhci_mem_layout_fixup(struct uhci_mem_layout *ml, struct uhci_td *td)
 		ml->fix_pc++;
 
 	} else {
-
 		td->td_buffer = htole32(ml->buf_res.physaddr);
 		td->fix_pc = NULL;
 	}
@@ -541,7 +539,6 @@ uhci_init(uhci_softc_t *sc)
 		qh_intr->qh_e_next = htole32(UHCI_PTR_T);
 	}
 	for (x = 0; x != UHCI_VFRAMELIST_COUNT; x++) {
-
 		uhci_td_t *td_x;
 		uhci_qh_t *qh_intr;
 
@@ -617,7 +614,6 @@ uhci_init(uhci_softc_t *sc)
 		usbd_get_page(&sc->sc_hw.pframes_pc, 0, &buf_res);
 
 		pframes = buf_res.buffer;
-
 
 		/*
 		 * Setup UHCI framelist
@@ -981,7 +977,6 @@ _uhci_remove_qh(uhci_qh_t *sqh, uhci_qh_t *last)
 
 	/* only remove if not removed from a queue */
 	if (sqh->h_prev) {
-
 		sqh->h_prev->h_next = sqh->h_next;
 		sqh->h_prev->qh_h_next = sqh->qh_h_next;
 
@@ -1042,7 +1037,6 @@ uhci_isoc_done(uhci_softc_t *sc, struct usb_xfer *xfer)
 			len = *plen;
 		}
 		if (td->fix_pc) {
-
 			usbd_get_page(td->fix_pc, 0, &res);
 
 			/* copy data from fixup location to real location */
@@ -1084,7 +1078,6 @@ uhci_non_isoc_done_sub(struct usb_xfer *xfer)
 		usbd_xfer_set_frame_len(xfer, xfer->aframes, 0);
 	}
 	while (1) {
-
 		usb_pc_cpu_invalidate(td->page_cache);
 		status = le32toh(td->td_status);
 		token = le32toh(td->td_token);
@@ -1102,9 +1095,7 @@ uhci_non_isoc_done_sub(struct usb_xfer *xfer)
 			status |= UHCI_TD_STALLED;
 
 		} else if ((xfer->aframes != xfer->nframes) && (len > 0)) {
-
 			if (td->fix_pc) {
-
 				usbd_get_page(td->fix_pc, 0, &res);
 
 				/*
@@ -1209,7 +1200,6 @@ uhci_non_isoc_done(struct usb_xfer *xfer)
 
 	if (xfer->flags_int.control_xfr) {
 		if (xfer->flags_int.control_hdr) {
-
 			err = uhci_non_isoc_done_sub(xfer);
 		}
 		xfer->aframes = 1;
@@ -1219,7 +1209,6 @@ uhci_non_isoc_done(struct usb_xfer *xfer)
 		}
 	}
 	while (xfer->aframes != xfer->nframes) {
-
 		err = uhci_non_isoc_done_sub(xfer);
 		xfer->aframes++;
 
@@ -1230,7 +1219,6 @@ uhci_non_isoc_done(struct usb_xfer *xfer)
 
 	if (xfer->flags_int.control_xfr &&
 	    !xfer->flags_int.control_act) {
-
 		err = uhci_non_isoc_done_sub(xfer);
 	}
 done:
@@ -1272,7 +1260,6 @@ uhci_check_transfer_sub(struct usb_xfer *xfer)
 	 * The data toggle is wrong and we need to toggle it !
 	 */
 	while (1) {
-
 		td->td_token ^= htole32(UHCI_TD_SET_DT(1));
 		usb_pc_cpu_flush(td->page_cache);
 
@@ -1307,7 +1294,6 @@ static uint8_t
 uhci_check_transfer(struct usb_xfer *xfer)
 {
 	uint32_t status;
-	uint32_t token;
 	uhci_td_t *td;
 
 	DPRINTFN(16, "xfer=%p checking transfer\n", xfer);
@@ -1344,7 +1330,6 @@ uhci_check_transfer(struct usb_xfer *xfer)
 		while (1) {
 			usb_pc_cpu_invalidate(td->page_cache);
 			status = le32toh(td->td_status);
-			token = le32toh(td->td_token);
 
 			/*
 			 * if there is an active TD the transfer isn't done
@@ -1372,7 +1357,6 @@ uhci_check_transfer(struct usb_xfer *xfer)
 			 */
 			if ((td->td_next == htole32(UHCI_PTR_T)) ||
 			    (UHCI_TD_GET_ACTLEN(status) < td->len)) {
-
 				if (xfer->flags_int.short_frames_ok) {
 					/* follow alt next */
 					if (td->alt_next) {
@@ -1444,7 +1428,6 @@ uhci_interrupt(uhci_softc_t *sc)
 	}
 	if (status & (UHCI_STS_RD | UHCI_STS_HSE |
 	    UHCI_STS_HCPE | UHCI_STS_HCH)) {
-
 		if (status & UHCI_STS_RD) {
 #ifdef USB_DEBUG
 			printf("%s: resume detect\n",
@@ -1475,7 +1458,8 @@ uhci_interrupt(uhci_softc_t *sc)
 	    UHCI_STS_USBEI |
 	    UHCI_STS_RD |
 	    UHCI_STS_HSE |
-	    UHCI_STS_HCPE);
+	    UHCI_STS_HCPE |
+	    UHCI_STS_HCH);
 
 	if (status == 0) {
 		/* nothing to acknowledge */
@@ -1552,9 +1536,7 @@ restart:
 	td_next = temp->td_next;
 
 	while (1) {
-
 		if (temp->len == 0) {
-
 			if (temp->shortpkt) {
 				break;
 			}
@@ -1565,7 +1547,6 @@ restart:
 			average = 0;
 
 		} else {
-
 			average = temp->average;
 
 			if (temp->len < average) {
@@ -1587,7 +1568,6 @@ restart:
 		/* check if we are pre-computing */
 
 		if (precompute) {
-
 			/* update remaining length */
 
 			temp->len -= average;
@@ -1604,13 +1584,11 @@ restart:
 		temp->td_token ^= htole32(UHCI_TD_SET_DT(1));
 
 		if (average == 0) {
-
 			td->len = 0;
 			td->td_buffer = 0;
 			td->fix_pc = NULL;
 
 		} else {
-
 			/* update remaining length */
 
 			temp->len -= average;
@@ -1705,9 +1683,7 @@ uhci_setup_standard_chain(struct usb_xfer *xfer)
 	/* check if we should prepend a setup message */
 
 	if (xfer->flags_int.control_xfr) {
-
 		if (xfer->flags_int.control_hdr) {
-
 			temp.td_token &= htole32(UHCI_TD_SET_DEVADDR(0x7F) |
 			    UHCI_TD_SET_ENDPT(0xF));
 			temp.td_token |= htole32(UHCI_TD_PID_SETUP |
@@ -1732,7 +1708,6 @@ uhci_setup_standard_chain(struct usb_xfer *xfer)
 	}
 
 	while (x != xfer->nframes) {
-
 		/* DATA0 / DATA1 message */
 
 		temp.len = xfer->frlengths[x];
@@ -1762,13 +1737,11 @@ uhci_setup_standard_chain(struct usb_xfer *xfer)
 		    UHCI_TD_SET_DT(1));
 
 		if (temp.len == 0) {
-
 			/* make sure that we send an USB packet */
 
 			temp.shortpkt = 0;
 
 		} else {
-
 			/* regular data transfer */
 
 			temp.shortpkt = (xfer->flags.force_short_xfer) ? 0 : 1;
@@ -1788,7 +1761,6 @@ uhci_setup_standard_chain(struct usb_xfer *xfer)
 
 	if (xfer->flags_int.control_xfr &&
 	    !xfer->flags_int.control_act) {
-
 		/*
 		 * send a DATA1 message and reverse the current endpoint
 		 * direction
@@ -1842,7 +1814,7 @@ uhci_setup_standard_chain(struct usb_xfer *xfer)
 static void
 uhci_device_done(struct usb_xfer *xfer, usb_error_t error)
 {
-	struct usb_pipe_methods *methods = xfer->endpoint->methods;
+	const struct usb_pipe_methods *methods = xfer->endpoint->methods;
 	uhci_softc_t *sc = UHCI_BUS2SC(xfer->xroot->bus);
 	uhci_qh_t *qh;
 
@@ -1937,7 +1909,7 @@ uhci_device_bulk_start(struct usb_xfer *xfer)
 	uhci_transfer_intr_enqueue(xfer);
 }
 
-struct usb_pipe_methods uhci_device_bulk_methods =
+static const struct usb_pipe_methods uhci_device_bulk_methods =
 {
 	.open = uhci_device_bulk_open,
 	.close = uhci_device_bulk_close,
@@ -1999,7 +1971,7 @@ uhci_device_ctrl_start(struct usb_xfer *xfer)
 	uhci_transfer_intr_enqueue(xfer);
 }
 
-struct usb_pipe_methods uhci_device_ctrl_methods =
+static const struct usb_pipe_methods uhci_device_ctrl_methods =
 {
 	.open = uhci_device_ctrl_open,
 	.close = uhci_device_ctrl_close,
@@ -2086,7 +2058,7 @@ uhci_device_intr_start(struct usb_xfer *xfer)
 	uhci_transfer_intr_enqueue(xfer);
 }
 
-struct usb_pipe_methods uhci_device_intr_methods =
+static const struct usb_pipe_methods uhci_device_intr_methods =
 {
 	.open = uhci_device_intr_open,
 	.close = uhci_device_intr_close,
@@ -2114,9 +2086,7 @@ uhci_device_isoc_open(struct usb_xfer *xfer)
 	/* initialize all TD's */
 
 	for (ds = 0; ds != 2; ds++) {
-
 		for (td = xfer->td_start[ds]; td; td = td->obj_next) {
-
 			/* mark TD as inactive */
 			td->td_status = htole32(UHCI_TD_IOS);
 			td->td_token = td_token;
@@ -2138,7 +2108,7 @@ uhci_device_isoc_enter(struct usb_xfer *xfer)
 	struct uhci_mem_layout ml;
 	uhci_softc_t *sc = UHCI_BUS2SC(xfer->xroot->bus);
 	uint32_t nframes;
-	uint32_t temp;
+	uint32_t startframe;
 	uint32_t *plen;
 
 #ifdef USB_DEBUG
@@ -2154,34 +2124,9 @@ uhci_device_isoc_enter(struct usb_xfer *xfer)
 
 	nframes = UREAD2(sc, UHCI_FRNUM);
 
-	temp = (nframes - xfer->endpoint->isoc_next) &
-	    (UHCI_VFRAMELIST_COUNT - 1);
-
-	if ((xfer->endpoint->is_synced == 0) ||
-	    (temp < xfer->nframes)) {
-		/*
-		 * If there is data underflow or the pipe queue is empty we
-		 * schedule the transfer a few frames ahead of the current
-		 * frame position. Else two isochronous transfers might
-		 * overlap.
-		 */
-		xfer->endpoint->isoc_next = (nframes + 3) & (UHCI_VFRAMELIST_COUNT - 1);
-		xfer->endpoint->is_synced = 1;
-		DPRINTFN(3, "start next=%d\n", xfer->endpoint->isoc_next);
-	}
-	/*
-	 * compute how many milliseconds the insertion is ahead of the
-	 * current frame position:
-	 */
-	temp = (xfer->endpoint->isoc_next - nframes) &
-	    (UHCI_VFRAMELIST_COUNT - 1);
-
-	/*
-	 * pre-compute when the isochronous transfer will be finished:
-	 */
-	xfer->isoc_time_complete =
-	    usb_isoc_time_expand(&sc->sc_bus, nframes) + temp +
-	    xfer->nframes;
+	if (usbd_xfer_get_isochronous_start_frame(
+	    xfer, nframes, 0, 1, UHCI_VFRAMELIST_COUNT - 1, &startframe))
+		DPRINTFN(3, "start next=%d\n", startframe);
 
 	/* get the real number of frames */
 
@@ -2198,11 +2143,11 @@ uhci_device_isoc_enter(struct usb_xfer *xfer)
 	td = xfer->td_start[xfer->flags_int.curr_dma_set];
 	xfer->td_transfer_first = td;
 
-	pp_last = &sc->sc_isoc_p_last[xfer->endpoint->isoc_next];
+	pp_last = &sc->sc_isoc_p_last[startframe];
 
 	/* store starting position */
 
-	xfer->qh_pos = xfer->endpoint->isoc_next;
+	xfer->qh_pos = startframe;
 
 	while (nframes--) {
 		if (td == NULL) {
@@ -2240,11 +2185,9 @@ uhci_device_isoc_enter(struct usb_xfer *xfer)
 			td->fix_pc = NULL;
 
 		} else {
-
 			/* fill out buffer pointer and do fixup, if any */
 
 			uhci_mem_layout_fixup(&ml, td);
-
 		}
 
 		/* update status */
@@ -2281,10 +2224,6 @@ uhci_device_isoc_enter(struct usb_xfer *xfer)
 	}
 
 	xfer->td_transfer_last = td_last;
-
-	/* update isoc_next */
-	xfer->endpoint->isoc_next = (pp_last - &sc->sc_isoc_p_last[0]) &
-	    (UHCI_VFRAMELIST_COUNT - 1);
 }
 
 static void
@@ -2294,7 +2233,7 @@ uhci_device_isoc_start(struct usb_xfer *xfer)
 	uhci_transfer_intr_enqueue(xfer);
 }
 
-struct usb_pipe_methods uhci_device_isoc_methods =
+static const struct usb_pipe_methods uhci_device_isoc_methods =
 {
 	.open = uhci_device_isoc_open,
 	.close = uhci_device_isoc_close,
@@ -2319,7 +2258,7 @@ struct usb_device_descriptor uhci_devd =
 	UDPROTO_FSHUB,			/* protocol */
 	64,				/* max packet */
 	{0}, {0}, {0x00, 0x01},		/* device id */
-	1, 2, 0,			/* string indicies */
+	1, 2, 0,			/* string indexes */
 	1				/* # of configurations */
 };
 
@@ -2405,7 +2344,6 @@ uhci_portreset(uhci_softc_t *sc, uint16_t index)
 	x = URWMASK(UREAD2(sc, port));
 	UWRITE2(sc, port, x & ~UHCI_PORTSC_PR);
 
-
 	mtx_unlock(&sc->sc_bus.bus_mtx);
 
 	/* 
@@ -2423,7 +2361,6 @@ uhci_portreset(uhci_softc_t *sc, uint16_t index)
 	UWRITE2(sc, port, x | UHCI_PORTSC_PE);
 
 	for (lim = 0; lim < 12; lim++) {
-
 		usb_pause_mtx(&sc->sc_bus.bus_mtx,
 		    USB_MS_TO_TICKS(usb_port_reset_delay));
 
@@ -2832,7 +2769,6 @@ uhci_xfer_setup(struct usb_setup_params *parm)
 {
 	struct usb_page_search page_info;
 	struct usb_page_cache *pc;
-	uhci_softc_t *sc;
 	struct usb_xfer *xfer;
 	void *last_obj;
 	uint32_t ntd;
@@ -2841,7 +2777,6 @@ uhci_xfer_setup(struct usb_setup_params *parm)
 	uint32_t n;
 	uint16_t align;
 
-	sc = UHCI_BUS2SC(parm->udev->bus);
 	xfer = parm->curr_xfer;
 
 	parm->hc_max_packet_size = 0x500;
@@ -2893,7 +2828,6 @@ uhci_xfer_setup(struct usb_setup_params *parm)
 		ntd = xfer->nframes;
 
 	} else {
-
 		usbd_transfer_setup_sub(parm);
 
 		nqh = 0;
@@ -2930,7 +2864,7 @@ uhci_xfer_setup(struct usb_setup_params *parm)
 	 * We don't allow alignments of
 	 * less than 8 bytes:
 	 *
-	 * NOTE: Allocating using an aligment
+	 * NOTE: Allocating using an alignment 
 	 * of 1 byte has special meaning!
 	 */
 	if (n < 3) {
@@ -3078,7 +3012,7 @@ uhci_device_resume(struct usb_device *udev)
 {
 	struct uhci_softc *sc = UHCI_BUS2SC(udev->bus);
 	struct usb_xfer *xfer;
-	struct usb_pipe_methods *methods;
+	const struct usb_pipe_methods *methods;
 	uhci_qh_t *qh;
 
 	DPRINTF("\n");
@@ -3086,9 +3020,7 @@ uhci_device_resume(struct usb_device *udev)
 	USB_BUS_LOCK(udev->bus);
 
 	TAILQ_FOREACH(xfer, &sc->sc_bus.intr_q.head, wait_entry) {
-
 		if (xfer->xroot->udev == udev) {
-
 			methods = xfer->endpoint->methods;
 			qh = xfer->qh_start[xfer->flags_int.curr_dma_set];
 
@@ -3120,7 +3052,7 @@ uhci_device_suspend(struct usb_device *udev)
 {
 	struct uhci_softc *sc = UHCI_BUS2SC(udev->bus);
 	struct usb_xfer *xfer;
-	struct usb_pipe_methods *methods;
+	const struct usb_pipe_methods *methods;
 	uhci_qh_t *qh;
 
 	DPRINTF("\n");
@@ -3128,9 +3060,7 @@ uhci_device_suspend(struct usb_device *udev)
 	USB_BUS_LOCK(udev->bus);
 
 	TAILQ_FOREACH(xfer, &sc->sc_bus.intr_q.head, wait_entry) {
-
 		if (xfer->xroot->udev == udev) {
-
 			methods = xfer->endpoint->methods;
 			qh = xfer->qh_start[xfer->flags_int.curr_dma_set];
 
@@ -3214,8 +3144,7 @@ uhci_set_hw_power(struct usb_bus *bus)
 	return;
 }
 
-
-struct usb_bus_methods uhci_bus_methods =
+static const struct usb_bus_methods uhci_bus_methods =
 {
 	.endpoint_init = uhci_ep_init,
 	.xfer_setup = uhci_xfer_setup,

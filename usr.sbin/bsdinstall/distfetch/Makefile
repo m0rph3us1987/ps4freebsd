@@ -1,10 +1,7 @@
-# $FreeBSD$
-
-BINDIR= /usr/libexec/bsdinstall
+BINDIR= ${LIBEXECDIR}/bsdinstall
 PROG=	distfetch
-LDADD=	-lfetch -lncursesw -ldialog -lm
+LIBADD=	fetch bsddialog
 
-WARNS?=	6
-NO_MAN=	true
+MAN=
 
 .include <bsd.prog.mk>

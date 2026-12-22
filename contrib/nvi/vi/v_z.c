@@ -9,10 +9,6 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)v_z.c	10.10 (Berkeley) 5/16/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
 #include <sys/time.h>
@@ -28,15 +24,13 @@ static const char sccsid[] = "@(#)v_z.c	10.10 (Berkeley) 5/16/96";
  * v_z -- [count]z[count][-.+^<CR>]
  *	Move the screen.
  *
- * PUBLIC: int v_z __P((SCR *, VICMD *));
+ * PUBLIC: int v_z(SCR *, VICMD *);
  */
 int
-v_z(sp, vp)
-	SCR *sp;
-	VICMD *vp;
+v_z(SCR *sp, VICMD *vp)
 {
 	recno_t lno;
-	u_int value;
+	e_key_t value;
 
 	/*
 	 * The first count is the line to use.  If the value doesn't
@@ -133,12 +127,10 @@ v_z(sp, vp)
  * vs_crel --
  *	Change the relative size of the current screen.
  *
- * PUBLIC: int vs_crel __P((SCR *, long));
+ * PUBLIC: int vs_crel(SCR *, long);
  */
 int
-vs_crel(sp, count)
-	SCR *sp;
-	long count;
+vs_crel(SCR *sp, long int count)
 {
 	sp->t_minrows = sp->t_rows = count;
 	if (sp->t_rows > sp->rows - 1)

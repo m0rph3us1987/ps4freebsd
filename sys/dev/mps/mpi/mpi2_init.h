@@ -1,5 +1,8 @@
 /*-
- * Copyright (c) 2011, 2012 LSI Corp.
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2006-2015 LSI Corp.
+ * Copyright (c) 2013-2015 Avago Technologies
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,13 +26,12 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * LSI MPT-Fusion Host Adapter FreeBSD
- *
- * $FreeBSD$
+ * Avago Technologies (LSI) MPT-Fusion Host Adapter FreeBSD
  */
 
 /*
- *  Copyright (c) 2000-2012 LSI Corporation.
+ *  Copyright (c) 2006-2015 LSI Corporation.
+ *  Copyright (c) 2013-2015 Avago Technologies
  *
  *
  *           Name:  mpi2_init.h
@@ -51,7 +53,7 @@
  *  05-21-08  02.00.05  Fixed typo in name of Mpi2SepRequest_t.
  *  10-02-08  02.00.06  Removed Untagged and No Disconnect values from SCSI IO
  *                      Control field Task Attribute flags.
- *                      Moved LUN field defines to mpi2.h becasue they are
+ *                      Moved LUN field defines to mpi2.h because they are
  *                      common to many structures.
  *  05-06-09  02.00.07  Changed task management type of Query Unit Attention to
  *                      Query Asynchronous Event.
@@ -236,7 +238,6 @@ typedef struct _MPI2_SCSI_IO_REQUEST
 #define MPI2_SCSIIO_CONTROL_TLR_ON              (0x00000040)
 #define MPI2_SCSIIO_CONTROL_TLR_OFF             (0x00000080)
 
-
 /* SCSI IO Error Reply Message */
 typedef struct _MPI2_SCSI_IO_REPLY
 {
@@ -293,7 +294,6 @@ typedef struct _MPI2_SCSI_IO_REPLY
 
 #define MPI2_SCSI_TASKTAG_UNKNOWN               (0xFFFF)
 
-
 /****************************************************************************
 *  SCSI Task Management messages
 ****************************************************************************/
@@ -344,8 +344,6 @@ typedef struct _MPI2_SCSI_TASK_MANAGE_REQUEST
 
 #define MPI2_SCSITASKMGMT_MSGFLAGS_DO_NOT_SEND_TASK_IU  (0x01)
 
-
-
 /* SCSI Task Management Reply Message */
 typedef struct _MPI2_SCSI_TASK_MANAGE_REPLY
 {
@@ -389,7 +387,6 @@ typedef struct _MPI2_SCSI_TASK_MANAGE_REPLY
 #define MPI2_SCSITASKMGMT_RI_SHIFT_ARI1                 (16)
 #define MPI2_SCSITASKMGMT_RI_MASK_ARI0                  (0xFF000000)
 #define MPI2_SCSITASKMGMT_RI_SHIFT_ARI0                 (24)
-
 
 /****************************************************************************
 *  SCSI Enclosure Processor messages
@@ -438,7 +435,6 @@ typedef struct _MPI2_SEP_REQUEST
 #define MPI2_SEP_REQ_SLOTSTATUS_DEV_FAULTY              (0x00000002)
 #define MPI2_SEP_REQ_SLOTSTATUS_NO_ERROR                (0x00000001)
 
-
 /* SCSI Enclosure Processor Reply Message */
 typedef struct _MPI2_SEP_REPLY
 {
@@ -475,7 +471,4 @@ typedef struct _MPI2_SEP_REPLY
 #define MPI2_SEP_REPLY_SLOTSTATUS_DEV_FAULTY            (0x00000002)
 #define MPI2_SEP_REPLY_SLOTSTATUS_NO_ERROR              (0x00000001)
 
-
 #endif
-
-

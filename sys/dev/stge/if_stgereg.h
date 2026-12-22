@@ -1,6 +1,8 @@
 /*	$NetBSD: if_stgereg.h,v 1.3 2003/02/10 21:10:07 christos Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2001 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
@@ -29,7 +31,6 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-/* $FreeBSD$ */
 
 /*
  * Sundance Technology PCI vendor ID
@@ -627,7 +628,7 @@ struct stge_ring_data {
  * Software state per device.
  */
 struct stge_softc {
-	struct ifnet 		*sc_ifp;	/* interface info */
+	if_t			sc_ifp;	/* interface info */
 	device_t		sc_dev;
 	device_t		sc_miibus;
 	struct resource		*sc_res[2];

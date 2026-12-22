@@ -21,9 +21,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd November 24, 2008
+.Dd November 17, 2026
 .Dt PMC 3
 .Os
 .Sh NAME
@@ -111,7 +109,7 @@ processor.
 Certain kinds of PMCs require that a log file be configured before
 they may be started.
 These include:
-.Bl -bullet -compact
+.Bl -bullet
 .It
 System scope sampling PMCs.
 .It
@@ -120,6 +118,7 @@ Process scope sampling PMCs.
 Process scope counting PMCs that have been configured to report PMC
 readings on process context switches or process exits.
 .El
+.Pp
 Up to one log file may be configured per owner process.
 Events logged to a log file may be subsequently analyzed using the
 .Xr pmclog 3
@@ -129,13 +128,48 @@ The CPUs known to the PMC library are named by the
 .Vt "enum pmc_cputype"
 enumeration.
 Supported CPUs include:
-.Bl -tag -width "Li PMC_CPU_INTEL_CORE2" -compact
-.It Li PMC_CPU_AMD_K7
-.Tn "AMD Athlon"
-CPUs.
+.Pp
+.Bl -tag -width "Li PMC_CPU_ARMV7_CORTEX_A15" -compact
 .It Li PMC_CPU_AMD_K8
 .Tn "AMD Athlon64"
 CPUs.
+.It Li PMC_CPU_ARMV7_CORTEX_A5
+.Tn ARMv7
+.Tn Cortex A5
+CPUs.
+.It Li PMC_CPU_ARMV7_CORTEX_A7
+.Tn ARMv7
+.Tn Cortex A7
+CPUs.
+.It Li PMC_CPU_ARMV7_CORTEX_A8
+.Tn ARMv7
+.Tn Cortex A8
+CPUs.
+.It Li PMC_CPU_ARMV7_CORTEX_A9
+.Tn ARMv7
+.Tn Cortex A9
+CPUs.
+.It Li PMC_CPU_ARMV7_CORTEX_A15
+.Tn ARMv7 Cortex A15
+CPUs.
+.It Li PMC_CPU_ARMV7_CORTEX_A17
+.Tn ARMv7
+.Tn Cortex A17
+CPUs.
+.It Li PMC_CPU_ARMV8_CORTEX_A53
+ARMv8
+.Tn Cortex A53
+CPUs.
+.It Li PMC_CPU_ARMV8_CORTEX_A57
+ARMv8
+.Tn Cortex A57
+CPUs.
+.It Li PMC_CPU_ARMV8_CORTEX_A76
+ARMv8
+.Tn Cortex A76
+CPUs.
+.It Li GENERIC
+Generic
 .It Li PMC_CPU_INTEL_ATOM
 .Tn Intel
 .Tn Atom
@@ -159,33 +193,29 @@ and
 CPUs, and other CPUs conforming to version 2 of the
 .Tn Intel
 performance measurement architecture.
-.It Li PMC_CPU_INTEL_P5
-.Tn Intel
-.Tn "Pentium"
-CPUs.
-.It Li PMC_CPU_INTEL_P6
-.Tn Intel
-.Tn "Pentium Pro"
-CPUs.
-.It Li PMC_CPU_INTEL_PII
-.Tn "Intel Pentium II"
-CPUs.
-.It Li PMC_CPU_INTEL_PIII
-.Tn "Intel Pentium III"
-CPUs.
-.It Li PMC_CPU_INTEL_PIV
-.Tn "Intel Pentium 4"
-CPUs.
-.It Li PMC_CPU_INTEL_PM
-.Tn "Intel Pentium M"
+.It Li PMC_CPU_PPC_7450
+.Tn PowerPC
+MPC7450 CPUs.
+.It Li PMC_CPU_PPC_970
+.Tn IBM
+.Tn PowerPC
+970 CPUs.
+.It Li PMC_CPU_PPC_E500
+.Tn PowerPC
+e500 Core CPUs.
+.It Li PMC_CPU_PPC_POWER8
+.Tn IBM
+.Tn POWER8 and
+.Tn POWER9
 CPUs.
 .El
 .Ss Supported PMCs
-PMC supported by this library are named by the
+PMCs supported by this library are named by the
 .Vt enum pmc_class
 enumeration.
-Supported PMC kinds include:
-.Bl -tag -width "Li PMC_CLASS_IAF" -compact
+Supported PMC classes include:
+.Pp
+.Bl -tag -width "Li PMC_CLASS_POWER8" -compact
 .It Li PMC_CLASS_IAF
 Fixed function hardware counters presents in CPUs conforming to the
 .Tn Intel
@@ -194,48 +224,56 @@ performance measurement architecture version 2 and later.
 Programmable hardware counters present in CPUs conforming to the
 .Tn Intel
 performance measurement architecture version 1 and later.
-.It Li PMC_CLASS_K7
+.It Li PMC_CLASS_IBS
+.Tn AMD
+Instruction Based Sampling (IBS) counters present in
+.Tn AMD
+Family 10h and above.
+.It Li PMC_CLASS_AMD
 Programmable hardware counters present in
-.Tn "AMD Athlon"
+.Tn "AMD"
 CPUs.
-.It Li PMC_CLASS_K8
-Programmable hardware counters present in
-.Tn "AMD Athlon64"
-CPUs.
-.It Li PMC_CLASS_P4
-Programmable hardware counters present in
-.Tn "Intel Pentium 4"
-CPUs.
-.It Li PMC_CLASS_P5
-Programmable hardware counters present in
-.Tn Intel
-.Tn Pentium
-CPUs.
-.It Li PMC_CLASS_P6
-Programmable hardware counters present in
-.Tn Intel
-.Tn "Pentium Pro" ,
-.Tn "Pentium II" ,
-.Tn "Pentium III" ,
-.Tn "Celeron" ,
+.It Li PMC_CLASS_PERF
+MPERF and APERF counters present in
+.Tn AMD
 and
-.Tn "Pentium M"
+.Tn Intel
+CPUs.
+.It Li PMC_CLASS_RAPL
+RAPL energy counters present in
+.Tn AMD
+and
+.Tn Intel
 CPUs.
 .It Li PMC_CLASS_TSC
 The timestamp counter on i386 and amd64 architecture CPUs.
+.It Li PMC_CLASS_ARMV7
+.Tn ARMv7
+.It Li PMC_CLASS_ARMV8
+.Tn ARMv8
+.It Li PMC_CLASS_PPC970
+.Tn IBM
+.Tn PowerPC
+970 class.
+.It Li PMC_CLASS_POWER8
+.Tn IBM
+.Tn POWER8
+class.
 .It Li PMC_CLASS_SOFT
 Software events.
 .El
 .Ss PMC Capabilities
-.Pp
 Capabilities of performance monitoring hardware are denoted using
 the
 .Vt "enum pmc_caps"
 enumeration.
 Supported capabilities include:
+.Pp
 .Bl -tag -width "Li PMC_CAP_INTERRUPT" -compact
 .It Li PMC_CAP_CASCADE
 The ability to cascade counters.
+.It Li PMC_CAP_DOMWIDE
+Separate counters tied to each NUMA domain.
 .It Li PMC_CAP_EDGE
 The ability to count negated to asserted transitions of the hardware
 conditions being probed for.
@@ -254,6 +292,8 @@ The ability to read from performance counters.
 .It Li PMC_CAP_SYSTEM
 The ability to restrict counting of hardware events to when the CPU is
 running privileged code.
+.It Li PMC_CAP_SYSWIDE
+A single counter aggregating events for the whole system.
 .It Li PMC_CAP_THRESHOLD
 The ability to ignore simultaneous hardware events below a
 programmable threshold.
@@ -274,9 +314,9 @@ Operations on non-existent CPUs will return an error.
 This section contains a brief overview of the available functionality
 in the PMC library.
 Each function listed here is described further in its own manual page.
-.Bl -tag -width indent
+.Bl -tag -width 2n
 .It Administration
-.Bl -tag -compact
+.Bl -tag -width 6n -compact
 .It Fn pmc_disable , Fn pmc_enable
 Administratively disable (enable) specific performance monitoring
 counter hardware.
@@ -284,7 +324,7 @@ Counters that are disabled will not be available to applications to
 use.
 .El
 .It "Convenience Functions"
-.Bl -tag -compact
+.Bl -tag -width 6n -compact
 .It Fn pmc_event_names_of_class
 Returns a list of event names supported by a given PMC type.
 .It Fn pmc_name_of_capability
@@ -309,13 +349,13 @@ constant to a human-readable name.
 Return a human-readable string describing a PMC's current state.
 .El
 .It "Library Initialization"
-.Bl -tag -compact
+.Bl -tag -width 6n -compact
 .It Fn pmc_init
 Initialize the library.
 This function must be called before any other library function.
 .El
 .It "Log File Handling"
-.Bl -tag -compact
+.Bl -tag -width 6n -compact
 .It Fn pmc_configure_logfile
 Configure a log file for
 .Xr hwpmc 4
@@ -332,7 +372,7 @@ side of the stream.
 Append arbitrary user data to the current log file.
 .El
 .It "PMC Management"
-.Bl -tag -compact
+.Bl -tag -width 6n -compact
 .It Fn pmc_allocate , Fn pmc_release
 Allocate (free) a PMC.
 .It Fn pmc_attach , Fn pmc_detach
@@ -345,7 +385,7 @@ Start (stop) a software PMC.
 Set the reload value for a sampling PMC.
 .El
 .It "Queries"
-.Bl -tag -compact
+.Bl -tag -width 6n -compact
 .It Fn pmc_capabilities
 Retrieve the capabilities for a given PMC.
 .It Fn pmc_cpuinfo
@@ -364,7 +404,7 @@ Return information about the state of a given CPU's PMCs.
 Determine the width of a hardware counter in bits.
 .El
 .It "x86 Architecture Specific API"
-.Bl -tag -compact
+.Bl -tag -width 6n -compact
 .It Fn pmc_get_msr
 Returns the processor model specific register number
 associated with
@@ -393,10 +433,10 @@ driver will send a PMC owning process a
 signal if:
 .Bl -bullet
 .It
-If any process-mode PMC allocated by it loses all its
+any process-mode PMC allocated by it loses all its
 target processes.
 .It
-If the driver encounters an error when writing log data to a
+the driver encounters an error when writing log data to a
 configured log file.
 This error may be retrieved by a subsequent call to
 .Fn pmc_flush_logfile .
@@ -441,7 +481,7 @@ and process scope PMCs are detached from their targets using
 function
 .Fn pmc_detach .
 .It
-Before the process exits, its may release its PMCs using function
+Before the process exits, it may release its PMCs using function
 .Fn pmc_release .
 Any configured log file may be closed using function
 .Fn pmc_configure_logfile .
@@ -468,11 +508,10 @@ following manual pages:
 .It Em "PMC Class"      Ta Em "Manual Page"
 .It Li PMC_CLASS_IAF    Ta Xr pmc.iaf 3
 .It Li PMC_CLASS_IAP    Ta Xr pmc.atom 3 , Xr pmc.core 3 , Xr pmc.core2 3
-.It Li PMC_CLASS_K7     Ta Xr pmc.k7 3
-.It Li PMC_CLASS_K8     Ta Xr pmc.k8 3
-.It Li PMC_CLASS_P4     Ta Xr pmc.p4 3
-.It Li PMC_CLASS_P5     Ta Xr pmc.p5 3
-.It Li PMC_CLASS_P6     Ta Xr pmc.p6 3
+.It Li PMC_CLASS_IBS    Ta Xr pmc.ibs 3
+.It Li PMC_CLASS_AMD    Ta Xr pmc.amd 3
+.It Li PMC_CLASS_RAPL   Ta Xr pmc.rapl 3
+.It Li PMC_CLASS_PERF   Ta Xr pmc.perf 3
 .It Li PMC_CLASS_TSC    Ta Xr pmc.tsc 3
 .El
 .Ss Event Name Aliases
@@ -513,23 +552,41 @@ In order to ease forward compatibility with future versions of the
 driver, applications are urged to dynamically link with the
 .Nm pmc
 library.
-.Pp
-The
-.Nm pmc
-API is
-.Ud
+Doing otherwise is unsupported.
 .Sh SEE ALSO
+.Xr pmc.amd 3 ,
 .Xr pmc.atom 3 ,
 .Xr pmc.core 3 ,
 .Xr pmc.core2 3 ,
+.Xr pmc.haswell 3 ,
+.Xr pmc.haswelluc 3 ,
+.Xr pmc.haswellxeon 3 ,
 .Xr pmc.iaf 3 ,
-.Xr pmc.k7 3 ,
-.Xr pmc.k8 3 ,
-.Xr pmc.p4 3 ,
-.Xr pmc.p5 3 ,
-.Xr pmc.p6 3 ,
+.Xr pmc.ibs 3 ,
+.Xr pmc.ivybridge 3 ,
+.Xr pmc.ivybridgexeon 3 ,
+.Xr pmc.perf 3 ,
+.Xr pmc.rapl 3 ,
+.Xr pmc.sandybridge 3 ,
+.Xr pmc.sandybridgeuc 3 ,
+.Xr pmc.sandybridgexeon 3 ,
 .Xr pmc.soft 3 ,
 .Xr pmc.tsc 3 ,
+.Xr pmc.westmere 3 ,
+.Xr pmc.westmereuc 3 ,
+.Xr pmc_allocate 3 ,
+.Xr pmc_attach 3 ,
+.Xr pmc_capabilities 3 ,
+.Xr pmc_configure_logfile 3 ,
+.Xr pmc_disable 3 ,
+.Xr pmc_event_names_of_class 3 ,
+.Xr pmc_get_driver_stats 3 ,
+.Xr pmc_get_msr 3 ,
+.Xr pmc_init 3 ,
+.Xr pmc_name_of_capability 3 ,
+.Xr pmc_read 3 ,
+.Xr pmc_set 3 ,
+.Xr pmc_start 3 ,
 .Xr pmclog 3 ,
 .Xr hwpmc 4 ,
 .Xr pmccontrol 8 ,
@@ -543,5 +600,4 @@ library first appeared in
 The
 .Lb libpmc
 library was written by
-.An "Joseph Koshy"
-.Aq jkoshy@FreeBSD.org .
+.An Joseph Koshy Aq Mt jkoshy@FreeBSD.org .

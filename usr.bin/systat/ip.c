@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1980, 1992, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,13 +29,7 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
 
-__FBSDID("$FreeBSD$");
-
-#ifdef lint
-static const char sccsid[] = "@(#)mbufs.c	8.1 (Berkeley) 6/6/93";
-#endif
 
 /* From:
 	"Id: mbufs.c,v 1.5 1997/02/24 20:59:03 wollman Exp"
@@ -51,6 +47,7 @@ static const char sccsid[] = "@(#)mbufs.c	8.1 (Berkeley) 6/6/93";
 #include <netinet/udp.h>
 #include <netinet/udp_var.h>
 
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <paths.h>
@@ -85,9 +82,10 @@ static struct stat curstat, initstat, oldstat;
 13999999999 packets forwarded        999999999 - no checksum
 14999999999 - unreachable dests      999999999 - invalid length
 15999999999 - redirects generated    999999999 - no socket for dest port
-16999999999 option errors            999999999 - no socket for broadcast
-17999999999 unwanted multicasts      999999999 - socket buffer full
-18999999999 delivered to upper layer 999999999 total output packets
+16999999999 option errors            999999999   - no socket for broadcast
+17999999999 unwanted multicasts      999999999   - no socket for multicast
+18999999999 delivered to upper layer 999999999 - socket buffer full
+19999999999                          999999999 total output packets
 --0123456789012345678901234567890123456789012345678901234567890123456789012345
 --0         1         2         3         4         5         6         7
 */
@@ -130,9 +128,10 @@ labelip(void)
 	L(13, "packets forwarded");	R(13, "- no checksum");
 	L(14, "- unreachable dests");	R(14, "- invalid length");
 	L(15, "- redirects generated");	R(15, "- no socket for dest port");
-	L(16, "option errors");		R(16, "- no socket for broadcast");
-	L(17, "unwanted multicasts");	R(17, "- socket buffer full");
-	L(18, "delivered to upper layer");	R(18, "total output packets");
+	L(16, "option errors");		R(16, "  - no socket for broadcast");
+	L(17, "unwanted multicasts");	R(17, "  - no socket for multicast");
+	L(18, "delivered to upper layer");	R(18, "- socket buffer full");
+					R(19, "total output packets");
 #undef L
 #undef R
 }
@@ -192,6 +191,7 @@ domode(struct stat *ret)
 	DO(u.udps_badlen);
 	DO(u.udps_noport);
 	DO(u.udps_noportbcast);
+	DO(u.udps_noportmcast);
 	DO(u.udps_fullsock);
 	DO(u.udps_opackets);
 #undef DO
@@ -201,16 +201,16 @@ void
 showip(void)
 {
 	struct stat stats;
-	u_long totalout;
+	uint64_t totalout;
 
 	domode(&stats);
 	totalout = stats.i.ips_forward + stats.i.ips_localout;
 
 #define DO(stat, row, col) \
-	mvwprintw(wnd, row, col, "%9lu", stats.stat)
+	mvwprintw(wnd, row, col, "%9"PRIu64, stats.stat)
 
 	DO(i.ips_total, 1, 0);
-	mvwprintw(wnd, 1, 35, "%9lu", totalout);
+	mvwprintw(wnd, 1, 35, "%9"PRIu64, totalout);
 	DO(i.ips_badsum, 2, 0);
 	DO(i.ips_localout, 2, 35);
 	DO(i.ips_tooshort, 3, 0);
@@ -240,9 +240,10 @@ showip(void)
 	DO(i.ips_badoptions, 16, 0);
 	DO(u.udps_noportbcast, 16, 35);
 	DO(i.ips_notmember, 17, 0);
-	DO(u.udps_fullsock, 17, 35);
+	DO(u.udps_noportmcast, 17, 35);
 	DO(i.ips_delivered, 18, 0);
-	DO(u.udps_opackets, 18, 35);
+	DO(u.udps_fullsock, 18, 35);
+	DO(u.udps_opackets, 19, 35);
 #undef DO
 }
 
@@ -337,4 +338,3 @@ fetchip(void)
 	if (sysctl(name, 4, &curstat.u, &len, 0, 0) < 0)
 		return;
 }
-

@@ -1,6 +1,5 @@
 /*-
- * Copyright (c) 2013 LSI Corp.
- * All rights reserved.
+ *  Copyright 2000-2020 Broadcom Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -26,20 +25,18 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * LSI MPT-Fusion Host Adapter FreeBSD
- *
- * $FreeBSD$
+ * Broadcom Inc. (LSI) MPT-Fusion Host Adapter FreeBSD
  */
 
 /*
- *  Copyright (c) 2000-2013 LSI Corporation.
+ *  Copyright 2000-2020 Broadcom Inc. All rights reserved.
  *
  *
  *           Name:  mpi2_tool.h
  *          Title:  MPI diagnostic tool structures and definitions
  *  Creation Date:  March 26, 2007
  *
- *    mpi2_tool.h Version:  02.00.11
+ *    mpi2_tool.h Version:  02.00.15
  *
  *  Version History
  *  ---------------
@@ -66,6 +63,12 @@
  *  07-26-12  02.00.10  Modified MPI2_TOOLBOX_DIAGNOSTIC_CLI_REQUEST so that
  *                      it uses MPI Chain SGE as well as MPI Simple SGE.
  *  08-19-13  02.00.11  Added MPI2_TOOLBOX_TEXT_DISPLAY_TOOL and related info.
+ *  01-08-14  02.00.12  Added MPI2_TOOLBOX_CLEAN_BIT26_PRODUCT_SPECIFIC.
+ *  11-18-14  02.00.13  Updated copyright information.
+ *  08-25-16  02.00.14  Added new values for the Flags field of Toolbox Clean
+ *                      Tool Request Message.
+ *  07-22-18  02.00.15  Added defines for new TOOLBOX_PCIE_LANE_MARGINING tool.
+ *                      Added option for DeviceInfo field in ISTWI tool.
  *  --------------------------------------------------------------------------
  */
 
@@ -86,7 +89,7 @@
 #define MPI2_TOOLBOX_BEACON_TOOL                    (0x05)
 #define MPI2_TOOLBOX_DIAGNOSTIC_CLI_TOOL            (0x06)
 #define MPI2_TOOLBOX_TEXT_DISPLAY_TOOL              (0x07)
-
+#define MPI26_TOOLBOX_BACKEND_PCIE_LANE_MARGIN      (0x08)
 
 /****************************************************************************
 *  Toolbox reply
@@ -109,7 +112,6 @@ typedef struct _MPI2_TOOLBOX_REPLY
     U32                     IOCLogInfo;                 /* 0x10 */
 } MPI2_TOOLBOX_REPLY, MPI2_POINTER PTR_MPI2_TOOLBOX_REPLY,
   Mpi2ToolboxReply_t, MPI2_POINTER pMpi2ToolboxReply_t;
-
 
 /****************************************************************************
 *  Toolbox Clean Tool request
@@ -137,12 +139,22 @@ typedef struct _MPI2_TOOLBOX_CLEAN_REQUEST
 #define MPI2_TOOLBOX_CLEAN_OTHER_PERSIST_PAGES      (0x20000000)
 #define MPI2_TOOLBOX_CLEAN_FW_CURRENT               (0x10000000)
 #define MPI2_TOOLBOX_CLEAN_FW_BACKUP                (0x08000000)
+#define MPI2_TOOLBOX_CLEAN_BIT26_PRODUCT_SPECIFIC   (0x04000000)
 #define MPI2_TOOLBOX_CLEAN_MEGARAID                 (0x02000000)
 #define MPI2_TOOLBOX_CLEAN_INITIALIZATION           (0x01000000)
+#define MPI2_TOOLBOX_CLEAN_SBR                      (0x00800000)
+#define MPI2_TOOLBOX_CLEAN_SBR_BACKUP               (0x00400000)
+#define MPI2_TOOLBOX_CLEAN_HIIM                     (0x00200000)
+#define MPI2_TOOLBOX_CLEAN_HIIA                     (0x00100000)
+#define MPI2_TOOLBOX_CLEAN_CTLR                     (0x00080000)
+#define MPI2_TOOLBOX_CLEAN_IMR_FIRMWARE             (0x00040000)
+#define MPI2_TOOLBOX_CLEAN_MR_NVDATA                (0x00020000)
+#define MPI2_TOOLBOX_CLEAN_RESERVED_5_16            (0x0001FFE0)
+#define MPI2_TOOLBOX_CLEAN_ALL_BUT_MPB              (0x00000010)
+#define MPI2_TOOLBOX_CLEAN_ENTIRE_FLASH             (0x00000008)
 #define MPI2_TOOLBOX_CLEAN_FLASH                    (0x00000004)
 #define MPI2_TOOLBOX_CLEAN_SEEPROM                  (0x00000002)
 #define MPI2_TOOLBOX_CLEAN_NVSRAM                   (0x00000001)
-
 
 /****************************************************************************
 *  Toolbox Memory Move request
@@ -163,7 +175,6 @@ typedef struct _MPI2_TOOLBOX_MEM_MOVE_REQUEST
     MPI2_SGE_SIMPLE_UNION   SGL;                        /* 0x0C */
 } MPI2_TOOLBOX_MEM_MOVE_REQUEST, MPI2_POINTER PTR_MPI2_TOOLBOX_MEM_MOVE_REQUEST,
   Mpi2ToolboxMemMoveRequest_t, MPI2_POINTER pMpi2ToolboxMemMoveRequest_t;
-
 
 /****************************************************************************
 *  Toolbox Diagnostic Data Upload request
@@ -194,7 +205,6 @@ typedef struct _MPI2_TOOLBOX_DIAG_DATA_UPLOAD_REQUEST
 
 /* use MPI2_SGLFLAGS_ defines from mpi2.h for the SGLFlags field */
 
-
 typedef struct _MPI2_DIAG_DATA_UPLOAD_HEADER
 {
     U32                     DiagDataLength;             /* 00h */
@@ -203,7 +213,6 @@ typedef struct _MPI2_DIAG_DATA_UPLOAD_HEADER
     U16                     Reserved2;                  /* 06h */
 } MPI2_DIAG_DATA_UPLOAD_HEADER, MPI2_POINTER PTR_MPI2_DIAG_DATA_UPLOAD_HEADER,
   Mpi2DiagDataUploadHeader_t, MPI2_POINTER pMpi2DiagDataUploadHeader_t;
-
 
 /****************************************************************************
 *  Toolbox ISTWI Read Write Tool
@@ -230,9 +239,7 @@ typedef struct _MPI2_TOOLBOX_ISTWI_READ_WRITE_REQUEST
     U8                      Flags;                      /* 0x17 */
     U16                     TxDataLength;               /* 0x18 */
     U16                     RxDataLength;               /* 0x1A */
-    U32                     Reserved8;                  /* 0x1C */
-    U32                     Reserved9;                  /* 0x20 */
-    U32                     Reserved10;                 /* 0x24 */
+    U32                     DeviceInfo[3];              /* 0x1C */
     U32                     Reserved11;                 /* 0x28 */
     U32                     Reserved12;                 /* 0x2C */
     MPI2_SGE_SIMPLE_UNION   SGL;                        /* 0x30 */
@@ -255,6 +262,10 @@ typedef struct _MPI2_TOOLBOX_ISTWI_READ_WRITE_REQUEST
 #define MPI2_TOOL_ISTWI_FLAG_AUTO_RESERVE_RELEASE   (0x80)
 #define MPI2_TOOL_ISTWI_FLAG_PAGE_ADDR_MASK         (0x07)
 
+/* MPI26 TOOLBOX Request MsgFlags defines */
+#define MPI26_TOOLBOX_REQ_MSGFLAGS_ADDRESSING_MASK     (0x01)
+#define MPI26_TOOLBOX_REQ_MSGFLAGS_ADDRESSING_DEVINDEX (0x00)  /* Request uses Man Page 43 device index addressing */
+#define MPI26_TOOLBOX_REQ_MSGFLAGS_ADDRESSING_DEVINFO  (0x01)  /* Request uses Man Page 43 device info struct addressing */
 
 /* Toolbox ISTWI Read Write Tool reply message */
 typedef struct _MPI2_TOOLBOX_ISTWI_REPLY
@@ -280,7 +291,6 @@ typedef struct _MPI2_TOOLBOX_ISTWI_REPLY
     U16                     RxDataCount;                /* 0x1A */
 } MPI2_TOOLBOX_ISTWI_REPLY, MPI2_POINTER PTR_MPI2_TOOLBOX_ISTWI_REPLY,
   Mpi2ToolboxIstwiReply_t, MPI2_POINTER pMpi2ToolboxIstwiReply_t;
-
 
 /****************************************************************************
 *  Toolbox Beacon Tool request
@@ -308,7 +318,6 @@ typedef struct _MPI2_TOOLBOX_BEACON_REQUEST
 /* values for the Flags field */
 #define MPI2_TOOLBOX_FLAGS_BEACONMODE_OFF       (0x00)
 #define MPI2_TOOLBOX_FLAGS_BEACONMODE_ON        (0x01)
-
 
 /****************************************************************************
 *  Toolbox Diagnostic CLI Tool
@@ -342,7 +351,6 @@ typedef struct _MPI2_TOOLBOX_DIAGNOSTIC_CLI_REQUEST
 
 /* use MPI2_SGLFLAGS_ defines from mpi2.h for the SGLFlags field */
 
-
 /* MPI v2.5 Toolbox Diagnostic CLI Tool request message */
 typedef struct _MPI25_TOOLBOX_DIAGNOSTIC_CLI_REQUEST
 {
@@ -365,7 +373,6 @@ typedef struct _MPI25_TOOLBOX_DIAGNOSTIC_CLI_REQUEST
   Mpi25ToolboxDiagnosticCliRequest_t,
   MPI2_POINTER pMpi25ToolboxDiagnosticCliRequest_t;
 
-
 /* Toolbox Diagnostic CLI Tool reply message */
 typedef struct _MPI2_TOOLBOX_DIAGNOSTIC_CLI_REPLY
 {
@@ -387,7 +394,6 @@ typedef struct _MPI2_TOOLBOX_DIAGNOSTIC_CLI_REPLY
   MPI2_POINTER PTR_MPI2_TOOLBOX_DIAG_CLI_REPLY,
   Mpi2ToolboxDiagnosticCliReply_t,
   MPI2_POINTER pMpi2ToolboxDiagnosticCliReply_t;
-
 
 /****************************************************************************
 *  Toolbox Console Text Display Tool
@@ -426,14 +432,67 @@ typedef struct _MPI2_TOOLBOX_TEXT_DISPLAY_REQUEST
 /* defines for the Flags field */
 #define MPI2_TOOLBOX_CONSOLE_FLAG_TIMESTAMP     (0x01)
 
+/****************************************************************************
+*  Toolbox Backend Lane Margining Tool
+****************************************************************************/
 
+/* Toolbox Backend Lane Margining Tool request message */
+typedef struct _MPI26_TOOLBOX_LANE_MARGINING_REQUEST
+{
+    U8                      Tool;                       /* 0x00 */
+    U8                      Reserved1;                  /* 0x01 */
+    U8                      ChainOffset;                /* 0x02 */
+    U8                      Function;                   /* 0x03 */
+    U16                     Reserved2;                  /* 0x04 */
+    U8                      Reserved3;                  /* 0x06 */
+    U8                      MsgFlags;                   /* 0x07 */
+    U8                      VP_ID;                      /* 0x08 */
+    U8                      VF_ID;                      /* 0x09 */
+    U16                     Reserved4;                  /* 0x0A */
+    U8                      Command;                    /* 0x0C */
+    U8                      SwitchPort;                 /* 0x0D */
+    U16                     DevHandle;                  /* 0x0E */
+    U8                      RegisterOffset;             /* 0x10 */
+    U8                      Reserved5;                  /* 0x11 */
+    U16                     DataLength;                 /* 0x12 */
+    MPI2_SGE_SIMPLE_UNION   SGL;                        /* 0x14 */
+} MPI26_TOOLBOX_LANE_MARGINING_REQUEST, MPI2_POINTER PTR_MPI2_TOOLBOX_LANE_MARGINING_REQUEST,
+  Mpi26ToolboxLaneMarginingRequest_t, MPI2_POINTER pMpi2ToolboxLaneMarginingRequest_t;
+
+/* defines for the Command field */
+#define MPI26_TOOL_MARGIN_COMMAND_ENTER_MARGIN_MODE        (0x01)
+#define MPI26_TOOL_MARGIN_COMMAND_READ_REGISTER_DATA       (0x02)
+#define MPI26_TOOL_MARGIN_COMMAND_WRITE_REGISTER_DATA      (0x03)
+#define MPI26_TOOL_MARGIN_COMMAND_EXIT_MARGIN_MODE         (0x04)
+
+/* Toolbox Backend Lane Margining Tool reply message */
+typedef struct _MPI26_TOOLBOX_LANE_MARGINING_REPLY
+{
+    U8                      Tool;                       /* 0x00 */
+    U8                      Reserved1;                  /* 0x01 */
+    U8                      MsgLength;                  /* 0x02 */
+    U8                      Function;                   /* 0x03 */
+    U16                     Reserved2;                  /* 0x04 */
+    U8                      Reserved3;                  /* 0x06 */
+    U8                      MsgFlags;                   /* 0x07 */
+    U8                      VP_ID;                      /* 0x08 */
+    U8                      VF_ID;                      /* 0x09 */
+    U16                     Reserved4;                  /* 0x0A */
+    U16                     Reserved5;                  /* 0x0C */
+    U16                     IOCStatus;                  /* 0x0E */
+    U32                     IOCLogInfo;                 /* 0x10 */
+    U16                     ReturnedDataLength;         /* 0x14 */
+    U16                     Reserved6;                  /* 0x16 */
+} MPI26_TOOLBOX_LANE_MARGINING_REPLY,
+  MPI2_POINTER PTR_MPI26_TOOLBOX_LANE_MARGINING_REPLY,
+  Mpi26ToolboxLaneMarginingReply_t,
+  MPI2_POINTER pMpi26ToolboxLaneMarginingReply_t;
 
 /*****************************************************************************
 *
 *       Diagnostic Buffer Messages
 *
 *****************************************************************************/
-
 
 /****************************************************************************
 *  Diagnostic Buffer Post request
@@ -474,7 +533,6 @@ typedef struct _MPI2_DIAG_BUFFER_POST_REQUEST
 #define MPI2_DIAG_BUF_FLAG_RELEASE_ON_FULL          (0x00000002) /* for MPI v2.0 products only */
 #define MPI2_DIAG_BUF_FLAG_IMMEDIATE_RELEASE        (0x00000001)
 
-
 /****************************************************************************
 *  Diagnostic Buffer Post reply
 ****************************************************************************/
@@ -498,7 +556,6 @@ typedef struct _MPI2_DIAG_BUFFER_POST_REPLY
 } MPI2_DIAG_BUFFER_POST_REPLY, MPI2_POINTER PTR_MPI2_DIAG_BUFFER_POST_REPLY,
   Mpi2DiagBufferPostReply_t, MPI2_POINTER pMpi2DiagBufferPostReply_t;
 
-
 /****************************************************************************
 *  Diagnostic Release request
 ****************************************************************************/
@@ -517,7 +574,6 @@ typedef struct _MPI2_DIAG_RELEASE_REQUEST
     U16                     Reserved4;                  /* 0x0A */
 } MPI2_DIAG_RELEASE_REQUEST, MPI2_POINTER PTR_MPI2_DIAG_RELEASE_REQUEST,
   Mpi2DiagReleaseRequest_t, MPI2_POINTER pMpi2DiagReleaseRequest_t;
-
 
 /****************************************************************************
 *  Diagnostic Buffer Post reply
@@ -541,6 +597,4 @@ typedef struct _MPI2_DIAG_RELEASE_REPLY
 } MPI2_DIAG_RELEASE_REPLY, MPI2_POINTER PTR_MPI2_DIAG_RELEASE_REPLY,
   Mpi2DiagReleaseReply_t, MPI2_POINTER pMpi2DiagReleaseReply_t;
 
-
 #endif
-

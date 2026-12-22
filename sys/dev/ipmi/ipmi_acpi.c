@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 IronPort Systems Inc. <ambrisko@ironport.com>
  * All rights reserved.
  *
@@ -23,9 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -59,17 +58,18 @@ int
 ipmi_acpi_probe(device_t dev)
 {
 	static char *ipmi_ids[] = {"IPI0001", NULL};
+	int rv;
 
 	if (ipmi_attached)
 		return (EBUSY);
 
-	if (acpi_disabled("ipmi") ||
-	    ACPI_ID_PROBE(device_get_parent(dev), dev, ipmi_ids) == NULL)
+	if (acpi_disabled("ipmi"))
 		return (ENXIO);
+	rv = ACPI_ID_PROBE(device_get_parent(dev), dev, ipmi_ids, NULL);
+	if (rv <= 0)
+		device_set_desc(dev, "IPMI System Interface");
 
-	device_set_desc(dev, "IPMI System Interface");
-
-	return (0);
+	return (rv);
 }
 
 static int
@@ -77,9 +77,8 @@ ipmi_acpi_attach(device_t dev)
 {
 	ACPI_HANDLE devh;
 	const char *mode;
-	struct ipmi_get_info info;
 	struct ipmi_softc *sc = device_get_softc(dev);
-	int count, error, flags, i, type;
+	int count, error, i, type;
 	int interface_type = 0, interface_version = 0;
 
 	error = 0;
@@ -92,20 +91,18 @@ ipmi_acpi_attach(device_t dev)
 
 	switch (interface_type) {
 	case KCS_MODE:
-		count = 2;
+		count = IPMI_IF_KCS_NRES;
 		mode = "KCS";
 		break;
 	case SMIC_MODE:
-		count = 3;
+		count = IPMI_IF_SMIC_NRES;
 		mode = "SMIC";
 		break;
 	case BT_MODE:
-		device_printf(dev, "BT interface not supported\n");
-		return (ENXIO);
+		count = IPMI_IF_BT_NRES;
+		mode = "BT";
+		break;
 	case SSIF_MODE:
-		if (ACPI_FAILURE(acpi_GetInteger(devh, "_ADR", &flags)))
-			return (ENXIO);
-		info.address = flags;
 		device_printf(dev, "SSIF interface not supported on ACPI\n");
 		return (0);
 	default:
@@ -171,18 +168,20 @@ ipmi_acpi_attach(device_t dev)
 	 * We assume an alignment of 1 byte as currently the IPMI spec
 	 * doesn't provide any way to determine the alignment via ACPI.
 	 */
+	error = ENXIO;
 	switch (interface_type) {
 	case KCS_MODE:
 		error = ipmi_kcs_attach(sc);
-		if (error)
-			goto bad;
 		break;
 	case SMIC_MODE:
 		error = ipmi_smic_attach(sc);
-		if (error)
-			goto bad;
+		break;
+	case BT_MODE:
+		error = ipmi_bt_attach(sc);
 		break;
 	}
+	if (error)
+		goto bad;
 	error = ipmi_attach(dev);
 	if (error)
 		goto bad;
@@ -198,7 +197,7 @@ static device_method_t ipmi_methods[] = {
 	DEVMETHOD(device_probe,		ipmi_acpi_probe),
 	DEVMETHOD(device_attach,	ipmi_acpi_attach),
 	DEVMETHOD(device_detach,	ipmi_detach),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t ipmi_acpi_driver = {
@@ -207,5 +206,5 @@ static driver_t ipmi_acpi_driver = {
 	sizeof(struct ipmi_softc),
 };
 
-DRIVER_MODULE(ipmi_acpi, acpi, ipmi_acpi_driver, ipmi_devclass, 0, 0);
+DRIVER_MODULE(ipmi_acpi, acpi, ipmi_acpi_driver, 0, 0);
 MODULE_DEPEND(ipmi_acpi, acpi, 1, 1, 1);

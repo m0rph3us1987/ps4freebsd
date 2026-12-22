@@ -26,9 +26,7 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd November 22, 2011
+.Dd April 19, 2022
 .Dt DRIVER 9
 .Os
 .Sh NAME
@@ -67,9 +65,7 @@ static driver_t foo_driver = {
 	sizeof(struct foo_softc)
 };
 
-static devclass_t foo_devclass;
-
-DRIVER_MODULE(foo, bogo, foo_driver, foo_devclass, NULL, NULL);
+DRIVER_MODULE(foo, bogo, foo_driver, NULL, NULL);
 .Ed
 .Sh DESCRIPTION
 Each driver in the kernel is described by a
@@ -111,6 +107,11 @@ arguments.
 .Xr DEVICE_PROBE 9 ,
 .Xr DEVICE_SHUTDOWN 9 ,
 .Xr DRIVER_MODULE 9
+.Sh HISTORY
+The
+.Nm
+framework first appeared in
+.Fx 2.2.7 .
 .Sh AUTHORS
 This manual page was written by
 .An Doug Rabson .

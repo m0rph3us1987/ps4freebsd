@@ -1,10 +1,8 @@
-/* $OpenBSD: version.h,v 1.70 2014/02/27 22:57:40 djm Exp $ */
-/* $FreeBSD$ */
+/* $OpenBSD: version.h,v 1.111 2026/10/05 09:54:05 djm Exp $ */
 
-#define SSH_VERSION	"OpenSSH_6.6.1"
+#define SSH_VERSION	"OpenSSH_10.6"
 
-#define SSH_PORTABLE	"p1"
+#define SSH_PORTABLE	"p2"
 #define SSH_RELEASE	SSH_VERSION SSH_PORTABLE
 
-#define SSH_VERSION_FREEBSD	"FreeBSD-20160314"
-#define SSH_VERSION_HPN		"_hpn13v11"
+#define SSH_VERSION_FREEBSD	"FreeBSD-20261110"

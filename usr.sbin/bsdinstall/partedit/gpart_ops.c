@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2011 Nathan Whitehorn
  * All rights reserved.
  *
@@ -22,18 +24,23 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
+#include <sys/stat.h>
+
+#include <bsddialog.h>
+#include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libutil.h>
 #include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include <libgeom.h>
-#include <dialog.h>
-#include <dlg_keys.h>
 
 #include "partedit.h"
 
@@ -45,6 +52,7 @@ gpart_show_error(const char *title, const char *explanation, const char *errstr)
 	char *errmsg;
 	char message[512];
 	int error;
+	struct bsddialog_conf conf;
 
 	if (explanation == NULL)
 		explanation = "";
@@ -54,15 +62,18 @@ gpart_show_error(const char *title, const char *explanation, const char *errstr)
 		while (errmsg[0] == ' ')
 			errmsg++;
 		if (errmsg[0] != '\0')
-			sprintf(message, "%s%s. %s", explanation,
-			    strerror(error), errmsg);
+			snprintf(message, sizeof(message), "%s%s. %s",
+			    explanation, strerror(error), errmsg);
 		else
-			sprintf(message, "%s%s", explanation, strerror(error));
+			snprintf(message, sizeof(message), "%s%s", explanation,
+			    strerror(error));
 	} else {
-		sprintf(message, "%s%s", explanation, errmsg);
+		snprintf(message, sizeof(message), "%s%s", explanation, errmsg);
 	}
 
-	dialog_msgbox(title, message, 0, 0, TRUE);
+	bsddialog_initconf(&conf);
+	conf.title = title;
+	bsddialog_msgbox(&conf, message, 0, 0);
 }
 
 static int
@@ -72,138 +83,239 @@ scheme_supports_labels(const char *scheme)
 		return (1);
 	if (strcmp(scheme, "GPT") == 0)
 		return (1);
-	if (strcmp(scheme, "PC98") == 0)
-		return (1);
 
 	return (0);
 }
 
-static void
-newfs_command(const char *fstype, char *command, int use_default)
+static char *
+newfs_command(const char *fstype, int use_default)
 {
+	struct bsddialog_conf conf;
+	FILE *fp;
+	char *buf;
+	size_t len;
+
+	bsddialog_initconf(&conf);
+	fp = open_memstream(&buf, &len);
+
 	if (strcmp(fstype, "freebsd-ufs") == 0) {
 		int i;
-		DIALOG_LISTITEM items[] = {
-			{"UFS1", "UFS Version 1",
+		struct bsddialog_menuitem items[] = {
+			{"", false, 0, "UFS1", "UFS Version 1",
 			    "Use version 1 of the UFS file system instead "
-			    "of version 2 (not recommended)", 0 },
-			{"SU", "Softupdates",
-			    "Enable softupdates (default)", 1 },
-			{"SUJ", "Softupdates journaling",
+			    "of version 2 (not recommended)"},
+			{"", true, 0, "SU", "Softupdates",
+			    "Enable softupdates (default)"},
+			{"", true, 0, "SUJ", "Softupdates journaling",
 			    "Enable file system journaling (default - "
-			    "turn off for SSDs)", 1 },
-			{"TRIM", "Enable SSD TRIM support",
-			    "Enable TRIM support, useful on solid-state drives",
-			    0 },
+			    "turn off for SSDs)"},
+			{"", false, 0, "TRIM", "Enable SSD TRIM support",
+			    "Enable TRIM support, useful on solid-state "
+			    "drives" },
 		};
 
 		if (!use_default) {
 			int choice;
-			choice = dlg_checklist("UFS Options", "", 0, 0, 0,
-			    sizeof(items)/sizeof(items[0]), items, NULL,
-			    FLAG_CHECK, &i);
-			if (choice == 1) /* Cancel */
-				return;
+			conf.title = "UFS Options";
+			choice = bsddialog_checklist(&conf, "", 0, 0, 0,
+			    nitems(items), items, NULL);
+			if (choice == BSDDIALOG_CANCEL)
+				goto out;
 		}
 
-		strcpy(command, "newfs ");
-		for (i = 0; i < (int)(sizeof(items)/sizeof(items[0])); i++) {
-			if (items[i].state == 0)
+		fputs("newfs ", fp);
+		for (i = 0; i < (int)nitems(items); i++) {
+			if (items[i].on == false)
 				continue;
 			if (strcmp(items[i].name, "UFS1") == 0)
-				strcat(command, "-O1 ");
+				fputs("-O1 ", fp);
 			else if (strcmp(items[i].name, "SU") == 0)
-				strcat(command, "-U ");
+				fputs("-U ", fp);
 			else if (strcmp(items[i].name, "SUJ") == 0)
-				strcat(command, "-j ");
+				fputs("-j ", fp);
 			else if (strcmp(items[i].name, "TRIM") == 0)
-				strcat(command, "-t ");
+				fputs("-t ", fp);
 		}
-	} else if (strcmp(fstype, "fat32") == 0 || strcmp(fstype, "efi") == 0) {
+	} else if (strcmp(fstype, "freebsd-zfs") == 0) {
 		int i;
-		DIALOG_LISTITEM items[] = {
-			{"FAT32", "FAT Type 32",
-			    "Create a FAT32 filesystem (default)", 1 },
-			{"FAT16", "FAT Type 16",
-			    "Create a FAT16 filesystem", 0 },
-			{"FAT12", "FAT Type 12",
-			    "Create a FAT12 filesystem", 0 },
+		struct bsddialog_menuitem items[] = {
+			{"", true, 0, "fletcher4", "checksum algorithm: fletcher4",
+			    "Use fletcher4 for data integrity checking. "
+			    "(default)"},
+			{"", false, 0, "fletcher2", "checksum algorithm: fletcher2",
+			    "Use fletcher2 for data integrity checking. "
+			    "(not recommended)"},
+			{"", false, 0, "sha256", "checksum algorithm: sha256",
+			    "Use sha256 for data integrity checking. "
+			    "(not recommended)"},
+			{"", false, 0, "atime", "Update atimes for files",
+			    "Disable atime update"},
 		};
 
 		if (!use_default) {
 			int choice;
-			choice = dlg_checklist("FAT Options", "", 0, 0, 0,
-			    sizeof(items)/sizeof(items[0]), items, NULL,
-			    FLAG_RADIO, &i);
-			if (choice == 1) /* Cancel */
-				return;
+			conf.title = "ZFS Options";
+			choice = bsddialog_checklist(&conf, "", 0, 0, 0,
+			    nitems(items), items, NULL);
+			if (choice == BSDDIALOG_CANCEL)
+				goto out;
 		}
 
-		strcpy(command, "newfs_msdos ");
-		for (i = 0; i < (int)(sizeof(items)/sizeof(items[0])); i++) {
-			if (items[i].state == 0)
+		fputs("zpool create -f -m none ", fp);
+		if (getenv("BSDINSTALL_TMPBOOT") != NULL) {
+			char zfsboot_path[MAXPATHLEN];
+
+			snprintf(zfsboot_path, sizeof(zfsboot_path), "%s/zfs",
+			    getenv("BSDINSTALL_TMPBOOT"));
+			mkdir(zfsboot_path, S_IRWXU | S_IRGRP | S_IXGRP |
+			    S_IROTH | S_IXOTH);
+			fprintf(fp, " -o cachefile=%s/zpool.cache ",
+			    zfsboot_path);
+		}
+		for (i = 0; i < (int)nitems(items); i++) {
+			if (items[i].on == false)
+				continue;
+			if (strcmp(items[i].name, "fletcher4") == 0)
+				fputs("-O checksum=fletcher4 ", fp);
+			else if (strcmp(items[i].name, "fletcher2") == 0)
+				fputs("-O checksum=fletcher2 ", fp);
+			else if (strcmp(items[i].name, "sha256") == 0)
+				fputs("-O checksum=sha256 ", fp);
+			else if (strcmp(items[i].name, "atime") == 0)
+				fputs("-O atime=off ", fp);
+		}
+	} else if (strcmp(fstype, "fat32") == 0 || strcmp(fstype, "efi") == 0 ||
+	     strcmp(fstype, "ms-basic-data") == 0) {
+		int i;
+		struct bsddialog_menuitem items[] = {
+			{"", true, 0, "FAT32", "FAT Type 32",
+			    "Create a FAT32 filesystem (default)"},
+			{"", false, 0, "FAT16", "FAT Type 16",
+			    "Create a FAT16 filesystem"},
+			{"", false, 0, "FAT12", "FAT Type 12",
+			    "Create a FAT12 filesystem"},
+		};
+
+		if (!use_default) {
+			int choice;
+			conf.title = "FAT Options";
+			choice = bsddialog_radiolist(&conf, "", 0, 0, 0,
+			    nitems(items), items, NULL);
+			if (choice == BSDDIALOG_CANCEL)
+				goto out;
+		}
+
+		fputs("newfs_msdos ", fp);
+		for (i = 0; i < (int)nitems(items); i++) {
+			if (items[i].on == false)
 				continue;
 			if (strcmp(items[i].name, "FAT32") == 0)
-				strcat(command, "-F 32 ");
+				fputs("-F 32 -c 1", fp);
 			else if (strcmp(items[i].name, "FAT16") == 0)
-				strcat(command, "-F 16 ");
+				fputs("-F 16 ", fp);
 			else if (strcmp(items[i].name, "FAT12") == 0)
-				strcat(command, "-F 12 ");
+				fputs("-F 12 ", fp);
 		}
 	} else {
-		if (!use_default)
-			dialog_msgbox("Error", "No configurable options exist "
-			    "for this filesystem.", 0, 0, TRUE);
-		command[0] = '\0';
+		if (!use_default) {
+			conf.title = "Error";
+			bsddialog_msgbox(&conf, "No configurable options exist "
+			    "for this filesystem.", 0, 0);
+		}
 	}
+
+out:
+	fclose(fp);
+	return (buf);
+}
+
+const char *
+choose_part_type(const char *def_scheme)
+{
+	int button, choice, i;
+	const char *scheme = NULL;
+	struct bsddialog_conf conf;
+
+	struct bsddialog_menuitem items[] = {
+		{"", false, 0, "APM", "Apple Partition Map",
+		    "Bootable on PowerPC Apple Hardware" },
+		{"", false, 0, "BSD", "BSD Labels",
+		    "Bootable on most x86 systems" },
+		{"", false, 0, "GPT", "GUID Partition Table",
+		    "Bootable on most x86 systems and EFI aware ARM64" },
+		{"", false, 0, "MBR", "DOS Partitions",
+		    "Bootable on most x86 systems" },
+	};
+
+	for (i = 0; i < (int)nitems(items); i++)
+		if (strcmp(items[i].name, def_scheme) == 0)
+			choice = i;
+
+	bsddialog_initconf(&conf);
+
+parttypemenu:
+	conf.title = "Partition Scheme";
+	button = bsddialog_menu(&conf,
+	    "Select a partition scheme for this volume:", 0, 0, 0,
+	    nitems(items), items, &choice);
+
+	if (button == BSDDIALOG_CANCEL)
+		return NULL;
+
+	if (!is_scheme_bootable(items[choice].name)) {
+		char message[512];
+
+		snprintf(message, sizeof(message),
+		    "This partition scheme (%s) is not "
+		    "bootable on this platform. Are you sure you want "
+		    "to proceed?", items[choice].name);
+		conf.button.default_cancel = true;
+		conf.title = "Warning";
+		button = bsddialog_yesno(&conf, message, 0, 0);
+		conf.button.default_cancel = false;
+		if (button == BSDDIALOG_NO)
+			goto parttypemenu;
+	}
+
+	scheme = items[choice].name;
+
+	return scheme;
 }
 
 int
 gpart_partition(const char *lg_name, const char *scheme)
 {
-	int cancel, choice;
+	int button;
 	struct gctl_req *r;
 	const char *errstr;
+	struct bsddialog_conf conf;
 
-	DIALOG_LISTITEM items[] = {
-		{"APM", "Apple Partition Map",
-		    "Bootable on PowerPC Apple Hardware", 0 },
-		{"BSD", "BSD Labels",
-		    "Bootable on most x86 systems", 0 },
-		{"GPT", "GUID Partition Table",
-		    "Bootable on most x86 systems", 0 },
-		{"MBR", "DOS Partitions",
-		    "Bootable on most x86 systems", 0 },
-		{"PC98", "NEC PC9801 Partition Table",
-		    "Bootable on NEC PC9801 systems", 0 },
-		{"VTOC8", "Sun VTOC8 Partition Table",
-		    "Bootable on Sun SPARC systems", 0 },
-	};
+	bsddialog_initconf(&conf);
 
 schememenu:
 	if (scheme == NULL) {
-		dialog_vars.default_item = __DECONST(char *, default_scheme());
-		cancel = dlg_menu("Partition Scheme",
-		    "Select a partition scheme for this volume:", 0, 0, 0,
-		    sizeof(items) / sizeof(items[0]), items, &choice, NULL);
-		dialog_vars.default_item = NULL;
+		scheme = choose_part_type(default_scheme());
 
-		if (cancel)
+		if (scheme == NULL)
 			return (-1);
 
-		if (!is_scheme_bootable(items[choice].name)) {
+		if (!is_scheme_bootable(scheme)) {
 			char message[512];
-			sprintf(message, "This partition scheme (%s) is not "
-			    "bootable on this platform. Are you sure you want "
-			    "to proceed?", items[choice].name);
-			dialog_vars.defaultno = TRUE;
-			cancel = dialog_yesno("Warning", message, 0, 0);
-			dialog_vars.defaultno = FALSE;
-			if (cancel) /* cancel */
-				goto schememenu;
-		}
 
-		scheme = items[choice].name;
+			snprintf(message, sizeof(message),
+			    "This partition scheme (%s) is not "
+			    "bootable on this platform. Are you sure you want "
+			    "to proceed?", scheme);
+			conf.button.default_cancel = true;
+			conf.title = "Warning";
+			button = bsddialog_yesno(&conf, message, 0, 0);
+			conf.button.default_cancel = false;
+			if (button == BSDDIALOG_NO) {
+				/* Reset scheme so user can choose another */
+				scheme = NULL;
+				goto schememenu;
+			}
+		}
 	}
 
 	r = gctl_get_handle();
@@ -247,8 +359,7 @@ gpart_activate(struct gprovider *pp)
 		}
 	}
 
-	if (strcmp(scheme, "MBR") == 0 || strcmp(scheme, "EBR") == 0 ||
-	    strcmp(scheme, "PC98") == 0)
+	if (strcmp(scheme, "MBR") == 0 || strcmp(scheme, "EBR") == 0)
 		attribute = "active";
 	else
 		return;
@@ -274,6 +385,26 @@ gpart_activate(struct gprovider *pp)
 	gctl_free(r);
 }
 
+void
+gpart_set_root(const char *lg_name, const char *attribute)
+{
+	struct gctl_req *r;
+	const char *errstr;
+
+	r = gctl_get_handle();
+	gctl_ro_param(r, "class", -1, "PART");
+	gctl_ro_param(r, "arg0", -1, lg_name);
+	gctl_ro_param(r, "flags", -1, "C");
+	gctl_ro_param(r, "verb", -1, "set");
+	gctl_ro_param(r, "attrib", -1, attribute);
+
+	errstr = gctl_issue(r);
+	if (errstr != NULL && errstr[0] != '\0') 
+		gpart_show_error("Error", "Error setting parameter on disk:",
+		    errstr);
+	gctl_free(r);
+}
+
 static void
 gpart_bootcode(struct ggeom *gp)
 {
@@ -284,6 +415,7 @@ gpart_bootcode(struct ggeom *gp)
 	uint8_t *boot;
 	size_t bootsize, bytes;
 	int bootfd;
+	struct bsddialog_conf conf;
 
 	/*
 	 * Write default bootcode to the newly partitioned disk, if that
@@ -302,11 +434,12 @@ gpart_bootcode(struct ggeom *gp)
 
 	bootfd = open(bootcode, O_RDONLY);
 	if (bootfd < 0) {
-		dialog_msgbox("Bootcode Error", strerror(errno), 0, 0,
-		    TRUE);
+		bsddialog_initconf(&conf);
+		conf.title = "Bootcode Error";
+		bsddialog_msgbox(&conf, strerror(errno), 0, 0);
 		return;
 	}
-		
+
 	bootsize = lseek(bootfd, 0, SEEK_END);
 	boot = malloc(bootsize);
 	lseek(bootfd, 0, SEEK_SET);
@@ -329,12 +462,13 @@ gpart_bootcode(struct ggeom *gp)
 }
 
 static void
-gpart_partcode(struct gprovider *pp)
+gpart_partcode(struct gprovider *pp, const char *fstype)
 {
 	struct gconfig *gc;
 	const char *scheme;
 	const char *indexstr;
 	char message[255], command[255];
+	struct bsddialog_conf conf;
 
 	LIST_FOREACH(gc, &pp->lg_geom->lg_config, lg_config) {
 		if (strcmp(gc->lg_name, "scheme") == 0) {
@@ -344,7 +478,7 @@ gpart_partcode(struct gprovider *pp)
 	}
 
 	/* Make sure this partition scheme needs partcode on this platform */
-	if (partcode_path(scheme) == NULL)
+	if (partcode_path(scheme, fstype) == NULL)
 		return;
 
 	LIST_FOREACH(gc, &pp->lg_config, lg_config) {
@@ -355,12 +489,15 @@ gpart_partcode(struct gprovider *pp)
 	}
 
 	/* Shell out to gpart for partcode for now */
-	sprintf(command, "gpart bootcode -p %s -i %s %s",
-	    partcode_path(scheme), indexstr, pp->lg_geom->lg_name);
+	snprintf(command, sizeof(command), "gpart bootcode -p %s -i %s %s",
+	    partcode_path(scheme, fstype), indexstr, pp->lg_geom->lg_name);
 	if (system(command) != 0) {
-		sprintf(message, "Error installing partcode on partition %s",
+		snprintf(message, sizeof(message),
+		    "Error installing partcode on partition %s",
 		    pp->lg_name);
-		dialog_msgbox("Error", message, 0, 0, TRUE);
+		bsddialog_initconf(&conf);
+		conf.title = "Error";
+		bsddialog_msgbox(&conf, message, 0, 0);
 	}
 }
 
@@ -416,25 +553,27 @@ gpart_edit(struct gprovider *pp)
 	const char *errstr, *oldtype, *scheme;
 	struct partition_metadata *md;
 	char sizestr[32];
-	char newfs[64];
+	char *newfs;
 	intmax_t idx;
-	int hadlabel, choice, junk, nitems;
+	int hadlabel, choice, nitems;
 	unsigned i;
+	struct bsddialog_conf conf;
 
-	DIALOG_FORMITEM items[] = {
-		{0, "Type:", 5, 0, 0, FALSE, "", 11, 0, 12, 15, 0,
-		    FALSE, "Filesystem type (e.g. freebsd-ufs, freebsd-swap)",
-		    FALSE},
-		{0, "Size:", 5, 1, 0, FALSE, "", 11, 1, 12, 0, 0,
-		    FALSE, "Partition size. Append K, M, G for kilobytes, "
-		    "megabytes or gigabytes.", FALSE},
-		{0, "Mountpoint:", 11, 2, 0, FALSE, "", 11, 2, 12, 15, 0,
-		    FALSE, "Path at which to mount this partition (leave blank "
-		    "for swap, set to / for root filesystem)", FALSE},
-		{0, "Label:", 7, 3, 0, FALSE, "", 11, 3, 12, 15, 0, FALSE,
-		    "Partition name. Not all partition schemes support this.",
-		    FALSE},
+	struct bsddialog_formitem items[] = {
+		{ "Type:", 1, 1, "", 1, 12, 12, 15, NULL, 0,
+		    "Filesystem type (e.g. freebsd-ufs, freebsd-zfs, "
+		    "freebsd-swap)"},
+		{ "Size:", 2, 1, "", 2, 12, 12, 15, NULL, 0,
+		    "Partition size. Append K, M, G for kilobytes, "
+		    "megabytes or gigabytes."},
+		{ "Mountpoint:", 3, 1, "", 3, 12, 12, 15, NULL, 0,
+		    "Path at which to mount this partition (leave blank "
+		    "for swap, set to / for root filesystem)"},
+		{ "Label:", 4, 1, "", 4, 12, 12, 15, NULL, 0,
+		    "Partition name. Not all partition schemes support this."},
 	};
+
+	bsddialog_initconf(&conf);
 
 	/*
 	 * Find the PART geom we are manipulating. This may be a consumer of
@@ -491,11 +630,11 @@ gpart_edit(struct gprovider *pp)
 	LIST_FOREACH(gc, &pp->lg_config, lg_config) {
 		if (strcmp(gc->lg_name, "type") == 0) {
 			oldtype = gc->lg_val;
-			items[0].text = gc->lg_val;
+			items[0].init = gc->lg_val;
 		}
 		if (strcmp(gc->lg_name, "label") == 0 && gc->lg_val != NULL) {
 			hadlabel = 1;
-			items[3].text = gc->lg_val;
+			items[3].init = gc->lg_val;
 		}
 		if (strcmp(gc->lg_name, "index") == 0)
 			idx = atoi(gc->lg_val);
@@ -504,25 +643,46 @@ gpart_edit(struct gprovider *pp)
 	TAILQ_FOREACH(md, &part_metadata, metadata) {
 		if (md->name != NULL && strcmp(md->name, pp->lg_name) == 0) {
 			if (md->fstab != NULL)
-				items[2].text = md->fstab->fs_file;
+				items[2].init = md->fstab->fs_file;
 			break;
 		}
 	}
 
 	humanize_number(sizestr, 7, pp->lg_mediasize, "B", HN_AUTOSCALE,
 	    HN_NOSPACE | HN_DECIMAL);
-	items[1].text = sizestr;
+	items[1].init = sizestr;
 
 editpart:
-	choice = dlg_form("Edit Partition", "", 0, 0, 0, nitems, items, &junk);
+	conf.button.always_active = true;
+	conf.title = "Edit Partition";
+	choice = bsddialog_form(&conf, "", 0, 0, 0, nitems, items, NULL);
+	conf.button.always_active = false;
 
-	if (choice) /* Cancel pressed */
+	if (choice == BSDDIALOG_CANCEL)
 		goto endedit;
 
+	/* If this is the root partition, check that this fs is bootable */
+	if (strcmp(items[2].value, "/") == 0 && !is_fs_bootable(scheme,
+	    items[0].value)) {
+		char message[512];
+
+		snprintf(message, sizeof(message),
+		    "This file system (%s) is not bootable "
+		    "on this system. Are you sure you want to proceed?",
+		    items[0].value);
+		conf.button.default_cancel = true;
+		conf.title = "Warning";
+		choice = bsddialog_yesno(&conf, message, 0, 0);
+		conf.button.default_cancel = false;
+		if (choice == BSDDIALOG_CANCEL)
+			goto editpart;
+	}
+
 	/* Check if the label has a / in it */
-	if (strchr(items[3].text, '/') != NULL) {
-		dialog_msgbox("Error", "Label contains a /, which is not an "
-		    "allowed character.", 0, 0, TRUE);
+	if (items[3].value != NULL && strchr(items[3].value, '/') != NULL) {
+		conf.title = "Error";
+		bsddialog_msgbox(&conf, "Label contains a /, which is not an "
+		    "allowed character.", 0, 0);
 		goto editpart;
 	}
 
@@ -532,9 +692,9 @@ editpart:
 	gctl_ro_param(r, "flags", -1, GPART_FLAGS);
 	gctl_ro_param(r, "verb", -1, "modify");
 	gctl_ro_param(r, "index", sizeof(idx), &idx);
-	if (hadlabel || items[3].text[0] != '\0')
-		gctl_ro_param(r, "label", -1, items[3].text);
-	gctl_ro_param(r, "type", -1, items[0].text);
+	if (items[3].value != NULL && (hadlabel || items[3].value[0] != '\0'))
+		gctl_ro_param(r, "label", -1, items[3].value);
+	gctl_ro_param(r, "type", -1, items[0].value);
 	errstr = gctl_issue(r);
 	if (errstr != NULL && errstr[0] != '\0') {
 		gpart_show_error("Error", NULL, errstr);
@@ -543,21 +703,22 @@ editpart:
 	}
 	gctl_free(r);
 
-	newfs_command(items[0].text, newfs, 1);
-	set_default_part_metadata(pp->lg_name, scheme, items[0].text,
-	    items[2].text, (strcmp(oldtype, items[0].text) != 0) ?
+	newfs = newfs_command(items[0].value, 1);
+	set_default_part_metadata(pp->lg_name, scheme, items[0].value,
+	    items[2].value, (strcmp(oldtype, items[0].value) != 0) ?
 	    newfs : NULL);
+	free(newfs);
 
 endedit:
-	if (strcmp(oldtype, items[0].text) != 0 && cp != NULL)
+	if (strcmp(oldtype, items[0].value) != 0 && cp != NULL)
 		gpart_destroy(cp->lg_geom);
-	if (strcmp(oldtype, items[0].text) != 0 && strcmp(items[0].text,
+	if (strcmp(oldtype, items[0].value) != 0 && strcmp(items[0].value,
 	    "freebsd") == 0)
 		gpart_partition(pp->lg_name, "BSD");
 
-	for (i = 0; i < (sizeof(items) / sizeof(items[0])); i++)
-		if (items[i].text_free)
-			free(items[i].text);
+	for (i = 0; i < nitems(items); i++)
+		if (items[i].value != NULL)
+			free(items[i].value);
 }
 
 void
@@ -565,6 +726,9 @@ set_default_part_metadata(const char *name, const char *scheme,
     const char *type, const char *mountpoint, const char *newfs)
 {
 	struct partition_metadata *md;
+	char *zpool_name = NULL;
+	const char *default_bootmount = NULL;
+	int i;
 
 	/* Set part metadata */
 	md = get_part_metadata(name, 1);
@@ -576,20 +740,28 @@ set_default_part_metadata(const char *name, const char *scheme,
 		}
 
 		if (newfs != NULL && newfs[0] != '\0') {
-			md->newfs = malloc(strlen(newfs) + strlen(" /dev/") +
-			    strlen(name) + 1);
-			sprintf(md->newfs, "%s /dev/%s", newfs, name);
+			if (strcmp("freebsd-zfs", type) == 0) {
+				zpool_name = strdup((strlen(mountpoint) == 1) ?
+				    "root" : &mountpoint[1]);
+				for (i = 0; zpool_name[i] != 0; i++)
+					if (!isalnum(zpool_name[i]))
+						zpool_name[i] = '_';
+				asprintf(&md->newfs, "%s %s /dev/%s", newfs,
+				    zpool_name, name);
+			} else {
+				asprintf(&md->newfs, "%s /dev/%s", newfs, name);
+			}
 		}
 	}
 
 	if (strcmp(type, "freebsd-swap") == 0)
 		mountpoint = "none";
-	if (strcmp(type, "freebsd-boot") == 0)
-		md->bootcode = 1;
-
-	/* VTOC8 needs partcode in UFS partitions */
-	if (strcmp(scheme, "VTOC8") == 0 && strcmp(type, "freebsd-ufs") == 0)
-		md->bootcode = 1;
+	if (strcmp(type, bootpart_type(scheme, &default_bootmount)) == 0) {
+		if (default_bootmount == NULL)
+			md->bootcode = 1;
+		else if (mountpoint == NULL || strlen(mountpoint) == 0)
+			mountpoint = default_bootmount;
+	}
 
 	if (mountpoint == NULL || mountpoint[0] == '\0') {
 		if (md->fstab != NULL) {
@@ -611,18 +783,26 @@ set_default_part_metadata(const char *name, const char *scheme,
 			free(md->fstab->fs_mntops);
 			free(md->fstab->fs_type);
 		}
-		md->fstab->fs_spec = malloc(strlen(name) + 6);
-		sprintf(md->fstab->fs_spec, "/dev/%s", name);
+		if (strcmp("freebsd-zfs", type) == 0) {
+			md->fstab->fs_spec = strdup(zpool_name);
+		} else {
+			asprintf(&md->fstab->fs_spec, "/dev/%s", name);
+		}
 		md->fstab->fs_file = strdup(mountpoint);
 		/* Get VFS from text after freebsd-, if possible */
 		if (strncmp("freebsd-", type, 8) == 0)
 			md->fstab->fs_vfstype = strdup(&type[8]);
-		else if (strcmp("fat32", type) == 0 || strcmp("efi", type) == 0)
+		else if (strcmp("fat32", type) == 0 || strcmp("efi", type) == 0
+	     	    || strcmp("ms-basic-data", type) == 0)
 			md->fstab->fs_vfstype = strdup("msdosfs");
 		else
 			md->fstab->fs_vfstype = strdup(type); /* Guess */
 		if (strcmp(type, "freebsd-swap") == 0) {
 			md->fstab->fs_type = strdup(FSTAB_SW);
+			md->fstab->fs_freq = 0;
+			md->fstab->fs_passno = 0;
+		} else if (strcmp(type, "freebsd-zfs") == 0) {
+			md->fstab->fs_type = strdup(FSTAB_RW);
 			md->fstab->fs_freq = 0;
 			md->fstab->fs_passno = 0;
 		} else {
@@ -637,6 +817,9 @@ set_default_part_metadata(const char *name, const char *scheme,
 		}
 		md->fstab->fs_mntops = strdup(md->fstab->fs_type);
 	}
+
+	if (zpool_name != NULL)
+		free(zpool_name);
 }
 
 static
@@ -672,6 +855,7 @@ gpart_max_free(struct ggeom *geom, intmax_t *npartstart)
 {
 	struct gconfig *gc;
 	struct gprovider *pp, **providers;
+	intmax_t sectorsize, stripesize, offset;
 	intmax_t lastend;
 	intmax_t start, end;
 	intmax_t maxsize, maxstart;
@@ -716,18 +900,31 @@ gpart_max_free(struct ggeom *geom, intmax_t *npartstart)
 	}
 
 	if (end - lastend > maxsize) {
-		maxsize = end - lastend - 1;
+		maxsize = end - lastend;
 		maxstart = lastend + 1;
 	}
 
 	pp = LIST_FIRST(&geom->lg_consumer)->lg_provider;
 
-	/* Compute beginning of new partition and maximum available space */
-	if (pp->lg_stripesize > 0 &&
-	    (maxstart*pp->lg_sectorsize % pp->lg_stripesize) != 0) {
-		intmax_t offset = (pp->lg_stripesize -
-		    ((maxstart*pp->lg_sectorsize) % pp->lg_stripesize)) /
-		    pp->lg_sectorsize;
+	/*
+	 * Round the start and size of the largest available space up to
+	 * the nearest multiple of the adjusted stripe size.
+	 *
+	 * The adjusted stripe size is the least common multiple of the
+	 * actual stripe size, or the sector size if no stripe size was
+	 * reported, and 4096.  The reason for this is that contemporary
+	 * disks often have 4096-byte physical sectors but report 512
+	 * bytes instead for compatibility with older / broken operating
+	 * systems and BIOSes.  For the same reasons, virtualized storage
+	 * may also report a 512-byte stripe size, or none at all.
+	 */
+	sectorsize = pp->lg_sectorsize;
+	if ((stripesize = pp->lg_stripesize) == 0)
+		stripesize = sectorsize;
+	while (stripesize % 4096 != 0)
+		stripesize *= 2;
+	if ((offset = maxstart * sectorsize % stripesize) != 0) {
+		offset = (stripesize - offset) / sectorsize;
 		maxstart += offset;
 		maxsize -= offset;
 	}
@@ -738,9 +935,99 @@ gpart_max_free(struct ggeom *geom, intmax_t *npartstart)
 	return (maxsize);
 }
 
+static size_t
+add_boot_partition(struct ggeom *geom, struct gprovider *pp,
+    const char *scheme, int interactive)
+{
+	struct gconfig *gc;
+	struct gprovider *ppi;
+	int choice;
+	struct bsddialog_conf conf;
+
+	/* Check for existing freebsd-boot partition */
+	LIST_FOREACH(ppi, &geom->lg_provider, lg_provider) {
+		struct partition_metadata *md;
+		const char *bootmount = NULL;
+
+		LIST_FOREACH(gc, &ppi->lg_config, lg_config)
+			if (strcmp(gc->lg_name, "type") == 0)
+				break;
+		if (gc == NULL)
+			continue;
+		if (strcmp(gc->lg_val, bootpart_type(scheme, &bootmount)) != 0)
+			continue;
+
+		/*
+		 * If the boot partition is not mountable and needs partcode,
+		 * but doesn't have it, it doesn't satisfy our requirements.
+		 */
+		md = get_part_metadata(ppi->lg_name, 0);
+		if (bootmount == NULL && (md == NULL || !md->bootcode))
+			continue;
+
+		/* If it is mountable, but mounted somewhere else, remount */
+		if (bootmount != NULL && md != NULL && md->fstab != NULL
+		    && strlen(md->fstab->fs_file) > 0
+		    && strcmp(md->fstab->fs_file, bootmount) != 0)
+			continue;
+
+		/* If it is mountable, but mountpoint is not set, mount it */
+		if (bootmount != NULL && md == NULL)
+			set_default_part_metadata(ppi->lg_name, scheme,
+			    gc->lg_val, bootmount, NULL);
+		
+		/* Looks good at this point, no added data needed */
+		return (0);
+	}
+
+	if (interactive) {
+		bsddialog_initconf(&conf);
+		conf.title = "Boot Partition";
+		choice = bsddialog_yesno(&conf,
+		    "This partition scheme requires a boot partition "
+		    "for the disk to be bootable. Would you like to "
+		    "make one now?", 0, 0);
+	} else {
+		choice = BSDDIALOG_YES;
+	}
+
+	if (choice == BSDDIALOG_YES) {
+		struct partition_metadata *md;
+		const char *bootmount = NULL;
+		char *bootpartname = NULL;
+		char sizestr[7];
+
+		humanize_number(sizestr, 7,
+		    bootpart_size(scheme), "B", HN_AUTOSCALE,
+		    HN_NOSPACE | HN_DECIMAL);
+
+		gpart_create(pp, bootpart_type(scheme, &bootmount),
+		    sizestr, bootmount, &bootpartname, 0);
+
+		if (bootpartname == NULL) /* Error reported to user already */
+			return 0;
+
+		/* If the part is not mountable, make sure newfs isn't set */
+		if (bootmount == NULL) {
+			md = get_part_metadata(bootpartname, 0);
+			if (md != NULL && md->newfs != NULL) {
+				free(md->newfs);
+				md->newfs = NULL;
+			}
+		}
+
+		free(bootpartname);
+
+		return (bootpart_size(scheme));
+	}
+	
+	return (0);
+}
+
 void
-gpart_create(struct gprovider *pp, char *default_type, char *default_size,
-     char *default_mountpoint, char **partname, int interactive)
+gpart_create(struct gprovider *pp, const char *default_type,
+    const char *default_size, const char *default_mountpoint,
+    char **partname, int interactive)
 {
 	struct gctl_req *r;
 	struct gconfig *gc;
@@ -748,26 +1035,29 @@ gpart_create(struct gprovider *pp, char *default_type, char *default_size,
 	struct ggeom *geom;
 	const char *errstr, *scheme;
 	char sizestr[32], startstr[32], output[64], *newpartname;
-	char newfs[64], options_fstype[64];
+	char *newfs, options_fstype[64];
 	intmax_t maxsize, size, sector, firstfree, stripe;
 	uint64_t bytes;
 	int nitems, choice, junk;
 	unsigned i;
+	bool init_allocated;
+	struct bsddialog_conf conf;
 
-	DIALOG_FORMITEM items[] = {
-		{0, "Type:", 5, 0, 0, FALSE, "freebsd-ufs", 11, 0, 12, 15, 0,
-		    FALSE, "Filesystem type (e.g. freebsd-ufs, freebsd-swap)",
-		    FALSE},
-		{0, "Size:", 5, 1, 0, FALSE, "", 11, 1, 12, 15, 0,
-		    FALSE, "Partition size. Append K, M, G for kilobytes, "
-		    "megabytes or gigabytes.", FALSE},
-		{0, "Mountpoint:", 11, 2, 0, FALSE, "", 11, 2, 12, 15, 0,
-		    FALSE, "Path at which to mount partition (blank for "
-		    "swap, / for root filesystem)", FALSE},
-		{0, "Label:", 7, 3, 0, FALSE, "", 11, 3, 12, 15, 0, FALSE,
-		    "Partition name. Not all partition schemes support this.",
-		    FALSE},
+	struct bsddialog_formitem items[] = {
+		{"Type:", 1, 1, "freebsd-ufs", 1, 12, 12, 15, NULL, 0,
+		    "Filesystem type (e.g. freebsd-ufs, freebsd-zfs, "
+		    "freebsd-swap)"},
+		{"Size:", 2, 1, "", 2, 12, 12, 15, NULL, 0,
+		    "Partition size. Append K, M, G for kilobytes, "
+		    "megabytes or gigabytes."},
+		{"Mountpoint:", 3, 1, "", 3, 12, 12, 15, NULL, 0,
+		    "Path at which to mount partition (blank for "
+		    "swap, / for root filesystem)"},
+		{"Label:", 4, 1, "", 4, 12, 12, 15, NULL, 0,
+		    "Partition name. Not all partition schemes support this."},
 	};
+
+	bsddialog_initconf(&conf);
 
 	if (partname != NULL)
 		*partname = NULL;
@@ -799,11 +1089,12 @@ gpart_create(struct gprovider *pp, char *default_type, char *default_size,
 	}
 
 	if (geom == NULL || scheme == NULL || strcmp(scheme, "(none)") == 0) {
-		if (gpart_partition(pp->lg_name, NULL) == 0)
-			dialog_msgbox("",
+		if (gpart_partition(pp->lg_name, NULL) == 0) {
+			bsddialog_msgbox(&conf,
 			    "The partition table has been successfully created."
 			    " Please press Create again to create partitions.",
-			    0, 0, TRUE);
+			    0, 0);
+		}
 
 		return;
 	}
@@ -818,94 +1109,120 @@ gpart_create(struct gprovider *pp, char *default_type, char *default_size,
 
 	maxsize = size = gpart_max_free(geom, &firstfree);
 	if (size <= 0) {
-		dialog_msgbox("Error", "No free space left on device.", 0, 0,
-		    TRUE);
+		conf .title = "Error";
+		bsddialog_msgbox(&conf, "No free space left on device.", 0, 0);
 		return;
 	}
 
 	humanize_number(sizestr, 7, size*sector, "B", HN_AUTOSCALE,
 	    HN_NOSPACE | HN_DECIMAL);
-	items[1].text = sizestr;
+	items[1].init = sizestr;
 
 	/* Special-case the MBR default type for nested partitions */
-	if (strcmp(scheme, "MBR") == 0 || strcmp(scheme, "PC98") == 0) {
-		items[0].text = "freebsd";
-		items[0].help = "Filesystem type (e.g. freebsd, fat32)";
+	if (strcmp(scheme, "MBR") == 0) {
+		items[0].init = "freebsd";
+		items[0].bottomdesc = "Filesystem type (e.g. freebsd, fat32)";
 	}
 
 	nitems = scheme_supports_labels(scheme) ? 4 : 3;
 
 	if (default_type != NULL)
-		items[0].text = default_type;
+		items[0].init = (char *)default_type;
 	if (default_size != NULL)
-		items[1].text = default_size;
+		items[1].init = (char *)default_size;
 	if (default_mountpoint != NULL)
-		items[2].text = default_mountpoint;
+		items[2].init = (char *)default_mountpoint;
 
 	/* Default options */
-	strncpy(options_fstype, items[0].text,
+	strncpy(options_fstype, items[0].init,
 	    sizeof(options_fstype));
-	newfs_command(options_fstype, newfs, 1);
+	newfs = newfs_command(options_fstype, 1);
+
+	init_allocated = false;
 addpartform:
 	if (interactive) {
-		dialog_vars.extra_label = "Options";
-		dialog_vars.extra_button = TRUE;
-		choice = dlg_form("Add Partition", "", 0, 0, 0, nitems,
-		    items, &junk);
-		dialog_vars.extra_button = FALSE;
+		conf.button.with_extra = true;
+		conf.button.extra_label = "Options";
+		conf.button.always_active = true;
+		conf.title = "Add Partition";
+		choice = bsddialog_form(&conf, "", 0, 0, 0, nitems, items, NULL);
+		conf.button.with_extra = false;
+		conf.button.extra_label = NULL;
+		conf.button.always_active = false;
 		switch (choice) {
-		case 0: /* OK */
+		case BSDDIALOG_OK:
 			break;
-		case 1: /* Cancel */
+		case BSDDIALOG_CANCEL:
 			return;
-		case 3: /* Options */
-			strncpy(options_fstype, items[0].text,
+		case BSDDIALOG_EXTRA: /* Options */
+			free(newfs);
+			strncpy(options_fstype, items[0].value,
 			    sizeof(options_fstype));
-			newfs_command(options_fstype, newfs, 0);
+			newfs = newfs_command(options_fstype, 0);
+			for (i = 0; i < nitems(items); i++) {
+				if (init_allocated)
+					free((char*)items[i].init);
+				items[i].init = items[i].value;
+			}
+			init_allocated = true;
 			goto addpartform;
 		}
+	} else { /* auto partitioning */
+		items[0].value = strdup(items[0].init);
+		items[1].value = strdup(items[1].init);
+		items[2].value = strdup(items[2].init);
+		if (nitems > 3)
+			items[3].value = strdup(items[3].init);
 	}
 
 	/*
 	 * If the user changed the fs type after specifying options, undo
 	 * their choices in favor of the new filesystem's defaults.
 	 */
-	if (strcmp(options_fstype, items[0].text) != 0) {
-		strncpy(options_fstype, items[0].text, sizeof(options_fstype));
-		newfs_command(options_fstype, newfs, 1);
+	if (strcmp(options_fstype, items[0].value) != 0) {
+		free(newfs);
+		strncpy(options_fstype, items[0].value, sizeof(options_fstype));
+		newfs = newfs_command(options_fstype, 1);
 	}
 
 	size = maxsize;
-	if (strlen(items[1].text) > 0) {
-		if (expand_number(items[1].text, &bytes) != 0) {
+	if (strlen(items[1].value) > 0) {
+		if (expand_number(items[1].value, &bytes) != 0) {
 			char error[512];
 
-			sprintf(error, "Invalid size: %s\n", strerror(errno));
-			dialog_msgbox("Error", error, 0, 0, TRUE);
+			snprintf(error, sizeof(error), "Invalid size: %s\n",
+			    strerror(errno));
+			conf.title = "Error";
+			bsddialog_msgbox(&conf, error, 0, 0);
 			goto addpartform;
 		}
 		size = MIN((intmax_t)(bytes/sector), maxsize);
 	}
 
 	/* Check if the label has a / in it */
-	if (strchr(items[3].text, '/') != NULL) {
-		dialog_msgbox("Error", "Label contains a /, which is not an "
-		    "allowed character.", 0, 0, TRUE);
+	if (items[3].value != NULL && strchr(items[3].value, '/') != NULL) {
+		conf.title = "Error";
+		bsddialog_msgbox(&conf, "Label contains a /, which is not an "
+		    "allowed character.", 0, 0);
 		goto addpartform;
 	}
 
 	/* Warn if no mountpoint set */
-	if (strcmp(items[0].text, "freebsd-ufs") == 0 &&
-	    items[2].text[0] != '/') {
-		dialog_vars.defaultno = TRUE;
-		choice = dialog_yesno("Warning",
-		    "This partition does not have a valid mountpoint "
-		    "(for the partition from which you intend to boot the "
-		    "operating system, the mountpoint should be /). Are you "
-		    "sure you want to continue?"
-		, 0, 0);
-		dialog_vars.defaultno = FALSE;
-		if (choice == 1) /* cancel */
+	if (strcmp(items[0].value, "freebsd-ufs") == 0 &&
+	    items[2].value[0] != '/') {
+		choice = 0;
+		if (interactive) {
+			conf.button.default_cancel = true;
+			conf.title = "Warning";
+			choice = bsddialog_yesno(&conf,
+			    "This partition does not have a valid mountpoint "
+			    "(for the partition from which you intend to boot the "
+			    "operating system, the mountpoint should be /). Are you "
+			    "sure you want to continue?"
+			, 0, 0);
+			conf.button.default_cancel = false;
+		}
+		if (choice == BSDDIALOG_CANCEL)
 			goto addpartform;
 	}
 
@@ -913,25 +1230,46 @@ addpartform:
 	 * Error if this scheme needs nested partitions, this is one, and
 	 * a mountpoint was set.
 	 */
-	if (strcmp(items[0].text, "freebsd") == 0 &&
-	    strlen(items[2].text) > 0) {
-		dialog_msgbox("Error", "Partitions of type \"freebsd\" are "
+	if (strcmp(items[0].value, "freebsd") == 0 &&
+	    strlen(items[2].value) > 0) {
+		conf.title = "Error";
+		bsddialog_msgbox(&conf, "Partitions of type \"freebsd\" are "
 		    "nested BSD-type partition schemes and cannot have "
 		    "mountpoints. After creating one, select it and press "
-		    "Create again to add the actual file systems.", 0, 0, TRUE);
+		    "Create again to add the actual file systems.", 0, 0);
 		goto addpartform;
 	}
 
 	/* If this is the root partition, check that this scheme is bootable */
-	if (strcmp(items[2].text, "/") == 0 && !is_scheme_bootable(scheme)) {
+	if (strcmp(items[2].value, "/") == 0 && !is_scheme_bootable(scheme)) {
 		char message[512];
-		sprintf(message, "This partition scheme (%s) is not bootable "
+
+		snprintf(message, sizeof(message),
+		    "This partition scheme (%s) is not bootable "
 		    "on this platform. Are you sure you want to proceed?",
 		    scheme);
-		dialog_vars.defaultno = TRUE;
-		choice = dialog_yesno("Warning", message, 0, 0);
-		dialog_vars.defaultno = FALSE;
-		if (choice == 1) /* cancel */
+		conf.button.default_cancel = true;
+		conf.title = "Warning";
+		choice = bsddialog_yesno(&conf, message, 0, 0);
+		conf.button.default_cancel = false;
+		if (choice == BSDDIALOG_CANCEL)
+			goto addpartform;
+	}
+
+	/* If this is the root partition, check that this fs is bootable */
+	if (strcmp(items[2].value, "/") == 0 && !is_fs_bootable(scheme,
+	    items[0].value)) {
+		char message[512];
+
+		snprintf(message, sizeof(message),
+		    "This file system (%s) is not bootable "
+		    "on this system. Are you sure you want to proceed?",
+		    items[0].value);
+		conf.button.default_cancel = true;
+		conf.title = "Warning";
+		choice = bsddialog_yesno(&conf, message, 0, 0);
+		conf.button.default_cancel = false;
+		if (choice == BSDDIALOG_CANCEL)
 			goto addpartform;
 	}
 
@@ -940,73 +1278,38 @@ addpartform:
 	 * the user to add one.
 	 */
 
-	/* Check for existing freebsd-boot partition */
-	LIST_FOREACH(pp, &geom->lg_provider, lg_provider) {
-		struct partition_metadata *md;
-		md = get_part_metadata(pp->lg_name, 0);
-		if (md == NULL || !md->bootcode)
-			continue;
-		LIST_FOREACH(gc, &pp->lg_config, lg_config)
-			if (strcmp(gc->lg_name, "type") == 0)
-				break;
-		if (gc != NULL && strcmp(gc->lg_val, "freebsd-boot") == 0)
-			break;
-	}
+	if ((strcmp(items[0].value, "freebsd") == 0 ||
+	    strcmp(items[2].value, "/") == 0) && bootpart_size(scheme) > 0) {
+		size_t bytes = add_boot_partition(geom, pp, scheme,
+		    interactive);
 
-	/* If there isn't one, and we need one, ask */
-	if (strcmp(items[2].text, "/") == 0 && bootpart_size(scheme) > 0 &&
-	    pp == NULL) {
-		if (interactive)
-			choice = dialog_yesno("Boot Partition",
-			    "This partition scheme requires a boot partition "
-			    "for the disk to be bootable. Would you like to "
-			    "make one now?", 0, 0);
-		else
-			choice = 0;
-
-		if (choice == 0) { /* yes */
-			r = gctl_get_handle();
-			gctl_ro_param(r, "class", -1, "PART");
-			gctl_ro_param(r, "arg0", -1, geom->lg_name);
-			gctl_ro_param(r, "flags", -1, GPART_FLAGS);
-			gctl_ro_param(r, "verb", -1, "add");
-			gctl_ro_param(r, "type", -1, "freebsd-boot");
-			snprintf(sizestr, sizeof(sizestr), "%jd",
-			    bootpart_size(scheme) / sector);
-			gctl_ro_param(r, "size", -1, sizestr);
-			snprintf(startstr, sizeof(startstr), "%jd", firstfree);
-			gctl_ro_param(r, "start", -1, startstr);
-			gctl_rw_param(r, "output", sizeof(output), output);
-			errstr = gctl_issue(r);
-			if (errstr != NULL && errstr[0] != '\0') 
-				gpart_show_error("Error", NULL, errstr);
-			gctl_free(r);
-
-			get_part_metadata(strtok(output, " "), 1)->bootcode = 1;
-
-			/* Now adjust the part we are really adding forward */
-			firstfree += bootpart_size(scheme) / sector;
-			size -= (bootpart_size(scheme) + stripe)/sector;
+		/* Now adjust the part we are really adding forward */
+		if (bytes > 0) {
+			firstfree += bytes / sector;
+			size -= (bytes + stripe)/sector;
 			if (stripe > 0 && (firstfree*sector % stripe) != 0) 
 				firstfree += (stripe - ((firstfree*sector) %
 				    stripe)) / sector;
 		}
 	}
-	
+
+	output[0] = '\0';
+
 	r = gctl_get_handle();
 	gctl_ro_param(r, "class", -1, "PART");
 	gctl_ro_param(r, "arg0", -1, geom->lg_name);
 	gctl_ro_param(r, "flags", -1, GPART_FLAGS);
 	gctl_ro_param(r, "verb", -1, "add");
 
-	gctl_ro_param(r, "type", -1, items[0].text);
+	gctl_ro_param(r, "type", -1, items[0].value);
 	snprintf(sizestr, sizeof(sizestr), "%jd", size);
 	gctl_ro_param(r, "size", -1, sizestr);
 	snprintf(startstr, sizeof(startstr), "%jd", firstfree);
 	gctl_ro_param(r, "start", -1, startstr);
-	if (items[3].text[0] != '\0')
-		gctl_ro_param(r, "label", -1, items[3].text);
-	gctl_rw_param(r, "output", sizeof(output), output);
+	if (items[3].value != NULL && items[3].value[0] != '\0')
+		gctl_ro_param(r, "label", -1, items[3].value);
+	gctl_add_param(r, "output", sizeof(output), output,
+	    GCTL_PARAM_WR | GCTL_PARAM_ASCII);
 	errstr = gctl_issue(r);
 	if (errstr != NULL && errstr[0] != '\0') {
 		gpart_show_error("Error", NULL, errstr);
@@ -1030,17 +1333,21 @@ addpartform:
 	gctl_issue(r); /* Error usually expected and non-fatal */
 	gctl_free(r);
 
-	if (strcmp(items[0].text, "freebsd-boot") == 0)
-		get_part_metadata(newpartname, 1)->bootcode = 1;
-	else if (strcmp(items[0].text, "freebsd") == 0)
+
+	if (strcmp(items[0].value, "freebsd") == 0)
 		gpart_partition(newpartname, "BSD");
 	else
 		set_default_part_metadata(newpartname, scheme,
-		    items[0].text, items[2].text, newfs);
+		    items[0].value, items[2].value, newfs);
+	free(newfs);
 
-	for (i = 0; i < (sizeof(items) / sizeof(items[0])); i++)
-		if (items[i].text_free)
-			free(items[i].text);
+	for (i = 0; i < nitems(items); i++) {
+		if (items[i].value != NULL) {
+			free(items[i].value);
+			if (init_allocated && items[i].init != NULL)
+				free((char*)items[i].init);
+		}
+	}
 
 	if (partname != NULL)
 		*partname = strdup(newpartname);
@@ -1056,6 +1363,7 @@ gpart_delete(struct gprovider *pp)
 	const char *errstr;
 	intmax_t idx;
 	int is_partition;
+	struct bsddialog_conf conf;
 
 	/* Is it a partition? */
 	is_partition = (strcmp(pp->lg_geom->lg_class->lg_name, "PART") == 0);
@@ -1089,9 +1397,12 @@ gpart_delete(struct gprovider *pp)
 	 * error or no.
 	 */
 	if (!is_partition) {
-		if (geom == NULL)
-			dialog_msgbox("Error",
-			    "Only partitions can be deleted.", 0, 0, TRUE);
+		if (geom == NULL) {
+			bsddialog_initconf(&conf);
+			conf.title = "Error";
+			bsddialog_msgbox(&conf,
+			    "Only partitions can be deleted.", 0, 0);
+		}
 		return;
 	}
 
@@ -1129,6 +1440,7 @@ gpart_revert_all(struct gmesh *mesh)
 	struct ggeom *gp;
 	struct gctl_req *r;
 	const char *modified;
+	struct bsddialog_conf conf;
 
 	LIST_FOREACH(classp, &mesh->lg_class, lg_class) {
 		if (strcmp(classp->lg_name, "PART") == 0)
@@ -1136,7 +1448,9 @@ gpart_revert_all(struct gmesh *mesh)
 	}
 
 	if (strcmp(classp->lg_name, "PART") != 0) {
-		dialog_msgbox("Error", "gpart not found!", 0, 0, TRUE);
+		bsddialog_initconf(&conf);
+		conf.title = "Error";
+		bsddialog_msgbox(&conf, "gpart not found!", 0, 0);
 		return;
 	}
 
@@ -1175,14 +1489,27 @@ gpart_commit(struct gmesh *mesh)
 	struct gctl_req *r;
 	const char *errstr;
 	const char *modified;
+	const char *rootfs;
+	struct bsddialog_conf conf;
 
 	LIST_FOREACH(classp, &mesh->lg_class, lg_class) {
 		if (strcmp(classp->lg_name, "PART") == 0)
 			break;
 	}
 
+	/* Figure out what filesystem / uses */
+	rootfs = "ufs"; /* Assume ufs if nothing else present */
+	TAILQ_FOREACH(md, &part_metadata, metadata) {
+		if (md->fstab != NULL && strcmp(md->fstab->fs_file, "/") == 0) {
+			rootfs = md->fstab->fs_vfstype;
+			break;
+		}
+	}
+
 	if (strcmp(classp->lg_name, "PART") != 0) {
-		dialog_msgbox("Error", "gpart not found!", 0, 0, TRUE);
+		bsddialog_initconf(&conf);
+		conf.title = "Error";
+		bsddialog_msgbox(&conf, "gpart not found!", 0, 0);
 		return;
 	}
 
@@ -1220,7 +1547,7 @@ gpart_commit(struct gmesh *mesh)
 					break;
 
 			if (cp == NULL) /* No sub-partitions */
-				gpart_partcode(pp);
+				gpart_partcode(pp, rootfs);
 		}
 
 		r = gctl_get_handle();

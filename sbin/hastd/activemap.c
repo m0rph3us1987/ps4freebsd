@@ -1,6 +1,7 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009-2010 The FreeBSD Foundation
- * All rights reserved.
  *
  * This software was developed by Pawel Jakub Dawidek under sponsorship from
  * the FreeBSD Foundation.
@@ -26,9 +27,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>	/* powerof2() */
 #include <sys/queue.h>
@@ -162,7 +160,7 @@ activemap_init(struct activemap **ampp, uint64_t mediasize, uint32_t extentsize,
 	amp->am_extentsize = extentsize;
 	amp->am_extentshift = bitcount32(extentsize - 1);
 	amp->am_nextents = ((mediasize - 1) / extentsize) + 1;
-	amp->am_mapsize = sizeof(bitstr_t) * bitstr_size(amp->am_nextents);
+	amp->am_mapsize = bitstr_size(amp->am_nextents);
 	amp->am_diskmapsize = roundup2(amp->am_mapsize, sectorsize);
 	amp->am_ndirty = 0;
 	amp->am_syncoff = -2;
@@ -552,7 +550,7 @@ activemap_calc_ondisk_size(uint64_t mediasize, uint32_t extentsize,
 	PJDLOG_ASSERT(powerof2(sectorsize));
 
 	nextents = ((mediasize - 1) / extentsize) + 1;
-	mapsize = sizeof(bitstr_t) * bitstr_size(nextents);
+	mapsize = bitstr_size(nextents);
 	return (roundup2(mapsize, sectorsize));
 }
 

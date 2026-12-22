@@ -23,9 +23,7 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd June 4, 2009
+.Dd December 18, 2024
 .Dt FSCK_MSDOSFS 8
 .Os
 .Sh NAME
@@ -34,10 +32,10 @@
 .Sh SYNOPSIS
 .Nm
 .Fl p
-.Op Fl Cf
+.Op Fl BCf
 .Ar filesystem ...
 .Nm
-.Op Fl Cny
+.Op Fl BCMny
 .Ar filesystem ...
 .Sh DESCRIPTION
 The
@@ -73,10 +71,14 @@ making any changes.
 .Pp
 The options are as follows:
 .Bl -tag -width indent
-.It Fl C
-Compatibility with the corresponding
+.It Fl B
+Ignored for
 .Xr fsck 8
-option (skip check if clean), defined to no-op.
+compatibility.
+.It Fl C
+Ignored for
+.Xr fsck 8
+compatibility.
 .It Fl F
 Compatibility with the wrapper
 .Xr fsck 8
@@ -84,6 +86,21 @@ which seeks to determine whether the file system needs to be cleaned
 immediately in foreground, or if its cleaning can be deferred to background.
 FAT (MS-DOS) file systems must always be cleaned in the foreground.
 A non-zero exit code is always returned for this option.
+.It Fl M
+Causes
+.Nm
+to not use
+.Xr mmap 2
+when checking a FAT32 file system.
+This option is mainly for debugging purposes and is not normally necessary.
+The
+.Nm
+utility will automatically fall back to use a simple LRU cache of 4 MiB
+when it failed to perform
+.Xr mmap 2 ,
+or when
+.Fl M
+is specified.
 .It Fl f
 Force
 .Nm
@@ -108,13 +125,15 @@ to assume
 as the answer to all operator questions.
 .El
 .Sh SEE ALSO
-.Xr fsck 8 ,
-.Xr fsck_ffs 8 ,
-.Xr mount_msdosfs 8
+.Xr msdosfs 4 ,
+.Xr fsck 8
 .Sh HISTORY
 The
 .Nm
-utility first appeared in
+utility appeared in
+.Nx 1.2 .
+.Nm
+first appeared in
 .Fx 4.4 .
 .Sh BUGS
 The

@@ -2,6 +2,8 @@
  * Generic routines for LSI Fusion adapters.
  * FreeBSD Version.
  *
+ * SPDX-License-Identifier: BSD-2-Clause AND BSD-3-Clause
+ *
  * Copyright (c) 2000, 2001 by Greg Ansley
  *
  * Redistribution and use in source and binary forms, with or without
@@ -96,8 +98,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/mpt/mpt.h>
 #include <dev/mpt/mpt_cam.h> /* XXX For static handler registration */
 #include <dev/mpt/mpt_raid.h> /* XXX For static handler registration */
@@ -486,8 +486,8 @@ mpt_default_reply_handler(struct mpt_softc *mpt, request_t *req,
 {
 
 	mpt_prt(mpt,
-	    "Default Handler Called: req=%p:%u reply_descriptor=%x frame=%p\n",
-	    req, req->serno, reply_desc, reply_frame);
+	    "Default Handler Called: req=%u:%u reply_descriptor=%x frame=%p\n",
+	    req->index, req->serno, reply_desc, reply_frame);
 
 	if (reply_frame != NULL)
 		mpt_dump_reply_frame(mpt, reply_frame);
@@ -963,8 +963,7 @@ mpt_wait_state(struct mpt_softc *mpt, enum DB_STATE_BITS state)
 	return (MPT_FAIL);
 }
 
-
-/************************* Intialization/Configuration ************************/
+/************************* Initialization/Configuration ************************/
 static int mpt_download_fw(struct mpt_softc *mpt);
 
 /* Issue the reset COMMAND to the IOC */
@@ -1013,7 +1012,6 @@ mpt_enable_diag_mode(struct mpt_softc *mpt)
 
 	try = 20;
 	while (--try) {
-
 		if ((mpt_read(mpt, MPT_OFFSET_DIAGNOSTIC) & MPI_DIAG_DRWE) != 0)
 			break;
 
@@ -1097,7 +1095,6 @@ mpt_hard_reset(struct mpt_softc *mpt)
 	 * the controller will become operational.  Do so now.
 	 */
 	if (mpt->fw_image != NULL) {
-
 		error = mpt_download_fw(mpt);
 
 		if (error) {
@@ -1199,7 +1196,7 @@ mpt_free_request(struct mpt_softc *mpt, request_t *req)
 	request_t *nxt;
 	struct mpt_evtf_record *record;
 	uint32_t offset, reply_baddr;
-	
+
 	if (req == NULL || req != &mpt->request_pool[req->index]) {
 		panic("mpt_free_request: bad req ptr");
 	}
@@ -1320,18 +1317,21 @@ mpt_wait_req(struct mpt_softc *mpt, request_t *req,
 	     mpt_req_state_t state, mpt_req_state_t mask,
 	     int sleep_ok, int time_ms)
 {
-	int   error;
 	int   timeout;
 	u_int saved_cnt;
+	sbintime_t sbt;
 
 	/*
-	 * timeout is in ms.  0 indicates infinite wait.
-	 * Convert to ticks or 500us units depending on
+	 * time_ms is in ms, 0 indicates infinite wait.
+	 * Convert to sbintime_t or 500us units depending on
 	 * our sleep mode.
 	 */
 	if (sleep_ok != 0) {
-		timeout = (time_ms * hz) / 1000;
+		sbt = SBT_1MS * time_ms;
+		/* Set timeout as well so final timeout check works. */
+		timeout = time_ms;
 	} else {
+		sbt = 0; /* Squelch bogus gcc warning. */
 		timeout = time_ms * 2;
 	}
 	req->state |= REQ_STATE_NEED_WAKEUP;
@@ -1339,8 +1339,8 @@ mpt_wait_req(struct mpt_softc *mpt, request_t *req,
 	saved_cnt = mpt->reset_cnt;
 	while ((req->state & mask) != state && mpt->reset_cnt == saved_cnt) {
 		if (sleep_ok != 0) {
-			error = mpt_sleep(mpt, req, PUSER, "mptreq", timeout);
-			if (error == EWOULDBLOCK) {
+			if (mpt_sleep(mpt, req, PUSER, "mptreq", sbt) ==
+			    EWOULDBLOCK) {
 				timeout = 0;
 				break;
 			}
@@ -1420,7 +1420,7 @@ mpt_send_handshake_cmd(struct mpt_softc *mpt, size_t len, void *cmd)
 
 	/* Send the command */
 	for (i = 0; i < len; i++) {
-		mpt_write(mpt, MPT_OFFSET_DOORBELL, htole32(*data32++));
+		mpt_write_stream(mpt, MPT_OFFSET_DOORBELL, *data32++);
 		if (mpt_wait_db_ack(mpt) != MPT_OK) {
 			mpt_prt(mpt,
 			    "mpt_send_handshake_cmd: timeout @ index %d\n", i);
@@ -1454,7 +1454,7 @@ mpt_recv_handshake_reply(struct mpt_softc *mpt, size_t reply_len, void *reply)
 	*data16++ = le16toh(data & MPT_DB_DATA_MASK);
 	mpt_write(mpt, MPT_OFFSET_INTR_STATUS, 0);
 
-	/* Get Second Word */
+	/* Get second word */
 	if (mpt_wait_db_int(mpt) != MPT_OK) {
 		mpt_prt(mpt, "mpt_recv_handshake_cmd timeout2\n");
 		return ETIMEDOUT;
@@ -1478,18 +1478,13 @@ mpt_recv_handshake_reply(struct mpt_softc *mpt, size_t reply_len, void *reply)
 	left = (hdr->MsgLength << 1) - 2;
 	reply_left =  reply_len - 2;
 	while (left--) {
-		u_int16_t datum;
-
 		if (mpt_wait_db_int(mpt) != MPT_OK) {
 			mpt_prt(mpt, "mpt_recv_handshake_cmd timeout3\n");
 			return ETIMEDOUT;
 		}
 		data = mpt_read(mpt, MPT_OFFSET_DOORBELL);
-		datum = le16toh(data & MPT_DB_DATA_MASK);
-
 		if (reply_left-- > 0)
-			*data16++ = datum;
-
+			*data16++ = le16toh(data & MPT_DB_DATA_MASK);
 		mpt_write(mpt, MPT_OFFSET_INTR_STATUS, 0);
 	}
 
@@ -1514,7 +1509,7 @@ mpt_get_iocfacts(struct mpt_softc *mpt, MSG_IOC_FACTS_REPLY *freplp)
 {
 	MSG_IOC_FACTS f_req;
 	int error;
-	
+
 	memset(&f_req, 0, sizeof f_req);
 	f_req.Function = MPI_FUNCTION_IOC_FACTS;
 	f_req.MsgContext = htole32(MPT_REPLY_HANDLER_HANDSHAKE);
@@ -1531,7 +1526,7 @@ mpt_get_portfacts(struct mpt_softc *mpt, U8 port, MSG_PORT_FACTS_REPLY *freplp)
 {
 	MSG_PORT_FACTS f_req;
 	int error;
-	
+
 	memset(&f_req, 0, sizeof f_req);
 	f_req.Function = MPI_FUNCTION_PORT_FACTS;
 	f_req.PortNumber = port;
@@ -1546,7 +1541,7 @@ mpt_get_portfacts(struct mpt_softc *mpt, U8 port, MSG_PORT_FACTS_REPLY *freplp)
 
 /*
  * Send the initialization request. This is where we specify how many
- * SCSI busses and how many devices per bus we wish to emulate.
+ * SCSI buses and how many devices per bus we wish to emulate.
  * This is also the command that specifies the max size of the reply
  * frames from the IOC that we will be allocating.
  */
@@ -1561,7 +1556,7 @@ mpt_send_ioc_init(struct mpt_softc *mpt, uint32_t who)
 	init.WhoInit = who;
 	init.Function = MPI_FUNCTION_IOC_INIT;
 	init.MaxDevices = 0;	/* at least 256 devices per bus */
-	init.MaxBuses = 16;	/* at least 16 busses */
+	init.MaxBuses = 16;	/* at least 16 buses */
 
 	init.MsgVersion = htole16(MPI_VERSION);
 	init.HeaderVersion = htole16(MPI_HEADER_VERSION);
@@ -1575,7 +1570,6 @@ mpt_send_ioc_init(struct mpt_softc *mpt, uint32_t who)
 	error = mpt_recv_handshake_reply(mpt, sizeof reply, &reply);
 	return (error);
 }
-
 
 /*
  * Utiltity routine to read configuration headers and pages
@@ -2392,7 +2386,7 @@ mpt_upload_fw(struct mpt_softc *mpt)
 	SGE_SIMPLE32 *sge;
 	uint32_t flags;
 	int error;
-	
+
 	memset(&fw_req_buf, 0, sizeof(fw_req_buf));
 	fw_req = (MSG_FW_UPLOAD *)fw_req_buf;
 	fw_req->ImageType = MPI_FW_UPLOAD_ITYPE_FW_IOC_MEM;
@@ -2695,9 +2689,13 @@ mpt_configure_ioc(struct mpt_softc *mpt, int tn, int needreset)
 	/*
 	 * Use this as the basis for reporting the maximum I/O size to CAM.
 	 */
-	mpt->max_cam_seg_cnt = min(mpt->max_seg_cnt, (MAXPHYS / PAGE_SIZE) + 1);
+	mpt->max_cam_seg_cnt = min(mpt->max_seg_cnt, btoc(maxphys) + 1);
 
+	/* XXX Lame Locking! */
+	MPT_UNLOCK(mpt);
 	error = mpt_dma_buf_alloc(mpt);
+	MPT_LOCK(mpt);
+
 	if (error != 0) {
 		mpt_prt(mpt, "mpt_dma_buf_alloc() failed!\n");
 		return (EIO);
@@ -2733,7 +2731,6 @@ mpt_configure_ioc(struct mpt_softc *mpt, int tn, int needreset)
 		return (ENOMEM);
 	}
 
-
 	if ((mpt->ioc_facts.Flags & MPI_IOCFACTS_FLAGS_FW_DOWNLOAD_BOOT) &&
 	    (mpt->fw_uploaded == 0)) {
 		struct mpt_map_info mi;
@@ -2747,6 +2744,7 @@ mpt_configure_ioc(struct mpt_softc *mpt, int tn, int needreset)
 		 * retrieved, we are responsible for re-downloading
 		 * the firmware after any hard-reset.
 		 */
+		MPT_UNLOCK(mpt);
 		mpt->fw_image_size = mpt->ioc_facts.FWImageSize;
 		error = mpt_dma_tag_create(mpt, mpt->parent_dmat, 1, 0,
 		    BUS_SPACE_MAXADDR_32BIT, BUS_SPACE_MAXADDR, NULL, NULL,
@@ -2754,6 +2752,7 @@ mpt_configure_ioc(struct mpt_softc *mpt, int tn, int needreset)
 		    &mpt->fw_dmat);
 		if (error != 0) {
 			mpt_prt(mpt, "cannot create firmware dma tag\n");
+			MPT_LOCK(mpt);
 			return (ENOMEM);
 		}
 		error = bus_dmamem_alloc(mpt->fw_dmat,
@@ -2762,6 +2761,7 @@ mpt_configure_ioc(struct mpt_softc *mpt, int tn, int needreset)
 		if (error != 0) {
 			mpt_prt(mpt, "cannot allocate firmware memory\n");
 			bus_dma_tag_destroy(mpt->fw_dmat);
+			MPT_LOCK(mpt);
 			return (ENOMEM);
 		}
 		mi.mpt = mpt;
@@ -2770,6 +2770,7 @@ mpt_configure_ioc(struct mpt_softc *mpt, int tn, int needreset)
 		    mpt->fw_image, mpt->fw_image_size, mpt_map_rquest, &mi, 0);
 		mpt->fw_phys = mi.phys;
 
+		MPT_LOCK(mpt);
 		error = mpt_upload_fw(mpt);
 		if (error != 0) {
 			mpt_prt(mpt, "firmware upload failed.\n");
@@ -2804,7 +2805,6 @@ mpt_configure_ioc(struct mpt_softc *mpt, int tn, int needreset)
 		    "PORTFACTS[%d]: Type %x PFlags %x IID %d MaxDev %d\n",
 		    port, pfp->PortType, pfp->ProtocolFlags, pfp->PortSCSIID,
 		    pfp->MaxDevices);
-
 	}
 
 	/*
@@ -2900,7 +2900,6 @@ mpt_enable_ioc(struct mpt_softc *mpt, int portenable)
 		if (++val == mpt->ioc_facts.GlobalCredits - 1)
 			break;
 	}
-
 
 	/*
 	 * Enable the port if asked. This is only done if we're resetting

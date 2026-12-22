@@ -32,9 +32,6 @@
  * $Id: //depot/aic7xxx/freebsd/dev/aic7xxx/aic79xx_osm.c#35 $
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/aic7xxx/aic79xx_osm.h>
 #include <dev/aic7xxx/aic79xx_inline.h>
 
@@ -159,22 +156,22 @@ ahd_sysctl(struct ahd_softc *ahd)
 
 	ahd->sysctl_tree[AHD_SYSCTL_ROOT] =
 	    SYSCTL_ADD_NODE(&ahd->sysctl_ctx[AHD_SYSCTL_ROOT],
-			    SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
-			    device_get_nameunit(ahd->dev_softc), CTLFLAG_RD, 0,
-			    ahd_sysctl_node_descriptions[AHD_SYSCTL_ROOT]);
+	        SYSCTL_STATIC_CHILDREN(_hw), OID_AUTO,
+		device_get_nameunit(ahd->dev_softc),
+		CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+		ahd_sysctl_node_descriptions[AHD_SYSCTL_ROOT]);
 	    SYSCTL_ADD_PROC(&ahd->sysctl_ctx[AHD_SYSCTL_ROOT],
-			    SYSCTL_CHILDREN(ahd->sysctl_tree[AHD_SYSCTL_ROOT]),
-			    OID_AUTO, "clear", CTLTYPE_UINT | CTLFLAG_RW, ahd,
-			    0, ahd_clear_allcounters, "IU",
-			    "Clear all counters");
+	        SYSCTL_CHILDREN(ahd->sysctl_tree[AHD_SYSCTL_ROOT]), OID_AUTO,
+		"clear", CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, ahd,
+		0, ahd_clear_allcounters, "IU", "Clear all counters");
 
 	for (i = AHD_SYSCTL_SUMMARY; i < AHD_SYSCTL_NUMBER; i++)
 		ahd->sysctl_tree[i] =
 		    SYSCTL_ADD_NODE(&ahd->sysctl_ctx[i],
-				    SYSCTL_CHILDREN(ahd->sysctl_tree[AHD_SYSCTL_ROOT]),
-				    OID_AUTO, ahd_sysctl_node_elements[i],
-				    CTLFLAG_RD, 0,
-				    ahd_sysctl_node_descriptions[i]);
+		        SYSCTL_CHILDREN(ahd->sysctl_tree[AHD_SYSCTL_ROOT]),
+			OID_AUTO, ahd_sysctl_node_elements[i],
+			CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+			ahd_sysctl_node_descriptions[i]);
 
 	for (i = AHD_ERRORS_CORRECTABLE; i < AHD_ERRORS_NUMBER; i++) {
 		SYSCTL_ADD_UINT(&ahd->sysctl_ctx[AHD_SYSCTL_SUMMARY],
@@ -183,11 +180,11 @@ ahd_sysctl(struct ahd_softc *ahd)
 				CTLFLAG_RD, &ahd->summerr[i], i,
 				ahd_sysctl_errors_descriptions[i]);
 		SYSCTL_ADD_PROC(&ahd->sysctl_ctx[AHD_SYSCTL_DEBUG],
-				SYSCTL_CHILDREN(ahd->sysctl_tree[AHD_SYSCTL_DEBUG]),
-				OID_AUTO, ahd_sysctl_errors_elements[i],
-				CTLFLAG_RW | CTLTYPE_UINT, ahd, i,
-				ahd_set_debugcounters, "IU",
-				ahd_sysctl_errors_descriptions[i]);
+		    SYSCTL_CHILDREN(ahd->sysctl_tree[AHD_SYSCTL_DEBUG]),
+		    OID_AUTO, ahd_sysctl_errors_elements[i],
+		    CTLFLAG_RW | CTLTYPE_UINT | CTLFLAG_MPSAFE, ahd, i,
+		    ahd_set_debugcounters, "IU",
+		    ahd_sysctl_errors_descriptions[i]);
 	}
 }
 
@@ -257,7 +254,7 @@ ahd_attach(struct ahd_softc *ahd)
 		sim = NULL;
 		goto fail;
 	}
-	
+
 	if (xpt_create_path(&path, /*periph*/NULL,
 			    cam_sim_path(sim), CAM_TARGET_WILDCARD,
 			    CAM_LUN_WILDCARD) != CAM_REQ_CMP) {
@@ -267,6 +264,7 @@ ahd_attach(struct ahd_softc *ahd)
 		goto fail;
 	}
 		
+	memset(&csa, 0, sizeof(csa));
 	xpt_setup_ccb(&csa.ccb_h, path, /*priority*/5);
 	csa.ccb_h.func_code = XPT_SASYNC_CB;
 	csa.event_enable = AC_LOST_DEVICE;
@@ -287,7 +285,6 @@ fail:
 		ahd_intr_enable(ahd, TRUE);
 	}
 
-
 	return (count);
 }
 
@@ -303,6 +300,25 @@ ahd_platform_intr(void *arg)
 	ahd_lock(ahd);
 	ahd_intr(ahd);
 	ahd_unlock(ahd);
+}
+
+static void
+ahd_sync_ccb(struct ahd_softc *ahd, struct scb *scb, union ccb *ccb, bool post)
+{
+	bus_dmasync_op_t op;
+	uint32_t rdmask;
+
+	if (ccb->ccb_h.func_code == XPT_CONT_TARGET_IO)
+		rdmask = CAM_DIR_OUT;
+	else
+		rdmask = CAM_DIR_IN;
+
+	if ((ccb->ccb_h.flags & CAM_DIR_MASK) == rdmask)
+		op = post ? BUS_DMASYNC_POSTREAD : BUS_DMASYNC_PREREAD;
+	else
+		op = post ? BUS_DMASYNC_POSTWRITE : BUS_DMASYNC_PREWRITE;
+
+	bus_dmamap_sync(ahd->buffer_dmat, scb->dmamap, op);
 }
 
 /*
@@ -326,13 +342,7 @@ ahd_done(struct ahd_softc *ahd, struct scb *scb)
 	callout_stop(&scb->io_timer);
 
 	if ((ccb->ccb_h.flags & CAM_DIR_MASK) != CAM_DIR_NONE) {
-		bus_dmasync_op_t op;
-
-		if ((ccb->ccb_h.flags & CAM_DIR_MASK) == CAM_DIR_IN)
-			op = BUS_DMASYNC_POSTREAD;
-		else
-			op = BUS_DMASYNC_POSTWRITE;
-		bus_dmamap_sync(ahd->buffer_dmat, scb->dmamap, op);
+		ahd_sync_ccb(ahd, scb, ccb, true);
 		bus_dmamap_unload(ahd->buffer_dmat, scb->dmamap);
 	}
 
@@ -349,7 +359,6 @@ ahd_done(struct ahd_softc *ahd, struct scb *scb)
 		ccb_path = ccb->ccb_h.path;
 		if (ahd->pending_device != NULL
 		 && xpt_path_comp(ahd->pending_device->path, ccb_path) == 0) {
-
 			if ((ccb->ccb_h.flags & CAM_SEND_STATUS) != 0) {
 				ahd->pending_device = NULL;
 			} else {
@@ -385,7 +394,6 @@ ahd_done(struct ahd_softc *ahd, struct scb *scb)
 			 */
 			LIST_FOREACH(list_scb,
 				     &ahd->pending_scbs, pending_links) {
-
 				aic_scb_timer_reset(list_scb,
 						    aic_get_timeout(scb));
 			}
@@ -461,12 +469,12 @@ ahd_action(struct cam_sim *sim, union ccb *ccb)
 	u_int	our_id;
 
 	CAM_DEBUG(ccb->ccb_h.path, CAM_DEBUG_TRACE, ("ahd_action\n"));
-	
+
 	ahd = (struct ahd_softc *)cam_sim_softc(sim);
 
 	target_id = ccb->ccb_h.target_id;
 	our_id = SIM_SCSI_ID(ahd, sim);
-	
+
 	switch (ccb->ccb_h.func_code) {
 	/* Common cases first */
 #ifdef AHD_TARGET_MODE
@@ -491,7 +499,6 @@ ahd_action(struct cam_sim *sim, union ccb *ccb)
 			}
 		}
 		if (ccb->ccb_h.func_code == XPT_ACCEPT_TARGET_IO) {
-
 			SLIST_INSERT_HEAD(&lstate->accept_tios, &ccb->ccb_h,
 					  sim_links.sle);
 			ccb->ccb_h.status = CAM_REQ_INPROG;
@@ -541,7 +548,6 @@ ahd_action(struct cam_sim *sim, union ccb *ccb)
 						    ccb->ccb_h.target_lun);
 		}
 		if ((scb = ahd_get_scb(ahd, col_idx)) == NULL) {
-	
 			xpt_freeze_simq(sim, /*count*/1);
 			ahd->flags |= AHD_RESOURCE_SHORTAGE;
 			ccb->ccb_h.status = CAM_REQUEUE_REQ;
@@ -699,9 +705,9 @@ ahd_action(struct cam_sim *sim, union ccb *ccb)
 		}
 		cpi->bus_id = cam_sim_bus(sim);
 		cpi->base_transfer_speed = 3300;
-		strncpy(cpi->sim_vid, "FreeBSD", SIM_IDLEN);
-		strncpy(cpi->hba_vid, "Adaptec", HBA_IDLEN);
-		strncpy(cpi->dev_name, cam_sim_name(sim), DEV_IDLEN);
+		strlcpy(cpi->sim_vid, "FreeBSD", SIM_IDLEN);
+		strlcpy(cpi->hba_vid, "Adaptec", HBA_IDLEN);
+		strlcpy(cpi->dev_name, cam_sim_name(sim), DEV_IDLEN);
 		cpi->unit_number = cam_sim_unit(sim);
 		cpi->protocol = PROTO_SCSI;
 		cpi->protocol_version = SCSI_REV_2;
@@ -720,7 +726,6 @@ ahd_action(struct cam_sim *sim, union ccb *ccb)
 		break;
 	}
 }
-
 
 static void
 ahd_set_tran_settings(struct ahd_softc *ahd, int our_id, char channel,
@@ -764,14 +769,14 @@ ahd_set_tran_settings(struct ahd_softc *ahd, int our_id, char channel,
 		cts->ccb_h.status = CAM_REQ_INVALID;
 		return;
 	}
-	
+
 	if ((spi->valid & CTS_SPI_VALID_DISC) != 0) {
 		if ((spi->flags & CTS_SPI_FLAGS_DISC_ENB) != 0)
 			*discenable |= devinfo.target_mask;
 		else
 			*discenable &= ~devinfo.target_mask;
 	}
-	
+
 	if ((scsi->valid & CTS_SCSI_VALID_TQ) != 0) {
 		if ((scsi->flags & CTS_SCSI_FLAGS_TAG_ENB) != 0)
 			*tagenable |= devinfo.target_mask;
@@ -858,12 +863,12 @@ ahd_get_tran_settings(struct ahd_softc *ahd, int our_id, char channel,
 	targ_info = ahd_fetch_transinfo(ahd, devinfo.channel,
 					devinfo.our_scsiid,
 					devinfo.target, &tstate);
-	
+
 	if (cts->type == CTS_TYPE_CURRENT_SETTINGS)
 		tinfo = &targ_info->curr;
 	else
 		tinfo = &targ_info->user;
-	
+
 	scsi->flags &= ~CTS_SCSI_FLAGS_TAG_ENB;
 	spi->flags &= ~CTS_SPI_FLAGS_DISC_ENB;
 	if (cts->type == CTS_TYPE_USER_SETTINGS) {
@@ -886,7 +891,7 @@ ahd_get_tran_settings(struct ahd_softc *ahd, int our_id, char channel,
 	spi->sync_offset = tinfo->offset;
 	spi->bus_width = tinfo->width;
 	spi->ppr_options = tinfo->ppr_options;
-	
+
 	cts->protocol = PROTO_SCSI;
 	cts->transport = XPORT_SPI;
 	spi->valid = CTS_SPI_VALID_SYNC_RATE
@@ -968,24 +973,17 @@ ahd_execute_scb(void *arg, bus_dma_segment_t *dm_segs, int nsegments,
 	scb->sg_count = 0;
 	if (nsegments != 0) {
 		void *sg;
-		bus_dmasync_op_t op;
 		u_int i;
 
 		/* Copy the segments into our SG list */
 		for (i = nsegments, sg = scb->sg_list; i > 0; i--) {
-
 			sg = ahd_sg_setup(ahd, scb, sg, dm_segs->ds_addr,
 					  dm_segs->ds_len,
 					  /*last*/i == 1);
 			dm_segs++;
 		}
-		
-		if ((ccb->ccb_h.flags & CAM_DIR_MASK) == CAM_DIR_IN)
-			op = BUS_DMASYNC_PREREAD;
-		else
-			op = BUS_DMASYNC_PREWRITE;
 
-		bus_dmamap_sync(ahd->buffer_dmat, scb->dmamap, op);
+		ahd_sync_ccb(ahd, scb, ccb, false);
 
 		if (ccb->ccb_h.func_code == XPT_CONT_TARGET_IO) {
 			struct target_data *tdata;
@@ -1072,19 +1070,17 @@ ahd_setup_data(struct ahd_softc *ahd, struct cam_sim *sim,
 	struct hardware_scb *hscb;
 	struct ccb_hdr *ccb_h;
 	int error;
-	
+
 	hscb = scb->hscb;
 	ccb_h = &csio->ccb_h;
-	
+
 	csio->resid = 0;
 	csio->sense_resid = 0;
 	if (ccb_h->func_code == XPT_SCSI_IO) {
 		hscb->cdb_len = csio->cdb_len;
 		if ((ccb_h->flags & CAM_CDB_POINTER) != 0) {
-
 			if (hscb->cdb_len > MAX_CDB_LEN
 			 && (ccb_h->flags & CAM_CDB_PHYS) == 0) {
-
 				/*
 				 * Should CAM start to support CDB sizes
 				 * greater than 16 bytes, we could use
@@ -1109,7 +1105,6 @@ ahd_setup_data(struct ahd_softc *ahd, struct cam_sim *sim,
 			}
 		} else {
 			if (hscb->cdb_len > MAX_CDB_LEN) {
-
 				aic_set_transaction_status(scb,
 							   CAM_REQ_INVALID);
 				ahd_free_scb(ahd, scb);
@@ -1240,7 +1235,7 @@ ahd_send_async(struct ahd_softc *ahd, char channel, u_int target,
 	case AC_TRANSFER_NEG:
 	{
 		struct	ccb_trans_settings_scsi *scsi;
-	
+
 		cts.type = CTS_TYPE_CURRENT_SETTINGS;
 		scsi = &cts.proto_specific.scsi;
 		cts.ccb_h.path = path;
@@ -1440,7 +1435,7 @@ DB_COMMAND(ahd_in, ahd_ddb_in)
 {
 	int c;
 	int size;
- 
+
 	if (ahd_ddb_softc == NULL) {
 		db_error("Must set unit with ahd_sunit first!\n");
 		return;
@@ -1482,12 +1477,12 @@ DB_COMMAND(ahd_in, ahd_ddb_in)
 	}
 }
 
-DB_FUNC(ahd_out, ahd_ddb_out, db_cmd_table, CS_MORE, NULL)
+DB_COMMAND_FLAGS(ahd_out, ahd_ddb_out, CS_MORE)
 {
 	db_expr_t old_value;
 	db_expr_t new_value;
 	int	  size;
- 
+
 	if (ahd_ddb_softc == NULL) {
 		db_error("Must set unit with ahd_sunit first!\n");
 		return;
@@ -1508,7 +1503,7 @@ DB_FUNC(ahd_out, ahd_ddb_out, db_cmd_table, CS_MORE, NULL)
 		db_error("Unknown size\n");
 		return;
 	}
- 
+
 	while (db_expression(&new_value)) {
 		switch (size) {
 		default:
@@ -1543,7 +1538,6 @@ DB_COMMAND(ahd_dump, ahd_ddb_dump)
 }
 
 #endif
-
 
 DECLARE_MODULE(ahd, ahd_mod, SI_SUB_DRIVERS, SI_ORDER_MIDDLE);
 MODULE_DEPEND(ahd, cam, 1, 1, 1);

@@ -1,5 +1,4 @@
 /* $NetBSD: des_enc.S,v 1.1 2001/09/09 11:01:02 tls Exp $ */
-/* $FreeBSD$ */
 
 /* Copyright (C) 1995-1997 Eric Young (eay@cryptsoft.com)
  * All rights reserved.
@@ -1354,8 +1353,7 @@ ENTRY(des_encrypt1)
 	popl	%edi
 	popl	%esi
 	ret
-.L_des_encrypt1_end:
-	.size	_C_LABEL(des_encrypt1),.L_des_encrypt1_end-_C_LABEL(des_encrypt1)
+END(des_encrypt1)
 
 ENTRY(des_encrypt2)
 	pushl	%esi
@@ -2573,8 +2571,7 @@ ENTRY(des_encrypt2)
 	popl	%edi
 	popl	%esi
 	ret
-.L_des_encrypt2_end:
-	.size	_C_LABEL(des_encrypt2),.L_des_encrypt2_end-_C_LABEL(des_encrypt2)
+END(des_encrypt2)
 
 ENTRY(des_encrypt3)
 	pushl   %ebx
@@ -2692,8 +2689,7 @@ ENTRY(des_encrypt3)
 	popl    %ebp
 	popl    %ebx
 	ret
-.L_des_encrypt3_end:
-        .size   _C_LABEL(des_encrypt3),.L_des_encrypt3_end-_C_LABEL(des_encrypt3)
+END(des_encrypt3)
 
 ENTRY(des_decrypt3)
 	pushl   %ebx
@@ -2811,5 +2807,4 @@ ENTRY(des_decrypt3)
 	popl    %ebp
 	popl    %ebx
 	ret
-.L_des_decrypt3_end:
-	.size   _C_LABEL(des_decrypt3),.L_des_decrypt3_end-_C_LABEL(des_decrypt3)
+END(des_decrypt3)

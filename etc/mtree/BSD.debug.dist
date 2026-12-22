@@ -1,4 +1,3 @@
-# $FreeBSD$
 #
 # Please see the file src/etc/mtree/README before making changes to this file.
 #
@@ -9,9 +8,17 @@
         bin
         ..
         boot
+            kernel
+                gdb
+                ..
+            ..
+            modules
+            ..
         ..
         lib
             geom
+            ..
+            nvmecontrol
             ..
         ..
         libexec
@@ -21,27 +28,49 @@
         usr
             bin
             ..
-            games
-            ..
             lib
-                engines
+                clang
+                    21
+                        lib
+                            freebsd
+                            ..
+                        ..
+                    ..
                 ..
-            ..
-            lib32
+                engines-3
+                ..
+                flua
+                    freebsd
+                        sys
+                        ..
+                    ..
+                ..
+                i18n
+                ..
+                libxo
+                    encoder
+                    ..
+                ..
+                ossl-modules
+                ..
             ..
             libexec
                 bsdinstall
                 ..
-                lpr
-                    ru
+                lpr		tags=package=lp
+                    ru		tags=package=lp
                     ..
                 ..
                 sendmail
                 ..
                 sm.bin
                 ..
+                zfs
+                ..
             ..
             sbin
+            ..
+            tests
             ..
         ..
     ..

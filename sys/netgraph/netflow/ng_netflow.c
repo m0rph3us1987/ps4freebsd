@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010-2011 Alexander V. Chernikov <melifaro@ipfw.ru>
  * Copyright (c) 2004-2005 Gleb Smirnoff <glebius@FreeBSD.org>
  * Copyright (c) 2001-2003 Roman V. Palagin <romanp@unshadow.net>
@@ -29,25 +31,29 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
+#include "opt_inet.h"
 #include "opt_inet6.h"
 #include "opt_route.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/counter.h>
 #include <sys/kernel.h>
+#include <sys/ktr.h>
 #include <sys/limits.h>
+#include <sys/malloc.h>
 #include <sys/mbuf.h>
 #include <sys/socket.h>
 #include <sys/syslog.h>
 #include <sys/ctype.h>
+#include <vm/uma.h>
 
 #include <net/if.h>
 #include <net/ethernet.h>
 #include <net/route.h>
 #include <net/if_arp.h>
 #include <net/if_var.h>
+#include <net/if_private.h>
 #include <net/if_vlan_var.h>
 #include <net/bpf.h>
 #include <netinet/in.h>
@@ -214,7 +220,6 @@ static const struct ng_cmdlist ng_netflow_cmds[] = {
        { 0 }
 };
 
-
 /* Netgraph node type descriptor */
 static struct ng_type ng_netflow_typestruct = {
 	.version =	NG_ABI_VERSION,
@@ -250,15 +255,15 @@ ng_netflow_constructor(node_p node)
 	priv->node = node;
 
 	/* Initialize timeouts to default values */
-	priv->info.nfinfo_inact_t = INACTIVE_TIMEOUT;
-	priv->info.nfinfo_act_t = ACTIVE_TIMEOUT;
+	priv->nfinfo_inact_t = INACTIVE_TIMEOUT;
+	priv->nfinfo_act_t = ACTIVE_TIMEOUT;
 
 	/* Set default config */
 	for (i = 0; i < NG_NETFLOW_MAXIFACES; i++)
 		priv->ifaces[i].info.conf = NG_NETFLOW_CONF_INGRESS;
 
 	/* Initialize callout handle */
-	callout_init(&priv->exp_callout, CALLOUT_MPSAFE);
+	callout_init(&priv->exp_callout, 1);
 
 	/* Allocate memory and set up flow cache */
 	ng_netflow_cache_init(priv);
@@ -334,7 +339,6 @@ ng_netflow_newhook(node_p node, hook_p hook, const char *name)
 		iface->out = hook;
 
 	} else if (strcmp(name, NG_NETFLOW_HOOK_EXPORT) == 0) {
-
 		if (priv->export != NULL)
 			return (EISCONN);
 
@@ -348,7 +352,6 @@ ng_netflow_newhook(node_p node, hook_p hook, const char *name)
 		callout_reset(&priv->exp_callout, (1*hz), &ng_netflow_expire,
 		    (void *)priv);
 	} else if (strcmp(name, NG_NETFLOW_HOOK_EXPORT9) == 0) {
-
 		if (priv->export9 != NULL)
 			return (EISCONN);
 
@@ -379,7 +382,7 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 	case NGM_NETFLOW_COOKIE:
 		switch (msg->header.cmd) {
 		case NGM_NETFLOW_INFO:
-		{
+		    {
 			struct ng_netflow_info *i;
 
 			NG_MKRESPONSE(resp, msg, sizeof(struct ng_netflow_info),
@@ -388,9 +391,9 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 			ng_netflow_copyinfo(priv, i);
 
 			break;
-		}
+		    }
 		case NGM_NETFLOW_IFINFO:
-		{
+		    {
 			struct ng_netflow_ifinfo *i;
 			const uint16_t *index;
 
@@ -412,13 +415,14 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 			    sizeof(priv->ifaces[*index].info));
 
 			break;
-		}
+		    }
 		case NGM_NETFLOW_SETDLT:
-		{
+		    {
 			struct ng_netflow_setdlt *set;
 			struct ng_netflow_iface *iface;
 
-			if (msg->header.arglen != sizeof(struct ng_netflow_setdlt))
+			if (msg->header.arglen !=
+			    sizeof(struct ng_netflow_setdlt))
 				ERROUT(EINVAL);
 
 			set = (struct ng_netflow_setdlt *)msg->data;
@@ -441,13 +445,14 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 				ERROUT(EINVAL);
 			}
 			break;
-		}
+		    }
 		case NGM_NETFLOW_SETIFINDEX:
-		{
+		    {
 			struct ng_netflow_setifindex *set;
 			struct ng_netflow_iface *iface;
 
-			if (msg->header.arglen != sizeof(struct ng_netflow_setifindex))
+			if (msg->header.arglen !=
+			    sizeof(struct ng_netflow_setifindex))
 				ERROUT(EINVAL);
 
 			set = (struct ng_netflow_setifindex *)msg->data;
@@ -462,26 +467,28 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 			iface->info.ifinfo_index = set->index;
 
 			break;
-		}
+		    }
 		case NGM_NETFLOW_SETTIMEOUTS:
-		{
+		    {
 			struct ng_netflow_settimeouts *set;
 
-			if (msg->header.arglen != sizeof(struct ng_netflow_settimeouts))
+			if (msg->header.arglen !=
+			    sizeof(struct ng_netflow_settimeouts))
 				ERROUT(EINVAL);
 
 			set = (struct ng_netflow_settimeouts *)msg->data;
 
-			priv->info.nfinfo_inact_t = set->inactive_timeout;
-			priv->info.nfinfo_act_t = set->active_timeout;
+			priv->nfinfo_inact_t = set->inactive_timeout;
+			priv->nfinfo_act_t = set->active_timeout;
 
 			break;
-		}
+		    }
 		case NGM_NETFLOW_SETCONFIG:
-		{
+		    {
 			struct ng_netflow_setconfig *set;
 
-			if (msg->header.arglen != sizeof(struct ng_netflow_setconfig))
+			if (msg->header.arglen !=
+			    sizeof(struct ng_netflow_setconfig))
 				ERROUT(EINVAL);
 
 			set = (struct ng_netflow_setconfig *)msg->data;
@@ -490,14 +497,15 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 				ERROUT(EINVAL);
 			
 			priv->ifaces[set->iface].info.conf = set->conf;
-	
+
 			break;
-		}
+		    }
 		case NGM_NETFLOW_SETTEMPLATE:
-		{
+		    {
 			struct ng_netflow_settemplate *set;
 
-			if (msg->header.arglen != sizeof(struct ng_netflow_settemplate))
+			if (msg->header.arglen !=
+			    sizeof(struct ng_netflow_settemplate))
 				ERROUT(EINVAL);
 
 			set = (struct ng_netflow_settemplate *)msg->data;
@@ -506,12 +514,13 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 			priv->templ_time = set->time;
 
 			break;
-		}
+		    }
 		case NGM_NETFLOW_SETMTU:
-		{
+		    {
 			struct ng_netflow_setmtu *set;
 
-			if (msg->header.arglen != sizeof(struct ng_netflow_setmtu))
+			if (msg->header.arglen !=
+			    sizeof(struct ng_netflow_setmtu))
 				ERROUT(EINVAL);
 
 			set = (struct ng_netflow_setmtu *)msg->data;
@@ -521,10 +530,10 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 			priv->mtu = set->mtu;
 
 			break;
-		}
+		    }
 		case NGM_NETFLOW_SHOW:
-		{
-			if (msg->header.arglen != sizeof(struct ngnf_show_header))
+			if (msg->header.arglen !=
+			    sizeof(struct ngnf_show_header))
 				ERROUT(EINVAL);
 
 			NG_MKRESPONSE(resp, msg, NGRESP_SIZE, M_NOWAIT);
@@ -540,18 +549,17 @@ ng_netflow_rcvmsg (node_p node, item_p item, hook_p lasthook)
 				NG_FREE_MSG(resp);
 
 			break;
-		}
 		case NGM_NETFLOW_V9INFO:
-		{
+		    {
 			struct ng_netflow_v9info *i;
 
-			NG_MKRESPONSE(resp, msg, sizeof(struct ng_netflow_v9info),
-			    M_NOWAIT);
+			NG_MKRESPONSE(resp, msg,
+			    sizeof(struct ng_netflow_v9info), M_NOWAIT);
 			i = (struct ng_netflow_v9info *)resp->data;
 			ng_netflow_copyv9info(priv, i);
 
 			break;
-		}
+		    }
 		default:
 			ERROUT(EINVAL);		/* unknown command */
 			break;
@@ -585,11 +593,15 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 	struct ip *ip = NULL;
 	struct ip6_hdr *ip6 = NULL;
 	struct m_tag *mtag;
-	int pullup_len = 0, off;
-	uint8_t acct = 0, bypass = 0, is_frag = 0, upper_proto = 0;
+	int pullup_len = 0;
+	uint8_t acct = 0, bypass = 0;
 	int error = 0, l3_off = 0;
+#if defined(INET) || defined(INET6)
+	int off;
+	uint8_t flags = 0, upper_proto = 0;
 	unsigned int src_if_index;
 	caddr_t upper_ptr = NULL;
+#endif
 	fib_export_p fe;	
 	uint32_t fib;
 
@@ -600,7 +612,7 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 		 */
 		log(LOG_ERR, "ng_netflow: incoming data on export hook!\n");
 		ERROUT(EINVAL);
-	};
+	}
 
 	if (hook == iface->hook) {
 		if ((iface->info.conf & NG_NETFLOW_CONF_INGRESS) == 0)
@@ -613,8 +625,8 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 	} else
 		ERROUT(EINVAL);
 
-	if ((!bypass) &&
-	    (iface->info.conf & (NG_NETFLOW_CONF_ONCE | NG_NETFLOW_CONF_THISONCE))) {
+	if ((!bypass) && (iface->info.conf &
+	    (NG_NETFLOW_CONF_ONCE | NG_NETFLOW_CONF_THISONCE))) {
 		mtag = m_tag_locate(NGI_M(item), MTAG_NETFLOW,
 		    MTAG_NETFLOW_CALLED, NULL);
 		while (mtag != NULL) {
@@ -627,7 +639,7 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 			    MTAG_NETFLOW_CALLED, mtag);
 		}
 	}
-	
+
 	if (bypass) {
 		if (out == NULL)
 			ERROUT(ENOTCONN);
@@ -635,8 +647,9 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 		NG_FWD_ITEM_HOOK(error, item, out);
 		return (error);
 	}
-	
-	if (iface->info.conf & (NG_NETFLOW_CONF_ONCE | NG_NETFLOW_CONF_THISONCE)) {
+
+	if (iface->info.conf &
+	    (NG_NETFLOW_CONF_ONCE | NG_NETFLOW_CONF_THISONCE)) {
 		mtag = m_tag_alloc(MTAG_NETFLOW, MTAG_NETFLOW_CALLED,
 		    sizeof(ng_ID_t), M_NOWAIT);
 		if (mtag) {
@@ -644,6 +657,11 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 			m_tag_prepend(NGI_M(item), mtag);
 		}
 	}
+
+#if defined(INET) || defined(INET6)
+	/* Import configuration flags related to flow creation */
+	flags = iface->info.conf & NG_NETFLOW_FLOW_FLAGS;
+#endif
 
 	NGI_GET_M(item, m);
 	m_old = m;
@@ -688,17 +706,20 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 		/* Make sure this is IP frame. */
 		etype = ntohs(eh->ether_type);
 		switch (etype) {
+#ifdef INET
 		case ETHERTYPE_IP:
 			M_CHECK(sizeof(struct ip));
 			eh = mtod(m, struct ether_header *);
 			ip = (struct ip *)(eh + 1);
 			l3_off = sizeof(struct ether_header);
 			break;
+#endif
 #ifdef INET6
 		case ETHERTYPE_IPV6:
 			/*
 			 * m_pullup() called by M_CHECK() pullups
-			 * kern.ipc.max_protohdr (default 60 bytes) which is enough
+			 * kern.ipc.max_protohdr (default 60 bytes)
+			 * which is enough.
 			 */
 			M_CHECK(sizeof(struct ip6_hdr));
 			eh = mtod(m, struct ether_header *);
@@ -717,9 +738,11 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 			l3_off = sizeof(struct ether_vlan_header);
 
 			if (etype == ETHERTYPE_IP) {
+#ifdef INET
 				M_CHECK(sizeof(struct ip));
 				ip = (struct ip *)(evh + 1);
 				break;
+#endif
 #ifdef INET6
 			} else if (etype == ETHERTYPE_IPV6) {
 				M_CHECK(sizeof(struct ip6_hdr));
@@ -738,13 +761,18 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 		ip = mtod(m, struct ip *);
 		/* l3_off is already zero */
 #ifdef INET6
-		/* If INET6 is not defined IPv6 packets will be discarded in ng_netflow_flow_add() */
+		/*
+		 * If INET6 is not defined IPv6 packets
+		 * will be discarded in ng_netflow_flow_add().
+		 */
 		if (ip->ip_v == IP6VERSION) {
-			/* IPv6 packet */
 			ip = NULL;
 			M_CHECK(sizeof(struct ip6_hdr) - sizeof(struct ip));
 			ip6 = mtod(m, struct ip6_hdr *);
 		}
+#endif
+#ifndef INET
+		ip = NULL;
 #endif
 		break;
 	default:
@@ -752,7 +780,9 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 		break;
 	}
 
+#if defined(INET) || defined(INET6)
 	off = pullup_len;
+#endif
 
 	if ((ip != NULL) && ((ip->ip_off & htons(IP_OFFMASK)) == 0)) {
 		if ((ip->ip_v != IPVERSION) ||
@@ -764,13 +794,15 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 		 */
 		M_CHECK((ip->ip_hl << 2) - sizeof(struct ip));
 
+#if defined(INET) || defined(INET6)
 		/* Save upper layer offset and proto */
 		off = pullup_len;
 		upper_proto = ip->ip_p;
+#endif
 
 		/*
-		 * XXX: in case of wrong upper layer header we will forward this packet
-		 * but skip this record in netflow
+		 * XXX: in case of wrong upper layer header we will
+		 * forward this packet but skip this record in netflow.
 		 */
 		switch (ip->ip_p) {
 		case IPPROTO_TCP:
@@ -784,34 +816,42 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 			break;
 		}
 	} else if (ip != NULL) {
-		/* Nothing to save except upper layer proto, since this is packet fragment */
-		is_frag = 1;
+		/*
+		 * Nothing to save except upper layer proto,
+		 * since this is a packet fragment.
+		 */
+#if defined(INET) || defined(INET6)
+		flags |= NG_NETFLOW_IS_FRAG;
 		upper_proto = ip->ip_p;
+#endif
 		if ((ip->ip_v != IPVERSION) ||
 		    ((ip->ip_hl << 2) < sizeof(struct ip)))
 			goto bypass;
 #ifdef INET6
 	} else if (ip6 != NULL) {
-		/* Check if we can export */
-		if (priv->export9 == NULL)
-			goto bypass;
-
-		/* Loop thru IPv6 extended headers to get upper layer header / frag */
 		int cur = ip6->ip6_nxt, hdr_off = 0;
 		struct ip6_ext *ip6e;
 		struct ip6_frag *ip6f;
 
-		/* Save upper layer info */
+		if (priv->export9 == NULL)
+			goto bypass;
+
+		/* Save upper layer info. */
 		off = pullup_len;
 		upper_proto = cur;
 
 		if ((ip6->ip6_vfc & IPV6_VERSION_MASK) != IPV6_VERSION)
 			goto bypass;
 
-		while (42) {
+		/*
+		 * Loop through IPv6 extended headers to get upper
+		 * layer header / frag.
+		 */
+		for (;;) {
 			switch (cur) {
 			/*
-			 * Same as in IPv4, we can forward 'bad' packet without accounting
+			 * Same as in IPv4, we can forward a 'bad'
+			 * packet without accounting.
 			 */
 			case IPPROTO_TCP:
 				M_CHECK(sizeof(struct tcphdr));
@@ -828,7 +868,8 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 			case IPPROTO_ROUTING:
 			case IPPROTO_DSTOPTS:
 				M_CHECK(sizeof(struct ip6_ext));
-				ip6e = (struct ip6_ext *)(mtod(m, caddr_t) + off);
+				ip6e = (struct ip6_ext *)(mtod(m, caddr_t) +
+				    off);
 				upper_proto = ip6e->ip6e_nxt;
 				hdr_off = (ip6e->ip6e_len + 1) << 3;
 				break;
@@ -836,18 +877,20 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 			/* RFC4302, can be before DSTOPTS */
 			case IPPROTO_AH:
 				M_CHECK(sizeof(struct ip6_ext));
-				ip6e = (struct ip6_ext *)(mtod(m, caddr_t) + off);
+				ip6e = (struct ip6_ext *)(mtod(m, caddr_t) +
+				    off);
 				upper_proto = ip6e->ip6e_nxt;
 				hdr_off = (ip6e->ip6e_len + 2) << 2;
 				break;
 
 			case IPPROTO_FRAGMENT:
 				M_CHECK(sizeof(struct ip6_frag));
-				ip6f = (struct ip6_frag *)(mtod(m, caddr_t) + off);
+				ip6f = (struct ip6_frag *)(mtod(m, caddr_t) +
+				    off);
 				upper_proto = ip6f->ip6f_nxt;
 				hdr_off = sizeof(struct ip6_frag);
 				off += hdr_off;
-				is_frag = 1;
+				flags |= NG_NETFLOW_IS_FRAG;
 				goto loopend;
 
 #if 0				
@@ -855,7 +898,7 @@ ng_netflow_rcvdata (hook_p hook, item_p item)
 				goto loopend;
 #endif
 			/*
-			 * Any unknow header (new extension or IPv6/IPv4
+			 * Any unknown header (new extension or IPv6/IPv4
 			 * header for tunnels) ends loop.
 			 */
 			default:
@@ -874,7 +917,7 @@ loopend:
 #endif
 	/* Just in case of real reallocation in M_CHECK() / m_pullup() */
 	if (m != m_old) {
-		atomic_fetchadd_32(&priv->info.nfinfo_realloc_mbuf, 1);
+		priv->nfinfo_realloc_mbuf++;
 		/* Restore ip/ipv6 pointer */
 		if (ip != NULL)
 			ip = (struct ip *)(mtod(m, caddr_t) + l3_off);
@@ -882,6 +925,7 @@ loopend:
 			ip6 = (struct ip6_hdr *)(mtod(m, caddr_t) + l3_off);
  	}
 
+#if defined(INET) || defined(INET6)
 	upper_ptr = (caddr_t)(mtod(m, caddr_t) + off);
 
 	/* Determine packet input interface. Prefer configured. */
@@ -891,7 +935,8 @@ loopend:
 			src_if_index = m->m_pkthdr.rcvif->if_index;
 	} else
 		src_if_index = iface->info.ifinfo_index;
-	
+#endif
+
 	/* Check packet FIB */
 	fib = M_GETFIB(m);
 	if (fib >= priv->maxfibs) {
@@ -911,26 +956,35 @@ loopend:
 		fe = priv_to_fib(priv, fib);
 	}
 
+#ifdef INET
 	if (ip != NULL)
-		error = ng_netflow_flow_add(priv, fe, ip, upper_ptr, upper_proto, is_frag, src_if_index);
-#ifdef INET6		
-	else if (ip6 != NULL)
-		error = ng_netflow_flow6_add(priv, fe, ip6, upper_ptr, upper_proto, is_frag, src_if_index);
+		error = ng_netflow_flow_add(priv, fe, ip, upper_ptr,
+		    upper_proto, flags, src_if_index);
+#endif
+#if defined(INET6) && defined(INET)
+	else
+#endif
+#ifdef INET6
+	if (ip6 != NULL)
+		error = ng_netflow_flow6_add(priv, fe, ip6, upper_ptr,
+		    upper_proto, flags, src_if_index);
 #endif
 	else
 		goto bypass;
-	
+
 	acct = 1;
 bypass:
 	if (out != NULL) {
 		if (acct == 0) {
 			/* Accounting failure */
 			if (ip != NULL) {
-				atomic_fetchadd_32(&priv->info.nfinfo_spackets, 1);
-				priv->info.nfinfo_sbytes += m_length(m, NULL);
+				counter_u64_add(priv->nfinfo_spackets, 1);
+				counter_u64_add(priv->nfinfo_sbytes,
+				    m->m_pkthdr.len);
 			} else if (ip6 != NULL) {
-				atomic_fetchadd_32(&priv->info.nfinfo_spackets6, 1);
-				priv->info.nfinfo_sbytes6 += m_length(m, NULL);
+				counter_u64_add(priv->nfinfo_spackets6, 1);
+				counter_u64_add(priv->nfinfo_sbytes6,
+				    m->m_pkthdr.len);
 			}
 		}
 

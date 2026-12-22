@@ -1,5 +1,7 @@
-/*
- * Copyright (c) 2010-2011 Qlogic Corporation
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2011-2013 Qlogic Corporation
  * All rights reserved.
  *
  *  Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  *  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  *  POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 /*
  * File: qla_os.h
@@ -33,6 +33,8 @@
 
 #ifndef _QLA_OS_H_
 #define _QLA_OS_H_
+
+#include "opt_inet.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -47,11 +49,8 @@
 #include <machine/atomic.h>
 #include <sys/conf.h>
 
-#if __FreeBSD_version < 700112
-#error FreeBSD Version not supported - use version >= 700112
-#endif
-
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_arp.h>
 #include <net/ethernet.h>
 #include <net/if_dl.h>
@@ -118,7 +117,6 @@ static __inline int qla_sec_to_hz(int sec)
 	return (tvtohz(&t));
 }
 
-
 #define qla_host_to_le16(x)	htole16(x)
 #define qla_host_to_le32(x)	htole32(x)
 #define qla_host_to_le64(x)	htole64(x)
@@ -142,13 +140,13 @@ MALLOC_DECLARE(M_QLA8XXXBUF);
 		else  \
 			pause(fn, qla_ms_to_hz(msecs)); \
 	}
-	
+
 /*
  * Locks
  */
 #define QLA_LOCK(ha, str) qla_lock(ha, str);
 #define QLA_UNLOCK(ha, str) qla_unlock(ha, str)
- 
+
 #define QLA_TX_LOCK(ha)		mtx_lock(&ha->tx_lock);
 #define QLA_TX_UNLOCK(ha)	mtx_unlock(&ha->tx_lock);
 

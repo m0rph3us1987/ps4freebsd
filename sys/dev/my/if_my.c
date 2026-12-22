@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Written by: yen_cw@myson.com.tw
  * Copyright (c) 2002 Myson Technology Inc.
  * All rights reserved.
@@ -27,9 +29,6 @@
  * Myson fast ethernet PCI NIC driver, available at: http://www.myson.com.tw/
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/sockio.h>
@@ -46,6 +45,7 @@ __FBSDID("$FreeBSD$");
 #define NBPFILTER	1
 
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_arp.h>
 #include <net/ethernet.h>
 #include <net/if_media.h>
@@ -76,7 +76,6 @@ static int      MY_USEIOSPACE = 1;
 #define MY_RES                  SYS_RES_MEMORY
 #define MY_RID                  MY_PCI_LOMEM
 #endif
-
 
 #include <dev/my/if_myreg.h>
 
@@ -114,17 +113,17 @@ static void     my_rxeof(struct my_softc *);
 static void     my_txeof(struct my_softc *);
 static void     my_txeoc(struct my_softc *);
 static void     my_intr(void *);
-static void     my_start(struct ifnet *);
-static void     my_start_locked(struct ifnet *);
-static int      my_ioctl(struct ifnet *, u_long, caddr_t);
+static void     my_start(if_t);
+static void     my_start_locked(if_t);
+static int      my_ioctl(if_t, u_long, caddr_t);
 static void     my_init(void *);
 static void     my_init_locked(struct my_softc *);
 static void     my_stop(struct my_softc *);
 static void     my_autoneg_timeout(void *);
 static void     my_watchdog(void *);
 static int      my_shutdown(device_t);
-static int      my_ifmedia_upd(struct ifnet *);
-static void     my_ifmedia_sts(struct ifnet *, struct ifmediareq *);
+static int      my_ifmedia_upd(if_t);
+static void     my_ifmedia_sts(if_t, struct ifmediareq *);
 static u_int16_t my_phy_readreg(struct my_softc *, int);
 static void     my_phy_writereg(struct my_softc *, int, int);
 static void     my_autoneg_xmit(struct my_softc *);
@@ -148,7 +147,7 @@ static device_method_t my_methods[] = {
 	DEVMETHOD(device_detach, my_detach),
 	DEVMETHOD(device_shutdown, my_shutdown),
 
-	{0, 0}
+	DEVMETHOD_END
 };
 
 static driver_t my_driver = {
@@ -157,9 +156,9 @@ static driver_t my_driver = {
 	sizeof(struct my_softc)
 };
 
-static devclass_t my_devclass;
-
-DRIVER_MODULE(my, pci, my_driver, my_devclass, 0, 0);
+DRIVER_MODULE(my, pci, my_driver, 0, 0);
+MODULE_PNP_INFO("U16:vendor;U16:device;D:#", pci, my, my_devs,
+    nitems(my_devs) - 1);
 MODULE_DEPEND(my, pci, 1, 1, 1);
 MODULE_DEPEND(my, ether, 1, 1, 1);
 
@@ -215,7 +214,6 @@ my_send_cmd_to_phy(struct my_softc * sc, int opcode, int regad)
 	return miir;
 }
 
-
 static u_int16_t
 my_phy_readreg(struct my_softc * sc, int reg)
 {
@@ -259,7 +257,6 @@ my_phy_readreg(struct my_softc * sc, int reg)
 	return (u_int16_t) data;
 }
 
-
 static void
 my_phy_writereg(struct my_softc * sc, int reg, int data)
 {
@@ -299,19 +296,29 @@ my_phy_writereg(struct my_softc * sc, int reg, int data)
 	return;
 }
 
+static u_int
+my_hash_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
+{
+	uint32_t *hashes = arg;
+	int h;
 
+	h = ~ether_crc32_be(LLADDR(sdl), ETHER_ADDR_LEN) >> 26;
+	if (h < 32)
+		hashes[0] |= (1 << h);
+	else
+		hashes[1] |= (1 << (h - 32));
+
+	return (1);
+}
 /*
  * Program the 64-bit multicast hash filter.
  */
 static void
 my_setmulti(struct my_softc * sc)
 {
-	struct ifnet   *ifp;
-	int             h = 0;
+	if_t		ifp;
 	u_int32_t       hashes[2] = {0, 0};
-	struct ifmultiaddr *ifma;
 	u_int32_t       rxfilt;
-	int             mcnt = 0;
 
 	MY_LOCK_ASSERT(sc);
 
@@ -319,7 +326,7 @@ my_setmulti(struct my_softc * sc)
 
 	rxfilt = CSR_READ_4(sc, MY_TCRRCR);
 
-	if (ifp->if_flags & IFF_ALLMULTI || ifp->if_flags & IFF_PROMISC) {
+	if (if_getflags(ifp) & IFF_ALLMULTI || if_getflags(ifp) & IFF_PROMISC) {
 		rxfilt |= MY_AM;
 		CSR_WRITE_4(sc, MY_TCRRCR, rxfilt);
 		CSR_WRITE_4(sc, MY_MAR0, 0xFFFFFFFF);
@@ -332,28 +339,13 @@ my_setmulti(struct my_softc * sc)
 	CSR_WRITE_4(sc, MY_MAR1, 0);
 
 	/* now program new ones */
-	if_maddr_rlock(ifp);
-	TAILQ_FOREACH(ifma, &ifp->if_multiaddrs, ifma_link) {
-		if (ifma->ifma_addr->sa_family != AF_LINK)
-			continue;
-		h = ~ether_crc32_be(LLADDR((struct sockaddr_dl *)
-		    ifma->ifma_addr), ETHER_ADDR_LEN) >> 26;
-		if (h < 32)
-			hashes[0] |= (1 << h);
-		else
-			hashes[1] |= (1 << (h - 32));
-		mcnt++;
-	}
-	if_maddr_runlock(ifp);
-
-	if (mcnt)
+	if (if_foreach_llmaddr(ifp, my_hash_maddr, hashes) > 0)
 		rxfilt |= MY_AM;
 	else
 		rxfilt &= ~MY_AM;
 	CSR_WRITE_4(sc, MY_MAR0, hashes[0]);
 	CSR_WRITE_4(sc, MY_MAR1, hashes[1]);
 	CSR_WRITE_4(sc, MY_TCRRCR, rxfilt);
-	return;
 }
 
 /*
@@ -395,7 +387,7 @@ my_autoneg_mii(struct my_softc * sc, int flag, int verbose)
 {
 	u_int16_t       phy_sts = 0, media, advert, ability;
 	u_int16_t       ability2 = 0;
-	struct ifnet   *ifp;
+	if_t		ifp;
 	struct ifmedia *ifm;
 
 	MY_LOCK_ASSERT(sc);
@@ -560,7 +552,7 @@ static void
 my_getmode_mii(struct my_softc * sc)
 {
 	u_int16_t       bmsr;
-	struct ifnet   *ifp;
+	if_t		ifp;
 
 	MY_LOCK_ASSERT(sc);
 	ifp = sc->my_ifp;
@@ -592,7 +584,7 @@ my_getmode_mii(struct my_softc * sc)
 		if (bootverbose)
 			device_printf(sc->my_dev,
 			    "100Mbps half-duplex mode supported\n");
-		ifp->if_baudrate = 100000000;
+		if_setbaudrate(ifp, 100000000);
 		ifmedia_add(&sc->ifmedia, IFM_ETHER | IFM_100_TX, 0, NULL);
 		ifmedia_add(&sc->ifmedia, IFM_ETHER | IFM_100_TX | IFM_HDX,
 			    0, NULL);
@@ -602,7 +594,7 @@ my_getmode_mii(struct my_softc * sc)
 		if (bootverbose)
 			device_printf(sc->my_dev,
 			    "100Mbps full-duplex mode supported\n");
-		ifp->if_baudrate = 100000000;
+		if_setbaudrate(ifp, 100000000);
 		ifmedia_add(&sc->ifmedia, IFM_ETHER | IFM_100_TX | IFM_FDX,
 		    0, NULL);
 		sc->ifmedia.ifm_media = IFM_ETHER | IFM_100_TX | IFM_FDX;
@@ -611,7 +603,7 @@ my_getmode_mii(struct my_softc * sc)
 	if (bmsr & PHY_BMSR_100BT4) {
 		if (bootverbose)
 			device_printf(sc->my_dev, "100baseT4 mode supported\n");
-		ifp->if_baudrate = 100000000;
+		if_setbaudrate(ifp, 100000000);
 		ifmedia_add(&sc->ifmedia, IFM_ETHER | IFM_100_T4, 0, NULL);
 		sc->ifmedia.ifm_media = IFM_ETHER | IFM_100_T4;
 #ifdef FORCE_AUTONEG_TFOUR
@@ -628,14 +620,14 @@ my_getmode_mii(struct my_softc * sc)
 			device_printf(sc->my_dev,
 			    "1000Mbps half-duplex mode supported\n");
 
-		ifp->if_baudrate = 1000000000;
+		if_setbaudrate(ifp, 1000000000);
 		ifmedia_add(&sc->ifmedia, IFM_ETHER | IFM_1000_T, 0, NULL);
 		ifmedia_add(&sc->ifmedia, IFM_ETHER | IFM_1000_T | IFM_HDX,
 		    0, NULL);
 		if (bootverbose)
 			device_printf(sc->my_dev,
 			    "1000Mbps full-duplex mode supported\n");
-		ifp->if_baudrate = 1000000000;
+		if_setbaudrate(ifp, 1000000000);
 		ifmedia_add(&sc->ifmedia, IFM_ETHER | IFM_1000_T | IFM_FDX,
 		    0, NULL);
 		sc->ifmedia.ifm_media = IFM_ETHER | IFM_1000_T | IFM_FDX;
@@ -750,7 +742,7 @@ my_setcfg(struct my_softc * sc, int bmcr)
 static void
 my_reset(struct my_softc * sc)
 {
-	register int    i;
+	int    i;
 
 	MY_LOCK_ASSERT(sc);
 	MY_SETBIT(sc, MY_BCR, MY_SWR);
@@ -800,7 +792,7 @@ my_attach(device_t dev)
 	u_char          eaddr[ETHER_ADDR_LEN];
 	u_int32_t       iobase;
 	struct my_softc *sc;
-	struct ifnet   *ifp;
+	if_t		ifp;
 	int             media = IFM_ETHER | IFM_100_TX | IFM_FDX;
 	unsigned int    round;
 	caddr_t         roundptr;
@@ -881,22 +873,15 @@ my_attach(device_t dev)
 	bzero(sc->my_ldata, sizeof(struct my_list_data));
 
 	ifp = sc->my_ifp = if_alloc(IFT_ETHER);
-	if (ifp == NULL) {
-		device_printf(dev, "can not if_alloc()\n");
-		error = ENOSPC;
-		goto free_ldata;
-	}
-	ifp->if_softc = sc;
+	if_setsoftc(ifp, sc);
 	if_initname(ifp, device_get_name(dev), device_get_unit(dev));
-	ifp->if_mtu = ETHERMTU;
-	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
-	ifp->if_ioctl = my_ioctl;
-	ifp->if_start = my_start;
-	ifp->if_init = my_init;
-	ifp->if_baudrate = 10000000;
-	IFQ_SET_MAXLEN(&ifp->if_snd, ifqmaxlen);
-	ifp->if_snd.ifq_drv_maxlen = ifqmaxlen;
-	IFQ_SET_READY(&ifp->if_snd);
+	if_setflags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
+	if_setioctlfn(ifp, my_ioctl);
+	if_setstartfn(ifp, my_start);
+	if_setinitfn(ifp, my_init);
+	if_setbaudrate(ifp, 10000000);
+	if_setsendqlen(ifp, ifqmaxlen);
+	if_setsendqready(ifp);
 
 	if (sc->my_info->my_did == MTD803ID)
 		sc->my_pinfo = my_phys;
@@ -971,7 +956,6 @@ detach_if:
 	ether_ifdetach(ifp);
 free_if:
 	if_free(ifp);
-free_ldata:
 	free(sc->my_ldata_ptr, M_DEVBUF);
 release_irq:
 	bus_release_resource(dev, SYS_RES_IRQ, 0, sc->my_irq);
@@ -986,7 +970,7 @@ static int
 my_detach(device_t dev)
 {
 	struct my_softc *sc;
-	struct ifnet   *ifp;
+	if_t		ifp;
 
 	sc = device_get_softc(dev);
 	ifp = sc->my_ifp;
@@ -1006,7 +990,6 @@ my_detach(device_t dev)
 	mtx_destroy(&sc->my_mtx);
 	return (0);
 }
-
 
 /*
  * Initialize the transmit descriptors.
@@ -1085,8 +1068,7 @@ my_newbuf(struct my_softc * sc, struct my_chain_onefrag * c)
 		    "no memory for rx list -- packet dropped!\n");
 		return (ENOBUFS);
 	}
-	MCLGET(m_new, M_NOWAIT);
-	if (!(m_new->m_flags & M_EXT)) {
+	if (!(MCLGET(m_new, M_NOWAIT))) {
 		device_printf(sc->my_dev,
 		    "no memory for rx list -- packet dropped!\n");
 		m_freem(m_new);
@@ -1108,7 +1090,7 @@ my_rxeof(struct my_softc * sc)
 {
 	struct ether_header *eh;
 	struct mbuf    *m;
-	struct ifnet   *ifp;
+	if_t		ifp;
 	struct my_chain_onefrag *cur_rx;
 	int             total_len = 0;
 	u_int32_t       rxstat;
@@ -1121,7 +1103,7 @@ my_rxeof(struct my_softc * sc)
 		sc->my_cdata.my_rx_head = cur_rx->my_nextdesc;
 
 		if (rxstat & MY_ES) {	/* error summary: give up this rx pkt */
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 			cur_rx->my_ptr->my_status = MY_OWNByNIC;
 			continue;
 		}
@@ -1134,7 +1116,7 @@ my_rxeof(struct my_softc * sc)
 			    total_len, 0, ifp, NULL);
 			cur_rx->my_ptr->my_status = MY_OWNByNIC;
 			if (m == NULL) {
-				ifp->if_ierrors++;
+				if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 				continue;
 			}
 		} else {
@@ -1147,14 +1129,14 @@ my_rxeof(struct my_softc * sc)
 			 * little else we can do in this situation.
 			 */
 			if (my_newbuf(sc, cur_rx) == ENOBUFS) {
-				ifp->if_ierrors++;
+				if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 				cur_rx->my_ptr->my_status = MY_OWNByNIC;
 				continue;
 			}
 			m->m_pkthdr.rcvif = ifp;
 			m->m_pkthdr.len = m->m_len = total_len;
 		}
-		ifp->if_ipackets++;
+		if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
 		eh = mtod(m, struct ether_header *);
 #if NBPFILTER > 0
 		/*
@@ -1163,10 +1145,10 @@ my_rxeof(struct my_softc * sc)
 		 * broadcast packet, multicast packet, matches our ethernet
 		 * address or the interface is in promiscuous mode.
 		 */
-		if (bpf_peers_present(ifp->if_bpf)) {
-			bpf_mtap(ifp->if_bpf, m);
-			if (ifp->if_flags & IFF_PROMISC &&
-			    (bcmp(eh->ether_dhost, IF_LLADDR(sc->my_ifp),
+		if (bpf_peers_present_if(ifp)) {
+			bpf_mtap_if(ifp, m);
+			if (if_getflags(ifp) & IFF_PROMISC &&
+			    (bcmp(eh->ether_dhost, if_getlladdr(sc->my_ifp),
 				ETHER_ADDR_LEN) &&
 			     (eh->ether_dhost[0] & 1) == 0)) {
 				m_freem(m);
@@ -1175,12 +1157,11 @@ my_rxeof(struct my_softc * sc)
 		}
 #endif
 		MY_UNLOCK(sc);
-		(*ifp->if_input)(ifp, m);
+		if_input(ifp, m);
 		MY_LOCK(sc);
 	}
 	return;
 }
-
 
 /*
  * A frame was downloaded to the chip. It's safe for us to clean up the list
@@ -1190,7 +1171,7 @@ static void
 my_txeof(struct my_softc * sc)
 {
 	struct my_chain *cur_tx;
-	struct ifnet   *ifp;
+	if_t		ifp;
 
 	MY_LOCK_ASSERT(sc);
 	ifp = sc->my_ifp;
@@ -1212,16 +1193,16 @@ my_txeof(struct my_softc * sc)
 			break;
 		if (!(CSR_READ_4(sc, MY_TCRRCR) & MY_Enhanced)) {
 			if (txstat & MY_TXERR) {
-				ifp->if_oerrors++;
+				if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 				if (txstat & MY_EC) /* excessive collision */
-					ifp->if_collisions++;
+					if_inc_counter(ifp, IFCOUNTER_COLLISIONS, 1);
 				if (txstat & MY_LC)	/* late collision */
-					ifp->if_collisions++;
+					if_inc_counter(ifp, IFCOUNTER_COLLISIONS, 1);
 			}
-			ifp->if_collisions += (txstat & MY_NCRMASK) >>
-			    MY_NCRShift;
+			if_inc_counter(ifp, IFCOUNTER_COLLISIONS,
+			    (txstat & MY_NCRMASK) >> MY_NCRShift);
 		}
-		ifp->if_opackets++;
+		if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
 		m_freem(cur_tx->my_mbuf);
 		cur_tx->my_mbuf = NULL;
 		if (sc->my_cdata.my_tx_head == sc->my_cdata.my_tx_tail) {
@@ -1232,7 +1213,7 @@ my_txeof(struct my_softc * sc)
 		sc->my_cdata.my_tx_head = cur_tx->my_nextdesc;
 	}
 	if (CSR_READ_4(sc, MY_TCRRCR) & MY_Enhanced) {
-		ifp->if_collisions += (CSR_READ_4(sc, MY_TSR) & MY_NCRMask);
+		if_inc_counter(ifp, IFCOUNTER_COLLISIONS, (CSR_READ_4(sc, MY_TSR) & MY_NCRMask));
 	}
 	return;
 }
@@ -1243,13 +1224,13 @@ my_txeof(struct my_softc * sc)
 static void
 my_txeoc(struct my_softc * sc)
 {
-	struct ifnet   *ifp;
+	if_t		ifp;
 
 	MY_LOCK_ASSERT(sc);
 	ifp = sc->my_ifp;
 	sc->my_timer = 0;
 	if (sc->my_cdata.my_tx_head == NULL) {
-		ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+		if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 		sc->my_cdata.my_tx_tail = NULL;
 		if (sc->my_want_auto)
 			my_autoneg_mii(sc, MY_FLAG_SCHEDDELAY, 1);
@@ -1267,13 +1248,13 @@ static void
 my_intr(void *arg)
 {
 	struct my_softc *sc;
-	struct ifnet   *ifp;
+	if_t		ifp;
 	u_int32_t       status;
 
 	sc = arg;
 	MY_LOCK(sc);
 	ifp = sc->my_ifp;
-	if (!(ifp->if_flags & IFF_UP)) {
+	if (!(if_getflags(ifp) & IFF_UP)) {
 		MY_UNLOCK(sc);
 		return;
 	}
@@ -1293,7 +1274,7 @@ my_intr(void *arg)
 
 		if ((status & MY_RBU) || (status & MY_RxErr)) {
 			/* rx buffer unavailable or rx error */
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 #ifdef foo
 			my_stop(sc);
 			my_reset(sc);
@@ -1313,12 +1294,11 @@ my_intr(void *arg)
 			my_init_locked(sc);
 		}
 #endif
-
 	}
 
 	/* Re-enable interrupts. */
 	CSR_WRITE_4(sc, MY_IMR, MY_INTRS);
-	if (!IFQ_DRV_IS_EMPTY(&ifp->if_snd))
+	if (!if_sendq_empty(ifp))
 		my_start_locked(ifp);
 	MY_UNLOCK(sc);
 	return;
@@ -1352,8 +1332,7 @@ my_encap(struct my_softc * sc, struct my_chain * c, struct mbuf * m_head)
 		return (1);
 	}
 	if (m_head->m_pkthdr.len > MHLEN) {
-		MCLGET(m_new, M_NOWAIT);
-		if (!(m_new->m_flags & M_EXT)) {
+		if (!(MCLGET(m_new, M_NOWAIT))) {
 			m_freem(m_new);
 			device_printf(sc->my_dev, "no memory for tx list");
 			return (1);
@@ -1386,24 +1365,24 @@ my_encap(struct my_softc * sc, struct my_chain * c, struct mbuf * m_head)
  * physical addresses.
  */
 static void
-my_start(struct ifnet * ifp)
+my_start(if_t ifp)
 {
 	struct my_softc *sc;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	MY_LOCK(sc);
 	my_start_locked(ifp);
 	MY_UNLOCK(sc);
 }
 
 static void
-my_start_locked(struct ifnet * ifp)
+my_start_locked(if_t ifp)
 {
 	struct my_softc *sc;
 	struct mbuf    *m_head = NULL;
 	struct my_chain *cur_tx = NULL, *start_tx;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	MY_LOCK_ASSERT(sc);
 	if (sc->my_autoneg) {
 		sc->my_tx_pend = 1;
@@ -1413,12 +1392,12 @@ my_start_locked(struct ifnet * ifp)
 	 * Check for an available queue slot. If there are none, punt.
 	 */
 	if (sc->my_cdata.my_tx_free->my_mbuf != NULL) {
-		ifp->if_drv_flags |= IFF_DRV_OACTIVE;
+		if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
 		return;
 	}
 	start_tx = sc->my_cdata.my_tx_free;
 	while (sc->my_cdata.my_tx_free->my_mbuf == NULL) {
-		IFQ_DRV_DEQUEUE(&ifp->if_snd, m_head);
+		m_head = if_dequeue(ifp);
 		if (m_head == NULL)
 			break;
 
@@ -1479,7 +1458,7 @@ my_init(void *xsc)
 static void
 my_init_locked(struct my_softc *sc)
 {
-	struct ifnet   *ifp = sc->my_ifp;
+	if_t		ifp = sc->my_ifp;
 	u_int16_t       phy_bmcr = 0;
 
 	MY_LOCK_ASSERT(sc);
@@ -1521,7 +1500,7 @@ my_init_locked(struct my_softc *sc)
 	my_list_tx_init(sc);
 
 	/* If we want promiscuous mode, set the allframes bit. */
-	if (ifp->if_flags & IFF_PROMISC)
+	if (if_getflags(ifp) & IFF_PROMISC)
 		MY_SETBIT(sc, MY_TCRRCR, MY_PROM);
 	else
 		MY_CLRBIT(sc, MY_TCRRCR, MY_PROM);
@@ -1529,7 +1508,7 @@ my_init_locked(struct my_softc *sc)
 	/*
 	 * Set capture broadcast bit to capture broadcast frames.
 	 */
-	if (ifp->if_flags & IFF_BROADCAST)
+	if (if_getflags(ifp) & IFF_BROADCAST)
 		MY_SETBIT(sc, MY_TCRRCR, MY_AB);
 	else
 		MY_CLRBIT(sc, MY_TCRRCR, MY_AB);
@@ -1560,8 +1539,8 @@ my_init_locked(struct my_softc *sc)
 	/* Restore state of BMCR */
 	if (sc->my_pinfo != NULL)
 		my_phy_writereg(sc, PHY_BMCR, phy_bmcr);
-	ifp->if_drv_flags |= IFF_DRV_RUNNING;
-	ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+	if_setdrvflagbits(ifp, IFF_DRV_RUNNING, 0);
+	if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 
 	callout_reset(&sc->my_watchdog, hz, my_watchdog, sc);
 	return;
@@ -1572,12 +1551,12 @@ my_init_locked(struct my_softc *sc)
  */
 
 static int
-my_ifmedia_upd(struct ifnet * ifp)
+my_ifmedia_upd(if_t ifp)
 {
 	struct my_softc *sc;
 	struct ifmedia *ifm;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	MY_LOCK(sc);
 	ifm = &sc->ifmedia;
 	if (IFM_TYPE(ifm->ifm_media) != IFM_ETHER) {
@@ -1597,12 +1576,12 @@ my_ifmedia_upd(struct ifnet * ifp)
  */
 
 static void
-my_ifmedia_sts(struct ifnet * ifp, struct ifmediareq * ifmr)
+my_ifmedia_sts(if_t ifp, struct ifmediareq * ifmr)
 {
 	struct my_softc *sc;
 	u_int16_t advert = 0, ability = 0;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	MY_LOCK(sc);
 	ifmr->ifm_active = IFM_ETHER;
 	if (!(my_phy_readreg(sc, PHY_BMCR) & PHY_BMCR_AUTONEGENBL)) {
@@ -1654,18 +1633,18 @@ my_ifmedia_sts(struct ifnet * ifp, struct ifmediareq * ifmr)
 }
 
 static int
-my_ioctl(struct ifnet * ifp, u_long command, caddr_t data)
+my_ioctl(if_t ifp, u_long command, caddr_t data)
 {
-	struct my_softc *sc = ifp->if_softc;
+	struct my_softc *sc = if_getsoftc(ifp);
 	struct ifreq   *ifr = (struct ifreq *) data;
 	int             error;
 
 	switch (command) {
 	case SIOCSIFFLAGS:
 		MY_LOCK(sc);
-		if (ifp->if_flags & IFF_UP)
+		if (if_getflags(ifp) & IFF_UP)
 			my_init_locked(sc);
-		else if (ifp->if_drv_flags & IFF_DRV_RUNNING)
+		else if (if_getdrvflags(ifp) & IFF_DRV_RUNNING)
 			my_stop(sc);
 		MY_UNLOCK(sc);
 		error = 0;
@@ -1692,7 +1671,7 @@ static void
 my_watchdog(void *arg)
 {
 	struct my_softc *sc;
-	struct ifnet *ifp;
+	if_t		ifp;
 
 	sc = arg;
 	MY_LOCK_ASSERT(sc);
@@ -1701,17 +1680,16 @@ my_watchdog(void *arg)
 		return;
 
 	ifp = sc->my_ifp;
-	ifp->if_oerrors++;
+	if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 	if_printf(ifp, "watchdog timeout\n");
 	if (!(my_phy_readreg(sc, PHY_BMSR) & PHY_BMSR_LINKSTAT))
 		if_printf(ifp, "no carrier - transceiver cable problem?\n");
 	my_stop(sc);
 	my_reset(sc);
 	my_init_locked(sc);
-	if (!IFQ_DRV_IS_EMPTY(&ifp->if_snd))
+	if (!if_sendq_empty(ifp))
 		my_start_locked(ifp);
 }
-
 
 /*
  * Stop the adapter and free any mbufs allocated to the RX and TX lists.
@@ -1719,8 +1697,8 @@ my_watchdog(void *arg)
 static void
 my_stop(struct my_softc * sc)
 {
-	register int    i;
-	struct ifnet   *ifp;
+	int    i;
+	if_t   ifp;
 
 	MY_LOCK_ASSERT(sc);
 	ifp = sc->my_ifp;
@@ -1755,7 +1733,7 @@ my_stop(struct my_softc * sc)
 	}
 	bzero((char *)&sc->my_ldata->my_tx_list,
 	    sizeof(sc->my_ldata->my_tx_list));
-	ifp->if_drv_flags &= ~(IFF_DRV_RUNNING | IFF_DRV_OACTIVE);
+	if_setdrvflagbits(ifp, 0, (IFF_DRV_RUNNING | IFF_DRV_OACTIVE));
 	return;
 }
 

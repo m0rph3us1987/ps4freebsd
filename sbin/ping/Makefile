@@ -1,18 +1,38 @@
-#	@(#)Makefile	8.1 (Berkeley) 6/5/93
-# $FreeBSD$
+.include <src.opts.mk>
 
+PACKAGE=runtime
 PROG=	ping
+SRCS=	main.c
 MAN=	ping.8
 BINOWN=	root
 BINMODE=4555
-WARNS?=	2
-DPADD=	${LIBM}
-LDADD=	-lm
+LIBADD=	m
 
-.if !defined(RELEASE_CRUNCH)
-CFLAGS+=-DIPSEC
-DPADD+=	${LIBIPSEC}
-LDADD+=	-lipsec
+.if ${MK_INET_SUPPORT}!= "no"
+CFLAGS+= -DINET
+SRCS+=	ping.c utils.c
 .endif
+
+.if ${MK_INET6_SUPPORT} != "no"
+CFLAGS+= -DINET6 -DKAME_SCOPEID
+SRCS+=	ping6.c
+LIBADD+= md
+LINKS=	${BINDIR}/ping ${BINDIR}/ping6
+MLINKS=	ping.8 ping6.8
+.endif
+
+.if ${MK_DYNAMICROOT} == "no"
+.warning ${PROG} built without libcasper support
+.elif ${MK_CASPER} != "no" && !defined(RESCUE)
+LIBADD+=	casper
+LIBADD+=	cap_dns
+CFLAGS+=-DWITH_CASPER
+.endif
+
+CFLAGS+=-DIPSEC
+LIBADD+=	ipsec
+
+HAS_TESTS=
+SUBDIR.${MK_TESTS}+= tests
 
 .include <bsd.prog.mk>

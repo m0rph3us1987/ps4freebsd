@@ -5,8 +5,6 @@
  *	Keith Bostic.  All rights reserved.
  *
  * See the LICENSE file for redistribution information.
- *
- *	@(#)script.h	10.2 (Berkeley) 3/6/96
  */
 
 struct _script {
@@ -16,8 +14,6 @@ struct _script {
 	char	*sh_prompt;		/* Prompt. */
 	size_t	 sh_prompt_len;		/* Prompt length. */
 	char	 sh_name[64];		/* Pty name */
-#ifdef TIOCGWINSZ
 	struct winsize sh_win;		/* Window size. */
-#endif
 	struct termios sh_term;		/* Terminal information. */
 };

@@ -1,6 +1,8 @@
 /*	$NetBSD: mii.c,v 1.12 1999/08/03 19:41:49 drochner Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1998 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
@@ -31,8 +33,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * MII bus layer, glues MII-capable network interface drivers to sharable
  * PHY drivers.  This exports an interface compatible with BSD/OS 3.0's,
@@ -45,8 +45,10 @@ __FBSDID("$FreeBSD$");
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/bus.h>
+#include <sys/sbuf.h>
 
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_media.h>
 
 #include <dev/mii/mii.h>
@@ -56,9 +58,9 @@ MODULE_VERSION(miibus, 1);
 
 #include "miibus_if.h"
 
-static device_attach_t miibus_attach;
-static bus_child_location_str_t miibus_child_location_str;
-static bus_child_pnpinfo_str_t miibus_child_pnpinfo_str;
+static bus_child_deleted_t miibus_child_deleted;
+static bus_child_location_t miibus_child_location;
+static bus_child_pnpinfo_t miibus_child_pnpinfo;
 static device_detach_t miibus_detach;
 static bus_hinted_child_t miibus_hinted_child;
 static bus_print_child_t miibus_print_child;
@@ -82,8 +84,9 @@ static device_method_t miibus_methods[] = {
 	/* bus interface */
 	DEVMETHOD(bus_print_child,	miibus_print_child),
 	DEVMETHOD(bus_read_ivar,	miibus_read_ivar),
-	DEVMETHOD(bus_child_pnpinfo_str, miibus_child_pnpinfo_str),
-	DEVMETHOD(bus_child_location_str, miibus_child_location_str),
+	DEVMETHOD(bus_child_deleted,	miibus_child_deleted),
+	DEVMETHOD(bus_child_pnpinfo,	miibus_child_pnpinfo),
+	DEVMETHOD(bus_child_location,	miibus_child_location),
 	DEVMETHOD(bus_hinted_child,	miibus_hinted_child),
 
 	/* MII interface */
@@ -96,16 +99,10 @@ static device_method_t miibus_methods[] = {
 	DEVMETHOD_END
 };
 
-devclass_t miibus_devclass;
-
-driver_t miibus_driver = {
-	"miibus",
-	miibus_methods,
-	sizeof(struct mii_data)
-};
+DEFINE_CLASS_0(miibus, miibus_driver, miibus_methods, sizeof(struct mii_data));
 
 struct miibus_ivars {
-	struct ifnet	*ifp;
+	if_t		ifp;
 	ifm_change_cb_t	ifmedia_upd;
 	ifm_stat_cb_t	ifmedia_sts;
 	u_int		mii_flags;
@@ -121,7 +118,7 @@ miibus_probe(device_t dev)
 	return (BUS_PROBE_SPECIFIC);
 }
 
-static int
+int
 miibus_attach(device_t dev)
 {
 	struct miibus_ivars	*ivars;
@@ -146,24 +143,37 @@ miibus_attach(device_t dev)
 	ifmedia_init(&mii->mii_media, IFM_IMASK, ivars->ifmedia_upd,
 	    ivars->ifmedia_sts);
 	mii->mii_ifp = ivars->ifp;
-	mii->mii_ifp->if_capabilities |= IFCAP_LINKSTATE;
-	mii->mii_ifp->if_capenable |= IFCAP_LINKSTATE;
+	if_setcapabilitiesbit(mii->mii_ifp, IFCAP_LINKSTATE, 0);
+	if_setcapenablebit(mii->mii_ifp, IFCAP_LINKSTATE, 0);
 	LIST_INIT(&mii->mii_phys);
 
-	return (bus_generic_attach(dev));
+	bus_attach_children(dev);
+	return (0);
 }
 
 static int
 miibus_detach(device_t dev)
 {
 	struct mii_data		*mii;
+	struct miibus_ivars	*ivars;
 
+	ivars = device_get_ivars(dev);
 	bus_generic_detach(dev);
 	mii = device_get_softc(dev);
 	ifmedia_removeall(&mii->mii_media);
+	free(ivars, M_DEVBUF);
 	mii->mii_ifp = NULL;
 
 	return (0);
+}
+
+static void
+miibus_child_deleted(device_t dev, device_t child)
+{
+	struct mii_attach_args *args;
+
+	args = device_get_ivars(child);
+	free(args, M_DEVBUF);
 }
 
 static int
@@ -202,26 +212,24 @@ miibus_read_ivar(device_t dev, device_t child __unused, int which,
 }
 
 static int
-miibus_child_pnpinfo_str(device_t dev __unused, device_t child, char *buf,
-    size_t buflen)
+miibus_child_pnpinfo(device_t dev __unused, device_t child, struct sbuf *sb)
 {
 	struct mii_attach_args *ma;
 
 	ma = device_get_ivars(child);
-	snprintf(buf, buflen, "oui=0x%x model=0x%x rev=0x%x",
+	sbuf_printf(sb, "oui=0x%x model=0x%x rev=0x%x",
 	    MII_OUI(ma->mii_id1, ma->mii_id2),
 	    MII_MODEL(ma->mii_id2), MII_REV(ma->mii_id2));
 	return (0);
 }
 
 static int
-miibus_child_location_str(device_t dev __unused, device_t child, char *buf,
-    size_t buflen)
+miibus_child_location(device_t dev __unused, device_t child, struct sbuf *sb)
 {
 	struct mii_attach_args *ma;
 
 	ma = device_get_ivars(child);
-	snprintf(buf, buflen, "phyno=%d", ma->mii_phyno);
+	sbuf_printf(sb, "phyno=%d", ma->mii_phyno);
 	return (0);
 }
 
@@ -307,7 +315,7 @@ miibus_statchg(device_t dev)
 	MIIBUS_STATCHG(parent);
 
 	mii = device_get_softc(dev);
-	mii->mii_ifp->if_baudrate = ifmedia_baudrate(mii->mii_media_active);
+	if_setbaudrate(mii->mii_ifp, ifmedia_baudrate(mii->mii_media_active));
 }
 
 static void
@@ -357,7 +365,7 @@ miibus_mediainit(device_t dev)
  * the PHYs to the network interface driver parent.
  */
 int
-mii_attach(device_t dev, device_t *miibus, struct ifnet *ifp,
+mii_attach(device_t dev, device_t *miibus, if_t ifp,
     ifm_change_cb_t ifmedia_upd, ifm_stat_cb_t ifmedia_sts, int capmask,
     int phyloc, int offloc, int flags)
 {
@@ -367,13 +375,15 @@ mii_attach(device_t dev, device_t *miibus, struct ifnet *ifp,
 	int bmsr, first, i, nchildren, phymax, phymin, rv;
 	uint32_t phymask;
 
+	bus_topo_assert();
+
 	if (phyloc != MII_PHY_ANY && offloc != MII_OFFSET_ANY) {
 		printf("%s: phyloc and offloc specified\n", __func__);
 		return (EINVAL);
 	}
 
 	if (offloc != MII_OFFSET_ANY && (offloc < 0 || offloc >= MII_NPHY)) {
-		printf("%s: ivalid offloc %d\n", __func__, offloc);
+		printf("%s: invalid offloc %d\n", __func__, offloc);
 		return (EINVAL);
 	}
 
@@ -382,7 +392,7 @@ mii_attach(device_t dev, device_t *miibus, struct ifnet *ifp,
 		phymax = MII_NPHY - 1;
 	} else {
 		if (phyloc < 0 || phyloc >= MII_NPHY) {
-			printf("%s: ivalid phyloc %d\n", __func__, phyloc);
+			printf("%s: invalid phyloc %d\n", __func__, phyloc);
 			return (EINVAL);
 		}
 		phymin = phymax = phyloc;
@@ -398,7 +408,7 @@ mii_attach(device_t dev, device_t *miibus, struct ifnet *ifp,
 		ivars->ifmedia_upd = ifmedia_upd;
 		ivars->ifmedia_sts = ifmedia_sts;
 		ivars->mii_flags = flags;
-		*miibus = device_add_child(dev, "miibus", -1);
+		*miibus = device_add_child(dev, "miibus", DEVICE_UNIT_ANY);
 		if (*miibus == NULL) {
 			rv = ENXIO;
 			goto fail;
@@ -487,7 +497,7 @@ mii_attach(device_t dev, device_t *miibus, struct ifnet *ifp,
 		if (args == NULL)
 			goto skip;
 		bcopy((char *)&ma, (char *)args, sizeof(ma));
-		phy = device_add_child(*miibus, NULL, -1);
+		phy = device_add_child(*miibus, NULL, DEVICE_UNIT_ANY);
 		if (phy == NULL) {
 			free(args, M_DEVBUF);
 			goto skip;
@@ -511,16 +521,12 @@ mii_attach(device_t dev, device_t *miibus, struct ifnet *ifp,
 			rv = ENXIO;
 			goto fail;
 		}
-		rv = bus_generic_attach(dev);
-		if (rv != 0)
-			goto fail;
+		bus_attach_children(dev);
 
 		/* Attaching of the PHY drivers is done in miibus_attach(). */
 		return (0);
 	}
-	rv = bus_generic_attach(*miibus);
-	if (rv != 0)
-		goto fail;
+	bus_attach_children(*miibus);
 
 	return (0);
 
@@ -611,18 +617,6 @@ mii_pollstat(struct mii_data *mii)
 	}
 }
 
-/*
- * Inform the PHYs that the interface is down.
- */
-void
-mii_down(struct mii_data *mii)
-{
-	struct mii_softc *child;
-
-	LIST_FOREACH(child, &mii->mii_phys, mii_list)
-		mii_phy_down(child);
-}
-
 static unsigned char
 mii_bitreverse(unsigned char x)
 {
@@ -643,4 +637,34 @@ mii_oui(u_int id1, u_int id2)
 	return ((mii_bitreverse(h >> 16) << 16) |
 	    (mii_bitreverse((h >> 8) & 0xff) << 8) |
 	    mii_bitreverse(h & 0xff));
+}
+
+int
+mii_phy_mac_match(struct mii_softc *mii, const char *name)
+{
+
+	return (strcmp(device_get_name(device_get_parent(mii->mii_dev)),
+	    name) == 0);
+}
+
+int
+mii_dev_mac_match(device_t parent, const char *name)
+{
+
+	return (strcmp(device_get_name(device_get_parent(
+	    device_get_parent(parent))), name) == 0);
+}
+
+void *
+mii_phy_mac_softc(struct mii_softc *mii)
+{
+
+	return (device_get_softc(device_get_parent(mii->mii_dev)));
+}
+
+void *
+mii_dev_mac_softc(device_t parent)
+{
+
+	return (device_get_softc(device_get_parent(device_get_parent(parent))));
 }

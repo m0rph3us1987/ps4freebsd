@@ -1,6 +1,5 @@
 #!/bin/sh
 # This file is in the public domain
-# $FreeBSD$
 
 set -ex
 
@@ -13,6 +12,7 @@ ODIR=/usr/obj/`pwd`
 FDIR=${ODIR}/files
 MNT=${ODIR}/_.mnt
 RDIR=${ODIR}/_.result
+: ${MAKE_JOBS:="-j$(sysctl -n hw.ncpu)"}
 
 export ODIR MNT RDIR FDIR
 
@@ -26,7 +26,7 @@ bw ( ) (
 	if [ $a -ne 0 ] ; then
 		exit 1
 	fi
-	make -j 4 buildworld \
+	make ${MAKE_JOBS} buildworld \
 		SRCCONF=${ODIR}/src.conf __MAKE_CONF=/dev/null \
 		> ${FDIR}/_.bw 2>&1
 	a=$?
@@ -34,7 +34,7 @@ bw ( ) (
 	if [ $a -ne 0 ] ; then
 		exit 1
 	fi
-	make -j 4 buildkernel \
+	make ${MAKE_JOBS} buildkernel \
 		KERNCONF=GENERIC \
 		SRCCONF=${ODIR}/src.conf __MAKE_CONF=/dev/null \
 		> ${FDIR}/_.bk 2>&1
@@ -53,7 +53,7 @@ iw ( ) (
 	mount /dev/md${MDUNIT} ${MNT}
 
 	cd ../../..
-	make installworld \
+	make ${MAKE_JOBS} installworld \
 		SRCCONF=${ODIR}/src.conf __MAKE_CONF=/dev/null \
 		DESTDIR=${MNT} \
 		> ${FDIR}/_.iw 2>&1
@@ -73,7 +73,7 @@ iw ( ) (
 		exit 1
 	fi
 	cd ..
-	make installkernel \
+	make ${MAKE_JOBS} installkernel \
 		KERNCONF=GENERIC \
 		DESTDIR=${MNT} \
 		SRCCONF=${ODIR}/src.conf __MAKE_CONF=/dev/null \
@@ -117,7 +117,7 @@ trap "umount ${MNT} || true; mdconfig -d -u $MDUNIT" 1 2 15 EXIT
 
 umount $MNT || true
 mdconfig -d -u $MDUNIT || true
-dd if=/dev/zero of=${ODIR}/imgfile bs=1m count=250 
+dd if=/dev/zero of=${ODIR}/imgfile bs=1m count=5120
 mdconfig -a -t vnode -f ${ODIR}/imgfile -u $MDUNIT
 
 # Build & install the reference world

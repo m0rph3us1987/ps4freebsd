@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1996-2000 Whistle Communications, Inc.
  * All rights reserved.
  *
@@ -28,9 +30,6 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /* Driver for arbitrary double bulk pipe devices.
  * The driver assumes that there will be the same driver on the other side.
  *
@@ -40,7 +39,6 @@ __FBSDID("$FreeBSD$");
  * between 1k and 5k in size (1k to make sure the sending side starts
  * streaming, and <5k to avoid overflowing the system with small TDs).
  */
-
 
 /* probe/attach/detach:
  *  Connect the driver to the hardware and netgraph
@@ -96,8 +94,9 @@ __FBSDID("$FreeBSD$");
 #ifdef USB_DEBUG
 static int udbp_debug = 0;
 
-static SYSCTL_NODE(_hw_usb, OID_AUTO, udbp, CTLFLAG_RW, 0, "USB udbp");
-SYSCTL_INT(_hw_usb_udbp, OID_AUTO, debug, CTLFLAG_RW,
+static SYSCTL_NODE(_hw_usb, OID_AUTO, udbp, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "USB udbp");
+SYSCTL_INT(_hw_usb_udbp, OID_AUTO, debug, CTLFLAG_RWTUN,
     &udbp_debug, 0, "udbp debug level");
 #endif
 
@@ -113,7 +112,6 @@ SYSCTL_INT(_hw_usb_udbp, OID_AUTO, debug, CTLFLAG_RW,
 #define	UDBP_Q_MAXLEN   50
 
 struct udbp_softc {
-
 	struct mtx sc_mtx;
 	struct ng_bt_mbufq sc_xmitq_hipri;	/* hi-priority transmit queue */
 	struct ng_bt_mbufq sc_xmitq;	/* low-priority transmit queue */
@@ -200,7 +198,6 @@ static struct ng_type ng_udbp_typestruct = {
 
 /* USB config */
 static const struct usb_config udbp_config[UDBP_T_MAX] = {
-
 	[UDBP_T_WR] = {
 		.type = UE_BULK,
 		.endpoint = UE_ADDR_ANY,
@@ -241,14 +238,13 @@ static const struct usb_config udbp_config[UDBP_T_MAX] = {
 	},
 };
 
-static devclass_t udbp_devclass;
-
 static device_method_t udbp_methods[] = {
 	/* Device interface */
 	DEVMETHOD(device_probe, udbp_probe),
 	DEVMETHOD(device_attach, udbp_attach),
 	DEVMETHOD(device_detach, udbp_detach),
-	{0, 0}
+
+	DEVMETHOD_END
 };
 
 static driver_t udbp_driver = {
@@ -257,10 +253,22 @@ static driver_t udbp_driver = {
 	.size = sizeof(struct udbp_softc),
 };
 
-DRIVER_MODULE(udbp, uhub, udbp_driver, udbp_devclass, udbp_modload, 0);
+static const STRUCT_USB_HOST_ID udbp_devs[] = {
+	{USB_VPI(USB_VENDOR_BELKIN, USB_PRODUCT_BELKIN_F5U258, 0)},
+	{USB_VPI(USB_VENDOR_NETCHIP, USB_PRODUCT_NETCHIP_TURBOCONNECT, 0)},
+	{USB_VPI(USB_VENDOR_NETCHIP, USB_PRODUCT_NETCHIP_GADGETZERO, 0)},
+	{USB_VPI(USB_VENDOR_PROLIFIC, USB_PRODUCT_PROLIFIC_PL2301, 0)},
+	{USB_VPI(USB_VENDOR_PROLIFIC, USB_PRODUCT_PROLIFIC_PL2302, 0)},
+	{USB_VPI(USB_VENDOR_PROLIFIC, USB_PRODUCT_PROLIFIC_PL27A1, 0)},
+	{USB_VPI(USB_VENDOR_ANCHOR, USB_PRODUCT_ANCHOR_EZLINK, 0)},
+	{USB_VPI(USB_VENDOR_GENESYS, USB_PRODUCT_GENESYS_GL620USB, 0)},
+};
+
+DRIVER_MODULE(udbp, uhub, udbp_driver, udbp_modload, NULL);
 MODULE_DEPEND(udbp, netgraph, NG_ABI_VERSION, NG_ABI_VERSION, NG_ABI_VERSION);
 MODULE_DEPEND(udbp, usb, 1, 1, 1);
 MODULE_VERSION(udbp, 1);
+USB_PNP_HOST_INFO(udbp_devs);
 
 static int
 udbp_modload(module_t mod, int event, void *data)
@@ -287,15 +295,6 @@ udbp_modload(module_t mod, int event, void *data)
 	}
 	return (error);
 }
-
-static const STRUCT_USB_HOST_ID udbp_devs[] = {
-	{USB_VPI(USB_VENDOR_NETCHIP, USB_PRODUCT_NETCHIP_TURBOCONNECT, 0)},
-	{USB_VPI(USB_VENDOR_NETCHIP, USB_PRODUCT_NETCHIP_GADGETZERO, 0)},
-	{USB_VPI(USB_VENDOR_PROLIFIC, USB_PRODUCT_PROLIFIC_PL2301, 0)},
-	{USB_VPI(USB_VENDOR_PROLIFIC, USB_PRODUCT_PROLIFIC_PL2302, 0)},
-	{USB_VPI(USB_VENDOR_ANCHOR, USB_PRODUCT_ANCHOR_EZLINK, 0)},
-	{USB_VPI(USB_VENDOR_GENESYS, USB_PRODUCT_GENESYS_GL620USB, 0)},
-};
 
 static int
 udbp_probe(device_t dev)
@@ -416,9 +415,8 @@ udbp_bulk_read_callback(struct usb_xfer *xfer, usb_error_t error)
 		if (m == NULL) {
 			goto tr_setup;
 		}
-		MCLGET(m, M_NOWAIT);
 
-		if (!(m->m_flags & M_EXT)) {
+		if (!(MCLGET(m, M_NOWAIT))) {
 			m_freem(m);
 			goto tr_setup;
 		}
@@ -452,7 +450,6 @@ tr_setup:
 			usbd_transfer_start(sc->sc_xfer[UDBP_T_RD_CS]);
 		}
 		return;
-
 	}
 }
 
@@ -484,7 +481,6 @@ udbp_bulk_read_complete(node_p node, hook_p hook, void *arg1, int arg2)
 	m = sc->sc_bulk_in_buffer;
 
 	if (m) {
-
 		sc->sc_bulk_in_buffer = NULL;
 
 		if ((sc->sc_hook == NULL) ||
@@ -561,7 +557,6 @@ udbp_bulk_write_callback(struct usb_xfer *xfer, usb_error_t error)
 			usbd_transfer_start(sc->sc_xfer[UDBP_T_WR_CS]);
 		}
 		return;
-
 	}
 }
 
@@ -743,7 +738,7 @@ ng_udbp_rcvdata(hook_p hook, item_p item)
 
 /*
  * Do local shutdown processing..
- * We are a persistant device, we refuse to go away, and
+ * We are a persistent device, we refuse to go away, and
  * only remove our links and reset ourself.
  */
 static int
@@ -791,7 +786,7 @@ ng_udbp_connect(hook_p hook)
 {
 	struct udbp_softc *sc = NG_NODE_PRIVATE(NG_HOOK_NODE(hook));
 
-	/* probably not at splnet, force outward queueing */
+	/* force outward queueing */
 	NG_HOOK_FORCE_QUEUE(NG_HOOK_PEER(hook));
 
 	mtx_lock(&sc->sc_mtx);
@@ -822,13 +817,11 @@ ng_udbp_disconnect(hook_p hook)
 	int error = 0;
 
 	if (sc != NULL) {
-
 		mtx_lock(&sc->sc_mtx);
 
 		if (hook != sc->sc_hook) {
 			error = EINVAL;
 		} else {
-
 			/* stop bulk-in transfer */
 			usbd_transfer_stop(sc->sc_xfer[UDBP_T_RD_CS]);
 			usbd_transfer_stop(sc->sc_xfer[UDBP_T_RD]);

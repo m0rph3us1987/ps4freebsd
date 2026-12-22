@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005 Antoine Brodin
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _SYS_STACK_H_
@@ -31,33 +31,46 @@
 
 #include <sys/_stack.h>
 
-struct sbuf;
-
-/* MI Routines. */
-struct stack	*stack_create(void);
-void		 stack_destroy(struct stack *);
-int		 stack_put(struct stack *, vm_offset_t);
-void		 stack_copy(struct stack *, struct stack *);
-void		 stack_zero(struct stack *);
-void		 stack_print(struct stack *);
-void		 stack_print_ddb(struct stack *);
-void		 stack_print_short(struct stack *);
-void		 stack_print_short_ddb(struct stack *);
-void		 stack_sbuf_print(struct sbuf *, struct stack *);
-void		 stack_sbuf_print_ddb(struct sbuf *, struct stack *);
-#ifdef KTR
-void		 stack_ktr(u_int, const char *, int, struct stack *, u_int, int);
-#define	CTRSTACK(m, st, depth, cheap) do {				\
-	if (KTR_COMPILE & (m))						\
-		stack_ktr((m), __FILE__, __LINE__, st, depth, cheap);	\
-	} while(0)
-#else
-#define	CTRSTACK(m, st, depth, cheap)
+#ifdef _SYS_MALLOC_H_
+MALLOC_DECLARE(M_STACK);
 #endif
 
-/* MD Routine. */
+struct sbuf;
+
+enum stack_sbuf_fmt {
+	STACK_SBUF_FMT_NONE	= 0,
+	STACK_SBUF_FMT_LONG	= 1,
+	STACK_SBUF_FMT_COMPACT	= 2,
+};
+
+/* MI Routines. */
+struct stack	*stack_create(int);
+void		 stack_destroy(struct stack *);
+int		 stack_put(struct stack *, vm_offset_t);
+void		 stack_copy(const struct stack *, struct stack *);
+void		 stack_zero(struct stack *);
+void		 stack_print(const struct stack *);
+void		 stack_print_ddb(const struct stack *);
+void		 stack_print_short(const struct stack *);
+void		 stack_print_short_ddb(const struct stack *);
+void		 stack_sbuf_print(struct sbuf *, const struct stack *);
+void		 stack_sbuf_print_ddb(struct sbuf *, const struct stack *);
+int		 stack_sbuf_print_flags(struct sbuf *, const struct stack *,
+		     int, enum stack_sbuf_fmt);
+#ifdef KTR
+void		 stack_ktr(u_int, const char *, int, const struct stack *,
+		    u_int);
+#define	CTRSTACK(m, st, depth) do {					\
+	if (KTR_COMPILE & (m))						\
+		stack_ktr((m), __FILE__, __LINE__, st, depth);		\
+	} while (0)
+#else
+#define	CTRSTACK(m, st, depth)
+#endif
+
+/* MD Routines. */
 struct thread;
 void		 stack_save(struct stack *);
-void		 stack_save_td(struct stack *, struct thread *);
+int		 stack_save_td(struct stack *, struct thread *);
 
 #endif

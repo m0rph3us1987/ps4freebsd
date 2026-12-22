@@ -1,30 +1,36 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-AWKSRC=	${.CURDIR}/../../contrib/one-true-awk
+AWKSRC=	${SRCTOP}/contrib/one-true-awk
 .PATH: ${AWKSRC}
 
 PROG=	awk
-SRCS=	awkgram.y b.c lex.c lib.c main.c parse.c proctab.c run.c tran.c ytab.h
+SRCS=	awkgram.y b.c lex.c lib.c main.c parse.c proctab.c run.c tran.c awkgram.tab.h
 
 CFLAGS+= -DHAS_ISBLANK -I. -I${AWKSRC} -DFOPEN_MAX=64
 
 WARNS?=	1
 
-DPADD=	${LIBM}
-LDADD=	-lm
+LIBADD=	m
 
 LINKS=	${BINDIR}/awk ${BINDIR}/nawk
 MLINKS=	awk.1 nawk.1
 
-CLEANFILES= maketab proctab.c ytab.h
+CLEANFILES= maketab proctab.c awkgram.tab.h
 
-ytab.h: awkgram.h
-	ln -sf ${.ALLSRC} ${.TARGET}
+awkgram.tab.h: awkgram.h
+	ln -sf ${.ALLSRC:M*.h} ${.TARGET}
 
-proctab.c: maketab
-	./maketab > proctab.c
+proctab.c: awkgram.tab.h
+	${BTOOLSPATH:U.}/maketab awkgram.tab.h > proctab.c
 
+.if ${MACHINE} == "host" || ${MK_DIRDEPS_BUILD} == "no"
+DEPENDOBJS+= maketab
 build-tools: maketab
-maketab: ytab.h ${AWKSRC}/maketab.c
+proctab.c: maketab
+maketab: awkgram.tab.h ${BUILD_TOOLS_META}
+.endif
+
+HAS_TESTS=
+SUBDIR.${MK_TESTS}+= tests
 
 .include <bsd.prog.mk>

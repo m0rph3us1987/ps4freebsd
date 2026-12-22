@@ -59,6 +59,11 @@ static char sccsid[] = "@(#)glob.c	5.12 (Berkeley) 6/24/91";
 #include "sh.h"
 #include "glob.h"
 
+#ifndef HAVE_MBLEN
+#undef mblen
+#define mblen(_s,_n)	mbrlen((_s),(_n),NULL)
+#endif
+
 #undef Char
 #undef QUOTE
 #undef TILDE
@@ -95,7 +100,7 @@ static	int	 Lstat		(const char *, struct stat *);
 static	int	 Stat		(const char *, struct stat *sb);
 static 	Char 	*Strchr		(Char *, int);
 #ifdef DEBUG
-static	void	 qprintf	(const Char *);
+static	void	 qprintf	(const char *, const Char *);
 #endif
 
 #define	DOLLAR		'$'
@@ -142,12 +147,14 @@ globcharcoll(__Char c1, __Char c2, int cs)
 	c1 = towlower(c1);
 	c2 = towlower(c2);
     } else {
+#ifndef __FreeBSD__
 	/* This should not be here, but I'll rather leave it in than engage in
 	   a LC_COLLATE flamewar about a shell I don't use... */
 	if (iswlower(c1) && iswupper(c2))
 	    return (1);
 	if (iswupper(c1) && iswlower(c2))
 	    return (-1);
+#endif
     }
     s1[0] = c1;
     s2[0] = c2;
@@ -249,19 +256,20 @@ Strchr(Char *str, int ch)
 
 #ifdef DEBUG
 static void
-qprintf(const Char *s)
+qprintf(const char *pre, const Char *s)
 {
     const Char *p;
 
+    xprintf("%s", pre);
     for (p = s; *p; p++)
-	printf("%c", *p & 0xff);
-    printf("\n");
+	xprintf("%c", *p & 0xff);
+    xprintf("\n%s", pre);
     for (p = s; *p; p++)
-	printf("%c", *p & M_PROTECT ? '"' : ' ');
-    printf("\n");
+	xprintf("%c", *p & M_PROTECT ? '"' : ' ');
+    xprintf("\n%s", pre);
     for (p = s; *p; p++)
-	printf("%c", *p & M_META ? '_' : ' ');
-    printf("\n");
+	xprintf("%c", *p & M_META ? '_' : ' ');
+    xprintf("\n");
 }
 #endif /* DEBUG */
 
@@ -326,7 +334,7 @@ glob(const char *pattern, int flags, int (*errfunc) (const char *, int),
 	while ((c = *patnext++) != EOS) {
 #ifdef WIDE_STRINGS
 	    int len;
-	    
+
 	    len = mblen((const char *)(patnext - 1), MB_LEN_MAX);
 	    if (len == -1)
 		TCSH_IGNORE(mblen(NULL, 0));
@@ -393,7 +401,7 @@ glob(const char *pattern, int flags, int (*errfunc) (const char *, int),
 	     * to avoid exponential behavior
 	     */
 	    if (bufnext == patbuf || bufnext[-1] != M_ALL ||
-	       ((flags & GLOB_STAR) != 0 && 
+	       ((flags & GLOB_STAR) != 0 &&
 		 (bufnext - 1 == patbuf || bufnext[-2] != M_ALL ||
 		 bufnext - 2 == patbuf || bufnext[-3] != M_ALL)))
 		*bufnext++ = M_ALL;
@@ -405,7 +413,7 @@ glob(const char *pattern, int flags, int (*errfunc) (const char *, int),
     }
     *bufnext = EOS;
 #ifdef DEBUG
-    qprintf(patbuf);
+    qprintf("patbuf=", patbuf);
 #endif
 
     if ((err = glob1(patbuf, pglob, no_match)) != 0) {
@@ -414,13 +422,13 @@ glob(const char *pattern, int flags, int (*errfunc) (const char *, int),
     }
 
     /*
-     * If there was no match we are going to append the pattern 
+     * If there was no match we are going to append the pattern
      * if GLOB_NOCHECK was specified or if GLOB_NOMAGIC was specified
      * and the pattern did not contain any magic characters
      * GLOB_NOMAGIC is there just for compatibility with csh.
      */
-    if (pglob->gl_pathc == oldpathc && 
-	((flags & GLOB_NOCHECK) || 
+    if (pglob->gl_pathc == oldpathc &&
+	((flags & GLOB_NOCHECK) ||
 	 ((flags & GLOB_NOMAGIC) && !(pglob->gl_flags & GLOB_MAGCHAR)))) {
 	if (!(flags & GLOB_QUOTE))
 	    globextend(pattern, pglob);
@@ -433,6 +441,7 @@ glob(const char *pattern, int flags, int (*errfunc) (const char *, int),
 	    dest = copy;
 	    src = pattern;
 	    while (*src != EOS) {
+		/* Don't interpret quotes. The spec does not say we should do */
 		if (*src == QUOTE) {
 		    if (*++src == EOS)
 			--src;
@@ -550,7 +559,7 @@ One_Char_mbtowc(__Char *pwc, const Char *s, size_t n)
     return 1;
 #endif
 }
- 
+
 static int
 glob3(struct strbuf *pathbuf, const Char *pattern, const Char *restpattern,
       const Char *pglobstar, glob_t *pglob, int no_match)
@@ -580,7 +589,7 @@ glob3(struct strbuf *pathbuf, const Char *pattern, const Char *restpattern,
 	    break;
 	}
         pglobstar += width;
-    } 
+    }
 
     if (globstar) {
 	err = pglobstar==pattern && termstar==restpattern ?
@@ -628,7 +637,7 @@ glob3(struct strbuf *pathbuf, const Char *pattern, const Char *restpattern,
 		    continue;
 #endif
 	    if (match(pathbuf->s + orig_len, pattern, termstar,
-		(int)m_not) == no_match) 
+		(int)m_not) == no_match)
 		    continue;
 	    strbuf_append1(pathbuf, SEP);
 	    strbuf_terminate(pathbuf);
@@ -685,72 +694,94 @@ globextend(const char *path, glob_t *pglob)
 }
 
 /*
- * pattern matching function for filenames.  Each occurrence of the *
- * pattern causes a recursion level.
+ * pattern matching function for filenames.
  */
 static  int
 match(const char *name, const Char *pat, const Char *patend, int m_not)
 {
     int ok, negate_range;
+    const Char *patNext;
+    const char *nameNext, *nameStart, *nameEnd;
     Char c;
 
-    while (pat < patend) {
-	size_t lwk;
-	__Char wc, wk;
+    patNext = pat;
+    nameStart = nameNext = name;
+    nameEnd = NULL;
+
+    while (pat < patend || *name) {
+	size_t lwk, pwk;
+	__Char wc, wk, wc1;
 
 	c = *pat; /* Only for M_MASK bits */
-	pat += One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
+	if (*name == EOS)
+		nameEnd = name;
+
+	pwk = One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
 	lwk = one_mbtowc(&wk, name, MB_LEN_MAX);
 	switch (c & M_MASK) {
 	case M_ALL:
-	    while (pat < patend && (*pat & M_MASK) == M_ALL)  /* eat consecutive '*' */
-		pat += One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
-	    if (pat == patend)
-	        return (1);
-	    while (!match(name, pat, patend, m_not)) {
-		if (*name == EOS)
-		    return (0);
-		name += lwk;
-		lwk = one_mbtowc(&wk, name, MB_LEN_MAX);
+	    while ((*(pat + pwk) & M_MASK) == M_ALL) {
+		pat += pwk;
+		pwk = One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
 	    }
-	    return (1);
+	    patNext = pat;
+	    nameNext = name + lwk;
+	    pat += pwk;
+	    continue;
 	case M_ONE:
 	    if (*name == EOS)
-		return (0);
+		break;
 	    name += lwk;
-	    break;
+	    pat += pwk;
+	    continue;
 	case M_SET:
 	    ok = 0;
 	    if (*name == EOS)
-		return (0);
+		break;
+	    pat += pwk;
+	    pwk = One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
 	    name += lwk;
-	    if ((negate_range = ((*pat & M_MASK) == m_not)) != 0)
-		++pat;
+	    if ((negate_range = ((*pat & M_MASK) == m_not)) != 0) {
+		pat += pwk;
+		pwk = One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
+	    }
+	    wc1 = wc;
 	    while ((*pat & M_MASK) != M_END) {
-		pat += One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
 		if ((*pat & M_MASK) == M_RNG) {
 		    __Char wc2;
 
-		    pat++;
-		    pat += One_Char_mbtowc(&wc2, pat, MB_LEN_MAX);
-		    if (globcharcoll(wc, wk, 0) <= 0 &&
+		    pat += pwk;
+		    pwk = One_Char_mbtowc(&wc2, pat, MB_LEN_MAX);
+		    if (globcharcoll(wc1, wk, 0) <= 0 &&
 			globcharcoll(wk, wc2, 0) <= 0)
 			ok = 1;
 		} else if (wc == wk)
 		    ok = 1;
+		pat += pwk;
+		wc1 = wc;
+		pwk = One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
 	    }
-	    pat += One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
+	    pat += pwk;
+	    pwk = One_Char_mbtowc(&wc, pat, MB_LEN_MAX);
 	    if (ok == negate_range)
-		return (0);
-	    break;
+		break;
+	    continue;
 	default:
 	    if (*name == EOS || samecase(wk) != samecase(wc))
-		return (0);
+		break;
 	    name += lwk;
-	    break;
+	    pat += pwk;
+	    continue;
 	}
+	if (nameNext != nameStart
+	    && (nameEnd == NULL || nameNext <= nameEnd)) {
+	    pat = patNext;
+	    name = nameNext;
+	    continue;
+	}
+	return 0;
     }
-    return (*name == EOS);
+    return 1;
 }
 
 /* free allocated data belonging to a glob_t structure */

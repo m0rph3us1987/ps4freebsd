@@ -1,5 +1,8 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2011 Nathan Whitehorn
+ * Copyright (c) 2014 Devin Teske <dteske@FreeBSD.org>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -22,118 +25,217 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
-#include <stdio.h>
+
+#include <archive.h>
+#include <ctype.h>
+#include <bsddialog.h>
+#include <bsddialog_progressview.h>
+#include <err.h>
 #include <errno.h>
 #include <limits.h>
-#include <archive.h>
-#include <dialog.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
-static int extract_files(int nfiles, const char **files);
+#include "opt_osname.h"
+
+/* Data to process */
+static const char *distdir = NULL;
+static struct archive *archive = NULL;
+
+/* Function prototypes */
+static void	sig_int(int sig);
+static int	count_files(const char *file);
+static int	extract_files(struct bsddialog_fileminibar *file);
+
+#define _errx(...) (bsddialog_end(), errx(__VA_ARGS__))
 
 int
 main(void)
 {
-	char *diststring;
-	const char **dists;
-	int i, retval, ndists = 0;
+	char *chrootdir;
+	char *distributions;
+	char *distribs, *distrib;
+	int retval;
+	size_t minibar_size = sizeof(struct bsddialog_fileminibar);
+	unsigned int nminibars;
+	struct bsddialog_fileminibar *dists;
+	struct bsddialog_progviewconf pvconf;
+	struct bsddialog_conf conf;
+	struct sigaction act;
+	char error[PATH_MAX + 512];
 
-	if (getenv("DISTRIBUTIONS") == NULL) {
-		fprintf(stderr, "DISTRIBUTIONS variable is not set\n");
-		return (1);
+	if ((distributions = getenv("DISTRIBUTIONS")) == NULL)
+		errx(EXIT_FAILURE, "DISTRIBUTIONS variable is not set");
+	if ((distdir = getenv("BSDINSTALL_DISTDIR")) == NULL)
+		distdir = "";
+	if ((distribs = strdup(distributions)) == NULL)
+		errx(EXIT_FAILURE, "memory error");
+
+	if (bsddialog_init() == BSDDIALOG_ERROR)
+		errx(EXIT_FAILURE, "Error libbsdialog: %s",
+		    bsddialog_geterror());
+	bsddialog_initconf(&conf);
+	bsddialog_backtitle(&conf, OSNAME " Installer");
+	bsddialog_infobox(&conf,
+	    "Checking distribution archives.\nPlease wait...", 4, 35);
+
+	/* Parse $DISTRIBUTIONS */
+	nminibars = 0;
+	dists = NULL;
+	while ((distrib = strsep(&distribs, "\t\n\v\f\r ")) != NULL) {
+		if (strlen(distrib) == 0)
+			continue;
+
+		/* Allocate a new struct for the distribution */
+		dists = realloc(dists, (nminibars + 1) * minibar_size);
+		if (dists == NULL)
+			_errx(EXIT_FAILURE, "Out of memory!");
+
+		/* Set file path */
+		dists[nminibars].path = distrib;
+
+		/* Set mini bar label */
+		dists[nminibars].label = strrchr(dists[nminibars].path, '/');
+		if (dists[nminibars].label == NULL)
+			dists[nminibars].label = dists[nminibars].path;
+
+		/* Set initial length in files (-1 == error) */
+		dists[nminibars].size = count_files(dists[nminibars].path);
+		if (dists[nminibars].size < 0) {
+			bsddialog_end();
+			return (EXIT_FAILURE);
+		}
+
+		/* Set initial status and implicitly miniperc to pending */
+		dists[nminibars].status = BSDDIALOG_MG_PENDING;
+
+		/* Set initial read */
+		dists[nminibars].read = 0;
+
+		nminibars += 1;
 	}
 
-	diststring = strdup(getenv("DISTRIBUTIONS"));
-	for (i = 0; diststring[i] != 0; i++)
-		if (isspace(diststring[i]) && !isspace(diststring[i+1]))
-			ndists++;
-	ndists++; /* Last one */
-
-	dists = calloc(ndists, sizeof(const char *));
-	if (dists == NULL) {
-		fprintf(stderr, "Out of memory!\n");
-		free(diststring);
-		return (1);
+	/* Optionally chdir(2) into $BSDINSTALL_CHROOT */
+	chrootdir = getenv("BSDINSTALL_CHROOT");
+	if (chrootdir != NULL && chdir(chrootdir) != 0) {
+		snprintf(error, sizeof(error),
+		    "Could not change to directory %s: %s\n",
+		    chrootdir, strerror(errno));
+		conf.title = "Error";
+		bsddialog_msgbox(&conf, error, 0, 0);
+		bsddialog_end();
+		return (EXIT_FAILURE);
 	}
 
-	for (i = 0; i < ndists; i++)
-		dists[i] = strsep(&diststring, " \t");
+	/* Set cleanup routine for Ctrl-C action */
+	act.sa_handler = sig_int;
+	sigaction(SIGINT, &act, 0);
 
-	init_dialog(stdin, stdout);
-	dialog_vars.backtitle = __DECONST(char *, "FreeBSD Installer");
-	dlg_put_backtitle();
+	conf.title = "Archive Extraction";
+	conf.auto_minwidth = 40;
+	pvconf.callback	= extract_files;
+	pvconf.refresh = 1;
+	pvconf.fmtbottomstr = "%10lli files read @ %'9.1f files/sec.";
+	bsddialog_total_progview = 0;
+	bsddialog_interruptprogview = bsddialog_abortprogview = false;
+	retval = bsddialog_progressview(&conf,
+	    "\nExtracting distribution files...\n", 0, 0,
+	    &pvconf, nminibars, dists);
 
-	if (chdir(getenv("BSDINSTALL_CHROOT")) != 0) {
-		char error[512];
-		sprintf(error, "Could could change to directory %s: %s\n",
-		    getenv("BSDINSTALL_DISTDIR"), strerror(errno));
-		dialog_msgbox("Error", error, 0, 0, TRUE);
-		end_dialog();
-		return (1);
+	if (retval == BSDDIALOG_ERROR) {
+		fprintf(stderr, "progressview error: %s\n",
+		    bsddialog_geterror());
 	}
 
-	retval = extract_files(ndists, dists);
+	bsddialog_end();
 
-	end_dialog();
-
-	free(diststring);
+	free(distribs);
 	free(dists);
 
 	return (retval);
 }
 
+static void
+sig_int(int sig __unused)
+{
+	bsddialog_interruptprogview = true;
+}
+
+/*
+ * Returns number of files in archive file. Parses $BSDINSTALL_DISTDIR/MANIFEST
+ * if it exists, otherwise uses archive(3) to read the archive file.
+ */
 static int
 count_files(const char *file)
 {
-	struct archive *archive;
-	struct archive_entry *entry;
 	static FILE *manifest = NULL;
-	char path[MAXPATHLEN];
-	char errormsg[512];
-	int file_count, err;
+	char *p;
+	int file_count;
+	int retval;
+	size_t span;
+	struct archive_entry *entry;
+	char line[512];
+	char path[PATH_MAX];
+	char errormsg[PATH_MAX + 512];
+	struct bsddialog_conf conf;
 
 	if (manifest == NULL) {
-		sprintf(path, "%s/MANIFEST", getenv("BSDINSTALL_DISTDIR"));
+		snprintf(path, sizeof(path), "%s/MANIFEST", distdir);
 		manifest = fopen(path, "r");
 	}
 
 	if (manifest != NULL) {
-		char line[512];
-		char *tok1, *tok2;
-
 		rewind(manifest);
 		while (fgets(line, sizeof(line), manifest) != NULL) {
-			tok2 = line;
-			tok1 = strsep(&tok2, "\t");
-			if (tok1 == NULL || strcmp(tok1, file) != 0)
+			p = &line[0];
+			span = strcspn(p, "\t") ;
+			if (span < 1 || strncmp(p, file, span) != 0)
 				continue;
 
 			/*
 			 * We're at the right manifest line. The file count is
 			 * in the third element
 			 */
-			tok1 = strsep(&tok2, "\t");
-			tok1 = strsep(&tok2, "\t");
-			if (tok1 != NULL)
-				return atoi(tok1);
+			span = strcspn(p += span + (*p != '\0' ? 1 : 0), "\t");
+			span = strcspn(p += span + (*p != '\0' ? 1 : 0), "\t");
+			if (span > 0) {
+				file_count = (int)strtol(p, (char **)NULL, 10);
+				if (file_count == 0 && errno == EINVAL)
+					continue;
+				return (file_count);
+			}
 		}
 	}
 
-	/* Either we didn't have a manifest, or this archive wasn't there */
-	archive = archive_read_new();
+	/*
+	 * Either no manifest, or manifest didn't mention this archive.
+	 * Use archive(3) to read the archive, counting files within.
+	 */
+	bsddialog_initconf(&conf);
+	if ((archive = archive_read_new()) == NULL) {
+		snprintf(errormsg, sizeof(errormsg),
+		    "Error: %s\n", archive_error_string(NULL));
+		conf.title = "Extract Error";
+		bsddialog_msgbox(&conf, errormsg, 0, 0);
+		return (-1);
+	}
 	archive_read_support_format_all(archive);
-	archive_read_support_compression_all(archive);
-	sprintf(path, "%s/%s", getenv("BSDINSTALL_DISTDIR"), file);
-	err = archive_read_open_filename(archive, path, 4096);
-	if (err != ARCHIVE_OK) {
+	archive_read_support_filter_all(archive);
+	snprintf(path, sizeof(path), "%s/%s", distdir, file);
+	retval = archive_read_open_filename(archive, path, 4096);
+	if (retval != ARCHIVE_OK) {
 		snprintf(errormsg, sizeof(errormsg),
 		    "Error while extracting %s: %s\n", file,
 		    archive_error_string(archive));
-		dialog_msgbox("Extract Error", errormsg, 0, 0, TRUE);
+		conf.title = "Extract Error";
+		bsddialog_msgbox(&conf, errormsg, 0, 0);
+		archive = NULL;
 		return (-1);
 	}
 
@@ -141,101 +243,91 @@ count_files(const char *file)
 	while (archive_read_next_header(archive, &entry) == ARCHIVE_OK)
 		file_count++;
 	archive_read_free(archive);
+	archive = NULL;
 
 	return (file_count);
 }
 
 static int
-extract_files(int nfiles, const char **files)
+extract_files(struct bsddialog_fileminibar *file)
 {
-	const char *items[nfiles*2];
-	char path[PATH_MAX];
-	int archive_files[nfiles];
-	int total_files, current_files, archive_file;
-	struct archive *archive;
+	int retval;
 	struct archive_entry *entry;
-	char errormsg[512];
-	char status[8];
-	int i, err, progress, last_progress;
+	char path[PATH_MAX];
+	char errormsg[PATH_MAX + 512];
+	struct bsddialog_conf conf;
 
-	err = 0;
-	progress = 0;
-	
-	/* Make the transfer list for dialog */
-	for (i = 0; i < nfiles; i++) {
-		items[i*2] = strrchr(files[i], '/');
-		if (items[i*2] != NULL)
-			items[i*2]++;
-		else
-			items[i*2] = files[i];
-		items[i*2 + 1] = "Pending";
-	}
+	bsddialog_initconf(&conf);
 
-	dialog_msgbox("",
-	    "Checking distribution archives.\nPlease wait...", 0, 0, FALSE);
-
-	/* Count all the files */
-	total_files = 0;
-	for (i = 0; i < nfiles; i++) {
-		archive_files[i] = count_files(files[i]);
-		if (archive_files[i] < 0)
-			return (-1);
-		total_files += archive_files[i];
-	}
-
-	current_files = 0;
-
-	for (i = 0; i < nfiles; i++) {
-		archive = archive_read_new();
-		archive_read_support_format_all(archive);
-		archive_read_support_compression_all(archive);
-		sprintf(path, "%s/%s", getenv("BSDINSTALL_DISTDIR"), files[i]);
-		err = archive_read_open_filename(archive, path, 4096);
-
-		items[i*2 + 1] = "In Progress";
-		archive_file = 0;
-
-		while ((err = archive_read_next_header(archive, &entry)) ==
-		    ARCHIVE_OK) {
-			last_progress = progress;
-			progress = (current_files*100)/total_files; 
-
-			sprintf(status, "-%d",
-			    (archive_file*100)/archive_files[i]);
-			items[i*2 + 1] = status;
-
-			if (progress > last_progress)
-				dialog_mixedgauge("Archive Extraction",
-				    "Extracting distribution files...", 0, 0,
-				    progress, nfiles,
-				    __DECONST(char **, items));
-
-			err = archive_read_extract(archive, entry,
-			    ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_OWNER |
-			    ARCHIVE_EXTRACT_PERM | ARCHIVE_EXTRACT_ACL |
-			    ARCHIVE_EXTRACT_XATTR | ARCHIVE_EXTRACT_FFLAGS);
-
-			if (err != ARCHIVE_OK)
-				break;
-
-			archive_file++;
-			current_files++;
-		}
-
-		items[i*2 + 1] = "Done";
-
-		if (err != ARCHIVE_EOF) {
+	/* Open the archive if necessary */
+	if (archive == NULL) {
+		if ((archive = archive_read_new()) == NULL) {
 			snprintf(errormsg, sizeof(errormsg),
-			    "Error while extracting %s: %s\n", items[i*2],
-			    archive_error_string(archive));
-			items[i*2 + 1] = "Failed";
-			dialog_msgbox("Extract Error", errormsg, 0, 0,
-			    TRUE);
-			return (err);
+			    "Error: %s\n", archive_error_string(NULL));
+			conf.title = "Extract Error";
+			bsddialog_msgbox(&conf, errormsg, 0, 0);
+			bsddialog_abortprogview = true;
+			return (-1);
 		}
-
-		archive_read_free(archive);
+		archive_read_support_format_all(archive);
+		archive_read_support_filter_all(archive);
+		snprintf(path, sizeof(path), "%s/%s", distdir, file->path);
+		retval = archive_read_open_filename(archive, path, 4096);
+		if (retval != 0) {
+			snprintf(errormsg, sizeof(errormsg),
+			    "Error opening %s: %s\n", file->label,
+			    archive_error_string(archive));
+			conf.title = "Extract Error";
+			bsddialog_msgbox(&conf, errormsg, 0, 0);
+			file->status = BSDDIALOG_MG_FAILED;
+			bsddialog_abortprogview = true;
+			return (-1);
+		}
 	}
 
-	return (0);
+	/* Read the next archive header */
+	retval = archive_read_next_header(archive, &entry);
+
+	/* If that went well, perform the extraction */
+	if (retval == ARCHIVE_OK)
+		retval = archive_read_extract(archive, entry,
+		    ARCHIVE_EXTRACT_SECURE_NODOTDOT |
+		    ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS |
+		    ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_OWNER |
+		    ARCHIVE_EXTRACT_PERM | ARCHIVE_EXTRACT_ACL |
+		    ARCHIVE_EXTRACT_XATTR | ARCHIVE_EXTRACT_FFLAGS);
+
+	/* Test for either EOF or error */
+	if (retval == ARCHIVE_EOF) {
+		archive_read_free(archive);
+		archive = NULL;
+		file->status = BSDDIALOG_MG_DONE; /*Done*/;
+		return (100);
+	} else if (retval != ARCHIVE_OK &&
+	    !(retval == ARCHIVE_WARN &&
+	    strcmp(archive_error_string(archive), "Can't restore time") == 0)) {
+		/*
+		 * Print any warning/error messages except inability to set
+		 * ctime/mtime, which is not fatal, or even interesting,
+		 * for our purposes. Would be nice if this were a libarchive
+		 * option.
+		 */
+		snprintf(errormsg, sizeof(errormsg),
+		    "Error while extracting %s: %s\n", file->label,
+		    archive_error_string(archive));
+		conf.title = "Extract Error";
+		bsddialog_msgbox(&conf, errormsg, 0, 0);
+		file->status = BSDDIALOG_MG_FAILED; /* Failed */
+		bsddialog_abortprogview = true;
+		return (-1);
+	}
+
+	bsddialog_total_progview++;
+	file->read++;
+
+	/* Calculate [overall] percentage of completion (if possible) */
+	if (file->size >= 0)
+		return (file->read * 100 / file->size);
+	else
+		return (-1);
 }

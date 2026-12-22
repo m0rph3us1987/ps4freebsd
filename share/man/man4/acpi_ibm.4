@@ -23,14 +23,12 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd June 24, 2012
+.Dd June 22, 2026
 .Dt ACPI_IBM 4
 .Os
 .Sh NAME
 .Nm acpi_ibm
-.Nd "ACPI extras driver for IBM laptops"
+.Nd "ThinkPad ACPI extras driver"
 .Sh SYNOPSIS
 To compile this driver into the kernel,
 place the following line in your
@@ -48,7 +46,7 @@ acpi_ibm_load="YES"
 .Sh DESCRIPTION
 The
 .Nm
-driver provides support for hotkeys and other components of IBM laptops.
+driver provides support for hotkeys and other components of ThinkPad laptops.
 The main purpose of this driver is to provide an interface,
 accessible via
 .Xr sysctl 8
@@ -74,7 +72,7 @@ sysctl, is set to
 .Va availmask
 by default, a value representing all possible keypress events on the specific
 ThinkPad model.
-.Ss Xr devd 8 Ss Events
+.Ss Xr devd 8 Events
 Hotkey events received by
 .Xr devd 8
 provide the following information:
@@ -143,16 +141,16 @@ Volume Down
 Mute
 .It Li 0x18
 Access IBM Button
+.It Li 0x1b
+Mic Mute Button
 .El
-.Ss Xr led 4 Ss Interface
+.Ss Xr led 4 Interface
 The
 .Nm
 driver provides a
 .Xr led 4
 interface for the ThinkLight.
-The ThinkLight can be made to blink by writing
-.Tn ASCII
-strings to the
+The ThinkLight can be made to blink by writing ASCII strings to the
 .Pa /dev/led/thinklight
 device.
 .Sh SYSCTL VARIABLES
@@ -234,6 +232,8 @@ Volume Down
 Mute
 .It Li 8388608
 Access IBM Button
+.It Li 67108864
+Mic Mute
 .El
 .It Va dev.acpi_ibm.0.hotkey
 (read-only)
@@ -273,6 +273,9 @@ Current brightness level of the display.
 Speaker volume.
 .It Va dev.acpi_ibm.0.mute
 Indicates, whether the speakers are muted or not.
+.It Va dev.acpi_ibm.0.mic_led
+Indicates, whether the microphone mute led (present on some model) is on or not.
+Note that this does not mean that the microphone input is muted.
 .It Va dev.acpi_ibm.0.thinklight
 Indicates, whether the ThinkLight keyboard light is activated or not.
 .It Va dev.acpi_ibm.0.bluetooth
@@ -289,7 +292,12 @@ fan control might overheat the ThinkPad and lead to permanent damage if the
 is not set accordingly.
 .It Va dev.acpi_ibm.0.fan_level
 Indicates at what speed the fan should run when being in manual mode.
-Values are ranging from 0 (off) to 7 (max).
+Valid values range from 0 (off) to 7 (max) and 8.
+Level 8 is used by the driver to set the fan in unthrottled mode.
+In this mode, the fan is set to spin freely and will quickly reach a very
+high speed.
+Use this mode only if absolutely necessary, e.g., if the system has reached its
+critical temperature and it is about to shut down.
 The resulting speed differs from model to model.
 On a T41p this is as follows:
 .Pp
@@ -302,6 +310,8 @@ off
 ~3600 RPM
 .It Li 6, 7
 ~4300 RPM
+.It Li 8
+~6400 RPM (Full-speed, unthrottled)
 .El
 .It Va dev.acpi_ibm.0.fan_speed
 (read-only)
@@ -344,7 +354,7 @@ when
 is set to 1.
 Events are specified as a whitespace-separated list of event code in
 hexadecimal or decimal form.
-Note that the event maybe handled twice (eg. Brightness up/down) if ACPI BIOS
+Note that the event maybe handled twice (e.g., Brightness up/down) if ACPI BIOS
 already handled the event.
 .El
 .Pp
@@ -437,6 +447,17 @@ case ${NOTIFY} in
                         MESSAGE="volume unmuted"
                 fi
                 ;;
+	0x1b)
+		LEVEL=`sysctl -n dev.acpi_ibm.0.mic_led`
+		if [ $LEVEL -eq 0 ]; then
+			sysctl dev.acpi_ibm.0.mic_led=1
+			mixer rec.volume=0
+		fi
+		if [ $LEVEL -eq 1 ]; then
+			sysctl dev.acpi_ibm.0.mic_led=0
+			mixer rec.volume=30%
+		fi
+		;;
         *)
                 ;;
 esac
@@ -460,7 +481,6 @@ in
 .Bd -literal -offset indent
 dev.acpi_ibm.0.handlerevents=0x04\\ 0x10\\ 0x11
 .Ed
-.Pp
 .Sh SEE ALSO
 .Xr acpi 4 ,
 .Xr led 4 ,
@@ -477,10 +497,10 @@ device driver first appeared in
 The
 .Nm
 driver was written by
-.An Takanori Watanabe Aq takawata@FreeBSD.org
+.An Takanori Watanabe Aq Mt takawata@FreeBSD.org
 and later mostly rewritten by
-.An Markus Brueffer Aq markus@FreeBSD.org .
+.An Markus Brueffer Aq Mt markus@FreeBSD.org .
 This manual page was written by
-.An Christian Brueffer Aq brueffer@FreeBSD.org
+.An Christian Brueffer Aq Mt brueffer@FreeBSD.org
 and
-.An Markus Brueffer Aq markus@FreeBSD.org .
+.An Markus Brueffer Aq Mt markus@FreeBSD.org .

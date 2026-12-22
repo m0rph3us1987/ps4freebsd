@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 IronPort Systems
  * All rights reserved.
  *
@@ -50,14 +52,10 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_compat.h"
 #include "opt_mfi.h"
 
-#include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/abi_compat.h>
 #include <sys/sysctl.h>
 #include <sys/malloc.h>
 #include <sys/kernel.h>
@@ -67,7 +65,6 @@ __FBSDID("$FreeBSD$");
 #include <sys/conf.h>
 #include <sys/eventhandler.h>
 #include <sys/rman.h>
-#include <sys/bus_dma.h>
 #include <sys/bio.h>
 #include <sys/ioccom.h>
 #include <sys/uio.h>
@@ -130,35 +127,30 @@ static int mfi_check_command_pre(struct mfi_softc *sc, struct mfi_command *cm);
 static void mfi_check_command_post(struct mfi_softc *sc, struct mfi_command *cm);
 static int mfi_check_for_sscd(struct mfi_softc *sc, struct mfi_command *cm);
 
-SYSCTL_NODE(_hw, OID_AUTO, mfi, CTLFLAG_RD, 0, "MFI driver parameters");
+SYSCTL_NODE(_hw, OID_AUTO, mfi, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "MFI driver parameters");
 static int	mfi_event_locale = MFI_EVT_LOCALE_ALL;
-TUNABLE_INT("hw.mfi.event_locale", &mfi_event_locale);
 SYSCTL_INT(_hw_mfi, OID_AUTO, event_locale, CTLFLAG_RWTUN, &mfi_event_locale,
            0, "event message locale");
 
 static int	mfi_event_class = MFI_EVT_CLASS_INFO;
-TUNABLE_INT("hw.mfi.event_class", &mfi_event_class);
 SYSCTL_INT(_hw_mfi, OID_AUTO, event_class, CTLFLAG_RWTUN, &mfi_event_class,
            0, "event message class");
 
 static int	mfi_max_cmds = 128;
-TUNABLE_INT("hw.mfi.max_cmds", &mfi_max_cmds);
 SYSCTL_INT(_hw_mfi, OID_AUTO, max_cmds, CTLFLAG_RDTUN, &mfi_max_cmds,
 	   0, "Max commands limit (-1 = controller limit)");
 
 static int	mfi_detect_jbod_change = 1;
-TUNABLE_INT("hw.mfi.detect_jbod_change", &mfi_detect_jbod_change);
 SYSCTL_INT(_hw_mfi, OID_AUTO, detect_jbod_change, CTLFLAG_RWTUN,
 	   &mfi_detect_jbod_change, 0, "Detect a change to a JBOD");
 
 int		mfi_polled_cmd_timeout = MFI_POLL_TIMEOUT_SECS;
-TUNABLE_INT("hw.mfi.polled_cmd_timeout", &mfi_polled_cmd_timeout);
 SYSCTL_INT(_hw_mfi, OID_AUTO, polled_cmd_timeout, CTLFLAG_RWTUN,
 	   &mfi_polled_cmd_timeout, 0,
 	   "Polled command timeout - used for firmware flash etc (in seconds)");
 
 static int	mfi_cmd_timeout = MFI_CMD_TIMEOUT;
-TUNABLE_INT("hw.mfi.cmd_timeout", &mfi_cmd_timeout);
 SYSCTL_INT(_hw_mfi, OID_AUTO, cmd_timeout, CTLFLAG_RWTUN, &mfi_cmd_timeout,
 	   0, "Command timeout (in seconds)");
 
@@ -367,7 +359,6 @@ mfi_addr_cb(void *arg, bus_dma_segment_t *segs, int nsegs, int error)
 	*addr = segs[0].ds_addr;
 }
 
-
 int
 mfi_attach(struct mfi_softc *sc)
 {
@@ -375,12 +366,10 @@ mfi_attach(struct mfi_softc *sc)
 	int error, commsz, framessz, sensesz;
 	int frames, unit, max_fw_sge, max_fw_cmds;
 	uint32_t tb_mem_size = 0;
+	struct cdev *dev_t;
 
 	if (sc == NULL)
 		return EINVAL;
-
-	device_printf(sc->mfi_dev, "Megaraid SAS driver Ver %s \n",
-	    MEGASAS_VERSION);
 
 	mtx_init(&sc->mfi_io_lock, "MFI I/O lock", NULL, MTX_DEF);
 	sx_init(&sc->mfi_config_lock, "MFI config");
@@ -426,7 +415,6 @@ mfi_attach(struct mfi_softc *sc)
 		sc->mfi_issue_cmd = mfi_issue_cmd_ppc;
 	}
 
-
 	/* Before we get too far, see if the firmware is working */
 	if ((error = mfi_transition_firmware(sc)) != 0) {
 		device_printf(sc->mfi_dev, "Firmware not in READY state, "
@@ -463,7 +451,7 @@ mfi_attach(struct mfi_softc *sc)
 	/*
 	 * Get information needed for sizing the contiguous memory for the
 	 * frame pool.  Size down the sgl parameter since we know that
-	 * we will never need more than what's required for MAXPHYS.
+	 * we will never need more than what's required for MFI_MAXPHYS.
 	 * It would be nice if these constants were available at runtime
 	 * instead of compile time.
 	 */
@@ -544,7 +532,7 @@ mfi_attach(struct mfi_softc *sc)
 
 		/*
 		  Allocate DMA memory mapping for MPI2 IOC Init descriptor,
-		  we are taking it diffrent from what we have allocated for Request
+		  we are taking it different from what we have allocated for Request
 		  and reply descriptors to avoid confusion later
 		*/
 		tb_mem_size = sizeof(struct MPI2_IOC_INIT_REQUEST);
@@ -769,9 +757,14 @@ mfi_attach(struct mfi_softc *sc)
 	sc->mfi_cdev = make_dev(&mfi_cdevsw, unit, UID_ROOT, GID_OPERATOR,
 	    0640, "mfi%d", unit);
 	if (unit == 0)
-		make_dev_alias(sc->mfi_cdev, "megaraid_sas_ioctl_node");
+		make_dev_alias_p(MAKEDEV_CHECKNAME | MAKEDEV_WAITOK, &dev_t,
+		    sc->mfi_cdev, "%s", "megaraid_sas_ioctl_node");
 	if (sc->mfi_cdev != NULL)
 		sc->mfi_cdev->si_drv1 = sc;
+	SYSCTL_ADD_STRING(device_get_sysctl_ctx(sc->mfi_dev),
+	    SYSCTL_CHILDREN(device_get_sysctl_tree(sc->mfi_dev)),
+	    OID_AUTO, "driver_version", CTLFLAG_RD, MEGASAS_VERSION,
+	    strlen(MEGASAS_VERSION), "driver version");
 	SYSCTL_ADD_INT(device_get_sysctl_ctx(sc->mfi_dev),
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(sc->mfi_dev)),
 	    OID_AUTO, "delete_busy_volumes", CTLFLAG_RW,
@@ -782,11 +775,11 @@ mfi_attach(struct mfi_softc *sc)
 	    &sc->mfi_keep_deleted_volumes, 0,
 	    "Don't detach the mfid device for a busy volume that is deleted");
 
-	device_add_child(sc->mfi_dev, "mfip", -1);
-	bus_generic_attach(sc->mfi_dev);
+	device_add_child(sc->mfi_dev, "mfip", DEVICE_UNIT_ANY);
+	bus_attach_children(sc->mfi_dev);
 
 	/* Start the timeout watchdog */
-	callout_init(&sc->mfi_watchdog_callout, CALLOUT_MPSAFE);
+	callout_init(&sc->mfi_watchdog_callout, 1);
 	callout_reset(&sc->mfi_watchdog_callout, mfi_cmd_timeout * hz,
 	    mfi_timeout, sc);
 
@@ -1268,8 +1261,6 @@ mfi_startup(void *arg)
 
 	sc = (struct mfi_softc *)arg;
 
-	config_intrhook_disestablish(&sc->mfi_ich);
-
 	sc->mfi_enable_intr(sc);
 	sx_xlock(&sc->mfi_config_lock);
 	mtx_lock(&sc->mfi_io_lock);
@@ -1278,6 +1269,8 @@ mfi_startup(void *arg)
 	    mfi_syspdprobe(sc);
 	mtx_unlock(&sc->mfi_io_lock);
 	sx_xunlock(&sc->mfi_config_lock);
+
+	config_intrhook_disestablish(&sc->mfi_ich);
 }
 
 static void
@@ -1332,7 +1325,6 @@ mfi_shutdown(struct mfi_softc *sc)
 	struct mfi_dcmd_frame *dcmd;
 	struct mfi_command *cm;
 	int error;
-
 
 	if (sc->mfi_aen_cm != NULL) {
 		sc->cm_aen_abort = 1;
@@ -1431,9 +1423,9 @@ mfi_syspdprobe(struct mfi_softc *sc)
 		if (found == 0) {
 			printf("DELETE\n");
 			mtx_unlock(&sc->mfi_io_lock);
-			mtx_lock(&Giant);
+			bus_topo_lock();
 			device_delete_child(sc->mfi_dev, syspd->pd_dev);
-			mtx_unlock(&Giant);
+			bus_topo_unlock();
 			mtx_lock(&sc->mfi_io_lock);
 		}
 	}
@@ -1591,9 +1583,9 @@ mfi_decode_evt(struct mfi_softc *sc, struct mfi_evt_detail *detail)
 			KASSERT(ld != NULL, ("volume dissappeared"));
 			*/
 			if (ld != NULL) {
-				mtx_lock(&Giant);
+				bus_topo_lock();
 				device_delete_child(sc->mfi_dev, ld->ld_dev);
-				mtx_unlock(&Giant);
+				bus_topo_unlock();
 			}
 		}
 		break;
@@ -1608,11 +1600,11 @@ mfi_decode_evt(struct mfi_softc *sc, struct mfi_evt_detail *detail)
 				    pd_link) {
 					if (syspd->pd_id ==
 					    detail->args.pd.device_id) {
-						mtx_lock(&Giant);
+						bus_topo_lock();
 						device_delete_child(
 						    sc->mfi_dev,
 						    syspd->pd_dev);
-						mtx_unlock(&Giant);
+						bus_topo_unlock();
 						break;
 					}
 				}
@@ -1929,19 +1921,20 @@ mfi_add_ld_complete(struct mfi_command *cm)
 	mfi_release_command(cm);
 
 	mtx_unlock(&sc->mfi_io_lock);
-	mtx_lock(&Giant);
-	if ((child = device_add_child(sc->mfi_dev, "mfid", -1)) == NULL) {
+	bus_topo_lock();
+	if ((child = device_add_child(sc->mfi_dev, "mfid",
+	    DEVICE_UNIT_ANY)) == NULL) {
 		device_printf(sc->mfi_dev, "Failed to add logical disk\n");
 		free(ld_info, M_MFIBUF);
-		mtx_unlock(&Giant);
+		bus_topo_unlock();
 		mtx_lock(&sc->mfi_io_lock);
 		return;
 	}
 
 	device_set_ivars(child, ld_info);
 	device_set_desc(child, "MFI Logical Disk");
-	bus_generic_attach(sc->mfi_dev);
-	mtx_unlock(&Giant);
+	bus_attach_children(sc->mfi_dev);
+	bus_topo_unlock();
 	mtx_lock(&sc->mfi_io_lock);
 }
 
@@ -2017,19 +2010,20 @@ mfi_add_sys_pd_complete(struct mfi_command *cm)
 	mfi_release_command(cm);
 
 	mtx_unlock(&sc->mfi_io_lock);
-	mtx_lock(&Giant);
-	if ((child = device_add_child(sc->mfi_dev, "mfisyspd", -1)) == NULL) {
+	bus_topo_lock();
+	if ((child = device_add_child(sc->mfi_dev, "mfisyspd",
+	    DEVICE_UNIT_ANY)) == NULL) {
 		device_printf(sc->mfi_dev, "Failed to add system pd\n");
 		free(pd_info, M_MFIBUF);
-		mtx_unlock(&Giant);
+		bus_topo_unlock();
 		mtx_lock(&sc->mfi_io_lock);
 		return;
 	}
 
 	device_set_ivars(child, pd_info);
 	device_set_desc(child, "MFI System PD");
-	bus_generic_attach(sc->mfi_dev);
-	mtx_unlock(&Giant);
+	bus_attach_children(sc->mfi_dev);
+	bus_topo_unlock();
 	mtx_lock(&sc->mfi_io_lock);
 }
 
@@ -2122,6 +2116,8 @@ mfi_build_cdb(int readop, uint8_t byte2, u_int64_t lba, u_int32_t block_count, u
 	return cdb_len;
 }
 
+extern char *unmapped_buf;
+
 static struct mfi_command *
 mfi_build_syspdio(struct mfi_softc *sc, struct bio *bio)
 {
@@ -2143,22 +2139,24 @@ mfi_build_syspdio(struct mfi_softc *sc, struct bio *bio)
 	pass = &cm->cm_frame->pass;
 	bzero(pass->cdb, 16);
 	pass->header.cmd = MFI_CMD_PD_SCSI_IO;
-	switch (bio->bio_cmd & 0x03) {
+	switch (bio->bio_cmd) {
 	case BIO_READ:
-		flags = MFI_CMD_DATAIN;
+		flags = MFI_CMD_DATAIN | MFI_CMD_BIO;
 		readop = 1;
 		break;
 	case BIO_WRITE:
-		flags = MFI_CMD_DATAOUT;
+		flags = MFI_CMD_DATAOUT | MFI_CMD_BIO;
 		readop = 0;
 		break;
 	default:
 		/* TODO: what about BIO_DELETE??? */
-		panic("Unsupported bio command %x\n", bio->bio_cmd);
+		biofinish(bio, NULL, EOPNOTSUPP);
+		mfi_enqueue_free(cm);
+		return (NULL);
 	}
 
 	/* Cheat with the sector length to avoid a non-constant division */
-	blkcount = (bio->bio_bcount + MFI_SECTOR_LEN - 1) / MFI_SECTOR_LEN;
+	blkcount = howmany(bio->bio_bcount, MFI_SECTOR_LEN);
 	/* Fill the LBA and Transfer length in CDB */
 	cdb_len = mfi_build_cdb(readop, 0, bio->bio_pblkno, blkcount,
 	    pass->cdb);
@@ -2174,7 +2172,7 @@ mfi_build_syspdio(struct mfi_softc *sc, struct bio *bio)
 	pass->sense_addr_hi = (uint32_t)((uint64_t)cm->cm_sense_busaddr >> 32);
 	cm->cm_complete = mfi_bio_complete;
 	cm->cm_private = bio;
-	cm->cm_data = bio->bio_data;
+	cm->cm_data = unmapped_buf;
 	cm->cm_len = bio->bio_bcount;
 	cm->cm_sg = &pass->sgl;
 	cm->cm_total_frame_size = MFI_PASS_FRAME_SIZE;
@@ -2202,22 +2200,24 @@ mfi_build_ldio(struct mfi_softc *sc, struct bio *bio)
 	bzero(cm->cm_frame, sizeof(union mfi_frame));
 	cm->cm_frame->header.context = context;
 	io = &cm->cm_frame->io;
-	switch (bio->bio_cmd & 0x03) {
+	switch (bio->bio_cmd) {
 	case BIO_READ:
 		io->header.cmd = MFI_CMD_LD_READ;
-		flags = MFI_CMD_DATAIN;
+		flags = MFI_CMD_DATAIN | MFI_CMD_BIO;
 		break;
 	case BIO_WRITE:
 		io->header.cmd = MFI_CMD_LD_WRITE;
-		flags = MFI_CMD_DATAOUT;
+		flags = MFI_CMD_DATAOUT | MFI_CMD_BIO;
 		break;
 	default:
 		/* TODO: what about BIO_DELETE??? */
-		panic("Unsupported bio command %x\n", bio->bio_cmd);
+		biofinish(bio, NULL, EOPNOTSUPP);
+		mfi_enqueue_free(cm);
+		return (NULL);
 	}
 
 	/* Cheat with the sector length to avoid a non-constant division */
-	blkcount = (bio->bio_bcount + MFI_SECTOR_LEN - 1) / MFI_SECTOR_LEN;
+	blkcount = howmany(bio->bio_bcount, MFI_SECTOR_LEN);
 	io->header.target_id = (uintptr_t)bio->bio_driver1;
 	io->header.timeout = 0;
 	io->header.flags = 0;
@@ -2230,7 +2230,7 @@ mfi_build_ldio(struct mfi_softc *sc, struct bio *bio)
 	io->lba_lo = bio->bio_pblkno & 0xffffffff;
 	cm->cm_complete = mfi_bio_complete;
 	cm->cm_private = bio;
-	cm->cm_data = bio->bio_data;
+	cm->cm_data = unmapped_buf;
 	cm->cm_len = bio->bio_bcount;
 	cm->cm_sg = &io->sgl;
 	cm->cm_total_frame_size = MFI_IO_FRAME_SIZE;
@@ -2316,6 +2316,10 @@ mfi_mapcmd(struct mfi_softc *sc, struct mfi_command *cm)
 			error = bus_dmamap_load_ccb(sc->mfi_buffer_dmat,
 			    cm->cm_dmamap, cm->cm_data, mfi_data_cb, cm,
 			    polled);
+		else if (cm->cm_flags & MFI_CMD_BIO)
+			error = bus_dmamap_load_bio(sc->mfi_buffer_dmat,
+			    cm->cm_dmamap, cm->cm_private, mfi_data_cb, cm,
+			    polled);
 		else
 			error = bus_dmamap_load(sc->mfi_buffer_dmat,
 			    cm->cm_dmamap, cm->cm_data, cm->cm_len,
@@ -2349,7 +2353,7 @@ mfi_data_cb(void *arg, bus_dma_segment_t *segs, int nsegs, int error)
 	/*
 	 * We need to check if we have the lock as this is async
 	 * callback so even though our caller mfi_mapcmd asserts
-	 * it has the lock, there is no garantee that hasn't been
+	 * it has the lock, there is no guarantee that hasn't been
 	 * dropped if bus_dmamap_load returned prior to our
 	 * completion.
 	 */
@@ -2429,7 +2433,7 @@ mfi_data_cb(void *arg, bus_dma_segment_t *segs, int nsegs, int error)
 	 * least 1 frame, so don't compensate for the modulo of the
 	 * following division.
 	 */
-	cm->cm_total_frame_size += (sc->mfi_sge_size * nsegs);
+	cm->cm_total_frame_size += (sge_size * nsegs);
 	cm->cm_extra_frames = (cm->cm_total_frame_size - 1) / MFI_FRAME_SIZE;
 
 	if ((error = mfi_send_frame(sc, cm)) != 0) {
@@ -2517,7 +2521,6 @@ mfi_std_send_frame(struct mfi_softc *sc, struct mfi_command *cm)
 
 	return (0);
 }
-
 
 void
 mfi_complete(struct mfi_softc *sc, struct mfi_command *cm)
@@ -2620,7 +2623,7 @@ mfi_dump_blocks(struct mfi_softc *sc, int id, uint64_t lba, void *virt,
 	io->header.flags = 0;
 	io->header.scsi_status = 0;
 	io->header.sense_len = MFI_SENSE_LEN;
-	io->header.data_len = (len + MFI_SECTOR_LEN - 1) / MFI_SECTOR_LEN;
+	io->header.data_len = howmany(len, MFI_SECTOR_LEN);
 	io->sense_addr_lo = (uint32_t)cm->cm_sense_busaddr;
 	io->sense_addr_hi = (uint32_t)((uint64_t)cm->cm_sense_busaddr >> 32);
 	io->lba_hi = (lba & 0xffffffff00000000) >> 32;
@@ -2658,7 +2661,7 @@ mfi_dump_syspd_blocks(struct mfi_softc *sc, int id, uint64_t lba, void *virt,
 	pass->header.cmd = MFI_CMD_PD_SCSI_IO;
 
 	readop = 0;
-	blkcount = (len + MFI_SECTOR_LEN - 1) / MFI_SECTOR_LEN;
+	blkcount = howmany(len, MFI_SECTOR_LEN);
 	cdb_len = mfi_build_cdb(readop, 0, lba, blkcount, pass->cdb);
 	pass->header.target_id = id;
 	pass->header.timeout = 0;
@@ -2826,12 +2829,12 @@ mfi_check_command_post(struct mfi_softc *sc, struct mfi_command *cm)
 			if (ld->ld_id == cm->cm_frame->dcmd.mbox[0])
 				break;
 		}
-		KASSERT(ld != NULL, ("volume dissappeared"));
+		KASSERT(ld != NULL, ("volume disappeared"));
 		if (cm->cm_frame->header.cmd_status == MFI_STAT_OK) {
 			mtx_unlock(&sc->mfi_io_lock);
-			mtx_lock(&Giant);
+			bus_topo_lock();
 			device_delete_child(sc->mfi_dev, ld->ld_dev);
-			mtx_unlock(&Giant);
+			bus_topo_unlock();
 			mtx_lock(&sc->mfi_io_lock);
 		} else
 			mfi_disk_enable(ld);
@@ -2839,11 +2842,11 @@ mfi_check_command_post(struct mfi_softc *sc, struct mfi_command *cm)
 	case MFI_DCMD_CFG_CLEAR:
 		if (cm->cm_frame->header.cmd_status == MFI_STAT_OK) {
 			mtx_unlock(&sc->mfi_io_lock);
-			mtx_lock(&Giant);
+			bus_topo_lock();
 			TAILQ_FOREACH_SAFE(ld, &sc->mfi_ld_tqh, ld_link, ldn) {
 				device_delete_child(sc->mfi_dev, ld->ld_dev);
 			}
-			mtx_unlock(&Giant);
+			bus_topo_unlock();
 			mtx_lock(&sc->mfi_io_lock);
 		} else {
 			TAILQ_FOREACH(ld, &sc->mfi_ld_tqh, ld_link)
@@ -2925,7 +2928,6 @@ mfi_check_for_sscd(struct mfi_softc *sc, struct mfi_command *cm)
 
 		mfi_release_command(ld_cm);
 		free(ld_info, M_MFIBUF);
-
 	}
 	return error;
 }
@@ -3025,7 +3027,6 @@ mfi_user_command(struct mfi_softc *sc, struct mfi_ioc_passthru *ioc)
 	uint32_t context;
 	int error = 0, locked;
 
-
 	if (ioc->buf_size > 0) {
 		if (ioc->buf_size > 1024 * 1024)
 			return (ENOMEM);
@@ -3083,8 +3084,6 @@ out:
 	return (error);
 }
 
-#define	PTRIN(p)		((void *)(uintptr_t)(p))
-
 static int
 mfi_ioctl(struct cdev *dev, u_long cmd, caddr_t arg, int flag, struct thread *td)
 {
@@ -3107,7 +3106,6 @@ mfi_ioctl(struct cdev *dev, u_long cmd, caddr_t arg, int flag, struct thread *td
 	struct mfi_ioc_passthru iop_swab;
 #endif
 	int error, locked;
-	union mfi_sgl *sgl;
 	sc = dev->si_drv1;
 	error = 0;
 
@@ -3199,7 +3197,6 @@ mfi_ioctl(struct cdev *dev, u_long cmd, caddr_t arg, int flag, struct thread *td
 			cm->cm_sg =
 			    (union mfi_sgl *)&cm->cm_frame->bytes[ioc->mfi_sgl_off];
 		}
-		sgl = cm->cm_sg;
 		cm->cm_flags = 0;
 		if (cm->cm_frame->header.flags & MFI_FRAME_DATAIN)
 			cm->cm_flags |= MFI_CMD_DATAIN;
@@ -3228,10 +3225,6 @@ mfi_ioctl(struct cdev *dev, u_long cmd, caddr_t arg, int flag, struct thread *td
 		    (cm->cm_flags & (MFI_CMD_DATAIN | MFI_CMD_DATAOUT))) {
 			cm->cm_data = data = malloc(cm->cm_len, M_MFIBUF,
 			    M_WAITOK | M_ZERO);
-			if (cm->cm_data == NULL) {
-				device_printf(sc->mfi_dev, "Malloc failed\n");
-				goto out;
-			}
 		} else {
 			cm->cm_data = 0;
 		}
@@ -3363,7 +3356,7 @@ out:
 		if (cm->cm_frame->header.cmd == MFI_CMD_STP) {
 			for (i = 0; i < 2; i++) {
 				if (sc->kbuff_arr[i]) {
-					if (sc->mfi_kbuff_arr_busaddr != 0)
+					if (sc->mfi_kbuff_arr_busaddr[i] != 0)
 						bus_dmamap_unload(
 						    sc->mfi_kbuff_arr_dmat[i],
 						    sc->mfi_kbuff_arr_dmamap[i]
@@ -3525,10 +3518,6 @@ mfi_linux_ioctl_int(struct cdev *dev, u_long cmd, caddr_t arg, int flag, struct 
 		      (cm->cm_flags & (MFI_CMD_DATAIN | MFI_CMD_DATAOUT))) {
 			cm->cm_data = data = malloc(cm->cm_len, M_MFIBUF,
 			    M_WAITOK | M_ZERO);
-			if (cm->cm_data == NULL) {
-				device_printf(sc->mfi_dev, "Malloc failed\n");
-				goto out;
-			}
 		} else {
 			cm->cm_data = 0;
 		}
@@ -3644,11 +3633,8 @@ out:
 		mfi_aen_entry = malloc(sizeof(struct mfi_aen), M_MFIBUF,
 		    M_WAITOK);
 		mtx_lock(&sc->mfi_io_lock);
-		if (mfi_aen_entry != NULL) {
-			mfi_aen_entry->p = curproc;
-			TAILQ_INSERT_TAIL(&sc->mfi_aen_pids, mfi_aen_entry,
-			    aen_link);
-		}
+		mfi_aen_entry->p = curproc;
+		TAILQ_INSERT_TAIL(&sc->mfi_aen_pids, mfi_aen_entry, aen_link);
 		error = mfi_aen_register(sc, l_aen.laen_seq_num,
 		    l_aen.laen_class_locale);
 
@@ -3704,7 +3690,7 @@ mfi_dump_all(void)
 	struct mfi_command *cm;
 	devclass_t dc;
 	time_t deadline;
-	int timedout;
+	int timedout __unused;
 	int i;
 
 	dc = devclass_find("mfi");
@@ -3748,7 +3734,7 @@ mfi_timeout(void *data)
 	struct mfi_softc *sc = (struct mfi_softc *)data;
 	struct mfi_command *cm, *tmp;
 	time_t deadline;
-	int timedout = 0;
+	int timedout __unused = 0;
 
 	deadline = time_uptime - mfi_cmd_timeout;
 	if (sc->adpreset == 0) {

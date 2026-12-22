@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2001 Tsubai Masanari.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -22,8 +24,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  *	NetBSD: ki2c.c,v 1.11 2007/12/06 17:00:33 ad Exp
  *	Id: ki2c.c,v 1.7 2002/10/05 09:56:05 tsubai Exp
  */
@@ -135,7 +135,6 @@ static device_method_t kiic_methods[] = {
 
 	/* ofw_bus interface */
 	DEVMETHOD(ofw_bus_get_node,	kiic_get_node),
-
 	{ 0, 0 }
 };
 
@@ -144,10 +143,9 @@ static driver_t kiic_driver = {
 	kiic_methods,
 	sizeof(struct kiic_softc)
 };
-static devclass_t kiic_devclass;
 
-DRIVER_MODULE(kiic, macio, kiic_driver, kiic_devclass, 0, 0);
-DRIVER_MODULE(kiic, unin, kiic_driver, kiic_devclass, 0, 0);
+DRIVER_MODULE(kiic, macio, kiic_driver, 0, 0);
+DRIVER_MODULE(kiic, unin, kiic_driver, 0, 0);
 
 static int
 kiic_probe(device_t self)
@@ -173,7 +171,7 @@ kiic_attach(device_t self)
 
 	bzero(sc, sizeof(*sc));
 	sc->sc_dev = self;
-	
+
 	node = ofw_bus_get_node(self);
 	if (node == 0 || node == -1) {
 		return (EINVAL);
@@ -186,11 +184,11 @@ kiic_attach(device_t self)
 		return (ENOMEM);
 	}
 
-	if (OF_getprop(node, "AAPL,i2c-rate", &rate, 4) != 4) {
+	if (OF_getencprop(node, "AAPL,i2c-rate", &rate, 4) != 4) {
 		device_printf(self, "cannot get i2c-rate\n");
 		return (ENXIO);
 	}
-	if (OF_getprop(node, "AAPL,address-step", &sc->sc_regstep, 4) != 4) {
+	if (OF_getencprop(node, "AAPL,address-step", &sc->sc_regstep, 4) != 4) {
 		device_printf(self, "unable to find i2c address step\n");
 		return (ENXIO);
 	}
@@ -234,16 +232,17 @@ kiic_attach(device_t self)
 
 	kiic_setmode(sc, I2C_STDMODE);
 	kiic_setspeed(sc, I2C_100kHz);		/* XXX rate */
-	
+
 	kiic_writereg(sc, IER, I2C_INT_DATA | I2C_INT_ADDR | I2C_INT_STOP);
 
 	if (bootverbose)
 		device_printf(self, "Revision: %02X\n", kiic_readreg(sc, REV));
 
 	/* Add the IIC bus layer */
-	sc->sc_iicbus = device_add_child(self, "iicbus", -1);
+	sc->sc_iicbus = device_add_child(self, "iicbus", DEVICE_UNIT_ANY);
 
-	return (bus_generic_attach(self));
+	bus_attach_children(self);
+	return (0);
 }
 
 static void
@@ -420,7 +419,7 @@ kiic_transfer(device_t dev, struct iic_msg *msgs, uint32_t nmsgs)
 			device_printf(sc->sc_dev, "I2C error\n");
 			sc->sc_flags = 0;
 			mtx_unlock(&sc->sc_mutex);
-			return (-1);
+			return (EIO);
 		}
 	}
 
@@ -441,4 +440,3 @@ kiic_get_node(device_t bus, device_t dev)
 		
 	return sc->sc_node;
 }
-

@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1983, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,32 +29,16 @@
  * SUCH DAMAGE.
  */
 
-#ifndef lint
-static const char copyright[] =
-"@(#) Copyright (c) 1983, 1993\n\
-	The Regents of the University of California.  All rights reserved.\n";
-#endif
-
-#if 0
-#ifndef lint
-static char sccsid[] = "@(#)main.c	8.1 (Berkeley) 6/6/93";
-#endif
-#endif
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /* Many bug fixes are from Jim Guyton <guyton@rand-unix> */
 
 /*
  * TFTP User Program -- Command Interface.
  */
 #include <sys/param.h>
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <sys/sysctl.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -64,6 +50,8 @@ __FBSDID("$FreeBSD$");
 #include <netdb.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,22 +62,21 @@ __FBSDID("$FreeBSD$");
 #include "tftp-options.h"
 #include "tftp.h"
 
-#define	MAXLINE		200
 #define	TIMEOUT		5		/* secs between rexmt's */
 
 typedef struct	sockaddr_storage peeraddr;
 static int	connected;
 static char	mode[32];
-jmp_buf		toplevel;
-volatile int	txrx_error;
+static jmp_buf	toplevel;
+static int	txrx_error;
 static int	peer;
 
-#define	MAX_MARGV	20
+#define	MAX_MARGV	32
 static int	margc;
 static char	*margv[MAX_MARGV];
 
 int		verbose;
-char		*port = NULL;
+static char	*port;
 
 static void	get(int, char **);
 static void	help(int, char **);
@@ -111,24 +98,25 @@ static void	setblocksize2(int, char **);
 static void	setoptions(int, char **);
 static void	setrollover(int, char **);
 static void	setpacketdrop(int, char **);
+static void	setwindowsize(int, char **);
 
-static void command(void) __dead2;
+static void	command(bool, EditLine *, History *, HistEvent *) __dead2;
 static const char *command_prompt(void);
 
-static void urihandling(char *URI);
-static void getusage(char *);
-static void makeargv(char *line);
-static void putusage(char *);
-static void settftpmode(const char *);
+static void	urihandling(char *URI);
+static void	getusage(char *);
+static void	makeargv(char *argv0, char *line);
+static void	putusage(char *);
+static void	settftpmode(const char *);
 
 static char	*tail(char *);
-static struct	cmd *getcmd(char *);
+static const struct cmd *getcmd(const char *);
 
 #define HELPINDENT (sizeof("connect"))
 
 struct cmd {
 	const char	*name;
-	void	(*handler)(int, char **);
+	void		(*handler)(int, char **);
 	const char	*help;
 };
 
@@ -155,6 +143,7 @@ static struct cmd cmdtab[] = {
 	  "enable or disable RFC2347 style options" },
 	{ "help",	help,		"print help information"	},
 	{ "packetdrop",	setpacketdrop,	"artificial packetloss feature"	},
+	{ "windowsize",	setwindowsize,	"set windowsize[*]"		},
 	{ "?",		help,		"print help information"	},
 	{ NULL,		NULL,		NULL				}
 };
@@ -174,11 +163,28 @@ static struct	modes {
 int
 main(int argc, char *argv[])
 {
+	HistEvent he;
+	static EditLine *el;
+	static History *hist;
+	bool interactive;
 
 	acting_as_client = 1;
 	peer = -1;
-	strcpy(mode, "netascii");
+	strcpy(mode, "octet");
 	signal(SIGINT, intr);
+
+	interactive = isatty(STDIN_FILENO);
+	if (interactive) {
+		el = el_init("tftp", stdin, stdout, stderr);
+		hist = history_init();
+		history(hist, &he, H_SETSIZE, 100);
+		el_set(el, EL_HIST, history, hist);
+		el_set(el, EL_EDITOR, "emacs");
+		el_set(el, EL_PROMPT, command_prompt);
+		el_set(el, EL_SIGNAL, 1);
+		el_source(el, NULL);
+	}
+
 	if (argc > 1) {
 		if (setjmp(toplevel) != 0)
 			exit(txrx_error);
@@ -190,11 +196,15 @@ main(int argc, char *argv[])
 
 		setpeer(argc, argv);
 	}
-	if (setjmp(toplevel) != 0)
+
+	if (setjmp(toplevel) != 0) {
+		if (interactive)
+			el_reset(el);
 		(void)putchar('\n');
+	}
 
 	init_options();
-	command();
+	command(interactive, el, hist, &he);
 }
 
 /*
@@ -214,23 +224,18 @@ main(int argc, char *argv[])
 static void
 urihandling(char *URI)
 {
-	char	uri[ARG_MAX];
-	char	*host = NULL;
-	char	*path = NULL;
-	char	*opts = NULL;
 	const char *tmode = "octet";
-	char	*s;
-	char	line[MAXLINE];
-	int	i;
+	char meth[] = "get";
+	char *host = NULL;
+	char *path = NULL;
+	char *opts = NULL;
+	char *s;
+	int i;
 
-	strlcpy(uri, URI, ARG_MAX);
-	host = uri + 7;
+	host = URI + 7;
 
-	if ((s = strchr(host, '/')) == NULL) {
-		fprintf(stderr,
-		    "Invalid URI: Couldn't find / after hostname\n");
-		exit(1);
-	}
+	if ((s = strchr(host, '/')) == NULL)
+		errx(1, "Invalid URI: Couldn't find / after hostname");
 	*s = '\0';
 	path = s + 1;
 
@@ -242,24 +247,21 @@ urihandling(char *URI)
 			tmode = opts;
 			tmode += 5;
 
-			for (i = 0; modes[i].m_name != NULL; i++) {
+			for (i = 0; modes[i].m_name != NULL; i++)
 				if (strcmp(modes[i].m_name, tmode) == 0)
 					break;
-			}
-			if (modes[i].m_name == NULL) {
-				fprintf(stderr, "Invalid mode: '%s'\n", mode);
-				exit(1);
-			}
-			settftpmode(modes[i].m_mode);
+			if (modes[i].m_name == NULL)
+				errx(1, "Invalid mode: '%s'", mode);
 		}
-	} else {
-		settftpmode("octet");
 	}
+	settftpmode(tmode);
 
 	setpeer0(host, NULL);
 
-	sprintf(line, "get %s", path);
-	makeargv(line);
+	margc = 0;
+	margv[margc++] = meth;
+	margv[margc++] = path;
+	margv[margc] = NULL;
 	get(margc, margv);
 }
 
@@ -269,8 +271,8 @@ static void
 setpeer0(char *host, const char *lport)
 {
 	struct addrinfo hints, *res0, *res;
-	int error;
 	const char *cause = "unknown";
+	int error;
 
 	if (connected) {
 		close(peer);
@@ -283,7 +285,7 @@ setpeer0(char *host, const char *lport)
 	hints.ai_socktype = SOCK_DGRAM;
 	hints.ai_protocol = IPPROTO_UDP;
 	hints.ai_flags = AI_CANONNAME;
-	if (!lport)
+	if (lport == NULL)
 		lport = "tftp";
 	error = getaddrinfo(host, lport, &hints, &res0);
 	if (error) {
@@ -328,29 +330,30 @@ setpeer0(char *host, const char *lport)
 	}
 
 	freeaddrinfo(res0);
+	free(port);
+	port = strdup(lport);
 }
 
 static void
 setpeer(int argc, char *argv[])
 {
-	char	line[MAXLINE];
+	static char *line;
+	static size_t sz;
 
 	if (argc < 2) {
-		strcpy(line, "Connect ");
 		printf("(to) ");
-		fgets(&line[strlen(line)], sizeof line - strlen(line), stdin);
-		makeargv(line);
+		getline(&line, &sz, stdin);
+		makeargv(argv[0], line);
 		argc = margc;
 		argv = margv;
 	}
-	if ((argc < 2) || (argc > 3)) {
+	if (argc < 2 || argc > 3) {
 		printf("usage: %s [host [port]]\n", argv[0]);
 		return;
 	}
-	if (argc == 3) {
-		port = argv[2];
+	if (argc == 3)
 		setpeer0(argv[1], argv[2]);
-	} else
+	else
 		setpeer0(argv[1], NULL);
 }
 
@@ -390,22 +393,19 @@ modecmd(int argc, char *argv[])
 static void
 setbinary(int argc __unused, char *argv[] __unused)
 {
-
 	settftpmode("octet");
 }
 
 static void
 setascii(int argc __unused, char *argv[] __unused)
 {
-
 	settftpmode("netascii");
 }
 
 static void
 settftpmode(const char *newmode)
 {
-
-	strcpy(mode, newmode);
+	strlcpy(mode, newmode, sizeof(mode));
 	if (verbose)
 		printf("mode set to %s\n", mode);
 }
@@ -417,17 +417,16 @@ settftpmode(const char *newmode)
 static void
 put(int argc, char *argv[])
 {
-	int	fd;
-	int	n;
-	char	*cp, *targ;
-	char	line[MAXLINE];
+	static char *line;
+	static size_t sz;
 	struct stat sb;
+	char *cp, *targ, *path;
+	int fd, n;
 
 	if (argc < 2) {
-		strcpy(line, "send ");
 		printf("(file) ");
-		fgets(&line[strlen(line)], sizeof line - strlen(line), stdin);
-		makeargv(line);
+		getline(&line, &sz, stdin);
+		makeargv(argv[0], line);
 		argc = margc;
 		argv = margv;
 	}
@@ -436,22 +435,22 @@ put(int argc, char *argv[])
 		return;
 	}
 	targ = argv[argc - 1];
-	if (rindex(argv[argc - 1], ':')) {
+	if (strrchr(argv[argc - 1], ':')) {
 		char *lcp;
 
 		for (n = 1; n < argc - 1; n++)
-			if (index(argv[n], ':')) {
+			if (strchr(argv[n], ':')) {
 				putusage(argv[0]);
 				return;
 			}
 		lcp = argv[argc - 1];
-		targ = rindex(lcp, ':');
+		targ = strrchr(lcp, ':');
 		*targ++ = 0;
 		if (lcp[0] == '[' && lcp[strlen(lcp) - 1] == ']') {
 			lcp[strlen(lcp) - 1] = '\0';
 			lcp++;
 		}
-		setpeer0(lcp, NULL);		
+		setpeer0(lcp, NULL);
 	}
 	if (!connected) {
 		printf("No target machine specified.\n");
@@ -465,41 +464,56 @@ put(int argc, char *argv[])
 			return;
 		}
 
-		stat(cp, &sb);
-		asprintf(&options[OPT_TSIZE].o_request, "%ju", sb.st_size);
+		if (fstat(fd, &sb) < 0) {
+			warn("%s", cp);
+			close(fd);
+			return;
+		}
+		options_set_request(OPT_TSIZE, "%ju", (uintmax_t)sb.st_size);
 
 		if (verbose)
 			printf("putting %s to %s:%s [%s]\n",
 			    cp, hostname, targ, mode);
-		xmitfile(peer, port, fd, targ, mode);
+		if (xmitfile(peer, port, fd, targ, mode))
+			txrx_error = 1;
+		close(fd);
 		return;
 	}
 				/* this assumes the target is a directory */
 				/* on a remote unix system.  hmmmm.  */
-	cp = index(targ, '\0');
-	*cp++ = '/';
 	for (n = 1; n < argc - 1; n++) {
-		strcpy(cp, tail(argv[n]));
+		if (asprintf(&path, "%s/%s", targ, tail(argv[n])) < 0)
+			err(1, "malloc");
+
 		fd = open(argv[n], O_RDONLY);
 		if (fd < 0) {
 			warn("%s", argv[n]);
+			free(path);
 			continue;
 		}
 
-		stat(cp, &sb);
-		asprintf(&options[OPT_TSIZE].o_request, "%ju", sb.st_size);
+		if (fstat(fd, &sb) < 0) {
+			warn("%s", argv[n]);
+			close(fd);
+			free(path);
+			continue;
+		}
+		options_set_request(OPT_TSIZE, "%ju", (uintmax_t)sb.st_size);
 
 		if (verbose)
 			printf("putting %s to %s:%s [%s]\n",
-			    argv[n], hostname, targ, mode);
-		xmitfile(peer, port, fd, targ, mode);
+			    argv[n], hostname, path, mode);
+		if (xmitfile(peer, port, fd, path, mode) != 0)
+			txrx_error = 1;
+		close(fd);
+
+		free(path);
 	}
 }
 
 static void
 putusage(char *s)
 {
-
 	printf("usage: %s file [remotename]\n", s);
 	printf("       %s file host:remotename\n", s);
 	printf("       %s file1 file2 ... fileN [[host:]remote-directory]\n", s);
@@ -511,17 +525,15 @@ putusage(char *s)
 static void
 get(int argc, char *argv[])
 {
-	int fd;
-	int n;
-	char *cp;
-	char *src;
-	char	line[MAXLINE];
+	static char *line;
+	static size_t sz;
+	char *cp, *src;
+	int fd, n;
 
 	if (argc < 2) {
-		strcpy(line, "get ");
 		printf("(files) ");
-		fgets(&line[strlen(line)], sizeof line - strlen(line), stdin);
-		makeargv(line);
+		getline(&line, &sz, stdin);
+		makeargv(argv[0], line);
 		argc = margc;
 		argv = margv;
 	}
@@ -531,7 +543,7 @@ get(int argc, char *argv[])
 	}
 	if (!connected) {
 		for (n = 1; n < argc ; n++)
-			if (rindex(argv[n], ':') == 0) {
+			if (strrchr(argv[n], ':') == 0) {
 				printf("No remote host specified and "
 				    "no host given for file '%s'\n", argv[n]);
 				getusage(argv[0]);
@@ -539,7 +551,7 @@ get(int argc, char *argv[])
 			}
 	}
 	for (n = 1; n < argc ; n++) {
-		src = rindex(argv[n], ':');
+		src = strrchr(argv[n], ':');
 		if (src == NULL)
 			src = argv[n];
 		else {
@@ -565,7 +577,11 @@ get(int argc, char *argv[])
 			if (verbose)
 				printf("getting from %s:%s to %s [%s]\n",
 				    hostname, src, cp, mode);
-			recvfile(peer, port, fd, src, mode);
+			if (recvfile(peer, port, fd, src, mode) != 0) {
+				(void) unlink(cp);
+				txrx_error = 1;
+			}
+			close(fd);
 			break;
 		}
 		cp = tail(src);         /* new .. jdg */
@@ -577,14 +593,17 @@ get(int argc, char *argv[])
 		if (verbose)
 			printf("getting from %s:%s to %s [%s]\n",
 			    hostname, src, cp, mode);
-		recvfile(peer, port, fd, src, mode);
+		if (recvfile(peer, port, fd, src, mode) != 0) {
+			(void) unlink(cp);
+			txrx_error = 1;
+		}
+		close(fd);
 	}
 }
 
 static void
 getusage(char *s)
 {
-
 	printf("usage: %s file [localname]\n", s);
 	printf("       %s [host:]file [localname]\n", s);
 	printf("       %s [host1:]file1 [host2:]file2 ... [hostN:]fileN\n", s);
@@ -593,14 +612,14 @@ getusage(char *s)
 static void
 settimeoutpacket(int argc, char *argv[])
 {
+	static char *line;
+	static size_t sz;
 	int t;
-	char	line[MAXLINE];
 
 	if (argc < 2) {
-		strcpy(line, "Packet timeout ");
 		printf("(value) ");
-		fgets(&line[strlen(line)], sizeof line - strlen(line), stdin);
-		makeargv(line);
+		getline(&line, &sz, stdin);
+		makeargv(argv[0], line);
 		argc = margc;
 		argv = margv;
 	}
@@ -620,14 +639,14 @@ settimeoutpacket(int argc, char *argv[])
 static void
 settimeoutnetwork(int argc, char *argv[])
 {
+	static char *line;
+	static size_t sz;
 	int t;
-	char	line[MAXLINE];
 
 	if (argc < 2) {
-		strcpy(line, "Network timeout ");
 		printf("(value) ");
-		fgets(&line[strlen(line)], sizeof line - strlen(line), stdin);
-		makeargv(line);
+		getline(&line, &sz, stdin);
+		makeargv(argv[0], line);
 		argc = margc;
 		argv = margv;
 	}
@@ -647,7 +666,6 @@ settimeoutnetwork(int argc, char *argv[])
 static void
 showstatus(int argc __unused, char *argv[] __unused)
 {
-
 	printf("Remote host: %s\n",
 	    connected ? hostname : "none specified yet");
 	printf("RFC2347 Options support: %s\n",
@@ -668,7 +686,6 @@ showstatus(int argc __unused, char *argv[] __unused)
 static void
 intr(int dummy __unused)
 {
-
 	signal(SIGALRM, SIG_IGN);
 	alarm(0);
 	longjmp(toplevel, -1);
@@ -680,7 +697,7 @@ tail(char *filename)
 	char *s;
 
 	while (*filename) {
-		s = rindex(filename, '/');
+		s = strrchr(filename, '/');
 		if (s == NULL)
 			break;
 		if (s[1])
@@ -693,7 +710,6 @@ tail(char *filename)
 static const char *
 command_prompt(void)
 {
-
 	return ("tftp> ");
 }
 
@@ -701,39 +717,24 @@ command_prompt(void)
  * Command parser.
  */
 static void
-command(void)
+command(bool interactive, EditLine *el, History *hist, HistEvent *hep)
 {
-	HistEvent he;
-	struct cmd *c;
-	static EditLine *el;
-	static History *hist;
+	static char *line;
+	static size_t sz;
+	const struct cmd *c;
 	const char *bp;
-	char *cp;
-	int len, num, vrbose;
-	char	line[MAXLINE];
+	int len;
 
-	vrbose = isatty(0);
-	if (vrbose) {
-		el = el_init("tftp", stdin, stdout, stderr);
-		hist = history_init();
-		history(hist, &he, H_SETSIZE, 100);
-		el_set(el, EL_HIST, history, hist);
-		el_set(el, EL_EDITOR, "emacs");
-		el_set(el, EL_PROMPT, command_prompt);
-		el_set(el, EL_SIGNAL, 1);
-		el_source(el, NULL);
-	}
 	for (;;) {
-		if (vrbose) {
-                        if ((bp = el_gets(el, &num)) == NULL || num == 0)
-                                exit(0);
-                        len = (num > MAXLINE) ? MAXLINE : num;
-                        memcpy(line, bp, len);
-                        line[len] = '\0';
-                        history(hist, &he, H_ENTER, bp);
+		if (interactive) {
+			if ((bp = el_gets(el, &len)) == NULL || len == 0)
+				exit(0);
+			if ((size_t)len >= sz)
+				line = realloc(line, sz = len + 1);
+			strlcpy(line, bp, sz);
+			history(hist, hep, H_ENTER, line);
 		} else {
-			line[0] = 0;
-			if (fgets(line, sizeof line , stdin) == 0) {
+			if ((len = getline(&line, &sz, stdin)) <= 0) {
 				if (feof(stdin)) {
 					exit(txrx_error);
 				} else {
@@ -741,11 +742,11 @@ command(void)
 				}
 			}
 		}
-		if ((cp = strchr(line, '\n')))
-			*cp = '\0';
+		if (line[len - 1] == '\n')
+			line[--len] = '\0';
 		if (line[0] == 0)
 			continue;
-		makeargv(line);
+		makeargv(NULL, line);
 		if (margc == 0)
 			continue;
 		c = getcmd(margv[0]);
@@ -753,7 +754,7 @@ command(void)
 			printf("?Ambiguous command\n");
 			continue;
 		}
-		if (c == 0) {
+		if (c == NULL) {
 			printf("?Invalid command\n");
 			continue;
 		}
@@ -761,21 +762,22 @@ command(void)
 	}
 }
 
-static struct cmd *
-getcmd(char *name)
+static const struct cmd *
+getcmd(const char *name)
 {
 	const char *p, *q;
-	struct cmd *c, *found;
-	int nmatches, longest;
+	const struct cmd *c, *found;
+	ptrdiff_t longest;
+	int nmatches;
 
 	longest = 0;
 	nmatches = 0;
 	found = 0;
 	for (c = cmdtab; (p = c->name) != NULL; c++) {
 		for (q = name; *q == *p++; q++)
-			if (*q == 0)		/* exact match? */
+			if (*q == '\0')		/* exact match? */
 				return (c);
-		if (!*q) {			/* the name was a prefix */
+		if (*q == '\0') {		/* the name was a prefix */
 			if (q - name > longest) {
 				longest = q - name;
 				nmatches = 1;
@@ -793,12 +795,16 @@ getcmd(char *name)
  * Slice a string up into argc/argv.
  */
 static void
-makeargv(char *line)
+makeargv(char *argv0, char *line)
 {
 	char *cp;
 	char **argp = margv;
 
 	margc = 0;
+	if (argv0 != NULL) {
+		*argp++ = argv0;
+		margc++;
+	}
 	if ((cp = strchr(line, '\n')) != NULL)
 		*cp = '\0';
 	for (cp = line; margc < MAX_MARGV - 1 && *cp != '\0';) {
@@ -807,20 +813,20 @@ makeargv(char *line)
 		if (*cp == '\0')
 			break;
 		*argp++ = cp;
-		margc += 1;
+		margc++;
 		while (*cp != '\0' && !isspace(*cp))
 			cp++;
 		if (*cp == '\0')
 			break;
 		*cp++ = '\0';
 	}
+	/* XXX warn about truncation if *cp != '\0'? */
 	*argp++ = 0;
 }
 
 static void
 quit(int argc __unused, char *argv[] __unused)
 {
-
 	exit(txrx_error);
 }
 
@@ -830,7 +836,7 @@ quit(int argc __unused, char *argv[] __unused)
 static void
 help(int argc, char *argv[])
 {
-	struct cmd *c;
+	const struct cmd *c;
 
 	if (argc == 1) {
 		printf("Commands may be abbreviated.  Commands are:\n\n");
@@ -858,7 +864,6 @@ help(int argc, char *argv[])
 static void
 setverbose(int argc __unused, char *argv[] __unused)
 {
-
 	verbose = !verbose;
 	printf("Verbose mode %s.\n", verbose ? "on" : "off");
 }
@@ -866,7 +871,6 @@ setverbose(int argc __unused, char *argv[] __unused)
 static void
 setoptions(int argc, char *argv[])
 {
-
 	if (argc == 2) {
 		if (strcasecmp(argv[1], "enable") == 0 ||
 		    strcasecmp(argv[1], "on") == 0) {
@@ -896,20 +900,16 @@ setoptions(int argc, char *argv[])
 static void
 setrollover(int argc, char *argv[])
 {
-
 	if (argc == 2) {
 		if (strcasecmp(argv[1], "never") == 0 ||
 		    strcasecmp(argv[1], "none") == 0) {
-			free(options[OPT_ROLLOVER].o_request);
-			options[OPT_ROLLOVER].o_request = NULL;
+			options_set_request(OPT_ROLLOVER, NULL);
 		}
 		if (strcasecmp(argv[1], "1") == 0) {
-			free(options[OPT_ROLLOVER].o_request);
-			options[OPT_ROLLOVER].o_request = strdup("1");
+			options_set_request(OPT_ROLLOVER, "1");
 		}
 		if (strcasecmp(argv[1], "0") == 0) {
-			free(options[OPT_ROLLOVER].o_request);
-			options[OPT_ROLLOVER].o_request = strdup("0");
+			options_set_request(OPT_ROLLOVER, "0");
 		}
 	}
 	printf("Support for the rollover options is %s.\n",
@@ -950,7 +950,6 @@ setdebug(int argc, char *argv[])
 static void
 setblocksize(int argc, char *argv[])
 {
-
 	if (!options_rfc_enabled)
 		printf("RFC2347 style options are not enabled "
 		    "(but proceeding anyway)\n");
@@ -975,10 +974,9 @@ setblocksize(int argc, char *argv[])
 			printf("Blocksize can't be bigger than %ld bytes due "
 			    "to the net.inet.udp.maxdgram sysctl limitation.\n",
 			    maxdgram - 4);
-			asprintf(&options[OPT_BLKSIZE].o_request,
-			    "%ld", maxdgram - 4);
+			options_set_request(OPT_BLKSIZE, "%ld", maxdgram - 4);
 		} else {
-			asprintf(&options[OPT_BLKSIZE].o_request, "%d", size);
+			options_set_request(OPT_BLKSIZE, "%d", size);
 		}
 	}
 	printf("Blocksize is now %s bytes.\n", options[OPT_BLKSIZE].o_request);
@@ -987,7 +985,6 @@ setblocksize(int argc, char *argv[])
 static void
 setblocksize2(int argc, char *argv[])
 {
-
 	if (!options_rfc_enabled || !options_extra_enabled)
 		printf(
 		    "RFC2347 style or non-RFC defined options are not enabled "
@@ -1031,10 +1028,9 @@ setblocksize2(int argc, char *argv[])
 			for (i = 0; sizes[i+1] != 0; i++) {
 				if ((int)maxdgram < sizes[i+1]) break;
 			}
-			asprintf(&options[OPT_BLKSIZE2].o_request,
-			    "%d", sizes[i]);
+			options_set_request(OPT_BLKSIZE2, "%d", sizes[i]);
 		} else {
-			asprintf(&options[OPT_BLKSIZE2].o_request, "%d", size);
+			options_set_request(OPT_BLKSIZE2, "%d", size);
 		}
 	}
 	printf("Blocksize2 is now %s bytes.\n",
@@ -1044,10 +1040,31 @@ setblocksize2(int argc, char *argv[])
 static void
 setpacketdrop(int argc, char *argv[])
 {
-
 	if (argc != 1)
 		packetdroppercentage = atoi(argv[1]);
 
 	printf("Randomly %d in 100 packets will be dropped\n",
 	    packetdroppercentage);
+}
+
+static void
+setwindowsize(int argc, char *argv[])
+{
+	if (!options_rfc_enabled)
+		printf("RFC2347 style options are not enabled "
+		    "(but proceeding anyway)\n");
+
+	if (argc != 1) {
+		int size = atoi(argv[1]);
+
+		if (size < WINDOWSIZE_MIN || size > WINDOWSIZE_MAX) {
+			printf("Windowsize should be between %d and %d "
+			    "blocks.\n", WINDOWSIZE_MIN, WINDOWSIZE_MAX);
+			return;
+		} else {
+			options_set_request(OPT_WINDOWSIZE, "%d", size);
+		}
+	}
+	printf("Windowsize is now %s blocks.\n",
+	    options[OPT_WINDOWSIZE].o_request);
 }

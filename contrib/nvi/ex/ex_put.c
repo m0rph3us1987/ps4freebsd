@@ -9,12 +9,9 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)ex_put.c	10.7 (Berkeley) 3/6/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
+#include <sys/time.h>
 
 #include <bitstring.h>
 #include <ctype.h>
@@ -28,12 +25,10 @@ static const char sccsid[] = "@(#)ex_put.c	10.7 (Berkeley) 3/6/96";
  * ex_put -- [line] pu[t] [buffer]
  *	Append a cut buffer into the file.
  *
- * PUBLIC: int ex_put __P((SCR *, EXCMD *));
+ * PUBLIC: int ex_put(SCR *, EXCMD *);
  */
 int
-ex_put(sp, cmdp)
-	SCR *sp;
-	EXCMD *cmdp;
+ex_put(SCR *sp, EXCMD *cmdp)
 {
 	MARK m;
 
@@ -43,7 +38,7 @@ ex_put(sp, cmdp)
 	m.cno = sp->cno;
 	if (put(sp, NULL,
 	    FL_ISSET(cmdp->iflags, E_C_BUFFER) ? &cmdp->buffer : NULL,
-	    &cmdp->addr1, &m, 1))
+	    &cmdp->addr1, &m, 1, 1))
 		return (1);
 	sp->lno = m.lno;
 	sp->cno = m.cno;

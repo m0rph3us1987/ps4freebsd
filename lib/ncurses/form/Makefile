@@ -1,10 +1,10 @@
-# $FreeBSD$
-
-.include "${.CURDIR}/../config.mk"
+.include <src.opts.mk>
+.include "${.CURDIR:H}/config.mk"
 
 SRCDIR=	${NCURSES_DIR}/form
 
-LIB=	form${LIB_SUFFIX}
+LIB=	formw
+SHLIB_MAJOR=	6
 
 .PATH: ${SRCDIR}
 SRCS=	\
@@ -54,10 +54,10 @@ CLEANFILES=	ncurses_def.h
 CFLAGS+=	-I${SRCDIR}
 CFLAGS+=	-I${NCURSES_DIR}/menu
 
-DPADD=	${LIBNCURSES${LIB_SUFFIX:U}}
-LDADD=	-lncurses${LIB_SUFFIX}
+CWARNFLAGS.fty_enum.c= ${NO_WUNUSED_BUT_SET_VARIABLE}
 
-.if defined(ENABLE_WIDEC)
+LIBADD+=	ncursesw
+
 INCS=	form.h
 
 .PATH: ${NCURSES_DIR}/man
@@ -84,6 +84,7 @@ MAN=	\
 	form_post.3 \
 	form_requestname.3 \
 	form_userptr.3 \
+	form_variables.3 \
 	form_win.3
 
 CLEANFILES+=	${MAN:M*.3}
@@ -156,8 +157,13 @@ MLINKS=	form_cursor.3 pos_form_cursor.3 \
 	form_win.3 scale_form.3 \
 	form_win.3 set_form_sub.3 \
 	form_win.3 set_form_win.3
-.else
-NO_MAN=
+
+# backward compat
+.if ${MK_INSTALLLIB} != "no"
+SYMLINKS+=	libformw.a ${LIBDIR}/libform.a
+.endif
+.if !defined(NO_PIC)
+SYMLINKS+=	libformw.so ${LIBDIR}/libform.so
 .endif
 
 .include <bsd.lib.mk>

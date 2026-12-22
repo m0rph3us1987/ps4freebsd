@@ -26,8 +26,6 @@
 .\" IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE. 
 .\"
-.\" $P4: //depot/projects/trustedbsd/openbsm/libbsm/au_errno.3#4 $
-.\"
 .Dd December 8, 2008
 .Dt AU_BSM_TO_ERRNO 3
 .Os
@@ -54,7 +52,7 @@ and BSM error number spaces found in BSM return tokens.
 The
 .Fn au_bsm_to_errno
 function accepts a BSM error value,
-.Fa bsm_error,
+.Fa bsm_error ,
 and converts it to an
 .Xr errno 2
 that will be stored in the integer pointed to by
@@ -78,7 +76,7 @@ function converts a BSM error value to a string, generally by converting first t
 local error number and using the local
 .Xr strerror 3
 function, but will also work for errors that are not locally defined.
-.Sh RETURN VALULES
+.Sh RETURN VALUES
 On success,
 .Fn au_bsm_to_errno
 returns 0 and a converted error value; on failure, it returns -1 but does not

@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Maxim Sobolev <sobomax@FreeBSD.org>
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
  * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef	_POWERPC_POWERMAC_POWERMAC_NVRAMVAR_H_
@@ -47,10 +47,11 @@
 
 struct powermac_nvram_softc {
 	device_t		sc_dev;
+	struct sx		sc_lock;
 	phandle_t		sc_node;
-	vm_offset_t		sc_bank;
-	vm_offset_t		sc_bank0;
-	vm_offset_t		sc_bank1;
+	void *			sc_bank;
+	void *			sc_bank0;
+	void *			sc_bank1;
 	uint8_t			sc_data[NVRAM_SIZE];
 
 	struct cdev *		sc_cdev;

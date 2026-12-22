@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Alexander Motin <mav@FreeBSD.org>
  * Copyright (c) 2000 - 2008 Søren Schmidt <sos@FreeBSD.org>
  * All rights reserved.
@@ -25,9 +27,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/bio.h>
 #include <sys/endian.h>
@@ -40,6 +39,7 @@ __FBSDID("$FreeBSD$");
 #include <sys/systm.h>
 #include <sys/taskqueue.h>
 #include <geom/geom.h>
+#include <geom/geom_dbg.h>
 #include "geom/raid/g_raid.h"
 #include "g_raid_md_if.h"
 
@@ -49,29 +49,29 @@ static MALLOC_DEFINE(M_MD_JMICRON, "md_jmicron_data", "GEOM_RAID JMicron metadat
 #define	JMICRON_MAX_SPARE	2
 
 struct jmicron_raid_conf {
-    u_int8_t		signature[2];
+    uint8_t		signature[2];
 #define	JMICRON_MAGIC		"JM"
 
-    u_int16_t		version;
+    uint16_t		version;
 #define	JMICRON_VERSION		0x0001
 
-    u_int16_t		checksum;
-    u_int8_t		filler_1[10];
-    u_int32_t		disk_id;
-    u_int32_t		offset;
-    u_int32_t		disk_sectors_high;
-    u_int16_t		disk_sectors_low;
-    u_int8_t		filler_2[2];
-    u_int8_t		name[16];
-    u_int8_t		type;
+    uint16_t		checksum;
+    uint8_t		filler_1[10];
+    uint32_t		disk_id;
+    uint32_t		offset;
+    uint32_t		disk_sectors_high;
+    uint16_t		disk_sectors_low;
+    uint8_t		filler_2[2];
+    uint8_t		name[16];
+    uint8_t		type;
 #define	JMICRON_T_RAID0		0
 #define	JMICRON_T_RAID1		1
 #define	JMICRON_T_RAID01	2
 #define	JMICRON_T_CONCAT	3
 #define	JMICRON_T_RAID5		5
 
-    u_int8_t		stripe_shift;
-    u_int16_t		flags;
+    uint8_t		stripe_shift;
+    uint16_t		flags;
 #define	JMICRON_F_READY		0x0001
 #define	JMICRON_F_BOOTABLE	0x0002
 #define	JMICRON_F_BADSEC	0x0004
@@ -79,13 +79,13 @@ struct jmicron_raid_conf {
 #define	JMICRON_F_UNSYNC	0x0020
 #define	JMICRON_F_NEWEST	0x0040
 
-    u_int8_t		filler_3[4];
-    u_int32_t		spare[JMICRON_MAX_SPARE];
-    u_int32_t		disks[JMICRON_MAX_DISKS];
+    uint8_t		filler_3[4];
+    uint32_t		spare[JMICRON_MAX_SPARE];
+    uint32_t		disks[JMICRON_MAX_DISKS];
 #define	JMICRON_DISK_MASK	0xFFFFFFF0
 #define	JMICRON_SEG_MASK	0x0000000F
-    u_int8_t		filler_4[32];
-    u_int8_t		filler_5[384];
+    uint8_t		filler_4[32];
+    uint8_t		filler_5[384];
 };
 
 struct g_raid_md_jmicron_perdisk {
@@ -267,7 +267,8 @@ jmicron_meta_read(struct g_consumer *cp)
 	uint16_t checksum, *ptr;
 
 	pp = cp->provider;
-
+	if (pp->sectorsize < sizeof(*meta))
+		return (NULL);
 	/* Read the anchor sector. */
 	buf = g_read_data(cp,
 	    pp->mediasize - pp->sectorsize, pp->sectorsize, &error);
@@ -434,7 +435,7 @@ g_raid_md_jmicron_start_disk(struct g_raid_disk *disk)
 	pd = (struct g_raid_md_jmicron_perdisk *)disk->d_md_data;
 	olddisk = NULL;
 
-	/* Find disk position in metadata by it's serial. */
+	/* Find disk position in metadata by its serial. */
 	if (pd->pd_meta != NULL)
 		disk_pos = jmicron_meta_find_disk(meta, pd->pd_disk_id);
 	else
@@ -494,7 +495,7 @@ nofit:
 		if (olddisk == NULL)
 			panic("No disk at position %d!", disk_pos);
 		if (olddisk->d_state != G_RAID_DISK_S_OFFLINE) {
-			G_RAID_DEBUG1(1, sc, "More then one disk for pos %d",
+			G_RAID_DEBUG1(1, sc, "More than one disk for pos %d",
 			    disk_pos);
 			g_raid_change_disk_state(disk, G_RAID_DISK_S_STALE);
 			return (0);
@@ -524,7 +525,6 @@ nofit:
 	/* Welcome the new disk. */
 	g_raid_change_disk_state(disk, G_RAID_DISK_S_ACTIVE);
 	TAILQ_FOREACH(sd, &disk->d_subdisks, sd_next) {
-
 		/*
 		 * Different disks may have different sizes/offsets,
 		 * especially in concat mode. Update.
@@ -836,9 +836,9 @@ g_raid_md_taste_jmicron(struct g_raid_md_object *md, struct g_class *mp,
 
 	/* Read metadata from device. */
 	meta = NULL;
-	vendor = 0xffff;
 	g_topology_unlock();
-	len = 2;
+	vendor = 0xffff;
+	len = sizeof(vendor);
 	if (pp->geom->rank == 1)
 		g_io_getattr("GEOM::hba_vendor", cp, &len, &vendor);
 	meta = jmicron_meta_read(cp);
@@ -923,6 +923,7 @@ search:
 	g_access(cp, -1, 0, 0);
 
 	rcp = g_new_consumer(geom);
+	rcp->flags |= G_CF_DIRECT_RECEIVE;
 	g_attach(rcp, pp);
 	if (g_access(rcp, 1, 1, 1) != 0)
 		; //goto fail1;
@@ -1040,7 +1041,6 @@ g_raid_md_ctl_jmicron(struct g_raid_md_object *md,
 	nargs = gctl_get_paraml(req, "nargs", sizeof(*nargs));
 	error = 0;
 	if (strcmp(verb, "label") == 0) {
-
 		if (*nargs < 4) {
 			gctl_error(req, "Invalid number of arguments.");
 			return (-1);
@@ -1234,7 +1234,6 @@ g_raid_md_ctl_jmicron(struct g_raid_md_object *md,
 		return (0);
 	}
 	if (strcmp(verb, "delete") == 0) {
-
 		/* Check if some volume is still open. */
 		force = gctl_get_paraml(req, "force", sizeof(*force));
 		if (force != NULL && *force == 0 &&
@@ -1264,7 +1263,7 @@ g_raid_md_ctl_jmicron(struct g_raid_md_object *md,
 				error = -2;
 				break;
 			}
-			if (strncmp(diskname, "/dev/", 5) == 0)
+			if (strncmp(diskname, _PATH_DEV, 5) == 0)
 				diskname += 5;
 
 			TAILQ_FOREACH(disk, &sc->sc_disks, d_next) {

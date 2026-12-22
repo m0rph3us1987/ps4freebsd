@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999,2000 Jonathan Lemon
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -35,6 +34,8 @@ __FBSDID("$FreeBSD$");
 #include <sys/bio.h>
 #include <sys/bus.h>
 #include <sys/conf.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
 
 #include <machine/bus.h>
 #include <machine/resource.h>
@@ -197,8 +198,6 @@ static driver_t ida_pci_driver = {
 	sizeof(struct ida_softc)
 };
 
-static devclass_t ida_devclass;
-
 static struct ida_board *
 ida_pci_match(device_t dev)
 {
@@ -242,6 +241,8 @@ ida_pci_attach(device_t dev)
 	ida->dev = dev;
 	ida->cmd = *board->accessor;
 	ida->flags = board->flags;
+	mtx_init(&ida->lock, "ida", NULL, MTX_DEF);
+	callout_init_mtx(&ida->ch, &ida->lock, 0);
 
 	ida->regs_res_type = SYS_RES_MEMORY;
 	ida->regs_res_id = IDA_PCI_MEMADDR;
@@ -284,7 +285,7 @@ ida_pci_attach(device_t dev)
 	        ida_free(ida);
 	        return (ENOMEM);
 	}
-	error = bus_setup_intr(dev, ida->irq, INTR_TYPE_BIO | INTR_ENTROPY,
+	error = bus_setup_intr(dev, ida->irq, INTR_TYPE_BIO | INTR_ENTROPY | INTR_MPSAFE,
 	    NULL, ida_intr, ida, &ida->ih);
 	if (error) {
 		device_printf(dev, "can't setup interrupt\n");
@@ -292,15 +293,15 @@ ida_pci_attach(device_t dev)
 		return (ENOMEM);
 	}
 
-	error = ida_init(ida);
+	error = ida_setup(ida);
 	if (error) {
 	        ida_free(ida);
 	        return (error);
 	}
-	ida_attach(ida);
-	ida->flags |= IDA_ATTACHED;
 
 	return (0);
 }
 
-DRIVER_MODULE(ida, pci, ida_pci_driver, ida_devclass, 0, 0);
+DRIVER_MODULE(ida, pci, ida_pci_driver, 0, 0);
+MODULE_PNP_INFO("W32:vendor/device;D:#", pci, ida, board_id,
+    nitems(board_id) - 1);

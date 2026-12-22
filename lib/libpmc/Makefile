@@ -1,9 +1,47 @@
-# $FreeBSD$
+PACKAGE=pmc
+LIB_CXX=pmc
+SRCS=	libpmc.c pmclog.c libpmc_pmu_util.c libpmc_json.cc
+INCS=	pmc.h pmclog.h pmcformat.h
 
-LIB=	pmc
+CFLAGS+= -I${SRCTOP}/${RELDIR:H}/libpmcstat
 
-SRCS=	libpmc.c pmclog.c
-INCS=	pmc.h pmclog.h
+.if ${MACHINE_CPUARCH} == "aarch64"
+EVENT_ARCH="arm64"
+.elif ${MACHINE_CPUARCH} == "amd64" || ${MACHINE_CPUARCH} == "i386"
+EVENT_ARCH="x86"
+.elif ${MACHINE_CPUARCH} == "powerpc" && ${MACHINE_ARCH:Mpowerpc64*} != ""
+EVENT_ARCH="powerpc"
+.else
+# This will generate an empty events table
+EVENT_ARCH="none"
+.endif
+
+.if ${MK_DIRDEPS_BUILD} == "yes"
+# avoid circular dependency
+GENDIRDEPS_FILTER+= N${RELDIR:H}/libpmcstat
+JEVENTS?= ${HOST_OBJTOP}/${RELDIR}/pmu-events/jevents
+.else
+JEVENTS= ${BTOOLSPATH:U.}/pmu-events/jevents
+
+# This file is built in a subdirectory so never try to rebuild it here.
+${JEVENTS}: .PHONY
+.if make(*clean*)
+SUBDIR+= pmu-events
+.endif
+.endif
+
+libpmc_events.c: ${JEVENTS} .META
+	${JEVENTS} ${EVENT_ARCH} ${.CURDIR}/pmu-events/arch ${.TARGET}.tmp
+	if [ ! -e ${.TARGET} ] || ! cmp -s ${.TARGET} ${.TARGET}.tmp; then \
+		mv -f ${.TARGET}.tmp ${.TARGET}; \
+	fi
+CLEANFILES+=	libpmc_events.c libpmc_events.c.tmp
+SRCS+=	libpmc_events.c
+
+WARNS?=	3
+
+CFLAGS+= -I${.CURDIR} -I${SRCTOP}/sys
+CWARNFLAGS.gcc+= -Wno-shadow -Wno-cast-align
 
 MAN=	pmc.3
 MAN+=	pmc_allocate.3
@@ -23,32 +61,31 @@ MAN+=	pmclog.3
 MAN+=	pmc.soft.3
 
 # PMC-dependent manual pages
-.if ${MACHINE_CPUARCH} == "i386" || ${MACHINE_CPUARCH} == "amd64"
+MAN+=	pmc.amd.3
 MAN+=	pmc.atom.3
+MAN+=	pmc.atomsilvermont.3
+MAN+=	pmc.cmn-600.3
 MAN+=	pmc.core.3
 MAN+=	pmc.core2.3
-MAN+=	pmc.haswell.3
-MAN+=	pmc.haswelluc.3
-MAN+=	pmc.iaf.3
-MAN+=	pmc.ivybridge.3
-MAN+=	pmc.ivybridgexeon.3
-MAN+=	pmc.ucf.3
-MAN+=	pmc.k7.3
-MAN+=	pmc.k8.3
-MAN+=	pmc.p4.3
-MAN+=	pmc.p5.3
-MAN+=	pmc.p6.3
 MAN+=	pmc.corei7.3
 MAN+=	pmc.corei7uc.3
+MAN+=	pmc.dmc-620.3
+MAN+=	pmc.haswell.3
+MAN+=	pmc.haswelluc.3
+MAN+=	pmc.haswellxeon.3
+MAN+=	pmc.iaf.3
+MAN+=	pmc.ibs.3
+MAN+=	pmc.ivybridge.3
+MAN+=	pmc.ivybridgexeon.3
+MAN+=	pmc.perf.3
+MAN+=	pmc.rapl.3
 MAN+=	pmc.sandybridge.3
-MAN+=	pmc.sandybridgeuc.3	
-MAN+=	pmc.sandybridgexeon.3	
+MAN+=	pmc.sandybridgeuc.3
+MAN+=	pmc.sandybridgexeon.3
+MAN+=	pmc.tsc.3
+MAN+=	pmc.ucf.3
 MAN+=	pmc.westmere.3
 MAN+=	pmc.westmereuc.3
-MAN+=	pmc.tsc.3
-.elif ${MACHINE_CPUARCH} == "arm" && ${CPUTYPE} == "xscale"
-MAN+=	pmc.xscale.3
-.endif
 
 MLINKS+= \
 	pmc_allocate.3 pmc_release.3 \
@@ -76,5 +113,9 @@ MLINKS+= \
 	pmclog.3 pmclog_close.3 \
 	pmclog.3 pmclog_feed.3 \
 	pmclog.3 pmclog_read.3
+
+# Class aliases
+MLINKS+= \
+	pmc.amd.3 pmc.k8.3
 
 .include <bsd.lib.mk>

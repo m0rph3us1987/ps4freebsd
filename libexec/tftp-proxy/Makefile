@@ -1,10 +1,12 @@
-#	$FreeBSD$
+.PATH:	${SRCTOP}/contrib/pf/tftp-proxy
 
-.PATH:	${.CURDIR}/../../contrib/pf/tftp-proxy
-
+PACKAGE= pf
 PROG=	tftp-proxy
 SRCS=	tftp-proxy.c filter.c
 MAN=	tftp-proxy.8
+
+CFLAGS+= -I${SRCTOP}/lib/libpfctl -I${OBJTOP}/lib/libpfctl
+LIBADD= pfctl
 
 WARNS?=	3
 

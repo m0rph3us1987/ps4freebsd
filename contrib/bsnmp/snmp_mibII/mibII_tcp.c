@@ -4,7 +4,7 @@
  *	All rights reserved.
  *
  * Author: Harti Brandt <harti@freebsd.org>
- * 
+ *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
@@ -13,7 +13,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 
+ *
  * THIS SOFTWARE IS PROVIDED BY AUTHOR AND CONTRIBUTORS ``AS IS'' AND
  * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
  * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
@@ -36,7 +36,6 @@
 #include <netinet/in_pcb.h>
 #include <netinet/tcp.h>
 #include <netinet/tcp_var.h>
-#include <netinet/tcp_timer.h>
 #include <netinet/tcp_fsm.h>
 
 struct tcp_index {
@@ -45,12 +44,14 @@ struct tcp_index {
 };
 
 static uint64_t tcp_tick;
+static uint64_t tcp_stats_tick;
 static struct tcpstat tcpstat;
+static uint64_t tcps_states[TCP_NSTATES];
 static struct xinpgen *xinpgen;
 static size_t xinpgen_len;
-static u_int tcp_count;
 static u_int tcp_total;
-
+static int tcp_rexmit_min;
+static int tcp_rexmit_max;
 static u_int oidnum;
 static struct tcp_index *tcpoids;
 
@@ -64,13 +65,9 @@ tcp_compare(const void *p1, const void *p2)
 }
 
 static int
-fetch_tcp(void)
+fetch_tcp_stats(void)
 {
 	size_t len;
-	struct xinpgen *ptr;
-	struct xtcpcb *tp;
-	struct tcp_index *oid;
-	in_addr_t inaddr;
 
 	len = sizeof(tcpstat);
 	if (sysctlbyname("net.inet.tcp.stats", &tcpstat, &len, NULL, 0) == -1) {
@@ -81,6 +78,53 @@ fetch_tcp(void)
 		syslog(LOG_ERR, "net.inet.tcp.stats: wrong size");
 		return (-1);
 	}
+
+	len = sizeof(tcps_states);
+	if (sysctlbyname("net.inet.tcp.states", &tcps_states, &len, NULL,
+	    0) == -1) {
+		syslog(LOG_ERR, "net.inet.tcp.states: %m");
+		return (-1);
+	}
+	if (len != sizeof(tcps_states)) {
+		syslog(LOG_ERR, "net.inet.tcp.states: wrong size");
+		return (-1);
+	}
+
+	len = sizeof(tcp_rexmit_min);
+	if (sysctlbyname("net.inet.tcp.rexmit_min", &tcp_rexmit_min, &len,
+	    NULL, 0) == -1) {
+		syslog(LOG_ERR, "net.inet.tcp.rexmit_min: %m");
+		return (-1);
+	}
+	if (len != sizeof(tcp_rexmit_min)) {
+		syslog(LOG_ERR, "net.inet.tcp.rexmit_min: wrong size");
+		return (-1);
+	}
+
+	len = sizeof(tcp_rexmit_max);
+	if (sysctlbyname("net.inet.tcp.rexmit_max", &tcp_rexmit_max, &len,
+	    NULL, 0) == -1) {
+		syslog(LOG_ERR, "net.inet.tcp.rexmit_max: %m");
+		return (-1);
+	}
+	if (len != sizeof(tcp_rexmit_max)) {
+		syslog(LOG_ERR, "net.inet.tcp.rexmit_max: wrong size");
+		return (-1);
+	}
+
+	tcp_stats_tick = get_ticks();
+
+	return (0);
+}
+
+static int
+fetch_tcp(void)
+{
+	size_t len;
+	struct xinpgen *ptr;
+	struct xtcpcb *tp;
+	struct tcp_index *oid;
+	in_addr_t inaddr;
 
 	len = 0;
 	if (sysctlbyname("net.inet.tcp.pcblist", NULL, &len, NULL, 0) == -1) {
@@ -102,7 +146,6 @@ fetch_tcp(void)
 
 	tcp_tick = get_ticks();
 
-	tcp_count = 0;
 	tcp_total = 0;
 	for (ptr = (struct xinpgen *)(void *)((char *)xinpgen + xinpgen->xig_len);
 	     ptr->xig_len > sizeof(struct xinpgen);
@@ -114,10 +157,6 @@ fetch_tcp(void)
 
 		if (tp->xt_inp.inp_vflag & INP_IPV4)
 			tcp_total++;
-
-		if (tp->xt_tp.t_state == TCPS_ESTABLISHED ||
-		    tp->xt_tp.t_state == TCPS_CLOSE_WAIT)
-			tcp_count++;
 	}
 
 	if (oidnum < tcp_total) {
@@ -184,8 +223,8 @@ op_tcp(struct snmp_context *ctx __unused, struct snmp_value *value,
 		abort();
 	}
 
-	if (tcp_tick < this_tick)
-		if (fetch_tcp() == -1)
+	if (tcp_stats_tick < this_tick)
+		if (fetch_tcp_stats() == -1)
 			return (SNMP_ERR_GENERR);
 
 	switch (value->var.subs[sub - 1]) {
@@ -194,16 +233,13 @@ op_tcp(struct snmp_context *ctx __unused, struct snmp_value *value,
 		value->v.integer = 4;	/* Van Jacobson */
 		break;
 
-#define hz clockinfo.hz
-
 	  case LEAF_tcpRtoMin:
-		value->v.integer = 1000 * TCPTV_MIN / hz;
+		value->v.integer = tcp_rexmit_min;
 		break;
 
 	  case LEAF_tcpRtoMax:
-		value->v.integer = 1000 * TCPTV_REXMTMAX / hz;
+		value->v.integer = tcp_rexmit_max;
 		break;
-#undef hz
 
 	  case LEAF_tcpMaxConn:
 		value->v.integer = -1;
@@ -226,7 +262,8 @@ op_tcp(struct snmp_context *ctx __unused, struct snmp_value *value,
 		break;
 
 	  case LEAF_tcpCurrEstab:
-		value->v.uint32 = tcp_count;
+		value->v.uint32 = tcps_states[TCPS_ESTABLISHED] +
+		    tcps_states[TCPS_CLOSE_WAIT];
 		break;
 
 	  case LEAF_tcpInSegs:
@@ -292,7 +329,7 @@ op_tcpconn(struct snmp_context *ctx __unused, struct snmp_value *value,
 	switch (value->var.subs[sub - 1]) {
 
 	  case LEAF_tcpConnState:
-		switch (tcpoids[i].tp->xt_tp.t_state) {
+		switch (tcpoids[i].tp->t_state) {
 
 		  case TCPS_CLOSED:
 			value->v.integer = 1;

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * This file is provided under a dual BSD/GPLv2 license.  When using or
  * redistributing this file, you may do so under either license.
  *
@@ -51,8 +53,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /**
  * @file
  *
@@ -344,7 +344,7 @@ SCI_STATUS scic_sds_mpc_agent_validate_phy_configuration(
 
       if (phy_mask != 0)
       {
-         // Make sure that one or more of the phys were not already assinged to
+         // Make sure that one or more of the phys were not already assigned to
          // a different port.
          if ((phy_mask & ~assigned_phy_mask) == 0)
          {
@@ -772,7 +772,7 @@ void scic_sds_apc_agent_configure_ports(
 
    // Check to see if the start timer operations should instead map to an
    // add phy operation.  This is caused because we have been waiting to
-   // add a phy to a port but could not becuase the automatic port
+   // add a phy to a port but could not because the automatic port
    // configuration engine had a choice of possible ports for the phy.
    // Since we have gone through a timeout we are going to restrict the
    // choice to the smallest possible port.
@@ -849,7 +849,7 @@ void scic_sds_apc_agent_link_up(
       //the phy is already the part of the port
 
       //if the PORT'S state is resetting then the link up is from port hard reset
-      //in this case, we need to tell the port that link up is recieved
+      //in this case, we need to tell the port that link up is received
       if (  SCI_BASE_PORT_STATE_RESETTING
             == port->parent.state_machine.current_state_id
          )
@@ -1010,7 +1010,7 @@ void scic_sds_port_configuration_agent_construct(
  *            agent is being initialized.
  *
  * @param[in] port_agent This is the port configuration agent that is being
- *            initialized.  The initialization path is handled differntly
+ *            initialized.  The initialization path is handled differently
  *            for the automatic port configuration agent and the manual port
  *            configuration agent.
  *
@@ -1109,7 +1109,7 @@ void scic_sds_port_configuration_agent_destroy(
  *
  * @param[in] controller This parameter specifies the core controller, one of
  *            its phy's resources are to be released.
- * @param[in] this_phy This parameter specifies the phy whose resourse is to
+ * @param[in] this_phy This parameter specifies the phy whose resource is to
  *            be released.
  */
 void scic_sds_port_configuration_agent_release_resource(

@@ -1,5 +1,4 @@
-# $FreeBSD$
-
+PACKAGE=	runtime
 LIB=	jail
 SHLIBDIR?= /lib
 SHLIB_MAJOR= 1

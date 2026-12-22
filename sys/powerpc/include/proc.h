@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (C) 1995, 1996 Wolfgang Solfrank.
  * Copyright (C) 1995, 1996 TooLs GmbH.
  * All rights reserved.
@@ -29,7 +31,6 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
  *	$NetBSD: proc.h,v 1.2 1997/04/16 22:57:48 thorpej Exp $
- * $FreeBSD$
  */
 
 #ifndef _MACHINE_PROC_H_
@@ -44,22 +45,17 @@ struct mdthread {
 };
 
 struct mdproc {
+	u_int	md_flags;		/* (c) md process flags P_MD */
 };
+
+#define	P_MD_LA48		0x00000001	/* Request LA48 after exec */
+#define	P_MD_LA52		0x00000002	/* Request LA52 after exec */
 
 #ifdef __powerpc64__
 #define	KINFO_PROC_SIZE 1088
-#define	KINFO_PROC32_SIZE 768
+#define	KINFO_PROC32_SIZE 816
 #else
-#define	KINFO_PROC_SIZE 768
-#endif
-
-#ifdef _KERNEL
-struct syscall_args {
-	u_int code;
-	struct sysent *callp;
-	register_t args[10];
-	int narg;
-};
+#define	KINFO_PROC_SIZE 816
 #endif
 
 #endif /* !_MACHINE_PROC_H_ */

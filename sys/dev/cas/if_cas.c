@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2001 Eduardo Horvath.
  * Copyright (c) 2001-2003 Thomas Moestl
  * Copyright (c) 2007-2009 Marius Strobl <marius@FreeBSD.org>
@@ -30,8 +32,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * driver for Sun Cassini/Cassini+ and National Semiconductor DP83065
  * Saturn Gigabit Ethernet controllers
@@ -62,6 +62,7 @@ __FBSDID("$FreeBSD$");
 #include <net/bpf.h>
 #include <net/ethernet.h>
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_arp.h>
 #include <net/if_dl.h>
 #include <net/if_media.h>
@@ -75,7 +76,7 @@ __FBSDID("$FreeBSD$");
 #include <netinet/udp.h>
 
 #include <machine/bus.h>
-#if defined(__powerpc__) || defined(__sparc64__)
+#if defined(__powerpc__)
 #include <dev/ofw/ofw_bus.h>
 #include <dev/ofw/openfirm.h>
 #include <machine/ofw_machdep.h>
@@ -132,16 +133,16 @@ static void	cas_detach(struct cas_softc *sc);
 static int	cas_disable_rx(struct cas_softc *sc);
 static int	cas_disable_tx(struct cas_softc *sc);
 static void	cas_eint(struct cas_softc *sc, u_int status);
-static void	cas_free(void *arg1, void* arg2);
+static void	cas_free(struct mbuf *m);
 static void	cas_init(void *xsc);
 static void	cas_init_locked(struct cas_softc *sc);
 static void	cas_init_regs(struct cas_softc *sc);
 static int	cas_intr(void *v);
 static void	cas_intr_task(void *arg, int pending __unused);
-static int	cas_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data);
+static int	cas_ioctl(if_t ifp, u_long cmd, caddr_t data);
 static int	cas_load_txmbuf(struct cas_softc *sc, struct mbuf **m_head);
-static int	cas_mediachange(struct ifnet *ifp);
-static void	cas_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr);
+static int	cas_mediachange(if_t ifp);
+static void	cas_mediastatus(if_t ifp, struct ifmediareq *ifmr);
 static void	cas_meminit(struct cas_softc *sc);
 static void	cas_mifinit(struct cas_softc *sc);
 static int	cas_mii_readreg(device_t dev, int phy, int reg);
@@ -160,16 +161,14 @@ static u_int	cas_rxcompsize(u_int sz);
 static void	cas_rxdma_callback(void *xsc, bus_dma_segment_t *segs,
 		    int nsegs, int error);
 static void	cas_setladrf(struct cas_softc *sc);
-static void	cas_start(struct ifnet *ifp);
-static void	cas_stop(struct ifnet *ifp);
+static void	cas_start(if_t ifp);
+static void	cas_stop(if_t ifp);
 static void	cas_suspend(struct cas_softc *sc);
 static void	cas_tick(void *arg);
 static void	cas_tint(struct cas_softc *sc);
 static void	cas_tx_task(void *arg, int pending __unused);
 static inline void cas_txkick(struct cas_softc *sc);
 static void	cas_watchdog(struct cas_softc *sc);
-
-static devclass_t cas_devclass;
 
 MODULE_DEPEND(cas, ether, 1, 1, 1);
 MODULE_DEPEND(cas, miibus, 1, 1, 1);
@@ -183,37 +182,29 @@ static int
 cas_attach(struct cas_softc *sc)
 {
 	struct cas_txsoft *txs;
-	struct ifnet *ifp;
+	if_t ifp;
 	int error, i;
 	uint32_t v;
 
 	/* Set up ifnet structure. */
 	ifp = sc->sc_ifp = if_alloc(IFT_ETHER);
-	if (ifp == NULL)
-		return (ENOSPC);
-	ifp->if_softc = sc;
+	if_setsoftc(ifp, sc);
 	if_initname(ifp, device_get_name(sc->sc_dev),
 	    device_get_unit(sc->sc_dev));
-	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
-	ifp->if_start = cas_start;
-	ifp->if_ioctl = cas_ioctl;
-	ifp->if_init = cas_init;
-	IFQ_SET_MAXLEN(&ifp->if_snd, CAS_TXQUEUELEN);
-	ifp->if_snd.ifq_drv_maxlen = CAS_TXQUEUELEN;
-	IFQ_SET_READY(&ifp->if_snd);
+	if_setflags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
+	if_setstartfn(ifp, cas_start);
+	if_setioctlfn(ifp, cas_ioctl);
+	if_setinitfn(ifp, cas_init);
+	if_setsendqlen(ifp, CAS_TXQUEUELEN);
+	if_setsendqready(ifp);
 
 	callout_init_mtx(&sc->sc_tick_ch, &sc->sc_mtx, 0);
 	callout_init_mtx(&sc->sc_rx_ch, &sc->sc_mtx, 0);
 	/* Create local taskq. */
-	TASK_INIT(&sc->sc_intr_task, 0, cas_intr_task, sc);
+	NET_TASK_INIT(&sc->sc_intr_task, 0, cas_intr_task, sc);
 	TASK_INIT(&sc->sc_tx_task, 1, cas_tx_task, ifp);
 	sc->sc_tq = taskqueue_create_fast("cas_taskq", M_WAITOK,
 	    taskqueue_thread_enqueue, &sc->sc_tq);
-	if (sc->sc_tq == NULL) {
-		device_printf(sc->sc_dev, "could not create taskqueue\n");
-		error = ENXIO;
-		goto fail_ifnet;
-	}
 	error = taskqueue_start_threads(&sc->sc_tq, 1, PI_NET, "%s taskq",
 	    device_get_nameunit(sc->sc_dev));
 	if (error != 0) {
@@ -422,13 +413,13 @@ cas_attach(struct cas_softc *sc)
 	/*
 	 * Tell the upper layer(s) we support long frames/checksum offloads.
 	 */
-	ifp->if_data.ifi_hdrlen = sizeof(struct ether_vlan_header);
-	ifp->if_capabilities = IFCAP_VLAN_MTU;
+	if_setifheaderlen(ifp, sizeof(struct ether_vlan_header));
+	if_setcapabilities(ifp, IFCAP_VLAN_MTU);
 	if ((sc->sc_flags & CAS_NO_CSUM) == 0) {
-		ifp->if_capabilities |= IFCAP_HWCSUM;
-		ifp->if_hwassist = CAS_CSUM_FEATURES;
+		if_setcapabilitiesbit(ifp, IFCAP_HWCSUM, 0);
+		if_sethwassist(ifp, CAS_CSUM_FEATURES);
 	}
-	ifp->if_capenable = ifp->if_capabilities;
+	if_setcapenable(ifp, if_getcapabilities(ifp));
 
 	return (0);
 
@@ -466,7 +457,6 @@ cas_attach(struct cas_softc *sc)
 	bus_dma_tag_destroy(sc->sc_pdmatag);
  fail_taskq:
 	taskqueue_free(sc->sc_tq);
- fail_ifnet:
 	if_free(ifp);
 	return (error);
 }
@@ -474,7 +464,7 @@ cas_attach(struct cas_softc *sc)
 static void
 cas_detach(struct cas_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	int i;
 
 	ether_ifdetach(ifp);
@@ -487,7 +477,7 @@ cas_detach(struct cas_softc *sc)
 	taskqueue_drain(sc->sc_tq, &sc->sc_tx_task);
 	if_free(ifp);
 	taskqueue_free(sc->sc_tq);
-	device_delete_child(sc->sc_dev, sc->sc_miibus);
+	bus_generic_detach(sc->sc_dev);
 
 	for (i = 0; i < CAS_NRXDESC; i++)
 		if (sc->sc_rxdsoft[i].rxds_dmamap != NULL)
@@ -520,7 +510,7 @@ cas_detach(struct cas_softc *sc)
 static void
 cas_suspend(struct cas_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	CAS_LOCK(sc);
 	cas_stop(ifp);
@@ -530,7 +520,7 @@ cas_suspend(struct cas_softc *sc)
 static void
 cas_resume(struct cas_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	CAS_LOCK(sc);
 	/*
@@ -538,7 +528,7 @@ cas_resume(struct cas_softc *sc)
 	 * after power-on.
 	 */
 	sc->sc_flags &= ~CAS_INITED;
-	if (ifp->if_flags & IFF_UP)
+	if (if_getflags(ifp) & IFF_UP)
 		cas_init_locked(sc);
 	CAS_UNLOCK(sc);
 }
@@ -633,7 +623,7 @@ static void
 cas_tick(void *arg)
 {
 	struct cas_softc *sc = arg;
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	uint32_t v;
 
 	CAS_LOCK_ASSERT(sc, MA_OWNED);
@@ -641,18 +631,18 @@ cas_tick(void *arg)
 	/*
 	 * Unload collision and error counters.
 	 */
-	ifp->if_collisions +=
+	if_inc_counter(ifp, IFCOUNTER_COLLISIONS,
 	    CAS_READ_4(sc, CAS_MAC_NORM_COLL_CNT) +
-	    CAS_READ_4(sc, CAS_MAC_FIRST_COLL_CNT);
+	    CAS_READ_4(sc, CAS_MAC_FIRST_COLL_CNT));
 	v = CAS_READ_4(sc, CAS_MAC_EXCESS_COLL_CNT) +
 	    CAS_READ_4(sc, CAS_MAC_LATE_COLL_CNT);
-	ifp->if_collisions += v;
-	ifp->if_oerrors += v;
-	ifp->if_ierrors +=
+	if_inc_counter(ifp, IFCOUNTER_COLLISIONS, v);
+	if_inc_counter(ifp, IFCOUNTER_OERRORS, v);
+	if_inc_counter(ifp, IFCOUNTER_IERRORS,
 	    CAS_READ_4(sc, CAS_MAC_RX_LEN_ERR_CNT) +
 	    CAS_READ_4(sc, CAS_MAC_RX_ALIGN_ERR) +
 	    CAS_READ_4(sc, CAS_MAC_RX_CRC_ERR_CNT) +
-	    CAS_READ_4(sc, CAS_MAC_RX_CODE_VIOL);
+	    CAS_READ_4(sc, CAS_MAC_RX_CODE_VIOL));
 
 	/*
 	 * Then clear the hardware counters.
@@ -717,9 +707,9 @@ cas_reset(struct cas_softc *sc)
 }
 
 static void
-cas_stop(struct ifnet *ifp)
+cas_stop(if_t ifp)
 {
-	struct cas_softc *sc = ifp->if_softc;
+	struct cas_softc *sc = if_getsoftc(ifp);
 	struct cas_txsoft *txs;
 
 #ifdef CAS_DEBUG
@@ -755,7 +745,7 @@ cas_stop(struct ifnet *ifp)
 	/*
 	 * Mark the interface down and cancel the watchdog timer.
 	 */
-	ifp->if_drv_flags &= ~(IFF_DRV_RUNNING | IFF_DRV_OACTIVE);
+	if_setdrvflagbits(ifp, 0, (IFF_DRV_RUNNING | IFF_DRV_OACTIVE));
 	sc->sc_flags &= ~CAS_LINK;
 	sc->sc_wdog_timer = 0;
 }
@@ -966,12 +956,12 @@ cas_init(void *xsc)
 static void
 cas_init_locked(struct cas_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	uint32_t v;
 
 	CAS_LOCK_ASSERT(sc, MA_OWNED);
 
-	if ((ifp->if_drv_flags & IFF_DRV_RUNNING) != 0)
+	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0)
 		return;
 
 #ifdef CAS_DEBUG
@@ -1042,14 +1032,10 @@ cas_init_locked(struct cas_softc *sc)
 
 	/*
 	 * Enable infinite bursts for revisions without PCI issues if
-	 * applicable.  Doing so greatly improves the TX performance on
-	 * !__sparc64__ (on sparc64, setting CAS_INF_BURST improves TX
-	 * performance only marginally but hurts RX throughput quite a bit).
+	 * applicable.  Doing so greatly improves the TX performance.
 	 */
 	CAS_WRITE_4(sc, CAS_INF_BURST,
-#if !defined(__sparc64__)
 	    (sc->sc_flags & CAS_TABORT) == 0 ? CAS_INF_BURST_EN :
-#endif
 	    0);
 
 	/* Set up interrupts. */
@@ -1173,8 +1159,8 @@ cas_init_locked(struct cas_softc *sc)
 	if ((sc->sc_flags & CAS_REG_PLUS) != 0)
 		CAS_WRITE_4(sc, CAS_RX_KICK2, CAS_NRXDESC2 - 4);
 
-	ifp->if_drv_flags |= IFF_DRV_RUNNING;
-	ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+	if_setdrvflagbits(ifp, IFF_DRV_RUNNING, 0);
+	if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 
 	mii_mediachg(sc->sc_mii);
 
@@ -1329,7 +1315,7 @@ static void
 cas_init_regs(struct cas_softc *sc)
 {
 	int i;
-	const u_char *laddr = IF_LLADDR(sc->sc_ifp);
+	const u_char *laddr = if_getlladdr(sc->sc_ifp);
 
 	CAS_LOCK_ASSERT(sc, MA_OWNED);
 
@@ -1411,9 +1397,9 @@ cas_init_regs(struct cas_softc *sc)
 static void
 cas_tx_task(void *arg, int pending __unused)
 {
-	struct ifnet *ifp;
+	if_t ifp;
 
-	ifp = (struct ifnet *)arg;
+	ifp = (if_t)arg;
 	cas_start(ifp);
 }
 
@@ -1436,15 +1422,15 @@ cas_txkick(struct cas_softc *sc)
 }
 
 static void
-cas_start(struct ifnet *ifp)
+cas_start(if_t ifp)
 {
-	struct cas_softc *sc = ifp->if_softc;
+	struct cas_softc *sc = if_getsoftc(ifp);
 	struct mbuf *m;
 	int kicked, ntx;
 
 	CAS_LOCK(sc);
 
-	if ((ifp->if_drv_flags & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) !=
+	if ((if_getdrvflags(ifp) & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) !=
 	    IFF_DRV_RUNNING || (sc->sc_flags & CAS_LINK) == 0) {
 		CAS_UNLOCK(sc);
 		return;
@@ -1460,15 +1446,15 @@ cas_start(struct ifnet *ifp)
 #endif
 	ntx = 0;
 	kicked = 0;
-	for (; !IFQ_DRV_IS_EMPTY(&ifp->if_snd) && sc->sc_txfree > 1;) {
-		IFQ_DRV_DEQUEUE(&ifp->if_snd, m);
+	for (; !if_sendq_empty(ifp) && sc->sc_txfree > 1;) {
+		m = if_dequeue(ifp);
 		if (m == NULL)
 			break;
 		if (cas_load_txmbuf(sc, &m) != 0) {
 			if (m == NULL)
 				break;
-			ifp->if_drv_flags |= IFF_DRV_OACTIVE;
-			IFQ_DRV_PREPEND(&ifp->if_snd, m);
+			if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
+			if_sendq_prepend(ifp, m);
 			break;
 		}
 		if ((sc->sc_txnext % 4) == 0) {
@@ -1503,7 +1489,7 @@ cas_start(struct ifnet *ifp)
 static void
 cas_tint(struct cas_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct cas_txsoft *txs;
 	int progress;
 	uint32_t txlast;
@@ -1523,7 +1509,7 @@ cas_tint(struct cas_softc *sc)
 	CAS_CDSYNC(sc, BUS_DMASYNC_POSTREAD);
 	while ((txs = STAILQ_FIRST(&sc->sc_txdirtyq)) != NULL) {
 #ifdef CAS_DEBUG
-		if ((ifp->if_flags & IFF_DEBUG) != 0) {
+		if ((if_getflags(ifp) & IFF_DEBUG) != 0) {
 			printf("    txsoft %p transmit chain:\n", txs);
 			for (i = txs->txs_firstdesc;; i = CAS_NEXTTX(i)) {
 				printf("descriptor %d: ", i);
@@ -1580,7 +1566,7 @@ cas_tint(struct cas_softc *sc)
 
 		STAILQ_INSERT_TAIL(&sc->sc_txfreeq, txs, txs_q);
 
-		ifp->if_opackets++;
+		if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
 		progress = 1;
 	}
 
@@ -1595,7 +1581,7 @@ cas_tint(struct cas_softc *sc)
 
 	if (progress) {
 		/* We freed some descriptors, so reset IFF_DRV_OACTIVE. */
-		ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+		if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 		if (STAILQ_EMPTY(&sc->sc_txdirtyq))
 			sc->sc_wdog_timer = 0;
 	}
@@ -1609,20 +1595,23 @@ cas_tint(struct cas_softc *sc)
 static void
 cas_rint_timeout(void *arg)
 {
+	struct epoch_tracker et;
 	struct cas_softc *sc = arg;
 
 	CAS_LOCK_ASSERT(sc, MA_OWNED);
 
+	NET_EPOCH_ENTER(et);
 	cas_rint(sc);
+	NET_EPOCH_EXIT(et);
 }
 
 static void
 cas_rint(struct cas_softc *sc)
 {
 	struct cas_rxdsoft *rxds, *rxds2;
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct mbuf *m, *m2;
-	uint64_t word1, word2, word3, word4;
+	uint64_t word1, word2, word3 __unused, word4;
 	uint32_t rxhead;
 	u_int idx, idx2, len, off, skip;
 
@@ -1672,7 +1661,7 @@ cas_rint(struct cas_softc *sc)
 		WORDTOH(4);
 
 #ifdef CAS_DEBUG
-		if ((ifp->if_flags & IFF_DEBUG) != 0) {
+		if ((if_getflags(ifp) & IFF_DEBUG) != 0) {
 			printf("    completion %d: ", sc->sc_rxcptr);
 			PRINTWORD(1, '\t');
 			PRINTWORD(2, '\t');
@@ -1699,7 +1688,7 @@ cas_rint(struct cas_softc *sc)
 
 		if (__predict_false(
 		    (word4 & (CAS_RC4_BAD | CAS_RC4_LEN_MMATCH)) != 0)) {
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 			device_printf(sc->sc_dev,
 			    "receive error: CRC error\n");
 			continue;
@@ -1731,16 +1720,10 @@ cas_rint(struct cas_softc *sc)
 				refcount_acquire(&rxds->rxds_refcount);
 				bus_dmamap_sync(sc->sc_rdmatag,
 				    rxds->rxds_dmamap, BUS_DMASYNC_POSTREAD);
-#if __FreeBSD_version < 800016
-				MEXTADD(m, (caddr_t)rxds->rxds_buf +
-				    off * 256 + ETHER_ALIGN, len, cas_free,
-				    rxds, M_RDONLY, EXT_NET_DRV);
-#else
-				MEXTADD(m, (caddr_t)rxds->rxds_buf +
+				m_extadd(m, (char *)rxds->rxds_buf +
 				    off * 256 + ETHER_ALIGN, len, cas_free,
 				    sc, (void *)(uintptr_t)idx,
 				    M_RDONLY, EXT_NET_DRV);
-#endif
 				if ((m->m_flags & M_EXT) == 0) {
 					m_freem(m);
 					m = NULL;
@@ -1749,16 +1732,16 @@ cas_rint(struct cas_softc *sc)
 			if (m != NULL) {
 				m->m_pkthdr.rcvif = ifp;
 				m->m_pkthdr.len = m->m_len = len;
-				ifp->if_ipackets++;
-				if ((ifp->if_capenable & IFCAP_RXCSUM) != 0)
+				if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
+				if ((if_getcapenable(ifp) & IFCAP_RXCSUM) != 0)
 					cas_rxcksum(m, CAS_GET(word4,
 					    CAS_RC4_TCP_CSUM));
 				/* Pass it on. */
 				CAS_UNLOCK(sc);
-				(*ifp->if_input)(ifp, m);
+				if_input(ifp, m);
 				CAS_LOCK(sc);
 			} else
-				ifp->if_iqdrops++;
+				if_inc_counter(ifp, IFCOUNTER_IQDROPS, 1);
 
 			if ((word1 & CAS_RC1_RELEASE_HDR) != 0 &&
 			    refcount_release(&rxds->rxds_refcount) != 0)
@@ -1778,16 +1761,10 @@ cas_rint(struct cas_softc *sc)
 				m->m_len = min(CAS_PAGE_SIZE - off, len);
 				bus_dmamap_sync(sc->sc_rdmatag,
 				    rxds->rxds_dmamap, BUS_DMASYNC_POSTREAD);
-#if __FreeBSD_version < 800016
-				MEXTADD(m, (caddr_t)rxds->rxds_buf + off,
-				    m->m_len, cas_free, rxds, M_RDONLY,
-				    EXT_NET_DRV);
-#else
-				MEXTADD(m, (caddr_t)rxds->rxds_buf + off,
+				m_extadd(m, (char *)rxds->rxds_buf + off,
 				    m->m_len, cas_free, sc,
 				    (void *)(uintptr_t)idx, M_RDONLY,
 				    EXT_NET_DRV);
-#endif
 				if ((m->m_flags & M_EXT) == 0) {
 					m_freem(m);
 					m = NULL;
@@ -1817,19 +1794,11 @@ cas_rint(struct cas_softc *sc)
 						    sc->sc_rdmatag,
 						    rxds2->rxds_dmamap,
 						    BUS_DMASYNC_POSTREAD);
-#if __FreeBSD_version < 800016
-						MEXTADD(m2,
-						    (caddr_t)rxds2->rxds_buf,
-						    m2->m_len, cas_free,
-						    rxds2, M_RDONLY,
-						    EXT_NET_DRV);
-#else
-						MEXTADD(m2,
-						    (caddr_t)rxds2->rxds_buf,
+						m_extadd(m2,
+						    (char *)rxds2->rxds_buf,
 						    m2->m_len, cas_free, sc,
 						    (void *)(uintptr_t)idx2,
 						    M_RDONLY, EXT_NET_DRV);
-#endif
 						if ((m2->m_flags & M_EXT) ==
 						    0) {
 							m_freem(m2);
@@ -1847,16 +1816,16 @@ cas_rint(struct cas_softc *sc)
 			if (m != NULL) {
 				m->m_pkthdr.rcvif = ifp;
 				m->m_pkthdr.len = len;
-				ifp->if_ipackets++;
-				if ((ifp->if_capenable & IFCAP_RXCSUM) != 0)
+				if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
+				if ((if_getcapenable(ifp) & IFCAP_RXCSUM) != 0)
 					cas_rxcksum(m, CAS_GET(word4,
 					    CAS_RC4_TCP_CSUM));
 				/* Pass it on. */
 				CAS_UNLOCK(sc);
-				(*ifp->if_input)(ifp, m);
+				if_input(ifp, m);
 				CAS_LOCK(sc);
 			} else
-				ifp->if_iqdrops++;
+				if_inc_counter(ifp, IFCOUNTER_IQDROPS, 1);
 
 			if ((word1 & CAS_RC1_RELEASE_DATA) != 0 &&
 			    refcount_release(&rxds->rxds_refcount) != 0)
@@ -1870,7 +1839,7 @@ cas_rint(struct cas_softc *sc)
 
  skip:
 		cas_rxcompinit(&sc->sc_rxcomps[sc->sc_rxcptr]);
-		if ((ifp->if_drv_flags & IFF_DRV_RUNNING) == 0)
+		if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0)
 			break;
 	}
 	CAS_CDSYNC(sc, BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
@@ -1888,21 +1857,15 @@ cas_rint(struct cas_softc *sc)
 }
 
 static void
-cas_free(void *arg1, void *arg2)
+cas_free(struct mbuf *m)
 {
 	struct cas_rxdsoft *rxds;
 	struct cas_softc *sc;
 	u_int idx, locked;
 
-#if __FreeBSD_version < 800016
-	rxds = arg2;
-	sc = rxds->rxds_sc;
-	idx = rxds->rxds_idx;
-#else
-	sc = arg1;
-	idx = (uintptr_t)arg2;
+	sc = m->m_ext.ext_arg1;
+	idx = (uintptr_t)m->m_ext.ext_arg2;
 	rxds = &sc->sc_rxdsoft[idx];
-#endif
 	if (refcount_release(&rxds->rxds_refcount) == 0)
 		return;
 
@@ -1944,11 +1907,11 @@ cas_add_rxdesc(struct cas_softc *sc, u_int idx)
 static void
 cas_eint(struct cas_softc *sc, u_int status)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	CAS_LOCK_ASSERT(sc, MA_OWNED);
 
-	ifp->if_ierrors++;
+	if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 
 	device_printf(sc->sc_dev, "%s: status 0x%x", __func__, status);
 	if ((status & CAS_INTR_PCI_ERROR_INT) != 0) {
@@ -1962,9 +1925,9 @@ cas_eint(struct cas_softc *sc, u_int status)
 	}
 	printf("\n");
 
-	ifp->if_drv_flags &= ~IFF_DRV_RUNNING;
+	if_setdrvflagbits(ifp, 0, IFF_DRV_RUNNING);
 	cas_init_locked(sc);
-	if (!IFQ_DRV_IS_EMPTY(&ifp->if_snd))
+	if (!if_sendq_empty(ifp))
 		taskqueue_enqueue(sc->sc_tq, &sc->sc_tx_task);
 }
 
@@ -1988,12 +1951,12 @@ static void
 cas_intr_task(void *arg, int pending __unused)
 {
 	struct cas_softc *sc = arg;
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	uint32_t status, status2;
 
 	CAS_LOCK_ASSERT(sc, MA_NOTOWNED);
 
-	if ((ifp->if_drv_flags & IFF_DRV_RUNNING) == 0)
+	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0)
 		return;
 
 	status = CAS_READ_4(sc, CAS_STATUS);
@@ -2048,7 +2011,7 @@ cas_intr_task(void *arg, int pending __unused)
 		status2 = CAS_READ_4(sc, CAS_MAC_TX_STATUS);
 		if ((status2 &
 		    (CAS_MAC_TX_UNDERRUN | CAS_MAC_TX_MAX_PKT_ERR)) != 0)
-			ifp->if_oerrors++;
+			if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 		else if ((status2 & ~CAS_MAC_TX_FRAME_XMTD) != 0)
 			device_printf(sc->sc_dev,
 			    "MAC TX fault, status %x\n", status2);
@@ -2057,7 +2020,7 @@ cas_intr_task(void *arg, int pending __unused)
 	if (__predict_false(status & CAS_INTR_RX_MAC_INT)) {
 		status2 = CAS_READ_4(sc, CAS_MAC_RX_STATUS);
 		if ((status2 & CAS_MAC_RX_OVERFLOW) != 0)
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 		else if ((status2 & ~CAS_MAC_RX_FRAME_RCVD) != 0)
 			device_printf(sc->sc_dev,
 			    "MAC RX fault, status %x\n", status2);
@@ -2080,10 +2043,10 @@ cas_intr_task(void *arg, int pending __unused)
 	    (CAS_INTR_TX_INT_ME | CAS_INTR_TX_ALL | CAS_INTR_TX_DONE)) != 0)
 		cas_tint(sc);
 
-	if ((ifp->if_drv_flags & IFF_DRV_RUNNING) == 0) {
+	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0) {
 		CAS_UNLOCK(sc);
 		return;
-	} else if (!IFQ_DRV_IS_EMPTY(&ifp->if_snd))
+	} else if (!if_sendq_empty(ifp))
 		taskqueue_enqueue(sc->sc_tq, &sc->sc_tx_task);
 	CAS_UNLOCK(sc);
 
@@ -2110,7 +2073,7 @@ cas_intr_task(void *arg, int pending __unused)
 static void
 cas_watchdog(struct cas_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	CAS_LOCK_ASSERT(sc, MA_OWNED);
 
@@ -2134,12 +2097,12 @@ cas_watchdog(struct cas_softc *sc)
 		device_printf(sc->sc_dev, "device timeout\n");
 	else if (bootverbose)
 		device_printf(sc->sc_dev, "device timeout (no link)\n");
-	++ifp->if_oerrors;
+	if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 
 	/* Try to get more packets going. */
-	ifp->if_drv_flags &= ~IFF_DRV_RUNNING;
+	if_setdrvflagbits(ifp, 0, IFF_DRV_RUNNING);
 	cas_init_locked(sc);
-	if (!IFQ_DRV_IS_EMPTY(&ifp->if_snd))
+	if (!if_sendq_empty(ifp))
 		taskqueue_enqueue(sc->sc_tq, &sc->sc_tx_task);
 }
 
@@ -2309,7 +2272,7 @@ static void
 cas_mii_statchg(device_t dev)
 {
 	struct cas_softc *sc;
-	struct ifnet *ifp;
+	if_t ifp;
 	int gigabit;
 	uint32_t rxcfg, txcfg, v;
 
@@ -2319,7 +2282,7 @@ cas_mii_statchg(device_t dev)
 	CAS_LOCK_ASSERT(sc, MA_OWNED);
 
 #ifdef CAS_DEBUG
-	if ((ifp->if_flags & IFF_DEBUG) != 0)
+	if ((if_getflags(ifp) & IFF_DEBUG) != 0)
 		device_printf(sc->sc_dev, "%s: status changen", __func__);
 #endif
 
@@ -2381,11 +2344,11 @@ cas_mii_statchg(device_t dev)
 	 * hardware checksumming in half-duplex mode though.
 	 */
 	if ((IFM_OPTIONS(sc->sc_mii->mii_media_active) & IFM_FDX) == 0) {
-		ifp->if_capenable &= ~IFCAP_HWCSUM;
-		ifp->if_hwassist = 0;
+		if_setcapenablebit(ifp, 0, IFCAP_HWCSUM);
+		if_sethwassist(ifp, 0);
 	} else if ((sc->sc_flags & CAS_NO_CSUM) == 0) {
-		ifp->if_capenable = ifp->if_capabilities;
-		ifp->if_hwassist = CAS_CSUM_FEATURES;
+		if_setcapenable(ifp, if_getcapabilities(ifp));
+		if_sethwassist(ifp, CAS_CSUM_FEATURES);
 	}
 
 	if (sc->sc_variant == CAS_SATURN) {
@@ -2418,7 +2381,7 @@ cas_mii_statchg(device_t dev)
 	CAS_WRITE_4(sc, CAS_MAC_XIF_CONF, v);
 
 	sc->sc_mac_rxcfg = rxcfg;
-	if ((ifp->if_drv_flags & IFF_DRV_RUNNING) != 0 &&
+	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0 &&
 	    (sc->sc_flags & CAS_LINK) != 0) {
 		CAS_WRITE_4(sc, CAS_MAC_TX_CONF,
 		    txcfg | CAS_MAC_TX_CONF_EN);
@@ -2428,9 +2391,9 @@ cas_mii_statchg(device_t dev)
 }
 
 static int
-cas_mediachange(struct ifnet *ifp)
+cas_mediachange(if_t ifp)
 {
-	struct cas_softc *sc = ifp->if_softc;
+	struct cas_softc *sc = if_getsoftc(ifp);
 	int error;
 
 	/* XXX add support for serial media. */
@@ -2442,12 +2405,12 @@ cas_mediachange(struct ifnet *ifp)
 }
 
 static void
-cas_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr)
+cas_mediastatus(if_t ifp, struct ifmediareq *ifmr)
 {
-	struct cas_softc *sc = ifp->if_softc;
+	struct cas_softc *sc = if_getsoftc(ifp);
 
 	CAS_LOCK(sc);
-	if ((ifp->if_flags & IFF_UP) == 0) {
+	if ((if_getflags(ifp) & IFF_UP) == 0) {
 		CAS_UNLOCK(sc);
 		return;
 	}
@@ -2459,9 +2422,9 @@ cas_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr)
 }
 
 static int
-cas_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
+cas_ioctl(if_t ifp, u_long cmd, caddr_t data)
 {
-	struct cas_softc *sc = ifp->if_softc;
+	struct cas_softc *sc = if_getsoftc(ifp);
 	struct ifreq *ifr = (struct ifreq *)data;
 	int error;
 
@@ -2469,16 +2432,16 @@ cas_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 	switch (cmd) {
 	case SIOCSIFFLAGS:
 		CAS_LOCK(sc);
-		if ((ifp->if_flags & IFF_UP) != 0) {
-			if ((ifp->if_drv_flags & IFF_DRV_RUNNING) != 0 &&
-			    ((ifp->if_flags ^ sc->sc_ifflags) &
+		if ((if_getflags(ifp) & IFF_UP) != 0) {
+			if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0 &&
+			    ((if_getflags(ifp) ^ sc->sc_ifflags) &
 			    (IFF_ALLMULTI | IFF_PROMISC)) != 0)
 				cas_setladrf(sc);
 			else
 				cas_init_locked(sc);
-		} else if ((ifp->if_drv_flags & IFF_DRV_RUNNING) != 0)
+		} else if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0)
 			cas_stop(ifp);
-		sc->sc_ifflags = ifp->if_flags;
+		sc->sc_ifflags = if_getflags(ifp);
 		CAS_UNLOCK(sc);
 		break;
 	case SIOCSIFCAP:
@@ -2488,17 +2451,17 @@ cas_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 			CAS_UNLOCK(sc);
 			break;
 		}
-		ifp->if_capenable = ifr->ifr_reqcap;
-		if ((ifp->if_capenable & IFCAP_TXCSUM) != 0)
-			ifp->if_hwassist = CAS_CSUM_FEATURES;
+		if_setcapenable(ifp, ifr->ifr_reqcap);
+		if ((if_getcapenable(ifp) & IFCAP_TXCSUM) != 0)
+			if_sethwassist(ifp, CAS_CSUM_FEATURES);
 		else
-			ifp->if_hwassist = 0;
+			if_sethwassist(ifp, 0);
 		CAS_UNLOCK(sc);
 		break;
 	case SIOCADDMULTI:
 	case SIOCDELMULTI:
 		CAS_LOCK(sc);
-		if ((ifp->if_drv_flags & IFF_DRV_RUNNING) != 0)
+		if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0)
 			cas_setladrf(sc);
 		CAS_UNLOCK(sc);
 		break;
@@ -2507,7 +2470,7 @@ cas_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 		    (ifr->ifr_mtu > ETHERMTU_JUMBO))
 			error = EINVAL;
 		else
-			ifp->if_mtu = ifr->ifr_mtu;
+			if_setmtu(ifp, ifr->ifr_mtu);
 		break;
 	case SIOCGIFMEDIA:
 	case SIOCSIFMEDIA:
@@ -2521,14 +2484,27 @@ cas_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 	return (error);
 }
 
+static u_int
+cas_hash_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
+{
+	uint32_t crc, *hash = arg;
+
+	crc = ether_crc32_le(LLADDR(sdl), ETHER_ADDR_LEN);
+	/* We just want the 8 most significant bits. */
+	crc >>= 24;
+	/* Set the corresponding bit in the filter. */
+	hash[crc >> 4] |= 1 << (15 - (crc & 15));
+
+	return (1);
+}
+
 static void
 cas_setladrf(struct cas_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
-	struct ifmultiaddr *inm;
+	if_t ifp = sc->sc_ifp;
 	int i;
 	uint32_t hash[16];
-	uint32_t crc, v;
+	uint32_t v;
 
 	CAS_LOCK_ASSERT(sc, MA_OWNED);
 
@@ -2547,11 +2523,11 @@ cas_setladrf(struct cas_softc *sc)
 		    "cannot disable RX MAC or hash filter\n");
 
 	v &= ~(CAS_MAC_RX_CONF_PROMISC | CAS_MAC_RX_CONF_PGRP);
-	if ((ifp->if_flags & IFF_PROMISC) != 0) {
+	if ((if_getflags(ifp) & IFF_PROMISC) != 0) {
 		v |= CAS_MAC_RX_CONF_PROMISC;
 		goto chipit;
 	}
-	if ((ifp->if_flags & IFF_ALLMULTI) != 0) {
+	if ((if_getflags(ifp) & IFF_ALLMULTI) != 0) {
 		v |= CAS_MAC_RX_CONF_PGRP;
 		goto chipit;
 	}
@@ -2565,23 +2541,8 @@ cas_setladrf(struct cas_softc *sc)
 	 * is the MSB).
 	 */
 
-	/* Clear the hash table. */
 	memset(hash, 0, sizeof(hash));
-
-	if_maddr_rlock(ifp);
-	TAILQ_FOREACH(inm, &ifp->if_multiaddrs, ifma_link) {
-		if (inm->ifma_addr->sa_family != AF_LINK)
-			continue;
-		crc = ether_crc32_le(LLADDR((struct sockaddr_dl *)
-		    inm->ifma_addr), ETHER_ADDR_LEN);
-
-		/* We just want the 8 most significant bits. */
-		crc >>= 24;
-
-		/* Set the corresponding bit in the filter. */
-		hash[crc >> 4] |= 1 << (15 - (crc & 15));
-	}
-	if_maddr_runlock(ifp);
+	if_foreach_llmaddr(ifp, cas_hash_maddr, &hash);
 
 	v |= CAS_MAC_RX_CONF_HFILTER;
 
@@ -2626,10 +2587,6 @@ static driver_t cas_pci_driver = {
 	sizeof(struct cas_softc)
 };
 
-DRIVER_MODULE(cas, pci, cas_pci_driver, cas_devclass, 0, 0);
-DRIVER_MODULE(miibus, cas, miibus_driver, miibus_devclass, 0, 0);
-MODULE_DEPEND(cas, pci, 1, 1, 1);
-
 static const struct cas_pci_dev {
 	uint32_t	cpd_devid;
 	uint8_t		cpd_revid;
@@ -2641,6 +2598,12 @@ static const struct cas_pci_dev {
 	{ 0xabba108e, 0x0, CAS_CAS, "Sun Cassini Gigabit Ethernet" },
 	{ 0, 0, 0, NULL }
 };
+
+DRIVER_MODULE(cas, pci, cas_pci_driver, 0, 0);
+MODULE_PNP_INFO("W32:vendor/device", pci, cas, cas_pci_devlist,
+    nitems(cas_pci_devlist) - 1);
+DRIVER_MODULE(miibus, cas, miibus_driver, 0, 0);
+MODULE_DEPEND(cas, pci, 1, 1, 1);
 
 static int
 cas_pci_probe(device_t dev)
@@ -2675,7 +2638,7 @@ cas_pci_attach(device_t dev)
 	char buf[sizeof(CAS_LOCAL_MAC_ADDRESS)];
 	struct cas_softc *sc;
 	int i;
-#if !(defined(__powerpc__) || defined(__sparc64__))
+#if !defined(__powerpc__)
 	u_char enaddr[4][ETHER_ADDR_LEN];
 	u_int j, k, lma, pcs[4], phy;
 #endif
@@ -2719,7 +2682,7 @@ cas_pci_attach(device_t dev)
 
 	CAS_LOCK_INIT(sc, device_get_nameunit(dev));
 
-#if defined(__powerpc__) || defined(__sparc64__)
+#if defined(__powerpc__)
 	OF_getetheraddr(dev, sc->sc_enaddr);
 	if (OF_getprop(ofw_bus_get_node(dev), CAS_PHY_INTERFACE, buf,
 	    sizeof(buf)) > 0 || OF_getprop(ofw_bus_get_node(dev),

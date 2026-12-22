@@ -1,14 +1,9 @@
-# $FreeBSD$
+.PATH: ${SRCTOP}/lib/libc/iconv
 
-.PATH: ${.CURDIR}/../../libc/iconv
+SHLIB_MAJOR= 5
+CFLAGS+= -I${SRCTOP}/lib/libc/iconv
 
-SHLIB_MAJOR= 4
-WARNS?=	6
-CFLAGS+= -I${.CURDIR}/../../libc/iconv
-.if !defined(COMPAT_32BIT)
-SHLIBDIR= /usr/lib/i18n
-.else
-SHLIBDIR= /usr/lib32/i18n
-.endif
+CFLAGS+=	-Dbool=_Bool
+
+SHLIBDIR= /usr/lib${COMPAT_libcompat:U}/i18n
 LIBDIR=	 ${SHLIBDIR}
-NO_PROFILE=

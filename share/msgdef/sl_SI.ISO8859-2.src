@@ -1,10 +1,8 @@
-# $FreeBSD$
-#
-# WARNING: spaces may be essential at the end of lines
-# WARNING: empty lines are essential too
-#
 # yesexpr
-^[YyJj].*
+^(([dD]([aA])?)|([dD])|([yY]([eE][sS])?)|([yY]))
 # noexpr
-^[Nn].*
-# EOF
+^(([nN]([eE])?)|([nN])|([nN]([oO])?)|([nN]))
+# yesstr
+da:d:DA:D:yes:y:YES:Y
+# nostr
+ne:n:NE:N:no:n:NO:N

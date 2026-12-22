@@ -22,8 +22,6 @@
 .\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
-.\"
-.\" $FreeBSD$
 .Dd January 26, 2010
 .Dt RPC_GSS_SET_CALLBACK 3
 .Os
@@ -62,7 +60,7 @@ protection used by the context.
 If a context is locked, any subsequent requests which use different
 values for service and quality of protection will be rejected.
 .Sh PARAMETERS
-.Bl -tag
+.Bl -tag -width ".It gss_context"
 .It cb
 A structure containing the RPC program and version for this callback
 and a function which will be called when new contexts are created for
@@ -74,7 +72,8 @@ GSS-API delegated credentials (if any)
 .It gss_context
 The GSS-API context
 .It lock
-A structure used to enforce a particular QOP and service. Set
+A structure used to enforce a particular QOP and service.
+Set
 .Fa lock->locked
 to
 .Dv TRUE
@@ -93,10 +92,10 @@ if the callback was registered successfully or
 .Dv FALSE
 otherwise
 .Sh SEE ALSO
-.Xr rpc 3 ,
 .Xr gssapi 3 ,
-.Xr rpc_gss_getcred 3
-.Xr rpcset_gss 3
+.Xr rpc 3 ,
+.Xr rpc_gss_getcred 3 ,
+.Xr rpcsec_gss 3
 .Sh HISTORY
 The
 .Nm
@@ -105,7 +104,7 @@ function first appeared in
 .Sh AUTHORS
 This
 manual page was written by
-.An Doug Rabson Aq dfr@FreeBSD.org .
+.An Doug Rabson Aq Mt dfr@FreeBSD.org .
 .Sh BUGS
 There is no mechanism for informing a server when a security context
 has been deleted.

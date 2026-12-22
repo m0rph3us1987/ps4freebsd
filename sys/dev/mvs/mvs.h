@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Alexander Motin <mav@FreeBSD.org>
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include "mvs_if.h"
@@ -141,7 +141,7 @@
 #define EDMA_IE_LINKDATARXERR(x)	((x) << 17)	/* Link Data Recv Err */
 #define EDMA_IE_LINKCTLTXERR(x)		((x) << 21)	/* Link Ctrl Tx Error */
 #define EDMA_IE_LINKDATATXERR(x)	((x) << 26)	/* Link Data Tx Error */
-#define EDMA_IE_TRANSPROTERR		(1 << 31)	/* Transport Proto E */
+#define EDMA_IE_TRANSPROTERR		(1U << 31)	/* Transport Proto E */
 #define EDMA_IE_TRANSIENT		(EDMA_IE_LINKCTLRXERR(0x0b) | \
 					 EDMA_IE_LINKCTLTXERR(0x1f))
 							/* Non-fatal Errors */
@@ -390,7 +390,7 @@
 #define MVS_MAX_SLOTS			32
 
 /* Pessimistic prognosis on number of required S/G entries */
-#define MVS_SG_ENTRIES		(btoc(MAXPHYS) + 1)
+#define MVS_SG_ENTRIES		(btoc(maxphys) + 1)
 
 /* EDMA Command Request Block (CRQB) Data */
 struct mvs_crqb {
@@ -503,6 +503,7 @@ struct mvs_slot {
     int				slot;           /* Number of this slot */
     int				tag;            /* Used command tag */
     enum mvs_slot_states	state;          /* Slot state */
+    u_int			eprd_offset;	/* EPRD offset */
     union ccb			*ccb;		/* CCB occupying slot */
     struct ata_dmaslot          dma;            /* DMA data of this slot */
     struct callout              timeout;        /* Execution timeout */
@@ -566,7 +567,7 @@ struct mvs_channel {
 	int			numtslotspd[16];/* Number of NCQ slots per dev */
 	int			numhslots;	/* Number of held slots */
 	int			recoverycmd;	/* Our READ LOG active */
-	int			fatalerr;	/* Fatal error happend */
+	int			fatalerr;	/* Fatal error happened */
 	int			lastslot;	/* Last used slot */
 	int			taggedtarget;	/* Last tagged target */
 	int			resetting;	/* Hard-reset in progress. */
@@ -627,8 +628,6 @@ struct mvs_intr_arg {
 	void *arg;
 	u_int cause;
 };
-
-extern devclass_t mvs_devclass;
 
 /* macros to hide busspace uglyness */
 #define ATA_INB(res, offset) \

@@ -1,3 +1,5 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
 .\"
 .\" Copyright (c) 2001 Jonathan Lemon <jlemon@FreeBSD.org>
 .\" All rights reserved.
@@ -23,14 +25,12 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd April 14, 2011
+.Dd July 7, 2024
 .Dt CONSCONTROL 8
 .Os
 .Sh NAME
 .Nm conscontrol
-.Nd control physical console devices
+.Nd control physical system video console devices
 .Sh SYNOPSIS
 .Nm
 .Op Cm list
@@ -101,9 +101,9 @@ This is an interface to the tty ioctl
 .Dv TIOCCONS .
 .El
 .Sh SEE ALSO
-.Xr sio 4 ,
 .Xr syscons 4 ,
 .Xr tty 4 ,
+.Xr vt 4 ,
 .Xr boot 8 ,
 .Xr loader 8
 .Sh HISTORY

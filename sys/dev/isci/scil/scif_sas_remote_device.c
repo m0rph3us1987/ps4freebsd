@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * This file is provided under a dual BSD/GPLv2 license.  When using or
  * redistributing this file, you may do so under either license.
  *
@@ -51,8 +53,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /**
  * @file
  *
@@ -681,7 +681,7 @@ void scif_sas_remote_device_target_reset_complete(
          else
          {
             //Tell driver to kick off Discover process. If the domain is already
-            //in Discovery state, this discovery requst will not be carried on.
+            //in Discovery state, this discovery request will not be carried on.
             scif_cb_domain_change_notification(
             fw_device->domain->controller, fw_device->domain );
          }
@@ -690,7 +690,7 @@ void scif_sas_remote_device_target_reset_complete(
    else
    {
       //Tell driver to kick off Discover process. If the domain is already
-      //in Discovery state, this discovery requst will not be carried on.
+      //in Discovery state, this discovery request will not be carried on.
       scif_cb_domain_change_notification(
          fw_device->domain->controller, fw_device->domain );
    }

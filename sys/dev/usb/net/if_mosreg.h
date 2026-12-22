@@ -1,4 +1,3 @@
-/* $FreeBSD$ */
 /*-
  * Copyright (c) 2010, 2011 Rick van der Zwet <info@rickvanderzwet.nl>
  *
@@ -32,6 +31,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1997, 1998, 1999, 2000-2003
  *	Bill Paul <wpaul@windriver.com>.  All rights reserved.
  *
@@ -158,7 +159,6 @@
 
 struct mos_softc {
 	struct usb_ether sc_ue;
-	struct ifnet ifp;
 
 	struct mtx sc_mtx;
 	struct usb_xfer *sc_xfer[MOS_ENDPT_MAX];

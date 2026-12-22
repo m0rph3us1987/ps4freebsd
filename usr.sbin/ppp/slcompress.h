@@ -1,5 +1,7 @@
-/*
+/*-
  * Definitions for tcp compression routines.
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
  *
  * Copyright (c) 1989, 1993
  *	The Regents of the University of California.  All rights reserved.
@@ -30,8 +32,6 @@
  *
  *	Van Jacobson (van@helios.ee.lbl.gov), Dec 31, 1989:
  *	- Initial distribution.
- *
- * $FreeBSD$
  */
 
 #define MIN_VJ_STATES 3

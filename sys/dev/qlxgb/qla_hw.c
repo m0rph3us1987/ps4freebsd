@@ -1,5 +1,7 @@
-/*
- * Copyright (c) 2010-2011 Qlogic Corporation
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2011-2012 Qlogic Corporation
  * All rights reserved.
  *
  *  Redistribution and use in source and binary forms, with or without
@@ -28,13 +30,12 @@
 /*
  * File: qla_hw.c
  * Author : David C Somayajulu, Qlogic Corporation, Aliso Viejo, CA 92656.
- * Content: Contains Hardware dependant functions
+ * Content: Contains Hardware dependent functions
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "qla_os.h"
+#include <net/rss_config.h>
 #include "qla_reg.h"
 #include "qla_hw.h"
 #include "qla_def.h"
@@ -153,7 +154,7 @@ qla_alloc_dma(qla_host_t *ha)
 	ha->hw.dma_buf.tx_ring.alignment = 8;
 	ha->hw.dma_buf.tx_ring.size =
 		(sizeof(q80_tx_cmd_t)) * NUM_TX_DESCRIPTORS;
-	
+
         if (qla_alloc_dmabuf(ha, &ha->hw.dma_buf.tx_ring)) {
                 device_printf(dev, "%s: tx ring alloc failed\n", __func__);
                 goto qla_alloc_dma_exit;
@@ -179,7 +180,7 @@ qla_alloc_dma(qla_host_t *ha)
 					NUM_RX_JUMBO_DESCRIPTORS;
 		} else
 			break;
-	
+
 		if (qla_alloc_dmabuf(ha, &ha->hw.dma_buf.rds_ring[i])) {
 			QL_DPRINT4((dev, "%s: rds ring alloc failed\n",
 				__func__));
@@ -237,10 +238,10 @@ qla_alloc_dma(qla_host_t *ha)
 	size += sizeof (uint32_t); /* for tx consumer index */
 
 	size = QL_ALIGN(size, PAGE_SIZE);
-	
+
 	ha->hw.dma_buf.context.alignment = 8;
 	ha->hw.dma_buf.context.size = size;
-	
+
         if (qla_alloc_dmabuf(ha, &ha->hw.dma_buf.context)) {
                 device_printf(dev, "%s: context alloc failed\n", __func__);
                 goto qla_alloc_dma_exit;
@@ -271,19 +272,15 @@ qla_init_cntxt_regions(qla_host_t *ha)
 	q80_rcv_cntxt_req_t	*rx_cntxt_req;
 	bus_addr_t		phys_addr;
 	uint32_t		i;
-        device_t                dev;
 	uint32_t		size;
-
-        dev = ha->pci_dev;
 
 	hw = &ha->hw;
 
 	hw->tx_ring_base = hw->dma_buf.tx_ring.dma_b;
-	
+
 	for (i = 0; i < ha->hw.num_sds_rings; i++)
 		hw->sds[i].sds_ring_base =
 			(q80_stat_desc_t *)hw->dma_buf.sds_ring[i].dma_b;
-
 
 	phys_addr = hw->dma_buf.context.dma_addr;
 
@@ -319,7 +316,7 @@ qla_init_cntxt_regions(qla_host_t *ha)
 
 	/*
 	 * Initialize the Transmit Context Request so that we don't need to
-	 * do it everytime we need to create a context
+	 * do it every time we need to create a context
 	 */
 	tx_cntxt_req = hw->tx_cntxt_req;
 
@@ -329,7 +326,7 @@ qla_init_cntxt_regions(qla_host_t *ha)
 
 	tx_cntxt_req->caps[0] = qla_host_to_le32((CNTXT_CAP0_BASEFW |
 					CNTXT_CAP0_LEGACY_MN | CNTXT_CAP0_LSO));
-	
+
 	tx_cntxt_req->intr_mode = qla_host_to_le32(CNTXT_INTR_MODE_SHARED);
 
 	tx_cntxt_req->phys_addr =
@@ -421,7 +418,7 @@ qla_issue_cmd(qla_host_t *ha, qla_cdrp_t *cdrp)
 	signature = 0xcafe0000 | 0x0100 | ha->pci_func;
 
 	ret = qla_sem_lock(ha, Q8_SEM5_LOCK, 0, (uint32_t)ha->pci_func);
-	
+
 	if (ret) {
 		device_printf(dev, "%s: SEM5_LOCK lock failed\n", __func__);
 		return (ret);
@@ -533,13 +530,10 @@ qla_fw_cmd(qla_host_t *ha, void *fw_cmd, uint32_t size)
  * Name: qla_config_rss
  * Function: Configure RSS for the context/interface.
  */
-const uint64_t rss_key[] = { 0xbeac01fa6a42b73bULL, 0x8030f20c77cb2da3ULL,
-			0xae7b30b4d0ca2bcbULL, 0x43a38fb04167253dULL,
-			0x255b0ec26d5a56daULL };
-
 static int
 qla_config_rss(qla_host_t *ha, uint16_t cntxt_id)
 {
+	uint8_t rss_key[RSS_KEYSIZE];
 	qla_fw_cds_config_rss_t rss_config;
 	int ret, i;
 
@@ -554,9 +548,18 @@ qla_config_rss(qla_host_t *ha, uint16_t cntxt_id)
 	rss_config.flags = Q8_FWCD_RSS_FLAGS_ENABLE_RSS;
 
 	rss_config.ind_tbl_mask = 0x7;
-	
-	for (i = 0; i < 5; i++)
-		rss_config.rss_key[i] = rss_key[i];
+
+	_Static_assert(sizeof(rss_config.rss_key) == RSS_KEYSIZE,
+	    "RSS key size mismatch");
+	rss_getkey(rss_key);
+	/* Reverse the word pairs, retaining low-word-first firmware ordering. */
+	for (i = 0; i < nitems(rss_config.rss_key); i++) {
+		const uint8_t *key = rss_key + sizeof(rss_key) -
+		    (i + 1) * sizeof(uint64_t);
+
+		rss_config.rss_key[i] = (uint64_t)be32dec(key + sizeof(uint32_t))
+		    << 32 | be32dec(key);
+	}
 
 	ret = qla_fw_cmd(ha, &rss_config, sizeof(qla_fw_cds_config_rss_t));
 
@@ -578,7 +581,7 @@ qla_config_intr_coalesce(qla_host_t *ha, uint16_t cntxt_id, int tenable)
 	intr_coalesce.hdr.cmd = Q8_FWCD_CNTRL_REQ;
 	intr_coalesce.hdr.opcode = Q8_FWCD_OPCODE_CONFIG_INTR_COALESCING;
 	intr_coalesce.hdr.cntxt_id = cntxt_id;
-	
+
 	intr_coalesce.flags = 0x04;
 	intr_coalesce.max_rcv_pkts = 256;
 	intr_coalesce.max_rcv_usecs = 3;
@@ -597,7 +600,6 @@ qla_config_intr_coalesce(qla_host_t *ha, uint16_t cntxt_id, int tenable)
 
 	return ret;
 }
-
 
 /*
  * Name: qla_config_mac_addr
@@ -621,7 +623,7 @@ qla_config_mac_addr(qla_host_t *ha, uint8_t *mac_addr, uint16_t cntxt_id,
 	mac_config.hdr.cmd = Q8_FWCD_CNTRL_REQ;
 	mac_config.hdr.opcode = Q8_FWCD_OPCODE_CONFIG_MAC_ADDR;
 	mac_config.hdr.cntxt_id = cntxt_id;
-	
+
 	if (add_multi)
 		mac_config.cmd = Q8_FWCD_ADD_MAC_ADDR;
 	else
@@ -633,10 +635,9 @@ qla_config_mac_addr(qla_host_t *ha, uint8_t *mac_addr, uint16_t cntxt_id,
 	return ret;
 }
 
-
 /*
  * Name: qla_set_mac_rcv_mode
- * Function: Enable/Disable AllMulticast and Promiscous Modes.
+ * Function: Enable/Disable AllMulticast and Promiscuous Modes.
  */
 static int
 qla_set_mac_rcv_mode(qla_host_t *ha, uint16_t cntxt_id, uint32_t mode)
@@ -649,7 +650,7 @@ qla_set_mac_rcv_mode(qla_host_t *ha, uint16_t cntxt_id, uint32_t mode)
 	rcv_mode.hdr.cmd = Q8_FWCD_CNTRL_REQ;
 	rcv_mode.hdr.opcode = Q8_FWCD_OPCODE_CONFIG_MAC_RCV_MODE;
 	rcv_mode.hdr.cntxt_id = cntxt_id;
-	
+
 	rcv_mode.mode = mode;
 
 	ret = qla_fw_cmd(ha, &rcv_mode, sizeof(qla_set_mac_rcv_mode_t));
@@ -695,7 +696,7 @@ qla_config_ipv4_addr(qla_host_t *ha, uint32_t ipv4_addr)
 	ip_conf.hdr.cmd = Q8_FWCD_CNTRL_REQ;
 	ip_conf.hdr.opcode = Q8_FWCD_OPCODE_CONFIG_IPADDR;
 	ip_conf.hdr.cntxt_id = (ha->hw.rx_cntxt_rsp)->rx_rsp.cntxt_id;
-	
+
 	ip_conf.cmd = (uint64_t)Q8_CONFIG_CMD_IP_ENABLE;
 	ip_conf.ipv4_addr = (uint64_t)ipv4_addr;
 
@@ -711,19 +712,17 @@ qla_config_ipv4_addr(qla_host_t *ha, uint32_t ipv4_addr)
  *	Ring Structure are plugged in.
  */
 static int
-qla_tx_tso(qla_host_t *ha, struct mbuf *mp, q80_tx_cmd_t *tx_cmd)
+qla_tx_tso(qla_host_t *ha, struct mbuf *mp, q80_tx_cmd_t *tx_cmd, uint8_t *hdr)
 {
 	struct ether_vlan_header *eh;
 	struct ip *ip = NULL;
 	struct tcphdr *th = NULL;
-	uint32_t ehdrlen,  hdrlen, ip_hlen, tcp_hlen;
+	uint32_t ehdrlen,  hdrlen = 0, ip_hlen, tcp_hlen, tcp_opt_off;
 	uint16_t etype, opcode, offload = 1;
+	uint8_t *tcp_opt;
 	device_t dev;
 
 	dev = ha->pci_dev;
-
-	if (mp->m_pkthdr.len <= ha->max_frame_size)
-		return (-1);
 
 	eh = mtod(mp, struct ether_vlan_header *);
 
@@ -737,14 +736,26 @@ qla_tx_tso(qla_host_t *ha, struct mbuf *mp, q80_tx_cmd_t *tx_cmd)
 
 	switch (etype) {
 		case ETHERTYPE_IP:
-			ip = (struct ip *)(mp->m_data + ehdrlen);
+
+			tcp_opt_off = ehdrlen + sizeof(struct ip) +
+					sizeof(struct tcphdr);
+
+			if (mp->m_len < tcp_opt_off) {
+				m_copydata(mp, 0, tcp_opt_off, hdr);
+				ip = (struct ip *)hdr;
+			} else {
+				ip = (struct ip *)(mp->m_data + ehdrlen);
+			}
+
 			ip_hlen = ip->ip_hl << 2;
 			opcode = Q8_TX_CMD_OP_XMT_TCP_LSO;
 
-			if (ip->ip_p != IPPROTO_TCP) {
+			if ((ip->ip_p != IPPROTO_TCP) ||
+				(ip_hlen != sizeof (struct ip))) {
 				offload = 0;
-			} else
+			} else {
 				th = (struct tcphdr *)((caddr_t)ip + ip_hlen);
+			}
 		break;
 
 		default:
@@ -761,8 +772,38 @@ qla_tx_tso(qla_host_t *ha, struct mbuf *mp, q80_tx_cmd_t *tx_cmd)
 	hdrlen = ehdrlen + ip_hlen + tcp_hlen;
 
 	if (mp->m_len < hdrlen) {
-		device_printf(dev, "%s: (mp->m_len < hdrlen)\n", __func__);
-		return (-1);
+		if (mp->m_len < tcp_opt_off) {
+			if (tcp_hlen > sizeof(struct tcphdr)) {
+				m_copydata(mp, tcp_opt_off,
+					(tcp_hlen - sizeof(struct tcphdr)),
+					&hdr[tcp_opt_off]);
+			}
+		} else {
+			m_copydata(mp, 0, hdrlen, hdr);
+		}
+	}
+
+	if ((mp->m_pkthdr.csum_flags & CSUM_TSO) == 0) {
+		/* If TCP options are preset only time stamp option is supported */
+		if ((tcp_hlen - sizeof(struct tcphdr)) != 10) 
+			return -1;
+		else {
+			if (mp->m_len < hdrlen) {
+				tcp_opt = &hdr[tcp_opt_off];
+			} else {
+				tcp_opt = (uint8_t *)(mp->m_data + tcp_opt_off);
+			}
+
+			if ((*tcp_opt != 0x01) || (*(tcp_opt + 1) != 0x01) ||
+				(*(tcp_opt + 2) != 0x08) ||
+				(*(tcp_opt + 3) != 10)) {
+				return -1;
+			}
+		}
+
+		tx_cmd->mss = ha->max_frame_size - ETHER_CRC_LEN - hdrlen;
+	} else {
+		tx_cmd->mss = mp->m_pkthdr.tso_segsz;
 	}
 
 	tx_cmd->flags_opcode = opcode ;
@@ -774,6 +815,10 @@ qla_tx_tso(qla_host_t *ha, struct mbuf *mp, q80_tx_cmd_t *tx_cmd)
 	/* Check for Multicast least significant bit of MSB == 1 */
 	if (eh->evl_dhost[0] & 0x01) {
 		tx_cmd->flags_opcode = Q8_TX_CMD_FLAGS_MULTICAST;
+	}
+
+	if (mp->m_len < hdrlen) {
+		return (1);
 	}
 
 	return (0);
@@ -815,7 +860,7 @@ qla_tx_chksum(qla_host_t *ha, struct mbuf *mp, q80_tx_cmd_t *tx_cmd)
 		case ETHERTYPE_IP:
 			ip = (struct ip *)(mp->m_data + ehdrlen);
 
-			ip_hlen = ip->ip_hl << 2;
+			ip_hlen = sizeof (struct ip);
 
 			if (mp->m_len < (ehdrlen + ip_hlen)) {
 				device_printf(dev, "%s: ipv4 mlen\n", __func__);
@@ -886,7 +931,8 @@ qla_hw_send(qla_host_t *ha, bus_dma_segment_t *segs, int nsegs,
 	uint32_t num_tx_cmds, hdr_len = 0;
 	uint32_t total_length = 0, bytes, tx_cmd_count = 0;
 	device_t dev;
-	int i;
+	int i, ret;
+	uint8_t *src = NULL, *dst = NULL;
 
 	dev = ha->pci_dev;
 
@@ -902,26 +948,35 @@ qla_hw_send(qla_host_t *ha, bus_dma_segment_t *segs, int nsegs,
 			__func__, total_length);
 		return (-1);
 	}
+	eh = mtod(mp, struct ether_vlan_header *);
 
-	bzero((void *)&tso_cmd, sizeof(q80_tx_cmd_t));
+	if ((mp->m_pkthdr.len > ha->max_frame_size)||(nsegs > Q8_TX_MAX_SEGMENTS)) {
+		bzero((void *)&tso_cmd, sizeof(q80_tx_cmd_t));
 
-	if (qla_tx_tso(ha, mp, &tso_cmd) == 0) {
-		/* find the additional tx_cmd descriptors required */
+		src = ha->hw.frame_hdr;
+		ret = qla_tx_tso(ha, mp, &tso_cmd, src);
 
-		hdr_len = tso_cmd.total_hdr_len;
+		if (!(ret & ~1)) {
+			/* find the additional tx_cmd descriptors required */
 
-		bytes = sizeof(q80_tx_cmd_t) - Q8_TX_CMD_TSO_ALIGN;
-		bytes = QL_MIN(bytes, hdr_len);
+			hdr_len = tso_cmd.total_hdr_len;
 
-		num_tx_cmds++;
-		hdr_len -= bytes;
+			bytes = sizeof(q80_tx_cmd_t) - Q8_TX_CMD_TSO_ALIGN;
+			bytes = QL_MIN(bytes, hdr_len);
 
-		while (hdr_len) {
-			bytes = QL_MIN((sizeof(q80_tx_cmd_t)), hdr_len);
-			hdr_len -= bytes;
 			num_tx_cmds++;
+			hdr_len -= bytes;
+
+			while (hdr_len) {
+				bytes = QL_MIN((sizeof(q80_tx_cmd_t)), hdr_len);
+				hdr_len -= bytes;
+				num_tx_cmds++;
+			}
+			hdr_len = tso_cmd.total_hdr_len;
+
+			if (ret == 0)
+				src = (uint8_t *)eh;
 		}
-		hdr_len = tso_cmd.total_hdr_len;
 	}
 
 	if (hw->txr_free <= (num_tx_cmds + QLA_TX_MIN_FREE)) {
@@ -942,9 +997,9 @@ qla_hw_send(qla_host_t *ha, bus_dma_segment_t *segs, int nsegs,
 		if ((nsegs > Q8_TX_MAX_SEGMENTS) ||
 			(mp->m_pkthdr.len > ha->max_frame_size)){
         		device_printf(dev,
-				"%s: (nsegs[%d, %d, 0x%x] > Q8_TX_MAX_SEGMENTS)\n",
+				"%s: (nsegs[%d, %d, 0x%b] > Q8_TX_MAX_SEGMENTS)\n",
 				__func__, nsegs, mp->m_pkthdr.len,
-				mp->m_pkthdr.csum_flags);
+				(int)mp->m_pkthdr.csum_flags, CSUM_BITS);
 			qla_dump_buf8(ha, "qla_hw_send: wrong pkt",
 				mtod(mp, char *), mp->m_len);
 			return (EINVAL);
@@ -956,7 +1011,6 @@ qla_hw_send(qla_host_t *ha, bus_dma_segment_t *segs, int nsegs,
 		bcopy(&tso_cmd, tx_cmd, sizeof(q80_tx_cmd_t));
 	}
 
-	eh = mtod(mp, struct ether_vlan_header *);
 	if (eh->evl_encap_proto == htons(ETHERTYPE_VLAN))
         	tx_cmd->flags_opcode |= Q8_TX_CMD_FLAGS_VLAN_TAGGED;
 	else if (mp->m_flags & M_VLANTAG) {
@@ -964,7 +1018,6 @@ qla_hw_send(qla_host_t *ha, bus_dma_segment_t *segs, int nsegs,
 						Q8_TX_CMD_FLAGS_HW_VLAN_ID);
 		tx_cmd->vlan_tci = mp->m_pkthdr.ether_vtag;
 	}
-
 
         tx_cmd->n_bufs = (uint8_t)nsegs;
         tx_cmd->data_len_lo = (uint8_t)(total_length & 0xFF);
@@ -975,7 +1028,6 @@ qla_hw_send(qla_host_t *ha, bus_dma_segment_t *segs, int nsegs,
 
 	while (1) {
 		for (i = 0; ((i < Q8_TX_CMD_MAX_SEGMENTS) && nsegs); i++) {
-
 			switch (i) {
 			case 0:
 				tx_cmd->buf1_addr = c_seg->ds_addr;
@@ -1014,9 +1066,6 @@ qla_hw_send(qla_host_t *ha, bus_dma_segment_t *segs, int nsegs,
 
 	if (hdr_len) {
 		/* TSO : Copy the header in the following tx cmd descriptors */
-		uint8_t *src, *dst;
-
-		src = (uint8_t *)eh;
 
 		tx_cmd = &hw->tx_ring_base[hw->txr_next];
 		bzero((void *)tx_cmd, sizeof(q80_tx_cmd_t));
@@ -1087,10 +1136,10 @@ qla_del_hw_if(qla_host_t *ha)
 
 	for (i = 0; i < ha->hw.num_sds_rings; i++)
 		QL_DISABLE_INTERRUPTS(ha, i);
-	
+
 	qla_del_rcv_cntxt(ha);
 	qla_del_xmt_cntxt(ha);
-	
+
 	ha->hw.flags.lro = 0;
 }
 
@@ -1103,13 +1152,10 @@ qla_del_hw_if(qla_host_t *ha)
 int
 qla_init_hw_if(qla_host_t *ha)
 {
-	device_t	dev;
 	int		i;
 	uint8_t		bcast_mac[6];
 
 	qla_get_hw_caps(ha);
-
-	dev = ha->pci_dev;
 
 	for (i = 0; i < ha->hw.num_sds_rings; i++) {
 		bzero(ha->hw.dma_buf.sds_ring[i].dma_b,
@@ -1193,7 +1239,7 @@ qla_init_rcv_cntxt(qla_host_t *ha)
 	cdrp.cmd_arg1 = (uint32_t)(phys_addr >> 32);
 	cdrp.cmd_arg2 = (uint32_t)(phys_addr);
 	cdrp.cmd_arg3 = (uint32_t)(sizeof (q80_rcv_cntxt_req_t));
-	
+
 	if (qla_issue_cmd(ha, &cdrp)) {
 		device_printf(dev, "%s: Q8_CMD_CREATE_RX_CNTXT failed\n",
 			__func__);
@@ -1294,7 +1340,7 @@ qla_init_xmt_cntxt(qla_host_t *ha)
 	cdrp.cmd_arg1 = (uint32_t)(phys_addr >> 32);
 	cdrp.cmd_arg2 = (uint32_t)(phys_addr);
 	cdrp.cmd_arg3 = (uint32_t)(sizeof (q80_tx_cntxt_req_t));
-	
+
 	if (qla_issue_cmd(ha, &cdrp)) {
 		device_printf(dev, "%s: Q8_CMD_CREATE_TX_CNTXT failed\n",
 			__func__);
@@ -1649,7 +1695,6 @@ qla_hw_tx_done_locked(qla_host_t *ha)
 	comp_idx = qla_le32_to_host(*(hw->tx_cons));
 
 	while (comp_idx != hw->txr_comp) {
-
 		txb = &ha->tx_buf[hw->txr_comp];
 
 		hw->txr_comp++;
@@ -1693,7 +1738,7 @@ qla_hw_tx_done(qla_host_t *ha)
 	qla_hw_tx_done_locked(ha);
 
 	if (ha->hw.txr_free > free_pkt_thres)
-		ha->ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+		if_setdrvflagbits(ha->ifp, 0, IFF_DRV_OACTIVE);
 
 	mtx_unlock(&ha->tx_lock);
 	return;
@@ -1703,22 +1748,34 @@ void
 qla_update_link_state(qla_host_t *ha)
 {
 	uint32_t link_state;
+	uint32_t prev_link_state;
 
-	if (!(ha->ifp->if_drv_flags & IFF_DRV_RUNNING)) {
+	if (!(if_getdrvflags(ha->ifp) & IFF_DRV_RUNNING)) {
 		ha->hw.flags.link_up = 0;
 		return;
 	}
 	link_state = READ_REG32(ha, Q8_LINK_STATE);
 
-	if (ha->pci_func == 0) 
+	prev_link_state =  ha->hw.flags.link_up;
+
+	if (ha->pci_func == 0)
 		ha->hw.flags.link_up = (((link_state & 0xF) == 1)? 1 : 0);
 	else
 		ha->hw.flags.link_up = ((((link_state >> 4)& 0xF) == 1)? 1 : 0);
+
+	if (prev_link_state !=  ha->hw.flags.link_up) {
+		if (ha->hw.flags.link_up) {
+			if_link_state_change(ha->ifp, LINK_STATE_UP);
+		} else {
+			if_link_state_change(ha->ifp, LINK_STATE_DOWN);
+		}
+	}
 }
 
 int
 qla_config_lro(qla_host_t *ha)
 {
+#if defined(INET) || defined(INET6)
 	int i;
         qla_hw_t *hw = &ha->hw;
 	struct lro_ctrl *lro;
@@ -1735,12 +1792,14 @@ qla_config_lro(qla_host_t *ha)
 	ha->flags.lro_init = 1;
 
 	QL_DPRINT2((ha->pci_dev, "%s: LRO initialized\n", __func__));
+#endif
 	return (0);
 }
 
 void
 qla_free_lro(qla_host_t *ha)
 {
+#if defined(INET) || defined(INET6)
 	int i;
         qla_hw_t *hw = &ha->hw;
 	struct lro_ctrl *lro;
@@ -1753,6 +1812,7 @@ qla_free_lro(qla_host_t *ha)
 		tcp_lro_free(lro);
 	}
 	ha->flags.lro_init = 0;
+#endif
 }
 
 void
@@ -1772,4 +1832,3 @@ qla_hw_stop_rcv(qla_host_t *ha)
 			qla_mdelay(__func__, 10);
 	}
 }
-

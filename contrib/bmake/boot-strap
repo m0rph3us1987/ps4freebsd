@@ -82,12 +82,30 @@
 #
 #	Possibly useful configure_args:
 #
+#	--without-makefile
+#		do not generate 'makefile'.
+#
+#		'makefile' is used to enable the classic
+#		'./configure; make; make install' dance, but on
+#		systems with case insensitive filesystems it can lead
+#		to infinite recursion.
+#
+#		It is disabled by default on Darwin, and Cygwin.
+#
 #	--without-meta
 #		disable use of meta mode.
+#
+#		Even without filemon(9) meta mode is very useful
+#		both for debugging build and improving reliability of
+#		update builds.
 #
 #	--without-filemon
 #		disable use of filemon(9) which is currently only
 #		available for NetBSD and FreeBSD.
+#
+#	--with-filemon=ktrace
+#		on NetBSD or others with fktrace(2), use ktrace
+#		version of filemon.
 #
 #	--with-filemon="path/to/filemon.h"
 #		enables use of filemon(9) by meta mode.
@@ -103,6 +121,10 @@
 #		set "machine_arch" to override that determined by
 #		machine.sh
 #
+#	--with-force_machine_arch="machine_arch"
+#		force "machine_arch" to override that determined by
+#		machine.sh
+#
 #	--with-default-sys-path="syspath"
 #		set an explicit default "syspath" which is where bmake
 #		will look for sys.mk and friends.
@@ -111,7 +133,7 @@
 #	Simon J. Gerraty <sjg@crufty.net>
 
 # RCSid:
-#	$Id: boot-strap,v 1.43 2013/03/02 18:55:23 sjg Exp $
+#	$Id: boot-strap,v 1.62 2025/11/15 16:53:14 sjg Exp $
 #
 #	@(#) Copyright (c) 2001 Simon J. Gerraty
 #
@@ -157,10 +179,25 @@ source_rc() {
 	done
 }
 
+have() {
+	case `(type "$1") 2>&1` in
+	*" found") return 1;;
+	esac
+	return 0
+}
+
+Env() {
+	have env && env || set
+}
+
 cmd_args="$@"
 
 # clear some things from the environment that we care about
-unset MAKEOBJDIR MAKEOBJDIRPREFIX
+# any variable starting with any of these prefixes will be unset
+for p in MAKE OBJ SB WITH
+do
+	unset ENV `Env | sed -n "/^$p/s,=.*,,p"`
+done
 
 # --install[-host-target] will set this
 INSTALL_PREFIX=
@@ -197,7 +234,7 @@ get_optarg() {
 
 here=`'pwd'`
 if [ $here = $Mydir ]; then
-   # avoid polution
+   # avoid pollution
    OBJROOT=../
 fi
 
@@ -216,11 +253,9 @@ do
 	--share=*) share_dir=`get_optarg "$1"`;;
 	--share) share_dir="$2"; shift;;
 	--with-default-sys-path=*)
-	    CONFIGURE_ARGS="$1"
-	    MAKESYSPATH=`get_optarg "$1"`;;
+	    CONFIGURE_ARGS="$1";;
 	--with-default-sys-path)
-	    CONFIGURE_ARGS="$1 $2"
-	    MAKESYSPATH="$2"; shift;;
+	    CONFIGURE_ARGS="$1 $2";;
 	--install) INSTALL_PREFIX=${INSTALL_PREFIX:-$prefix};;
 	--install-host-target)
                 INSTALL_PREFIX=${INSTALL_PREFIX:-$prefix}
@@ -307,6 +342,14 @@ FindHereOrAbove() {
     )
 }
 
+# is $1 newer than $2 ...
+is_newer() {
+	case `'ls' -1td "$@" 2> /dev/null | head -1` in
+	$1) return 0;;
+	esac
+	return 1
+}
+
 # is $1 missing from $2 (or PATH) ?
 no_path() {
 	eval "__p=\$${2:-PATH}"
@@ -330,8 +373,8 @@ add_path () {
 srcdir=`GetDir /bmake make-bootstrap.sh.in "$srcdir" "$2" "$Mydir" ./bmake* "$Mydir"/../bmake*`
 [ -d "${srcdir:-/dev/null}" ] || Usage
 case "$mksrc" in
-none|-) # we don't want it
-	mksrc=
+none|-) # we ignore this now
+	mksrc=$Mydir/mk
 	;;
 .../*)	# find here or above
 	mksrc=`FindHereOrAbove -C "$Mydir" -s "$mksrc/sys.mk"`
@@ -351,6 +394,8 @@ objdir="${objdir:-$OBJROOT$HOST_TARGET}"
 cd "$objdir" || exit 1
 # make it absolute
 objdir=`'pwd'`
+# save a copy of our env for debugging
+Env > env.out
 
 ShareDir() {
 	case "/$1" in
@@ -397,10 +442,6 @@ Bmake() {
     )
 }
 
-# make sure test below uses the same diff that configure did
-TOOL_DIFF=`type diff | sed 's,[()],,g;s,^[^/][^/]*,,;q'`
-export TOOL_DIFF
-
 op_configure() {
 	$srcdir/configure $CONFIGURE_ARGS || exit 1
 }
@@ -410,13 +451,18 @@ op_build() {
 	chmod 755 make-bootstrap.sh || exit 1
 	./make-bootstrap.sh || exit 1
 	case "$op" in
-	build) op_test;;
+	build) rm -f tested; op_test;;
 	esac
 }
 
 op_test() {
 	[ -x bmake ] || op_build
-	Bmake test || exit 1
+	case "$op" in
+	test) ;;
+	*) is_newer bmake tested || return;;
+	esac
+	Bmake test TEST_MAKE=$objdir/bmake "$@" || exit 1
+	touch tested
 }
 
 op_clean() {
@@ -446,19 +492,27 @@ op_all() {
 		op_install
 	else
 		op_test
-		MAKE_VERSION=`sed -n '/^MAKE_VERSION/ { s,.*=  *,,;p; }' $srcdir/Makefile`
-		echo You can install by running:
-		echo
-		echo $0 $cmd_args op=install
-		echo
-		echo "Use --install-prefix=/something to install somewhere other than $prefix"
-		echo "Use --install-destdir=/somewhere to set DESTDIR during install"
-		echo "Use --install-host-target to use INSTALL_BIN=$HOST_TARGET/bin"
-		echo "Use -DWITH_PROG_VERSION to install as bmake-$MAKE_VERSION"
-		echo "Use -DWITHOUT_PROG_LINK to supress bmake -> bmake-$MAKE_VERSION symlink"
-		echo "Use -DWITHOUT_INSTALL_MK to skip installing files to $prefix/share/mk"
+		MAKE_VERSION=`sed -n '/^_MAKE_VERSION/ { s,.*=  *,,;p; }' $srcdir/Makefile`
+		cat << EOM
+You can install by running:
+
+$0 $cmd_args op=install
+
+Use --install-prefix=/something to install somewhere other than $prefix
+Use --install-destdir=/somewhere to set DESTDIR during install
+Use --install-host-target to use INSTALL_BIN=$HOST_TARGET/bin
+Use -DWITH_PROG_VERSION to install as bmake-$MAKE_VERSION
+Use -DWITHOUT_PROG_LINK to suppress bmake -> bmake-$MAKE_VERSION symlink
+Use -DWITHOUT_INSTALL_MK to skip installing files to $prefix/share/mk
+EOM
 	fi
+	cat << EOM
+
+Note: bmake.cat1 contains ANSI escape sequences.
+You may need the -r or -R option to more/less to view it correctly.
+
+EOM
 }
 
-op_$op
+op_$op "$@"
 exit 0

@@ -31,9 +31,6 @@
  * $Id: //depot/aic7xxx/freebsd/dev/aic7xxx/ahd_pci.c#17 $
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/aic7xxx/aic79xx_osm.h>
 
 static int ahd_pci_probe(device_t dev);
@@ -44,7 +41,7 @@ static device_method_t ahd_pci_device_methods[] = {
 	DEVMETHOD(device_probe,		ahd_pci_probe),
 	DEVMETHOD(device_attach,	ahd_pci_attach),
 	DEVMETHOD(device_detach,	ahd_detach),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t ahd_pci_driver = {
@@ -53,9 +50,7 @@ static driver_t ahd_pci_driver = {
 	sizeof(struct ahd_softc)
 };
 
-static devclass_t ahd_devclass;
-
-DRIVER_MODULE(ahd, pci, ahd_pci_driver, ahd_devclass, 0, 0);
+DRIVER_MODULE(ahd, pci, ahd_pci_driver, 0, 0);
 MODULE_DEPEND(ahd_pci, ahd, 1, 1, 1);
 MODULE_VERSION(ahd_pci, 1);
 
@@ -165,7 +160,6 @@ ahd_pci_map_registers(struct ahd_softc *ahd)
 
 	if ((ahd->bugs & AHD_PCIX_MMAPIO_BUG) == 0
 	 && allow_memio != 0) {
-
 		regs_type = SYS_RES_MEMORY;
 		regs_id = AHD_PCI_MEMADDR;
 		regs = bus_alloc_resource_any(ahd->dev_softc, regs_type,

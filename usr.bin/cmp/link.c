@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005 Brian Somers <brian@FreeBSD.org>
  * All rights reserved.
  *
@@ -24,24 +26,25 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/types.h>
+
 #include <err.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 
 #include "extern.h"
 
-void
-c_link(const char *file1, off_t skip1, const char *file2, off_t skip2)
+int
+c_link(const char *file1, off_t skip1, const char *file2, off_t skip2,
+    off_t limit)
 {
 	char buf1[PATH_MAX], *p1;
 	char buf2[PATH_MAX], *p2;
-	int dfound, len1, len2;
+	ssize_t len1, len2;
+	int dfound;
 	off_t byte;
 	u_char ch;
 
@@ -69,7 +72,8 @@ c_link(const char *file1, off_t skip1, const char *file2, off_t skip2)
 
 	dfound = 0;
 	byte = 1;
-	for (p1 = buf1 + skip1, p2 = buf2 + skip2; *p1 && *p2; p1++, p2++) {
+	for (p1 = buf1 + skip1, p2 = buf2 + skip2;
+	    *p1 && *p2 && (limit == 0 || byte <= limit); p1++, p2++) {
 		if ((ch = *p1) != *p2) {
 			if (xflag) {
 				dfound = 1;
@@ -77,17 +81,23 @@ c_link(const char *file1, off_t skip1, const char *file2, off_t skip2)
 				    (long long)byte - 1, ch, *p2);
 			} else if (lflag) {
 				dfound = 1;
-				(void)printf("%6lld %3o %3o\n",
-				    (long long)byte, ch, *p2);
-			} else
-				diffmsg(file1, file2, byte, 1);
-				/* NOTREACHED */
+				if (bflag)
+					(void)printf("%6lld %3o %c %3o %c\n",
+					    (long long)byte, ch, ch, *p2, *p2);
+				else
+					(void)printf("%6lld %3o %3o\n",
+					    (long long)byte, ch, *p2);
+			} else {
+				diffmsg(file1, file2, byte, 1, ch, *p2);
+				return (DIFF_EXIT);
+			}
 		}
 		byte++;
 	}
 
-	if (*p1 || *p2)
+	if (*p1 || *p2) {
 		eofmsg (*p1 ? file2 : file1);
-	if (dfound)
-		exit(DIFF_EXIT);
+		return (DIFF_EXIT);
+	}
+	return (dfound ? DIFF_EXIT : 0);
 }

@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2004 by Peter Grehan. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -33,57 +33,13 @@
 #ifndef _PTHREAD_MD_H_
 #define	_PTHREAD_MD_H_
 
-#include <stddef.h>
 #include <sys/types.h>
+#include <machine/tls.h>
 
 #define	CPU_SPINWAIT
 
-#define	DTV_OFFSET		offsetof(struct tcb, tcb_dtv)
-#ifdef __powerpc64__
-#define	TP_OFFSET		0x7010
-#else
-#define	TP_OFFSET		0x7008
-#endif
-
-/*
- * Variant I tcb. The structure layout is fixed, don't blindly
- * change it.
- * %r2 (32-bit) or %r13 (64-bit) points to end of the structure.
- */
-struct tcb {
-	void			*tcb_dtv;
-	struct pthread		*tcb_thread;
-};
-
-struct tcb	*_tcb_ctor(struct pthread *, int);
-void		_tcb_dtor(struct tcb *);
-
-static __inline void
-_tcb_set(struct tcb *tcb)
-{
-#ifdef __powerpc64__
-	register uint8_t *_tp __asm__("%r13");
-#else
-	register uint8_t *_tp __asm__("%r2");
-#endif
-
-	__asm __volatile("mr %0,%1" : "=r"(_tp) :
-	    "r"((uint8_t *)tcb + TP_OFFSET));
-}
-
-static __inline struct tcb *
-_tcb_get(void)
-{
-#ifdef __powerpc64__
-	register uint8_t *_tp __asm__("%r13");
-#else
-	register uint8_t *_tp __asm__("%r2");
-#endif
-
-	return ((struct tcb *)(_tp - TP_OFFSET));
-}
-
-extern struct pthread *_thr_initial;
+/* For use in _Static_assert to check structs will fit in a page */
+#define	THR_PAGE_SIZE_MIN	PAGE_SIZE
 
 static __inline struct pthread *
 _get_curthread(void)
@@ -92,5 +48,12 @@ _get_curthread(void)
 		return (_tcb_get()->tcb_thread);
 	return (NULL);
 }
+
+static __inline void
+_thr_resolve_machdep(void)
+{
+}
+
+#define	__thr_setup_tsd(thread)		_tcb_set((thread)->tcb)
 
 #endif /* _PTHREAD_MD_H_ */

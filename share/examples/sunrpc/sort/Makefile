@@ -1,7 +1,5 @@
-#
-# @(#)Makefile	2.1 88/08/11 4.0 RPCSRC
-#
-
+PACKAGE=examples
+FILESDIR=${SHAREDIR}/examples/sunrpc/sort
 BIN =  rsort sort_svc
 GEN = sort_clnt.c sort_svc.c sort_xdr.c sort.h
 LIB = -lrpclib

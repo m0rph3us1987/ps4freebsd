@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Benno Rice.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Driver for SMSC LAN91C111, may work for older variants.
  */
@@ -54,6 +54,7 @@ __FBSDID("$FreeBSD$");
 
 #include <net/ethernet.h>
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_arp.h>
 #include <net/if_dl.h>
 #include <net/if_types.h>
@@ -77,6 +78,8 @@ __FBSDID("$FreeBSD$");
 #include <dev/mii/mii_bitbang.h>
 #include <dev/mii/miivar.h>
 
+#include "miibus_if.h"
+
 #define	SMC_LOCK(sc)		mtx_lock(&(sc)->smc_mtx)
 #define	SMC_UNLOCK(sc)		mtx_unlock(&(sc)->smc_mtx)
 #define	SMC_ASSERT_LOCKED(sc)	mtx_assert(&(sc)->smc_mtx, MA_OWNED)
@@ -84,8 +87,6 @@ __FBSDID("$FreeBSD$");
 #define	SMC_INTR_PRIORITY	0
 #define	SMC_RX_PRIORITY		5
 #define	SMC_TX_PRIORITY		10
-
-devclass_t	smc_devclass;
 
 static const char *smc_chip_ids[16] = {
 	NULL, NULL, NULL,
@@ -101,15 +102,15 @@ static const char *smc_chip_ids[16] = {
 };
 
 static void	smc_init(void *);
-static void	smc_start(struct ifnet *);
+static void	smc_start(if_t);
 static void	smc_stop(struct smc_softc *);
-static int	smc_ioctl(struct ifnet *, u_long, caddr_t);
+static int	smc_ioctl(if_t, u_long, caddr_t);
 
 static void	smc_init_locked(struct smc_softc *);
-static void	smc_start_locked(struct ifnet *);
+static void	smc_start_locked(if_t);
 static void	smc_reset(struct smc_softc *);
-static int	smc_mii_ifmedia_upd(struct ifnet *);
-static void	smc_mii_ifmedia_sts(struct ifnet *, struct ifmediareq *);
+static int	smc_mii_ifmedia_upd(if_t);
+static void	smc_mii_ifmedia_sts(if_t, struct ifmediareq *);
 static void	smc_mii_tick(void *);
 static void	smc_mii_mediachg(struct smc_softc *);
 static int	smc_mii_mediaioctl(struct smc_softc *, struct ifreq *, u_long);
@@ -119,7 +120,7 @@ static void	smc_task_rx(void *, int);
 static void	smc_task_tx(void *, int);
 
 static driver_filter_t	smc_intr;
-static timeout_t	smc_watchdog;
+static callout_func_t	smc_watchdog;
 #ifdef DEVICE_POLLING
 static poll_handler_t	smc_poll;
 #endif
@@ -233,7 +234,7 @@ smc_probe(device_t dev)
 	if (sc->smc_usemem)
 		type = SYS_RES_MEMORY;
 
-	reg = bus_alloc_resource(dev, type, &rid, 0, ~0, 16, RF_ACTIVE);
+	reg = bus_alloc_resource_anywhere(dev, type, &rid, 16, RF_ACTIVE);
 	if (reg == NULL) {
 		if (bootverbose)
 			device_printf(dev,
@@ -304,7 +305,7 @@ smc_attach(device_t dev)
 	uint16_t		val;
 	u_char			eaddr[ETHER_ADDR_LEN];
 	struct smc_softc	*sc;
-	struct ifnet		*ifp;
+	if_t			ifp;
 
 	sc = device_get_softc(dev);
 	error = 0;
@@ -312,10 +313,6 @@ smc_attach(device_t dev)
 	sc->smc_dev = dev;
 
 	ifp = sc->smc_ifp = if_alloc(IFT_ETHER);
-	if (ifp == NULL) {
-		error = ENOSPC;
-		goto done;
-	}
 
 	mtx_init(&sc->smc_mtx, device_get_nameunit(dev), NULL, MTX_DEF);
 
@@ -327,15 +324,15 @@ smc_attach(device_t dev)
 		type = SYS_RES_MEMORY;
 
 	sc->smc_reg_rid = 0;
-	sc->smc_reg = bus_alloc_resource(dev, type, &sc->smc_reg_rid, 0, ~0,
+	sc->smc_reg = bus_alloc_resource_anywhere(dev, type, &sc->smc_reg_rid,
 	    16, RF_ACTIVE);
 	if (sc->smc_reg == NULL) {
 		error = ENXIO;
 		goto done;
 	}
 
-	sc->smc_irq = bus_alloc_resource(dev, SYS_RES_IRQ, &sc->smc_irq_rid, 0,
-	    ~0, 1, RF_ACTIVE | RF_SHAREABLE);
+	sc->smc_irq = bus_alloc_resource_anywhere(dev, SYS_RES_IRQ,
+	    &sc->smc_irq_rid, 1, RF_ACTIVE | RF_SHAREABLE);
 	if (sc->smc_irq == NULL) {
 		error = ENXIO;
 		goto done;
@@ -374,25 +371,25 @@ smc_attach(device_t dev)
 	eaddr[5] = smc_read_1(sc, IAR5);
 
 	if_initname(ifp, device_get_name(dev), device_get_unit(dev));
-	ifp->if_softc = sc;
-	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
-	ifp->if_init = smc_init;
-	ifp->if_ioctl = smc_ioctl;
-	ifp->if_start = smc_start;
-	IFQ_SET_MAXLEN(&ifp->if_snd, ifqmaxlen);
-	IFQ_SET_READY(&ifp->if_snd);
+	if_setsoftc(ifp, sc);
+	if_setflags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
+	if_setinitfn(ifp, smc_init);
+	if_setioctlfn(ifp, smc_ioctl);
+	if_setstartfn(ifp, smc_start);
+	if_setsendqlen(ifp, ifqmaxlen);
+	if_setsendqready(ifp);
 
-	ifp->if_capabilities = ifp->if_capenable = 0;
+	if_setcapabilities(ifp, if_getcapenable(ifp) );
 
 #ifdef DEVICE_POLLING
-	ifp->if_capabilities |= IFCAP_POLLING;
+	if_setcapabilitiesbit(ifp, IFCAP_POLLING, 0);
 #endif
 
 	ether_ifattach(ifp, eaddr);
 
 	/* Set up taskqueue */
 	TASK_INIT(&sc->smc_intr, SMC_INTR_PRIORITY, smc_task_intr, ifp);
-	TASK_INIT(&sc->smc_rx, SMC_RX_PRIORITY, smc_task_rx, ifp);
+	NET_TASK_INIT(&sc->smc_rx, SMC_RX_PRIORITY, smc_task_rx, ifp);
 	TASK_INIT(&sc->smc_tx, SMC_TX_PRIORITY, smc_task_tx, ifp);
 	sc->smc_tq = taskqueue_create_fast("smc_taskq", M_NOWAIT,
 	    taskqueue_thread_enqueue, &sc->smc_tq);
@@ -429,12 +426,12 @@ smc_detach(device_t dev)
 	if (sc->smc_ifp != NULL) {
 		ether_ifdetach(sc->smc_ifp);
 	}
-	
+
 	callout_drain(&sc->smc_watchdog);
 	callout_drain(&sc->smc_mii_tick_ch);
-	
+
 #ifdef DEVICE_POLLING
-	if (sc->smc_ifp->if_capenable & IFCAP_POLLING)
+	if (sc->smc_if_getcapenable(ifp) & IFCAP_POLLING)
 		ether_poll_deregister(sc->smc_ifp);
 #endif
 
@@ -453,10 +450,7 @@ smc_detach(device_t dev)
 		if_free(sc->smc_ifp);
 	}
 
-	if (sc->smc_miibus != NULL) {
-		device_delete_child(sc->smc_dev, sc->smc_miibus);
-		bus_generic_detach(sc->smc_dev);
-	}
+	bus_generic_detach(sc->smc_dev);
 
 	if (sc->smc_reg != NULL) {
 		type = SYS_RES_IOPORT;
@@ -477,41 +471,61 @@ smc_detach(device_t dev)
 	return (0);
 }
 
+static device_method_t smc_methods[] = {
+	/* Device interface */
+	DEVMETHOD(device_attach,	smc_attach),
+	DEVMETHOD(device_detach,	smc_detach),
+
+	/* MII interface */
+	DEVMETHOD(miibus_readreg,	smc_miibus_readreg),
+	DEVMETHOD(miibus_writereg,	smc_miibus_writereg),
+	DEVMETHOD(miibus_statchg,	smc_miibus_statchg),
+	DEVMETHOD_END
+};
+
+driver_t smc_driver = {
+	"smc",
+	smc_methods,
+	sizeof(struct smc_softc),
+};
+
+DRIVER_MODULE(miibus, smc, miibus_driver, 0, 0);
+
 static void
-smc_start(struct ifnet *ifp)
+smc_start(if_t ifp)
 {
 	struct smc_softc	*sc;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	SMC_LOCK(sc);
 	smc_start_locked(ifp);
 	SMC_UNLOCK(sc);
 }
 
 static void
-smc_start_locked(struct ifnet *ifp)
+smc_start_locked(if_t ifp)
 {
 	struct smc_softc	*sc;
 	struct mbuf		*m;
 	u_int			len, npages, spin_count;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	SMC_ASSERT_LOCKED(sc);
 
-	if (ifp->if_drv_flags & IFF_DRV_OACTIVE)
+	if (if_getdrvflags(ifp) & IFF_DRV_OACTIVE)
 		return;
-	if (IFQ_IS_EMPTY(&ifp->if_snd))
+	if (if_sendq_empty(ifp))
 		return;
 
 	/*
 	 * Grab the next packet.  If it's too big, drop it.
 	 */
-	IFQ_DRV_DEQUEUE(&ifp->if_snd, m);
+	m = if_dequeue(ifp);
 	len = m_length(m, NULL);
 	len += (len & 1);
 	if (len > ETHER_MAX_LEN - ETHER_CRC_LEN) {
 		if_printf(ifp, "large packet discarded\n");
-		++ifp->if_oerrors;
+		if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 		m_freem(m);
 		return; /* XXX readcheck? */
 	}
@@ -519,14 +533,14 @@ smc_start_locked(struct ifnet *ifp)
 	/*
 	 * Flag that we're busy.
 	 */
-	ifp->if_drv_flags |= IFF_DRV_OACTIVE;
+	if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
 	sc->smc_pending = m;
 
 	/*
 	 * Work out how many 256 byte "pages" we need.  We have to include the
 	 * control data for the packet in this calculation.
 	 */
-	npages = (len * PKT_CTRL_DATA_LEN) >> 8;
+	npages = (len + PKT_CTRL_DATA_LEN) >> 8;
 	if (npages == 0)
 		npages = 1;
 
@@ -554,18 +568,18 @@ smc_start_locked(struct ifnet *ifp)
 	 */
 	if (spin_count == 0) {
 		sc->smc_mask |= ALLOC_INT;
-		if ((ifp->if_capenable & IFCAP_POLLING) == 0)
+		if ((if_getcapenable(ifp) & IFCAP_POLLING) == 0)
 			smc_write_1(sc, MSK, sc->smc_mask);
 		return;
 	}
 
-	taskqueue_enqueue_fast(sc->smc_tq, &sc->smc_tx);
+	taskqueue_enqueue(sc->smc_tq, &sc->smc_tx);
 }
 
 static void
 smc_task_tx(void *context, int pending)
 {
-	struct ifnet		*ifp;
+	if_t			ifp;
 	struct smc_softc	*sc;
 	struct mbuf		*m, *m0;
 	u_int			packet, len;
@@ -573,11 +587,11 @@ smc_task_tx(void *context, int pending)
 	uint8_t			*data;
 
 	(void)pending;
-	ifp = (struct ifnet *)context;
-	sc = ifp->if_softc;
+	ifp = (if_t)context;
+	sc = if_getsoftc(ifp);
 
 	SMC_LOCK(sc);
-	
+
 	if (sc->smc_pending == NULL) {
 		SMC_UNLOCK(sc);
 		goto next_packet;
@@ -596,9 +610,9 @@ smc_task_tx(void *context, int pending)
 	 * If the allocation failed, requeue the packet and retry.
 	 */
 	if (packet & ARR_FAILED) {
-		IFQ_DRV_PREPEND(&ifp->if_snd, m);
-		++ifp->if_oerrors;
-		ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+		if_sendq_prepend(ifp, m);
+		if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
+		if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 		smc_start_locked(ifp);
 		SMC_UNLOCK(sc);
 		return;
@@ -641,7 +655,7 @@ smc_task_tx(void *context, int pending)
 	 * Unmask the TX empty interrupt.
 	 */
 	sc->smc_mask |= TX_EMPTY_INT;
-	if ((ifp->if_capenable & IFCAP_POLLING) == 0)
+	if ((if_getcapenable(ifp) & IFCAP_POLLING) == 0)
 		smc_write_1(sc, MSK, sc->smc_mask);
 
 	/*
@@ -654,8 +668,8 @@ smc_task_tx(void *context, int pending)
 	/*
 	 * Finish up.
 	 */
-	ifp->if_opackets++;
-	ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+	if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
+	if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 	SMC_UNLOCK(sc);
 	BPF_MTAP(ifp, m0);
 	m_freem(m0);
@@ -672,13 +686,13 @@ smc_task_rx(void *context, int pending)
 {
 	u_int			packet, status, len;
 	uint8_t			*data;
-	struct ifnet		*ifp;
+	if_t			ifp;
 	struct smc_softc	*sc;
 	struct mbuf		*m, *mhead, *mtail;
 
 	(void)pending;
-	ifp = (struct ifnet *)context;
-	sc = ifp->if_softc;
+	ifp = (if_t)context;
+	sc = if_getsoftc(ifp);
 	mhead = mtail = NULL;
 
 	SMC_LOCK(sc);
@@ -692,12 +706,11 @@ smc_task_rx(void *context, int pending)
 		if (m == NULL) {
 			break;
 		}
-		MCLGET(m, M_NOWAIT);
-		if ((m->m_flags & M_EXT) == 0) {
+		if (!(MCLGET(m, M_NOWAIT))) {
 			m_freem(m);
 			break;
 		}
-	
+
 		/*
 		 * Point to the start of the packet.
 		 */
@@ -720,18 +733,18 @@ smc_task_rx(void *context, int pending)
 		if (status & (RX_TOOSHORT | RX_TOOLNG | RX_BADCRC | RX_ALGNERR)) {
 			smc_mmu_wait(sc);
 			smc_write_2(sc, MMUCR, MMUCR_CMD_RELEASE);
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 			m_freem(m);
 			break;
 		}
-	
+
 		/*
 		 * Set the mbuf up the way we want it.
 		 */
 		m->m_pkthdr.rcvif = ifp;
 		m->m_pkthdr.len = m->m_len = len + 2; /* XXX: Is this right? */
 		m_adj(m, ETHER_ALIGN);
-	
+
 		/*
 		 * Pull the packet out of the device.  Make sure we're in the
 		 * right bank first as things may have changed while we were
@@ -767,7 +780,7 @@ smc_task_rx(void *context, int pending)
 	}
 
 	sc->smc_mask |= RCV_INT;
-	if ((ifp->if_capenable & IFCAP_POLLING) == 0)
+	if ((if_getcapenable(ifp) & IFCAP_POLLING) == 0)
 		smc_write_1(sc, MSK, sc->smc_mask);
 
 	SMC_UNLOCK(sc);
@@ -776,28 +789,29 @@ smc_task_rx(void *context, int pending)
 		m = mhead;
 		mhead = mhead->m_next;
 		m->m_next = NULL;
-		ifp->if_ipackets++;
-		(*ifp->if_input)(ifp, m);
+		if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
+		if_input(ifp, m);
 	}
 }
 
 #ifdef DEVICE_POLLING
-static void
-smc_poll(struct ifnet *ifp, enum poll_cmd cmd, int count)
+static int
+smc_poll(if_t ifp, enum poll_cmd cmd, int count)
 {
 	struct smc_softc	*sc;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 
 	SMC_LOCK(sc);
-	if ((ifp->if_drv_flags & IFF_DRV_RUNNING) == 0) {
+	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0) {
 		SMC_UNLOCK(sc);
-		return;
+		return (0);
 	}
 	SMC_UNLOCK(sc);
 
 	if (cmd == POLL_AND_CHECK_STATUS)
-		taskqueue_enqueue_fast(sc->smc_tq, &sc->smc_intr);
+		taskqueue_enqueue(sc->smc_tq, &sc->smc_intr);
+        return (0);
 }
 #endif
 
@@ -805,9 +819,25 @@ static int
 smc_intr(void *context)
 {
 	struct smc_softc	*sc;
-	
+	uint32_t curbank;
+
 	sc = (struct smc_softc *)context;
-	taskqueue_enqueue_fast(sc->smc_tq, &sc->smc_intr);
+
+	/*
+	 * Save current bank and restore later in this function
+	 */
+	curbank = (smc_read_2(sc, BSR) & BSR_BANK_MASK);
+
+	/*
+	 * Block interrupts in order to let smc_task_intr to kick in
+	 */
+	smc_select_bank(sc, 2);
+	smc_write_1(sc, MSK, 0);
+
+	/* Restore bank */
+	smc_select_bank(sc, curbank);
+
+	taskqueue_enqueue(sc->smc_tq, &sc->smc_intr);
 	return (FILTER_HANDLED);
 }
 
@@ -815,23 +845,16 @@ static void
 smc_task_intr(void *context, int pending)
 {
 	struct smc_softc	*sc;
-	struct ifnet		*ifp;
+	if_t			ifp;
 	u_int			status, packet, counter, tcr;
 
 	(void)pending;
-	ifp = (struct ifnet *)context;
-	sc = ifp->if_softc;
+	ifp = (if_t)context;
+	sc = if_getsoftc(ifp);
 
 	SMC_LOCK(sc);
-	
-	smc_select_bank(sc, 2);
 
-	/*
-	 * Get the current mask, and then block all interrupts while we're
-	 * working.
-	 */
-	if ((ifp->if_capenable & IFCAP_POLLING) == 0)
-		smc_write_1(sc, MSK, 0);
+	smc_select_bank(sc, 2);
 
 	/*
 	 * Find out what interrupts are flagged.
@@ -847,13 +870,19 @@ smc_task_intr(void *context, int pending)
 		 */
 		packet = smc_read_1(sc, FIFO_TX);
 		if ((packet & FIFO_EMPTY) == 0) {
+			callout_stop(&sc->smc_watchdog);
+			smc_select_bank(sc, 2);
 			smc_write_1(sc, PNR, packet);
 			smc_write_2(sc, PTR, 0 | PTR_READ | 
 			    PTR_AUTO_INCR);
-			tcr = smc_read_2(sc, DATA0);
+			smc_select_bank(sc, 0);
+			tcr = smc_read_2(sc, EPHSR);
+#if 0
 			if ((tcr & EPHSR_TX_SUC) == 0)
 				device_printf(sc->smc_dev,
 				    "bad packet\n");
+#endif
+			smc_select_bank(sc, 2);
 			smc_mmu_wait(sc);
 			smc_write_2(sc, MMUCR, MMUCR_CMD_RELEASE_PKT);
 
@@ -862,7 +891,7 @@ smc_task_intr(void *context, int pending)
 			tcr |= TCR_TXENA | TCR_PAD_EN;
 			smc_write_2(sc, TCR, tcr);
 			smc_select_bank(sc, 2);
-			taskqueue_enqueue_fast(sc->smc_tq, &sc->smc_tx);
+			taskqueue_enqueue(sc->smc_tq, &sc->smc_tx);
 		}
 
 		/*
@@ -877,7 +906,7 @@ smc_task_intr(void *context, int pending)
 	if (status & RCV_INT) {
 		smc_write_1(sc, ACK, RCV_INT);
 		sc->smc_mask &= ~RCV_INT;
-		taskqueue_enqueue_fast(sc->smc_tq, &sc->smc_rx);
+		taskqueue_enqueue(sc->smc_tq, &sc->smc_rx);
 	}
 
 	/*
@@ -886,7 +915,7 @@ smc_task_intr(void *context, int pending)
 	if (status & ALLOC_INT) {
 		smc_write_1(sc, ACK, ALLOC_INT);
 		sc->smc_mask &= ~ALLOC_INT;
-		taskqueue_enqueue_fast(sc->smc_tq, &sc->smc_tx);
+		taskqueue_enqueue(sc->smc_tq, &sc->smc_tx);
 	}
 
 	/*
@@ -894,7 +923,7 @@ smc_task_intr(void *context, int pending)
 	 */
 	if (status & RX_OVRN_INT) {
 		smc_write_1(sc, ACK, RX_OVRN_INT);
-		ifp->if_ierrors++;
+		if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 	}
 
 	/*
@@ -911,21 +940,21 @@ smc_task_intr(void *context, int pending)
 		smc_select_bank(sc, 0);
 		counter = smc_read_2(sc, ECR);
 		smc_select_bank(sc, 2);
-		ifp->if_collisions +=
-		    (counter & ECR_SNGLCOL_MASK) >> ECR_SNGLCOL_SHIFT;
-		ifp->if_collisions +=
-		    (counter & ECR_MULCOL_MASK) >> ECR_MULCOL_SHIFT;
+		if_inc_counter(ifp, IFCOUNTER_COLLISIONS,
+		    ((counter & ECR_SNGLCOL_MASK) >> ECR_SNGLCOL_SHIFT) +
+		    ((counter & ECR_MULCOL_MASK) >> ECR_MULCOL_SHIFT));
 
 		/*
 		 * See if there are any packets to transmit.
 		 */
-		taskqueue_enqueue_fast(sc->smc_tq, &sc->smc_tx);
+		taskqueue_enqueue(sc->smc_tq, &sc->smc_tx);
 	}
 
 	/*
 	 * Update the interrupt mask.
 	 */
-	if ((ifp->if_capenable & IFCAP_POLLING) == 0)
+	smc_select_bank(sc, 2);
+	if ((if_getcapenable(ifp) & IFCAP_POLLING) == 0)
 		smc_write_1(sc, MSK, sc->smc_mask);
 
 	SMC_UNLOCK(sc);
@@ -1031,12 +1060,12 @@ smc_miibus_statchg(device_t dev)
 }
 
 static int
-smc_mii_ifmedia_upd(struct ifnet *ifp)
+smc_mii_ifmedia_upd(if_t ifp)
 {
 	struct smc_softc	*sc;
 	struct mii_data		*mii;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	if (sc->smc_miibus == NULL)
 		return (ENXIO);
 
@@ -1045,12 +1074,12 @@ smc_mii_ifmedia_upd(struct ifnet *ifp)
 }
 
 static void
-smc_mii_ifmedia_sts(struct ifnet *ifp, struct ifmediareq *ifmr)
+smc_mii_ifmedia_sts(if_t ifp, struct ifmediareq *ifmr)
 {
 	struct smc_softc	*sc;
 	struct mii_data		*mii;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	if (sc->smc_miibus == NULL)
 		return;
 
@@ -1135,9 +1164,9 @@ smc_reset(struct smc_softc *sc)
 	 * Set up the control register.
 	 */
 	smc_select_bank(sc, 1);
-	ctr = smc_read_2(sc, CTR);
-	ctr |= CTR_LE_ENABLE | CTR_AUTO_RELEASE;
-	smc_write_2(sc, CTR, ctr);
+	ctr = smc_read_2(sc, CTRL);
+	ctr |= CTRL_LE_ENABLE | CTRL_AUTO_RELEASE;
+	smc_write_2(sc, CTRL, ctr);
 
 	/*
 	 * Reset the MMU.
@@ -1150,7 +1179,7 @@ smc_reset(struct smc_softc *sc)
 static void
 smc_enable(struct smc_softc *sc)
 {
-	struct ifnet		*ifp;
+	if_t	ifp;
 
 	SMC_ASSERT_LOCKED(sc);
 	ifp = sc->smc_ifp;
@@ -1173,7 +1202,7 @@ smc_enable(struct smc_softc *sc)
 	 */
 	smc_select_bank(sc, 2);
 	sc->smc_mask = EPH_INT | RX_OVRN_INT | RCV_INT | TX_INT;
-	if ((ifp->if_capenable & IFCAP_POLLING) != 0)
+	if ((if_getcapenable(ifp) & IFCAP_POLLING) != 0)
 		smc_write_1(sc, MSK, sc->smc_mask);
 }
 
@@ -1197,8 +1226,7 @@ smc_stop(struct smc_softc *sc)
 	smc_write_1(sc, MSK, 0);
 #ifdef DEVICE_POLLING
 	ether_poll_deregister(sc->smc_ifp);
-	sc->smc_ifp->if_capenable &= ~IFCAP_POLLING;
-	sc->smc_ifp->if_capenable &= ~IFCAP_POLLING_NOCOUNT;
+	if_setcapenablebit(ifp, 0, IFCAP_POLLING);
 #endif
 
 	/*
@@ -1208,17 +1236,17 @@ smc_stop(struct smc_softc *sc)
 	smc_write_2(sc, TCR, 0);
 	smc_write_2(sc, RCR, 0);
 
-	sc->smc_ifp->if_drv_flags &= ~IFF_DRV_RUNNING;
+	if_setdrvflagbits(sc->smc_ifp, 0, IFF_DRV_RUNNING);
 }
 
 static void
 smc_watchdog(void *arg)
 {
 	struct smc_softc	*sc;
-	
+
 	sc = (struct smc_softc *)arg;
 	device_printf(sc->smc_dev, "watchdog timeout\n");
-	taskqueue_enqueue_fast(sc->smc_tq, &sc->smc_intr);
+	taskqueue_enqueue(sc->smc_tq, &sc->smc_intr);
 }
 
 static void
@@ -1235,17 +1263,18 @@ smc_init(void *context)
 static void
 smc_init_locked(struct smc_softc *sc)
 {
-	struct ifnet	*ifp;
-
-	ifp = sc->smc_ifp;
+	if_t	ifp;
 
 	SMC_ASSERT_LOCKED(sc);
+	ifp = sc->smc_ifp;
+	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0)
+		return;
 
 	smc_reset(sc);
 	smc_enable(sc);
 
-	ifp->if_drv_flags |= IFF_DRV_RUNNING;
-	ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+	if_setdrvflagbits(ifp, IFF_DRV_RUNNING, 0);
+	if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 
 	smc_start_locked(ifp);
 
@@ -1256,24 +1285,23 @@ smc_init_locked(struct smc_softc *sc)
 	SMC_UNLOCK(sc);
 	ether_poll_register(smc_poll, ifp);
 	SMC_LOCK(sc);
-	ifp->if_capenable |= IFCAP_POLLING;
-	ifp->if_capenable |= IFCAP_POLLING_NOCOUNT;
+	if_setcapenablebit(ifp, IFCAP_POLLING, 0);
 #endif
 }
 
 static int
-smc_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
+smc_ioctl(if_t ifp, u_long cmd, caddr_t data)
 {
 	struct smc_softc	*sc;
 	int			error;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	error = 0;
 
 	switch (cmd) {
 	case SIOCSIFFLAGS:
-		if ((ifp->if_flags & IFF_UP) == 0 &&
-		    (ifp->if_drv_flags & IFF_DRV_RUNNING) != 0) {
+		if ((if_getflags(ifp) & IFF_UP) == 0 &&
+		    (if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0) {
 			SMC_LOCK(sc);
 			smc_stop(sc);
 			SMC_UNLOCK(sc);

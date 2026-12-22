@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2010, LSI Corp.
  * All rights reserved.
  * Author : Manjunath Ranganathaiah
@@ -30,8 +32,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
  * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <dev/tws/tws.h>
@@ -39,13 +39,11 @@
 #include <dev/tws/tws_hdm.h>
 #include <dev/tws/tws_user.h>
 
-
 int tws_ioctl(struct cdev *dev, long unsigned int cmd, caddr_t buf, int flags, 
-                                                    d_thread_t *proc);
+                                                    struct thread *td);
 void tws_passthru_complete(struct tws_request *req);
 extern void tws_circular_aenq_insert(struct tws_softc *sc,
                     struct tws_circular_q *cq, struct tws_event_packet *aen);
-
 
 static int tws_passthru(struct tws_softc *sc, void *buf);
 static int tws_ioctl_aen(struct tws_softc *sc, u_long cmd, void *buf);
@@ -60,7 +58,7 @@ extern void tws_timeout(void *arg);
 
 int
 tws_ioctl(struct cdev *dev, u_long cmd, caddr_t buf, int flags, 
-                                                    d_thread_t *proc)
+                                                    struct thread *td)
 {
     struct tws_softc *sc = (struct tws_softc *)(dev->si_drv1);
     int error;
@@ -73,15 +71,12 @@ tws_ioctl(struct cdev *dev, u_long cmd, caddr_t buf, int flags,
             break;
         case TWS_IOCTL_SCAN_BUS :
             TWS_TRACE_DEBUG(sc, "scan-bus", 0, 0);
-            mtx_lock(&sc->sim_lock);
             error = tws_bus_scan(sc);
-            mtx_unlock(&sc->sim_lock);
             break;
         default :
             TWS_TRACE_DEBUG(sc, "ioctl-aen", cmd, buf);
             error = tws_ioctl_aen(sc, cmd, (void *)buf);
             break;
-
     }
     return(error);
 }
@@ -92,9 +87,13 @@ tws_passthru(struct tws_softc *sc, void *buf)
     struct tws_request *req;
     struct tws_ioctl_no_data_buf *ubuf = (struct tws_ioctl_no_data_buf *)buf;
     int error;
+    u_int32_t buffer_length;
     u_int16_t lun4;
 
-
+    buffer_length = roundup2(ubuf->driver_pkt.buffer_length, 512);
+    if ( buffer_length > TWS_MAX_IO_SIZE ) {
+        return(EINVAL);
+    }
     if ( tws_get_state(sc) != TWS_ONLINE) {
         return(EBUSY);
     }
@@ -118,7 +117,7 @@ tws_passthru(struct tws_softc *sc, void *buf)
         }
     } while(1);
 
-    req->length = (ubuf->driver_pkt.buffer_length + 511) & ~511;
+    req->length = buffer_length;
     TWS_TRACE_DEBUG(sc, "datal,rid", req->length, req->request_id);
     if ( req->length ) {
         req->data = sc->ioctl_data_mem;
@@ -323,7 +322,6 @@ tws_ioctl_aen(struct tws_softc *sc, u_long cmd, void *buf)
                 lpkt.time_remaining_msec = (u_int32_t)
                           ((sc->ioctl_lock.timeout - ctime) * 1000);
                 ubuf->driver_pkt.status = TWS_IOCTL_LOCK_ALREADY_HELD;
-
             }
             break;
         case TWS_IOCTL_RELEASE_LOCK :
@@ -362,7 +360,6 @@ tws_ioctl_aen(struct tws_softc *sc, u_long cmd, void *buf)
             TWS_TRACE_DEBUG(sc, "not valid cmd", cmd, 
                            TWS_IOCTL_GET_COMPATIBILITY_INFO);
             break;
-
     }
     mtx_unlock(&sc->gen_lock);
     return(SUCCESS);

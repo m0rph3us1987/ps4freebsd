@@ -1,9 +1,8 @@
-#	from: @(#)Makefile    5.10 (Berkeley) 6/24/90
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+.PATH: ${SRCTOP}/include/rpcsvc
 
-.PATH: ${.CURDIR}/../../include/rpcsvc
+PACKAGE=	runtime
 
 LIB=    rpcsvc
 
@@ -20,7 +19,7 @@ OTHERSRCS+= yp_passwd.c yp_update.c
 
 RPCCOM=	RPCGEN_CPP=${CPP:Q} rpcgen -C
 
-INCDIRS= -I${DESTDIR}/usr/include/rpcsvc
+INCDIRS= -I${SYSROOT:U${DESTDIR}}/usr/include/rpcsvc
 
 CFLAGS+= -DYP ${INCDIRS}
 

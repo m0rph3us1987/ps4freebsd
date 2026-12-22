@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/ed.xmap.c,v 3.37 2009/06/25 21:15:37 christos Exp $ */
 /*
  * ed.xmap.c: This module contains the procedures for maintaining
  *	      the extended-key map.
@@ -18,7 +17,7 @@
  *	      Looks up *ch in map and then reads characters until a
  *	      complete match is found or a mismatch occurs. Returns the
  *	      type of the match found (XK_STR, XK_CMD, or XK_EXE).
- *	      Returns NULL in val.str and XK_STR for no match.  
+ *	      Returns NULL in val.str and XK_STR for no match.
  *	      The last character read is returned in *ch.
  *
  *		void AddXkey(Xkey, val, ntype);
@@ -87,9 +86,6 @@
  * SUCH DAMAGE.
  */
 #include "sh.h"
-
-RCSID("$tcsh: ed.xmap.c,v 3.37 2009/06/25 21:15:37 christos Exp $")
-
 #include "ed.h"
 #include "ed.defns.h"
 
@@ -231,7 +227,7 @@ AddXkey(const CStr *Xkey, XmapVal *val, int ntype)
 	Xmap = GetFreeNode(&cs);	/* it is properly initialized */
 
     /* Now recurse through Xmap */
-    (void) TryNode(Xmap, &cs, val, ntype);	
+    (void) TryNode(Xmap, &cs, val, ntype);
     return;
 }
 
@@ -425,7 +421,7 @@ GetFreeNode(CStr *ch)
     ptr->sibling = NULL;
     return (ptr);
 }
- 
+
 
 /* PrintXKey():
  *	Print the binding associated with Xkey key.
@@ -564,7 +560,7 @@ printOne(const Char *key, const XmapVal *val, int ntype)
 	    for (fp = FuncNames; fp->name; fp++)
 		if (val->cmd == fp->func)
 		    xprintf(fmt, fp->name);
-		break;
+	    break;
 	default:
 	    abort();
 	    break;
@@ -689,7 +685,7 @@ parseescape(const Char **ptr)
 	    break;
 	}
     }
-    else if ((*p & CHAR) == '^' && (Isalpha(p[1] & CHAR) || 
+    else if ((*p & CHAR) == '^' && (Isalpha(p[1] & CHAR) ||
 				    strchr("@^_?\\|[{]}", p[1] & CHAR))) {
 	p++;
 #ifdef IS_ASCII
@@ -702,7 +698,7 @@ parseescape(const Char **ptr)
 #endif
     }
     else
-	c = *p;
+	c = *p & CHAR;
     *ptr = p;
     return (c);
 }
@@ -743,7 +739,7 @@ unparsestring(const CStr *str, const Char *sep)
 	    *b++ = (unsigned char) p;
 	}
 	else if (p == ' ' || (Isprint(p) && !Isspace(p)))
-	    b += one_wctomb((char *)b, p & CHAR);
+	    b += one_wctomb((char *)b, p);
 	else {
 	    *b++ = '\\';
 	    *b++ = ((p >> 6) & 7) + '0';

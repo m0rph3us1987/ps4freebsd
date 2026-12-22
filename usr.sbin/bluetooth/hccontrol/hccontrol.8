@@ -23,14 +23,13 @@
 .\" SUCH DAMAGE.
 .\"
 .\" $Id: hccontrol.8,v 1.6 2003/08/06 21:26:38 max Exp $
-.\" $FreeBSD$
 .\"
-.Dd June 14, 2002
+.Dd May 3, 2020
 .Dt HCCONTROL 8
 .Os
 .Sh NAME
 .Nm hccontrol
-.Nd HCI configuration utility
+.Nd Bluetooth HCI configuration utility
 .Sh SYNOPSIS
 .Nm
 .Op Fl hN
@@ -81,7 +80,7 @@ The currently supported HCI commands in
 .Nm
 are:
 .Pp
-.Bl -tag -offset indent -compact
+.Bl -tag -width 40n -offset indent -compact
 .It Cm Inquiry
 .It Cm Create_Connection
 .It Cm Disconnect
@@ -133,7 +132,10 @@ are:
 .It Cm Write_Page_Scan_Period_Mode
 .It Cm Read_Page_Scan_Mode
 .It Cm Write_Page_Scan_Mode
+.It Cm Read_LE_Host_Support
+.It Cm Write_LE_Host_Support
 .It Cm Read_Local_Version_Information
+.It Cm Read_Local_Supported_Commands
 .It Cm Read_Local_Supported_Features
 .It Cm Read_Buffer_Size
 .It Cm Read_Country_Code
@@ -142,13 +144,33 @@ are:
 .It Cm Reset_Failed_Contact_Counter
 .It Cm Get_Link_Quality
 .It Cm Read_RSSI
+.It Cm LE_Enable
+.It Cm LE_Read_Local_Supported_Features
+.It Cm LE_Set_Advertising_Parameters
+.It Cm LE_Read_Advertising_Physical_Channel_Tx_Power
+.It Cm LE_Set_Advertising_Data
+.It Cm LE_Set_Scan_Response_Data
+.It Cm LE_Set_Advertising_Enable
+.It Cm LE_Set_Scan_Parameters
+.It Cm LE_Set_Scan_Enable
+.It Cm LE_Read_Supported_States
+.It Cm LE_Read_Buffer_Size
+.It Cm LE_Scan
+.It Cm LE_Read_White_List_Size
+.It Cm LE_Clear_White_List
+.It Cm LE_Add_Device_To_White_List
+.It Cm LE_Remove_Device_From_White_List
+.It Cm LE_Connect
+.It Cm LE_Read_Channel_Map
+.It Cm LE_Read_Remote_Features
+.It Cm LE_Rand
 .El
 .Pp
 The currently supported node commands in
 .Nm
 are:
 .Pp
-.Bl -tag -offset indent -compact
+.Bl -tag -width 40n -offset indent -compact
 .It Cm Read_Node_State
 .It Cm Initialize
 .It Cm Read_Debug_Level
@@ -171,14 +193,24 @@ are:
 .El
 .Sh EXIT STATUS
 .Ex -std
+.Sh EXAMPLES
+Make the blutooth LE host, ubt0hci, scannable through
+.Xr hccontrol 8 commands:
+.Bd -literal -offset indent
+hccontrol -n ubt0hci le_set_advertising_enable disable
+hccontrol -n ubt0hci le_set_advertising_param
+hccontrol -n ubt0hci le_read_advertising_channel_tx_power
+hccontrol -n ubt0hci le_set_advertising_data
+hccontrol -n ubt0hci le_set_scan_response -n FBSD_Host
+hccontrol -n ubt0hci le_set_advertising_enable enable
+.Ed
 .Sh SEE ALSO
 .Xr bluetooth 3 ,
 .Xr netgraph 3 ,
 .Xr netgraph 4 ,
-.Xr ng_hci 4 ,
-.Xr hcseriald 8
+.Xr ng_hci 4
 .Sh AUTHORS
-.An Maksim Yevmenkin Aq m_evmenkin@yahoo.com
+.An Maksim Yevmenkin Aq Mt m_evmenkin@yahoo.com
 .Sh BUGS
 Most likely.
 Please report if found.

@@ -1,5 +1,5 @@
 .\"
-.\" Copyright (c) 2008 Hans Petter Selasky
+.\" Copyright (c) 2008-2019 Hans Petter Selasky
 .\"
 .\" All rights reserved.
 .\"
@@ -24,9 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd May 3, 2013
+.Dd December 27, 2019
 .Dt LIBUSB20 3
 .Os
 .Sh NAME
@@ -48,6 +46,7 @@ USB access library (libusb -lusb)
 .Fn libusb20_tr_close "struct libusb20_transfer *xfer"
 .Ft int
 .Fn libusb20_tr_open "struct libusb20_transfer *xfer" "uint32_t max_buf_size" "uint32_t max_frame_count" "uint8_t ep_no"
+.Fn libusb20_tr_open_stream "struct libusb20_transfer *xfer" "uint32_t max_buf_size" "uint32_t max_frame_count" "uint8_t ep_no" "uint16_t stream_id"
 .Ft struct libusb20_transfer*
 .Fn libusb20_tr_get_pointer "struct libusb20_device *pdev"  "uint16_t tr_index"
 .Ft uint16_t
@@ -120,6 +119,8 @@ USB access library (libusb -lusb)
 .Fn libusb20_dev_get_iface_desc "struct libusb20_device *pdev" "uint8_t iface_index" "char *buf" "uint8_t len"
 .Ft const char *
 .Fn libusb20_dev_get_desc "struct libusb20_device *pdev"
+.Ft int
+.Fn libusb20_dev_get_stats "struct libusb20_device *pdev" "struct libusb20_device_stats *pstats"
 .Ft int
 .Fn libusb20_dev_close "struct libusb20_device *pdev"
 .Ft int
@@ -288,6 +289,16 @@ Non-zero return values indicate a LIBUSB20_ERROR value.
 .
 .Pp
 .
+.Fn libusb20_tr_open_stream
+is identical to
+.Fn libusb20_tr_open
+except that a stream ID can be specified for BULK endpoints having
+such a feature.
+.Fn libusb20_tr_open
+can be used to open stream ID zero.
+.
+.Pp
+.
 .Fn libusb20_tr_get_pointer
 will return a pointer to the allocated USB transfer according to the
 .Fa pdev
@@ -301,15 +312,16 @@ This function returns NULL in case of failure.
 .
 .Fn libusb20_tr_get_time_complete
 will return the completion time of an USB transfer in
-millisecond units. This function is most useful for isochronous USB
-transfers when doing echo cancelling.
+millisecond units.
+This function is most useful for isochronous USB transfers when doing echo
+cancelling.
 .
 .Pp
 .
 .Fn libusb20_tr_get_actual_frames
 will return the actual number of USB frames after an USB
-transfer completed. A value of zero means that no data was transferred.
-.
+transfer completed.
+A value of zero means that no data was transferred.
 .Pp
 .
 .Fn libusb20_tr_get_actual_length
@@ -405,7 +417,7 @@ The callback type is defined by libusb20_tr_callback_t.
 .
 .Fn libusb20_tr_set_flags
 is used to set various USB flags for the given USB transfer.
-.Bl -tag
+.Bl -tag -width "LIBUSB20_TRANSFER_SINGLE_SHORT_NOT_OK"
 .It LIBUSB20_TRANSFER_SINGLE_SHORT_NOT_OK
 Report a short frame as error.
 .It LIBUSB20_TRANSFER_MULTI_SHORT_NOT_OK
@@ -586,6 +598,14 @@ The format of the string is: "drivername<unit>: <description>"
 .
 .Pp
 .
+.Fn libusb20_dev_get_stats
+retrieves the device statistics into the structure pointed to by the
+.Fa pstats
+argument.
+This function returns zero on success else a LIBUSB20_ERROR value is returned.
+.
+.Pp
+.
 .Fn libusb20_dev_close
 will close the given USB device.
 .
@@ -670,9 +690,11 @@ Before this call will succeed the USB device must be opened.
 .Fa setup
 is a pointer to a decoded and host endian SETUP packet.
 .Fa data
-is a pointer to a data transfer buffer associated with the control transaction. This argument can be NULL.
+is a pointer to a data transfer buffer associated with the control transaction.
+This argument can be NULL.
 .Fa pactlen
-is a pointer to a variable that will hold the actual transfer length after the control transaction is complete.
+is a pointer to a variable that will hold the actual transfer length after the
+control transaction is complete.
 .Fa timeout
 is the transaction timeout given in milliseconds.
 A timeout of zero means no timeout.
@@ -727,13 +749,14 @@ This function returns zero if the device is still connected else a LIBUSB20_ERRO
 sets the power mode of the USB device.
 .
 Valid power modes:
-.Bl -tag
+.Bl -tag -width "LIBUSB20_POWER_OFF"
 .It LIBUSB20_POWER_OFF
 .It LIBUSB20_POWER_ON
 .It LIBUSB20_POWER_SAVE
 .It LIBUSB20_POWER_SUSPEND
 .It LIBUSB20_POWER_RESUME
 .El
+.Pp
 .
 This function returns zero on success else a LIBUSB20_ERROR value is
 returned.
@@ -770,10 +793,11 @@ The USB device need not be opened when calling this function.
 .Pp
 .
 .Fn libusb20_dev_alloc_config
-will read out and decode the USB config descriptor for
-the given USB device and config index. This function returns a pointer
-to the decoded configuration which must eventually be passed to
-free(). NULL is returned in case of failure.
+will read out and decode the USB config descriptor for the given USB device
+and config index.
+This function returns a pointer to the decoded configuration which must eventually
+be passed to free().
+NULL is returned in case of failure.
 .
 .Pp
 .
@@ -817,7 +841,7 @@ Valid bus numbers start at zero.
 returns the current operation mode of the USB entity.
 .
 Valid return values are:
-.Bl -tag
+.Bl -tag -width "LIBUSB20_MODE_DEVICE"
 .It LIBUSB20_MODE_HOST
 .It LIBUSB20_MODE_DEVICE
 .El
@@ -827,13 +851,14 @@ Valid return values are:
 .Fn libusb20_dev_get_speed
 returns the current speed of the given USB device.
 .
-.Bl -tag
+.Bl -tag -width "LIBUSB20_SPEED_VARIABLE"
 .It LIBUSB20_SPEED_UNKNOWN
 .It LIBUSB20_SPEED_LOW
 .It LIBUSB20_SPEED_FULL
 .It LIBUSB20_SPEED_HIGH
 .It LIBUSB20_SPEED_VARIABLE
 .It LIBUSB20_SPEED_SUPER
+.It LIBUSB20_SPEED_SUPER_PLUS
 .El
 .
 .Pp
@@ -880,8 +905,8 @@ will set the global USB device side mode template to
 The new template is not activated until after the next USB
 enumeration.
 The template number decides how the USB device will present itself to
-the USB Host, like Mass Storage Device, USB Ethernet Device. Also see
-the
+the USB Host, like Mass Storage Device, USB Ethernet Device.
+Also see the
 .Xr usb2_template 4
 module.
 This function returns zero on success else a LIBUSB20_ERROR value is
@@ -944,10 +969,9 @@ returned.
 .Fn libusb20_be_alloc_default
 .Fn libusb20_be_alloc_freebsd
 .Fn libusb20_be_alloc_linux
-These functions are used to allocate a specific USB backend or the
-operating system default USB backend. Allocating a backend is a way to
-scan for currently present USB devices.
-.
+These functions are used to allocate a specific USB backend or the operating system
+default USB backend.
+Allocating a backend is a way to scan for currently present USB devices.
 .Pp
 .
 .Fn libusb20_be_device_foreach
@@ -1037,12 +1061,12 @@ argument.
 This function does not return NULL.
 .
 .Sh FILES
-.
-.
-/dev/usb
+.Bl -tag -width Pa
+.It Pa /dev/usb
+.El
 .Sh SEE ALSO
-.Xr usb 4 ,
 .Xr libusb 3 ,
+.Xr usb 4 ,
 .Xr usbconfig 8 ,
 .Xr usbdump 8
 .

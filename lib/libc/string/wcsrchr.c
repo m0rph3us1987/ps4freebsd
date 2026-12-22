@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2002 Tim J. Robbins
  * All rights reserved.
  *
@@ -24,13 +26,10 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <wchar.h>
 
 wchar_t *
-wcsrchr(const wchar_t *s, wchar_t c)
+(wcsrchr)(const wchar_t *s, wchar_t c)
 {
 	const wchar_t *last;
 

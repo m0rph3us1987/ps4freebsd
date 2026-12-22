@@ -1,7 +1,8 @@
 #
 # PAE -- Generic kernel configuration file for FreeBSD/i386 PAE
 #
-# $FreeBSD$
+
+#NO_UNIVERSE
 
 include GENERIC
 
@@ -17,7 +18,5 @@ nodevice	hptmv
 nodevice	ida
 
 # The following drivers don't work with PAE enabled.
-makeoptions	WITHOUT_MODULES+="asr ncr pst"
-nodevice	asr
-nodevice	ncr
+makeoptions	WITHOUT_MODULES+="pst"
 nodevice	pst

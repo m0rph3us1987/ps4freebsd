@@ -20,9 +20,6 @@
  * OF THIS SOFTWARE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/types.h>
 #include <sys/kobj.h>
 #include <sys/bus.h>
@@ -41,7 +38,9 @@ iic_dp_aux_transaction(device_t idev, int mode, uint8_t write_byte,
 
 	aux_data = device_get_softc(idev);
 	ret = (*aux_data->aux_ch)(idev, mode, write_byte, read_byte);
-	return (ret);
+	if (ret < 0)
+		return (ret);
+	return (0);
 }
 
 /*
@@ -106,7 +105,7 @@ iic_dp_aux_put_byte(device_t idev, u8 byte)
 	aux_data = device_get_softc(idev);
 
 	if (!aux_data->running)
-		return (EIO);
+		return (-EIO);
 
 	ret = iic_dp_aux_transaction(idev, MODE_I2C_WRITE, byte, NULL);
 	return (ret);
@@ -125,7 +124,7 @@ iic_dp_aux_get_byte(device_t idev, u8 *byte_ret)
 	aux_data = device_get_softc(idev);
 
 	if (!aux_data->running)
-		return (EIO);
+		return (-EIO);
 
 	ret = iic_dp_aux_transaction(idev, MODE_I2C_READ, 0, byte_ret);
 	return (ret);
@@ -147,7 +146,7 @@ iic_dp_aux_xfer(device_t idev, struct iic_msg *msgs, uint32_t num)
 		buf = msgs[m].buf;
 		reading = (msgs[m].flags & IIC_M_RD) != 0;
 		ret = iic_dp_aux_address(idev, msgs[m].slave >> 1, reading);
-		if (ret != 0)
+		if (ret < 0)
 			break;
 		if (reading) {
 			for (b = 0; b < len; b++) {
@@ -158,7 +157,7 @@ iic_dp_aux_xfer(device_t idev, struct iic_msg *msgs, uint32_t num)
 		} else {
 			for (b = 0; b < len; b++) {
 				ret = iic_dp_aux_put_byte(idev, buf[b]);
-				if (ret != 0)
+				if (ret < 0)
 					break;
 			}
 		}
@@ -167,7 +166,7 @@ iic_dp_aux_xfer(device_t idev, struct iic_msg *msgs, uint32_t num)
 	}
 	iic_dp_aux_stop(idev, reading);
 	DRM_DEBUG_KMS("dp_aux_xfer return %d\n", ret);
-	return (ret);
+	return (-ret);
 }
 
 static void
@@ -183,7 +182,7 @@ iic_dp_aux_reset(device_t idev, u_char speed, u_char addr, u_char *oldaddr)
 {
 
 	iic_dp_aux_reset_bus(idev);
-	return (0);				   
+	return (0);
 }
 
 static int
@@ -208,11 +207,11 @@ iic_dp_aux_attach(device_t idev)
 	struct iic_dp_aux_data *aux_data;
 
 	aux_data = device_get_softc(idev);
-	aux_data->port = device_add_child(idev, "iicbus", -1);
+	aux_data->port = device_add_child(idev, "iicbus", DEVICE_UNIT_ANY);
 	if (aux_data->port == NULL)
 		return (ENXIO);
 	device_quiet(aux_data->port);
-	bus_generic_attach(idev);
+	bus_attach_children(idev);
 	return (0);
 }
 
@@ -226,12 +225,12 @@ iic_dp_aux_add_bus(device_t dev, const char *name,
 	int idx, error;
 	static int dp_bus_counter;
 
-	mtx_lock(&Giant);
+	bus_topo_lock();
 
 	idx = atomic_fetchadd_int(&dp_bus_counter, 1);
 	ibus = device_add_child(dev, "drm_iic_dp_aux", idx);
 	if (ibus == NULL) {
-		mtx_unlock(&Giant);
+		bus_topo_unlock();
 		DRM_ERROR("drm_iic_dp_aux bus %d creation error\n", idx);
 		return (-ENXIO);
 	}
@@ -239,7 +238,7 @@ iic_dp_aux_add_bus(device_t dev, const char *name,
 	error = device_probe_and_attach(ibus);
 	if (error != 0) {
 		device_delete_child(dev, ibus);
-		mtx_unlock(&Giant);
+		bus_topo_unlock();
 		DRM_ERROR("drm_iic_dp_aux bus %d attach failed, %d\n",
 		    idx, error);
 		return (-error);
@@ -254,8 +253,8 @@ iic_dp_aux_add_bus(device_t dev, const char *name,
 		*bus = ibus;
 		*adapter = data->port;
 	}
-	mtx_unlock(&Giant);
-	return (error);
+	bus_topo_unlock();
+	return (-error);
 }
 
 static device_method_t drm_iic_dp_aux_methods[] = {
@@ -266,11 +265,12 @@ static device_method_t drm_iic_dp_aux_methods[] = {
 	DEVMETHOD(iicbus_transfer,	iic_dp_aux_xfer),
 	DEVMETHOD_END
 };
+
 static driver_t drm_iic_dp_aux_driver = {
 	"drm_iic_dp_aux",
 	drm_iic_dp_aux_methods,
 	sizeof(struct iic_dp_aux_data)
 };
-static devclass_t drm_iic_dp_aux_devclass;
-DRIVER_MODULE_ORDERED(drm_iic_dp_aux, drmn, drm_iic_dp_aux_driver,
-    drm_iic_dp_aux_devclass, 0, 0, SI_ORDER_SECOND);
+
+DRIVER_MODULE_ORDERED(drm_iic_dp_aux, drmn, drm_iic_dp_aux_driver, 0, 0,
+    SI_ORDER_SECOND);

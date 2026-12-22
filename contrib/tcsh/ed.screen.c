@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/ed.screen.c,v 3.78 2011/02/27 00:14:38 christos Exp $ */
 /*
  * ed.screen.c: Editor/termcap-curses interface
  */
@@ -31,9 +30,6 @@
  * SUCH DAMAGE.
  */
 #include "sh.h"
-
-RCSID("$tcsh: ed.screen.c,v 3.78 2011/02/27 00:14:38 christos Exp $")
-
 #include "ed.h"
 #include "tc.h"
 #include "ed.defns.h"
@@ -139,7 +135,7 @@ static const struct {
 #define	T_fs	12
 #define	T_ho	13
 #define	T_ic	14
-#define	T_im	15 
+#define	T_im	15
 #define	T_ip	16
 #define	T_kd	17
 #define T_kh    18
@@ -481,7 +477,7 @@ SetTC(char *what, char *how)
 	    break;
 
     if (tv->name != NULL) {
-	if (tv == &tval[T_pt] || tv == &tval[T_km] || 
+	if (tv == &tval[T_pt] || tv == &tval[T_km] ||
 	    tv == &tval[T_am] || tv == &tval[T_xn]) {
 	    if (strcmp(how, "yes") == 0)
 		tv->val = 1;
@@ -495,7 +491,7 @@ SetTC(char *what, char *how)
 	    T_HasMeta = Val(T_km);
 	    T_Margin = Val(T_am) ? MARGIN_AUTO : 0;
 	    T_Margin |= Val(T_xn) ? MARGIN_MAGIC : 0;
-	    if (tv == &tval[T_am] || tv == &tval[T_xn]) 
+	    if (tv == &tval[T_am] || tv == &tval[T_xn])
 		ChangeSize(Val(T_li), Val(T_co));
 	    return;
 	}
@@ -597,7 +593,7 @@ EchoTC(Char **v)
 	goto end_flush;
     }
 
-    /* 
+    /*
      * Try to use our local definition first
      */
     scap = NULL;
@@ -898,8 +894,8 @@ BindArrowKeys(void)
 	    /*
 	     * Assign the arrow keys only if:
 	     *
-	     * 1. They are multi-character arrow keys and the user 
-	     *    has not re-assigned the leading character, or 
+	     * 1. They are multi-character arrow keys and the user
+	     *    has not re-assigned the leading character, or
 	     *    has re-assigned the leading character to be F_XKEY
 	     * 2. They are single arrow keys pointing to an unassigned key.
 	     */
@@ -994,14 +990,14 @@ SetAttributes(Char atr)
 int highlighting = 0;
 
 void
-StartHighlight()
+StartHighlight(void)
 {
     (void) tputs(Str(T_mr), 1, PUTPURE);
     highlighting = 1;
 }
 
 void
-StopHighlight()
+StopHighlight(void)
 {
     (void) tputs(Str(T_me), 1, PUTPURE);
     highlighting = 0;
@@ -1016,7 +1012,7 @@ CanWeTab(void)
 
 /* move to line <where> (first line == 0) as efficiently as possible; */
 void
-MoveToLine(int where)		
+MoveToLine(int where)
 {
     int     del;
 
@@ -1052,7 +1048,7 @@ MoveToLine(int where)
 		    del = 0;
 		}
 		else {
-		    for ( ; del > 0; del--) 
+		    for ( ; del > 0; del--)
 			(void) putraw('\n');
 		    CursorH = 0;	/* because the \n will become \r\n */
 		}
@@ -1221,7 +1217,7 @@ so_write(Char *cp, int n)
 		Char xc;
 		if ((xc = Display[CursorV][CursorH]) != '\0') {
 		    so_write(&xc, 1);
-		    while(Display[CursorV][CursorH] == CHAR_DBWIDTH)
+		    while (Display[CursorV][CursorH] == CHAR_DBWIDTH)
 			CursorH++;
 		}
 		else {
@@ -1419,7 +1415,7 @@ GetTermCaps(void)
     ptr = getenv("TERM");
 
 #ifdef apollo
-    /* 
+    /*
      * If we are on a pad, we pretend that we are dumb. Otherwise the termcap
      * library will put us in a weird screen mode, thinking that we are going
      * to use curses
@@ -1437,7 +1433,8 @@ GetTermCaps(void)
     if (i <= 0) {
 	if (i == -1) {
 #if (SYSVREL == 0) || defined(IRIS3D)
-	    xprintf(CGETS(7, 20, "%s: Cannot open /etc/termcap.\n"), progname);
+	    xprintf(CGETS(7, 20,
+		"%s: The terminal database could not be opened.\n"), progname);
 	}
 	else if (i == 0) {
 #endif /* SYSVREL */
@@ -1563,13 +1560,13 @@ GetSize(int *lins, int *cols)
 #endif /* SIG_WINDOW */
 
 #ifdef KNOWsize
-static void
+static int
 UpdateVal(const Char *tag, int value, Char *termcap, Char *backup)
 {
     Char *ptr, *p;
     if ((ptr = Strstr(termcap, tag)) == NULL) {
 	(void)Strcpy(backup, termcap);
-	return;
+	return 0;
     } else {
 	size_t len = (ptr - termcap) + Strlen(tag);
 	(void)Strncpy(backup, termcap, len);
@@ -1580,6 +1577,7 @@ UpdateVal(const Char *tag, int value, Char *termcap, Char *backup)
 	ptr = Strchr(ptr, ':');
 	if (ptr)
 	    (void) Strcat(backup, ptr);
+	return 1;
     }
 }
 #endif
@@ -1625,21 +1623,23 @@ ChangeSize(int lins, int cols)
 	if ((tptr = getenv("TERMCAP")) != NULL) {
 	    /* Leave 64 characters slop in case we enlarge the termcap string */
 	    Char    termcap[TC_BUFSIZE+64], backup[TC_BUFSIZE+64], *ptr;
-	    Char buf[4];
+	    int changed;
 
 	    ptr = str2short(tptr);
 	    (void) Strncpy(termcap, ptr, TC_BUFSIZE);
 	    termcap[TC_BUFSIZE-1] = '\0';
 
-	    UpdateVal(STRco, Val(T_co), termcap, backup);
-	    UpdateVal(STRli, Val(T_li), termcap, backup);
+	    changed = UpdateVal(STRco, Val(T_co), termcap, backup);
+	    changed |= UpdateVal(STRli, Val(T_li), termcap, backup);
 
-	    /*
-	     * Chop the termcap string at TC_BUFSIZE-1 characters to avoid
-	     * core-dumps in the termcap routines
-	     */
-	    termcap[TC_BUFSIZE - 1] = '\0';
-	    tsetenv(STRTERMCAP, termcap);
+	    if (changed) {
+		/*
+		 * Chop the termcap string at TC_BUFSIZE-1 characters to avoid
+		 * core-dumps in the termcap routines
+		 */
+		termcap[TC_BUFSIZE - 1] = '\0';
+		tsetenv(STRTERMCAP, termcap);
+	    }
 	}
     }
 #endif /* KNOWsize */

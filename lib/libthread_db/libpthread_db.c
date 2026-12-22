@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2004 David Xu <davidxu@freebsd.org>
  * All rights reserved.
  *
@@ -25,8 +27,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,7 +74,8 @@ pt_map_thread(const td_thragent_t *const_ta, psaddr_t pt, enum pt_type type)
 {
 	td_thragent_t *ta = __DECONST(td_thragent_t *, const_ta);
 	struct pt_map *new;
-	int i, first = -1;
+	int first = -1;
+	unsigned int i;
 
 	/* leave zero out */
 	for (i = 1; i < ta->map_len; ++i) {
@@ -94,12 +95,12 @@ pt_map_thread(const td_thragent_t *const_ta, psaddr_t pt, enum pt_type type)
 			ta->map_len = 20;
 			first = 1;
 		} else {
-			new = realloc(ta->map,
-			              sizeof(struct pt_map) * ta->map_len * 2);
+			new = reallocarray(ta->map, ta->map_len,
+			    2 * sizeof(struct pt_map));
 			if (new == NULL)
 				return (-1);
-			memset(new + ta->map_len, '\0', sizeof(struct pt_map) *
-			       ta->map_len);
+			memset(new + ta->map_len, '\0', ta->map_len *
+			    sizeof(struct pt_map));
 			first = ta->map_len;
 			ta->map = new;
 			ta->map_len *= 2;
@@ -226,7 +227,7 @@ pt_ta_map_id2thr(const td_thragent_t *ta, thread_t id, td_thrhandle_t *th)
 
 	TDBG_FUNC();
 
-	if (id < 0 || id >= ta->map_len || ta->map[id].type == PT_NONE)
+	if (id < 0 || id >= (long)ta->map_len || ta->map[id].type == PT_NONE)
 		return (TD_NOTHR);
 
 	ret = thr_pread_ptr(ta, ta->thread_list_addr, &pt);
@@ -1047,7 +1048,7 @@ pt_thr_sstep(const td_thrhandle_t *th, int step)
 static void
 pt_unmap_lwp(const td_thragent_t *ta, lwpid_t lwp)
 {
-	int i;
+	unsigned int i;
 
 	for (i = 0; i < ta->map_len; ++i) {
 		if (ta->map[i].type == PT_LWP && ta->map[i].lwp == lwp) {
@@ -1061,7 +1062,7 @@ static int
 pt_validate(const td_thrhandle_t *th)
 {
 
-	if (th->th_tid < 0 || th->th_tid >= th->th_ta->map_len ||
+	if (th->th_tid < 0 || th->th_tid >= (long)th->th_ta->map_len ||
 	    th->th_ta->map[th->th_tid].type == PT_NONE)
 		return (TD_NOTHR);
 	return (TD_OK);
@@ -1107,7 +1108,7 @@ pt_thr_tls_get_addr(const td_thrhandle_t *th, psaddr_t _linkmap, size_t offset,
 	return (TD_OK);
 }
 
-struct ta_ops libpthread_db_ops = {
+static struct ta_ops libpthread_db_ops = {
 	.to_init		= pt_init,
 	.to_ta_clear_event	= pt_ta_clear_event,
 	.to_ta_delete		= pt_ta_delete,

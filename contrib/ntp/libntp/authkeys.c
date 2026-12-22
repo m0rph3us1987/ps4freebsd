@@ -114,13 +114,16 @@ KeyAccT *cache_keyacclist;	/* key access list */
 KeyAccT*
 keyacc_new_push(
 	KeyAccT          * head,
-	const sockaddr_u * addr
+	const sockaddr_u * addr,
+	unsigned int	   subnetbits
 	)
 {
 	KeyAccT *	node = emalloc(sizeof(KeyAccT));
-	
+
 	memcpy(&node->addr, addr, sizeof(sockaddr_u));
+	node->subnetbits = subnetbits;
 	node->next = head;
+
 	return node;
 }
 
@@ -165,7 +168,8 @@ keyacc_contains(
 {
 	if (head) {
 		do {
-			if (SOCK_EQ(&head->addr, addr))
+			if (keyacc_amatch(&head->addr, addr,
+					  head->subnetbits))
 				return TRUE;
 		} while (NULL != (head = head->next));
 		return FALSE;
@@ -174,6 +178,98 @@ keyacc_contains(
 	}
 }
 
+#if CHAR_BIT != 8
+# error "don't know how to handle bytes with that bit size"
+#endif
+
+/* ----------------------------------------------------------------- */
+/* check two addresses for a match, taking a prefix length into account
+ * when doing the compare.
+ *
+ * The ISC lib contains a similar function with not entirely specified
+ * semantics, so it seemed somewhat cleaner to do this from scratch.
+ *
+ * Note 1: It *is* assumed that the addresses are stored in network byte
+ * order, that is, most significant byte first!
+ *
+ * Note 2: "no address" compares unequal to all other addresses, even to
+ * itself. This has the same semantics as NaNs have for floats: *any*
+ * relational or equality operation involving a NaN returns FALSE, even
+ * equality with itself. "no address" is either a NULL pointer argument
+ * or an address of type AF_UNSPEC.
+ */
+int/*BOOL*/
+keyacc_amatch(
+	const sockaddr_u *	a1,
+	const sockaddr_u *	a2,
+	unsigned int		mbits
+	)
+{
+	const uint8_t * pm1;
+	const uint8_t * pm2;
+	uint8_t         msk;
+	unsigned int    len;
+
+	/* 1st check: If any address is not an address, it's inequal. */
+	if ( !a1 || (AF_UNSPEC == AF(a1)) ||
+	     !a2 || (AF_UNSPEC == AF(a2))  )
+		return FALSE;
+
+	/* We could check pointers for equality here and shortcut the
+	 * other checks if we find object identity. But that use case is
+	 * too rare to care for it.
+	 */
+
+	/* 2nd check: Address families must be the same. */
+	if (AF(a1) != AF(a2))
+		return FALSE;
+
+	/* type check: address family determines buffer & size */
+	switch (AF(a1)) {
+	case AF_INET:
+		/* IPv4 is easy: clamp size, get byte pointers */
+		if (mbits > sizeof(NSRCADR(a1)) * 8)
+			mbits = sizeof(NSRCADR(a1)) * 8;
+		pm1 = (const void*)&NSRCADR(a1);
+		pm2 = (const void*)&NSRCADR(a2);
+		break;
+
+	case AF_INET6:
+		/* IPv6 is slightly different: Both scopes must match,
+		 * too, before we even consider doing a match!
+		 */
+		if ( ! SCOPE_EQ(a1, a2))
+			return FALSE;
+		if (mbits > sizeof(NSRCADR6(a1)) * 8)
+			mbits = sizeof(NSRCADR6(a1)) * 8;
+		pm1 = (const void*)&NSRCADR6(a1);
+		pm2 = (const void*)&NSRCADR6(a2);
+		break;
+
+	default:
+		/* don't know how to compare that!?! */
+		return FALSE;
+	}
+
+	/* Split bit length into byte length and partial byte mask.
+	 * Note that the byte mask extends from the MSB of a byte down,
+	 * and that zero shift (--> mbits % 8 == 0) results in an
+	 * all-zero mask.
+	 */
+	msk = 0xFFu ^ (0xFFu >> (mbits & 7));
+	len = mbits >> 3;
+
+	/* 3rd check: Do memcmp() over full bytes, if any */
+	if (len && memcmp(pm1, pm2, len))
+		return FALSE;
+
+	/* 4th check: compare last incomplete byte, if any */
+	if (msk && ((pm1[len] ^ pm2[len]) & msk))
+		return FALSE;
+
+	/* If none of the above failed, we're successfully through. */
+	return TRUE;
+}
 
 /*
  * init_auth - initialize internal data
@@ -188,8 +284,7 @@ init_auth(void)
 	 */
 	newalloc = authhashbuckets * sizeof(key_hash[0]);
 
-	key_hash = erealloc(key_hash, newalloc);
-	memset(key_hash, '\0', newalloc);
+	key_hash = emalloc_zero(newalloc);
 
 	INIT_DLIST(key_listhead, llink);
 
@@ -221,7 +316,7 @@ free_auth_mem(void)
 	cache_keyacclist = NULL;
 	for (alloc = authallocs; alloc != NULL; alloc = next_alloc) {
 		next_alloc = alloc->link;
-		free(alloc->mem);	
+		free(alloc->mem);
 	}
 	authfreekeys = NULL;
 	authnumfreekeys = 0;
@@ -250,7 +345,7 @@ auth_moremem(
 	i = (keycount > 0)
 		? keycount
 		: MEMINC;
-	sk = emalloc_zero(i * sizeof(*sk) + MOREMEM_EXTRA_ALLOC);
+	sk = eallocarrayxz(i, sizeof(*sk), MOREMEM_EXTRA_ALLOC);
 #ifdef DEBUG
 	base = sk;
 #endif
@@ -316,6 +411,10 @@ auth_log2(size_t x)
 	return (u_short)r;
 }
 
+int/*BOOL*/
+ipaddr_match_masked(const sockaddr_u *,const sockaddr_u *,
+		    unsigned int mbits);
+
 static void
 authcache_flush_id(
 	keyid_t id
@@ -358,7 +457,7 @@ auth_resize_hashtable(void)
 	newalloc = authhashbuckets * sizeof(key_hash[0]);
 
 	key_hash = erealloc(key_hash, newalloc);
-	memset(key_hash, '\0', newalloc);
+	zero_mem(key_hash, newalloc);
 
 	ITER_DLIST_BEGIN(key_listhead, sk, llink, symkey)
 		hash = KEYHASH(sk->keyid);
@@ -425,17 +524,17 @@ freesymkey(
 
 	authcache_flush_id(sk->keyid);
 	keyacc_all_free(sk->keyacclist);
-	
+
 	bucket = &key_hash[KEYHASH(sk->keyid)];
 	if (sk->secret != NULL) {
-		memset(sk->secret, '\0', sk->secretsize);
+		zero_mem(sk->secret, sk->secretsize);
 		free(sk->secret);
 	}
 	UNLINK_SLIST(unlinked, *bucket, sk, hlink, symkey);
 	DEBUG_ENSURE(sk == unlinked);
 	UNLINK_DLIST(sk, llink);
-	memset((char *)sk + offsetof(symkey, symkey_payload), '\0',
-	       sizeof(*sk) - offsetof(symkey, symkey_payload));
+	zero_mem((char *)sk + offsetof(symkey, symkey_payload),
+		 sizeof(*sk) - offsetof(symkey, symkey_payload));
 	LINK_SLIST(authfreekeys, sk, llink.f);
 	authnumkeys--;
 	authnumfreekeys++;
@@ -512,6 +611,9 @@ authhavekey(
 
 	/*
 	 * The key is found and trusted. Initialize the key cache.
+	 * The cache really should be a struct savekey to streamline
+	 * this code.  Using a sk pointer would be even faster but more
+	 * fragile around pointing to freed memory.
 	 */
 	cache_keyid = sk->keyid;
 	cache_type = sk->type;
@@ -549,7 +651,7 @@ authtrust(
 	 * There are two conditions remaining. Either it does not
 	 * exist and is to be trusted or it does exist and is or is
 	 * not to be trusted.
-	 */	
+	 */
 	if (sk != NULL) {
 		/*
 		 * Key exists. If it is to be trusted, say so and update
@@ -617,20 +719,19 @@ authistrusted(
 {
 	symkey *	sk;
 
-	/* That specific key was already used to authenticate the
-	 * packet. Therefore, the key *must* exist...  There's a chance
-	 * that is not trusted, though.
-	 */
 	if (keyno == cache_keyid) {
 		return (KEY_TRUSTED & cache_flags) &&
-		    keyacc_contains(cache_keyacclist, sau, TRUE);
-	} else {
-		authkeyuncached++;
-		sk = auth_findkey(keyno);
-		INSIST(NULL != sk);
-		return (KEY_TRUSTED & sk->flags) &&
-		    keyacc_contains(sk->keyacclist, sau, TRUE);
+			keyacc_contains(cache_keyacclist, sau, TRUE);
 	}
+
+	if (NULL != (sk = auth_findkey(keyno))) {
+		authkeyuncached++;
+		return (KEY_TRUSTED & sk->flags) &&
+			keyacc_contains(sk->keyacclist, sau, TRUE);
+	}
+
+	authkeynotfound++;
+	return FALSE;
 }
 
 /* Note: There are two locations below where 'strncpy()' is used. While
@@ -655,7 +756,7 @@ MD5auth_setkey(
 {
 	symkey *	sk;
 	u_char *	secret;
-	
+
 	DEBUG_ENSURE(keytype <= USHRT_MAX);
 	DEBUG_ENSURE(secretsize < 4 * 1024);
 	/*
@@ -701,7 +802,7 @@ MD5auth_setkey(
 	allocsymkey(keyno, 0, (u_short)keytype, 0,
 		    secretsize, secret, ka);
 #ifdef DEBUG
-	if (debug >= 4) {
+	if (debug >= 1) {
 		size_t	j;
 
 		printf("auth_setkey: key %d type %d len %d ", (int)keyno,
@@ -710,14 +811,14 @@ MD5auth_setkey(
 			printf("%02x", secret[j]);
 		}
 		printf("\n");
-	}	
+	}
 #endif
 }
 
 
 /*
  * auth_delkeys - delete non-autokey untrusted keys, and clear all info
- *                except the trusted bit of non-autokey trusted keys, in
+ *		  except the trusted bit of non-autokey trusted keys, in
  *		  preparation for rereading the keys file.
  */
 void
@@ -736,7 +837,7 @@ auth_delkeys(void)
 		 */
 		if (KEY_TRUSTED & sk->flags) {
 			if (sk->secret != NULL) {
-				memset(sk->secret, 0, sk->secretsize);
+				zero_mem(sk->secret, sk->secretsize);
 				free(sk->secret);
 				sk->secret = NULL; /* TALOS-CAN-0054 */
 			}
@@ -787,15 +888,17 @@ authencrypt(
 	 * consists of a single word with value zero.
 	 */
 	authencryptions++;
-	pkt[length / 4] = htonl(keyno);
+	pkt[length / KEY_MAC_LEN] = htonl(keyno);
 	if (0 == keyno) {
-		return 4;
+		return KEY_MAC_LEN;
 	}
 	if (!authhavekey(keyno)) {
 		return 0;
 	}
 
-	return MD5authencrypt(cache_type, cache_secret, pkt, length);
+	return MD5authencrypt(cache_type,
+			      cache_secret, cache_secretsize,
+			      pkt, length);
 }
 
 
@@ -822,6 +925,100 @@ authdecrypt(
 		return FALSE;
 	}
 
-	return MD5authdecrypt(cache_type, cache_secret, pkt, length,
-			      size);
+	return MD5authdecrypt(cache_type,
+			      cache_secret, cache_secretsize,
+			      pkt, length, size, keyno);
+}
+
+
+/* password decoding helpers */
+static size_t
+pwdecode_plain(
+	u_char *	dst,
+	size_t 		dstlen,
+	const char *	src
+	)
+{
+	size_t		srclen = strlen(src);
+	if (srclen > dstlen) {
+		errno = ENOMEM;
+		return (size_t)-1;
+	}
+	memcpy(dst, src, srclen);
+	return srclen;
+}
+
+static size_t
+pwdecode_hex(
+	u_char *	dst,
+	size_t 		dstlen,
+	const char *	src
+	)
+{
+	static const char hex[] = "00112233445566778899AaBbCcDdEeFf";
+
+	size_t		srclen = strlen(src);
+	size_t		reslen = (srclen >> 1) + (srclen & 1);
+	u_char		tmp;
+	char		*ptr;
+	size_t		j;
+
+	if (reslen > dstlen) {
+		errno = ENOMEM;
+		reslen = (size_t)-1;
+	} else {
+		for (j = 0; j < srclen; ++j) {
+			tmp = *(const unsigned char*)(src + j);
+			ptr = strchr(hex, tmp);
+			if (ptr == NULL) {
+				errno = EINVAL;
+				reslen = (size_t)-1;
+				break;
+			}
+			tmp = (u_char)((ptr - hex) >> 1);
+			if (j & 1)
+				dst[j >> 1] |= tmp;
+			else
+				dst[j >> 1] = tmp << 4;
+		}
+	}
+	return reslen;
+}
+/*
+ * authdecodepw - decode plaintext or hex-encoded password to binary
+ * secret.  Returns size of secret in bytes or -1 on error.
+ */
+size_t
+authdecodepw(
+	u_char *	dst,
+	size_t 		dstlen,
+	const char *	src,
+	enum AuthPwdEnc	enc
+	)
+{
+	size_t		reslen;
+
+	if ( !(dst && dstlen && src)) {
+		errno  = EINVAL;
+		reslen = (size_t)-1;
+	} else {
+		switch (enc) {
+		case AUTHPWD_UNSPEC:
+			if (strlen(src) <= 20)
+				reslen = pwdecode_plain(dst, dstlen, src);
+			else
+				reslen = pwdecode_hex(dst, dstlen, src);
+			break;
+		case AUTHPWD_PLAIN:
+			reslen = pwdecode_plain(dst, dstlen, src);
+			break;
+		case AUTHPWD_HEX:
+			reslen = pwdecode_hex(dst, dstlen, src);
+			break;
+		default:
+			errno = EINVAL;
+			reslen = (size_t)-1;
+		}
+	}
+	return reslen;
 }

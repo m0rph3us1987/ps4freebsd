@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2006, Cisco Systems, Inc.
  * All rights reserved.
  *
@@ -78,7 +80,7 @@ __FBSDID("$FreeBSD$");
 
 #define INVALID_GRANT_REF (0)
 #define INVALID_EVTCHN    (-1)
-#define virt_to_mfn(x) (vtomach(x) >> PAGE_SHIFT)
+#define virt_to_mfn(x) (vtophys(x) >> PAGE_SHIFT)
 
 struct pcifront_device {
 	STAILQ_ENTRY(pcifront_device) next;
@@ -182,7 +184,6 @@ put_pdev(struct pcifront_device *pdev)
 
 	free(pdev, M_DEVBUF);
 }
-
 
 /* Write to the xenbus info needed by backend */
 static int
@@ -432,7 +433,6 @@ pcifront_init(void *unused)
 
 SYSINIT(pciif, SI_SUB_PSEUDO, SI_ORDER_ANY, pcifront_init, NULL)
 
-
 /* Newbus xpcife device driver probe */
 static int
 xpcife_probe(device_t dev)
@@ -441,7 +441,7 @@ xpcife_probe(device_t dev)
 	struct pcifront_device *pdev = (struct pcifront_device *)device_get_ivars(dev);
 	DPRINTF("xpcife probe (unit=%d)\n", pdev->unit);
 #endif
-	return 0;
+	return (BUS_PROBE_NOWILDCARD);
 }
 
 /* Newbus xpcife device driver attach */
@@ -502,7 +502,8 @@ xpcife_attach(device_t dev)
 	}
 
  out:
-	return bus_generic_attach(dev);
+	bus_attach_children(dev);
+	return (0);
 }
 
 static devclass_t xpcife_devclass;
@@ -534,7 +535,6 @@ static driver_t xpcife_driver = {
 
 DRIVER_MODULE(xpcife, nexus, xpcife_driver, xpcife_devclass, 0, 0);
 
-
 /* Newbus xen pcib device driver probe */
 static int
 xpcib_probe(device_t dev)
@@ -547,7 +547,7 @@ xpcib_probe(device_t dev)
 	sc->domain = pdev->xdev->otherend_id;
 	sc->bus = device_get_unit(dev);
 	sc->pdev = pdev;
-	
+
 	return 0;
 }
 
@@ -559,8 +559,9 @@ xpcib_attach(device_t dev)
 
 	DPRINTF("xpcib attach (bus=%d)\n", sc->bus);
 
-	device_add_child(dev, "pci", sc->bus);
-	return bus_generic_attach(dev);
+	device_add_child(dev, "pci", DEVICE_UNIT_ANY);
+	bus_attach_children(dev);
+	return (0);
 }
 
 static int
@@ -601,7 +602,7 @@ xpcib_read_config(device_t dev, int bus, int slot, int func,
 	int err;
 
 	err = do_pci_op(sc->pdev, &op);
-	
+
 	DPRINTF("read config (b=%d, s=%d, f=%d, reg=%d, len=%d, val=%x, err=%d)\n",
 			bus, slot, func, reg, bytes, op.value, err);
 
@@ -668,6 +669,7 @@ static device_method_t xpcib_methods[] = {
     DEVMETHOD(pcib_read_config,		xpcib_read_config),
     DEVMETHOD(pcib_write_config,	xpcib_write_config),
     DEVMETHOD(pcib_route_interrupt,	xpcib_route_interrupt),
+	DEVMETHOD(pcib_request_feature,	pcib_request_feature_allow),
 
     DEVMETHOD_END
 };

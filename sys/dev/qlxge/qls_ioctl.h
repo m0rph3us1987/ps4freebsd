@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2013-2014 Qlogic Corporation
  * All rights reserved.
  *
@@ -23,8 +25,6 @@
  *  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  *  POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 /*
  * File: qls_ioctl.h
@@ -46,6 +46,5 @@ typedef struct qls_mpi_dump qls_mpi_dump_t;
  * Get MPI Dump
  */
 #define QLA_MPI_DUMP		_IOWR('q', 1, qls_mpi_dump_t)
-
 
 #endif /* #ifndef _QLS_IOCTL_H_ */

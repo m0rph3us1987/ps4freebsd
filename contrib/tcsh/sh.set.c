@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/sh.set.c,v 3.83 2012/01/15 17:15:28 christos Exp $ */
 /*
  * sh.set.c: Setting and Clearing of variables
  */
@@ -31,9 +30,6 @@
  * SUCH DAMAGE.
  */
 #include "sh.h"
-
-RCSID("$tcsh: sh.set.c,v 3.83 2012/01/15 17:15:28 christos Exp $")
-
 #include "ed.h"
 #include "tw.h"
 
@@ -55,6 +51,7 @@ static	struct varent	*madrof		(Char *, struct varent *);
 static	void		 unsetv1	(struct varent *);
 static	void		 exportpath	(Char **);
 static	void		 balance	(struct varent *, int, int);
+static	int		 set_noclobber  (Char **);
 
 /*
  * C Shell
@@ -64,13 +61,20 @@ static void
 update_vars(Char *vp)
 {
     if (eq(vp, STRpath)) {
-	struct varent *p = adrof(STRpath); 
+	struct varent *p = adrof(STRpath);
 	if (p == NULL)
 	    stderror(ERR_NAME | ERR_UNDVAR);
 	else {
 	    exportpath(p->vec);
 	    dohash(NULL, NULL);
 	}
+    }
+    else if (eq(vp, STRnoclobber)) {
+	struct varent *p = adrof(STRnoclobber);
+	if (p == NULL)
+	    stderror(ERR_NAME | ERR_UNDVAR);
+	else
+	    no_clobber = set_noclobber(p->vec);
     }
     else if (eq(vp, STRhistchars)) {
 	Char *pn = varval(vp);
@@ -142,14 +146,10 @@ update_vars(Char *vp)
 	Char *cp, *canon;
 
 	cp = Strsave(varval(vp));	/* get the old value back */
-	cleanup_push(cp, xfree);
-
 	/*
 	 * convert to cononical pathname (possibly resolving symlinks)
 	 */
 	canon = dcanon(cp, cp);
-	cleanup_ignore(cp);
-	cleanup_until(cp);
 	cleanup_push(canon, xfree);
 
 	setcopy(vp, canon, VAR_READWRITE);	/* have to save the new val */
@@ -165,6 +165,10 @@ update_vars(Char *vp)
 	noediting = 0;
 	/* PWP: add more stuff in here later */
     }
+    else if (eq(vp, STRvimode)) {
+	VImode = 1;
+	update_wordchars();
+    }
     else if (eq(vp, STRshlvl)) {
 	tsetenv(STRKSHLVL, varval(vp));
     }
@@ -179,7 +183,7 @@ update_vars(Char *vp)
 	    numeof = numeof * 10 + *cp - '0';
 	}
 	if (numeof <= 0) numeof = 26;	/* Sanity check */
-    } 
+    }
     else if (eq(vp, STRbackslash_quote)) {
 	bslash_quote = 1;
     }
@@ -195,6 +199,9 @@ update_vars(Char *vp)
     else if (eq(vp, STRkillring)) {
 	SetKillRing((int)getn(varval(vp)));
     }
+    else if (eq(vp, STRhistory)) {
+	sethistory((int)getn(varval(vp)));
+    }
 #ifndef HAVENOUTMP
     else if (eq(vp, STRwatch)) {
 	resetwatch();
@@ -203,13 +210,16 @@ update_vars(Char *vp)
     else if (eq(vp, STRimplicitcd)) {
 	implicit_cd = ((eq(varval(vp), STRverbose)) ? 2 : 1);
     }
+    else if (eq(vp, STRcdtohome)) {
+	cdtohome = 1;
+    }
 #ifdef COLOR_LS_F
     else if (eq(vp, STRcolor)) {
 	set_color_context();
     }
 #endif /* COLOR_LS_F */
 #if defined(KANJI) && defined(SHORT_STRINGS) && defined(DSPMBYTE)
-    else if(eq(vp, CHECK_MBYTEVAR) || eq(vp, STRnokanji)) {
+    else if (eq(vp, CHECK_MBYTEVAR) || eq(vp, STRnokanji)) {
 	update_dspmbyte_vars();
     }
 #endif
@@ -262,7 +272,7 @@ doset(Char **v, struct command *c)
 	    v++;
 	    changed = 1;
 	}
-    } while(changed);
+    } while (changed);
     p = *v++;
     if (p == 0) {
 	plist(&shvhed, flags);
@@ -601,7 +611,7 @@ adrof1(const Char *name, struct varent *v)
     int cmp;
 
     v = v->v_left;
-    while (v && ((cmp = *name - *v->v_name) != 0 || 
+    while (v && ((cmp = *name - *v->v_name) != 0 ||
 		 (cmp = Strcmp(name, v->v_name)) != 0))
 	if (cmp < 0)
 	    v = v->v_left;
@@ -646,7 +656,7 @@ set1(const Char *var, Char **vec, struct varent *head, int flags)
 	gflag = tglob(oldv);
 	if (gflag) {
 	    vec = globall(oldv, gflag);
-	    if (vec == 0) {
+	    if (vec == NULL) {
 		blkfree(oldv);
 		stderror(ERR_NAME | ERR_NOMATCH);
 	    }
@@ -663,7 +673,7 @@ set1(const Char *var, Char **vec, struct varent *head, int flags)
 	 *  Delete all duplicate words leaving "holes" in the word array (vec).
 	 *  Then remove the "holes", keeping the order of the words unchanged.
 	 */
-	if (vec && vec[0] && vec[1]) { /* more than one word ? */
+	if (vec[0] && vec[1]) { /* more than one word ? */
 	    int i, j;
 	    int num_items;
 
@@ -692,7 +702,7 @@ set1(const Char *var, Char **vec, struct varent *head, int flags)
 	    }
 	    /* Compress items - remove empty items */
 	    for (j = i = 0; i < num_items; i++)
-	       if (vec[i]) 
+	       if (vec[i])
 		  vec[j++] = vec[i];
 
 	    /* NULL-fy remaining items */
@@ -701,7 +711,7 @@ set1(const Char *var, Char **vec, struct varent *head, int flags)
 	}
 	/* don't let the attribute propagate */
 	flags &= ~(VAR_FIRST|VAR_LAST);
-    } 
+    }
     setq(var, vec, head, flags);
 }
 
@@ -762,6 +772,8 @@ unset(Char **v, struct command *c)
 	PRCH = tcsh ? '>' : '%';
 	PRCHROOT = '#';
     }
+    if (adrof(STRnoclobber) == 0)
+	no_clobber = 0;
     if (adrof(STRhistlit) == 0)
 	HistLit = 0;
     if (adrof(STRloginsh) == 0)
@@ -780,12 +792,18 @@ unset(Char **v, struct command *c)
 	symlinks = 0;
     if (adrof(STRimplicitcd) == 0)
 	implicit_cd = 0;
+    if (adrof(STRcdtohome) == 0)
+	cdtohome = 0;
     if (adrof(STRkillring) == 0)
 	SetKillRing(0);
     if (did_edit && noediting && adrof(STRedit) == 0)
 	noediting = 0;
+    if (adrof(STRvimode) == 0)
+	VImode = 0;
     if (did_roe && adrof(STRrecognize_only_executables) == 0)
 	tw_cmd_free();
+    if (adrof(STRhistory) == 0)
+	sethistory(0);
 #ifdef COLOR_LS_F
     if (adrof(STRcolor) == 0)
 	set_color_context();
@@ -793,6 +811,7 @@ unset(Char **v, struct command *c)
 #if defined(KANJI) && defined(SHORT_STRINGS) && defined(DSPMBYTE)
     update_dspmbyte_vars();
 #endif
+    update_wordchars();
 #ifdef NLS_CATALOGS
     nlsclose();
     nlsinit();
@@ -918,6 +937,28 @@ exportpath(Char **val)
     cleanup_push(exppath, xfree);
     tsetenv(STRKPATH, exppath);
     cleanup_until(exppath);
+}
+
+static int
+set_noclobber(Char **val)
+{
+    Char *option;
+    int nc = NOCLOBBER_DEFAULT;
+
+    if (val == NULL)
+	return nc;
+    while (*val) {
+	if (*val == 0 || eq(*val, STRRparen))
+	    return nc;
+
+	option = *val++;
+
+	if (eq(option, STRnotempty))
+	    nc |= NOCLOBBER_NOTEMPTY;
+	else if (eq(option, STRask))
+	    nc |= NOCLOBBER_ASK;
+    }
+    return nc;
 }
 
 #ifndef lint
@@ -1112,12 +1153,12 @@ update_dspmbyte_vars(void)
     int lp, iskcode;
     Char *dstr1;
     struct varent *vp;
-    
+
     /* if variable "nokanji" is set, multi-byte display is disabled */
     if ((vp = adrof(CHECK_MBYTEVAR)) && !adrof(STRnokanji)) {
 	_enable_mbdisp = 1;
 	dstr1 = vp->vec[0];
-	if(eq (dstr1, STRsjis))
+	if (eq (dstr1, STRsjis))
 	    iskcode = 1;
 	else if (eq(dstr1, STReuc))
 	    iskcode = 2;
@@ -1265,7 +1306,7 @@ autoset_dspmbyte(const Char *pcp)
 	}
     }
 #endif
-    
+
     if (*pcp == '\0')
 	return;
 
@@ -1283,7 +1324,7 @@ void
 autoset_kanji(void)
 {
     char *codeset = nl_langinfo(CODESET);
-    
+
     if (*codeset == '\0') {
 	if (adrof(STRnokanji) == NULL)
 	    setNS(STRnokanji);
@@ -1301,3 +1342,11 @@ autoset_kanji(void)
 }
 #endif
 #endif
+
+void
+update_wordchars(void)
+{
+    if ((word_chars == STR_WORD_CHARS) || (word_chars == STR_WORD_CHARS_VI)) {
+	word_chars = (VImode ? STR_WORD_CHARS_VI : STR_WORD_CHARS);
+    }
+}

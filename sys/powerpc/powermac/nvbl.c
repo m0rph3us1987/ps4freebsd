@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2012 Justin Hibbits
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/bus.h>
 #include <sys/systm.h>
@@ -38,6 +37,9 @@ __FBSDID("$FreeBSD$");
 #include <machine/bus.h>
 
 #include <dev/ofw/openfirm.h>
+#include <dev/pci/pcivar.h>
+
+#define PCI_VENDOR_ID_NVIDIA	0x10de
 
 #define NVIDIA_BRIGHT_MIN     (0x0ec)
 #define NVIDIA_BRIGHT_MAX     (0x538)
@@ -46,8 +48,7 @@ __FBSDID("$FreeBSD$");
 #define NVIDIA_MMIO_PMC       (0x0)
 #define  NVIDIA_PMC_OFF         (NVIDIA_MMIO_PMC + 0x10f0)
 #define   NVIDIA_PMC_BL_SHIFT    (16)
-#define   NVIDIA_PMC_BL_EN       (1 << 31)
-
+#define   NVIDIA_PMC_BL_EN       (1U << 31)
 
 struct nvbl_softc {
 	device_t	 dev;
@@ -75,15 +76,15 @@ static driver_t	nvbl_driver = {
 	sizeof(struct nvbl_softc)
 };
 
-static devclass_t nvbl_devclass;
-
-DRIVER_MODULE(nvbl, vgapci, nvbl_driver, nvbl_devclass, 0, 0);
+DRIVER_MODULE(nvbl, vgapci, nvbl_driver, 0, 0);
 
 static void
 nvbl_identify(driver_t *driver, device_t parent)
 {
-	if (device_find_child(parent, "backlight", -1) == NULL)
-		device_add_child(parent, "backlight", -1);
+	if (OF_finddevice("mac-io/backlight") == -1)
+		return;
+	if (device_find_child(parent, "backlight", DEVICE_UNIT_ANY) == NULL)
+		device_add_child(parent, "backlight", DEVICE_UNIT_ANY);
 }
 
 static int
@@ -100,7 +101,8 @@ nvbl_probe(device_t dev)
 	if (OF_getprop(handle, "backlight-control", &control, sizeof(control)) < 0)
 		return (ENXIO);
 
-	if (strcmp(control, "mnca") != 0)
+	if ((strcmp(control, "mnca") != 0) ||
+	    pci_get_vendor(device_get_parent(dev)) != PCI_VENDOR_ID_NVIDIA)
 		return (ENXIO);
 
 	device_set_desc(dev, "PowerBook backlight for nVidia graphics");
@@ -136,8 +138,8 @@ nvbl_attach(device_t dev)
 	tree = device_get_sysctl_tree(dev);
 
 	SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-			"level", CTLTYPE_INT | CTLFLAG_RW, sc, 0,
-			nvbl_sysctl, "I", "Backlight level (0-100)");
+	    "level", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, sc, 0,
+	    nvbl_sysctl, "I", "Backlight level (0-100)");
 
 	return (0);
 }

@@ -4,7 +4,7 @@
 --	All rights reserved.
 --
 -- Author: Harti Brandt <harti@freebsd.org>
--- 
+--
 -- Redistribution and use in source and binary forms, with or without
 -- modification, are permitted provided that the following conditions
 -- are met:
@@ -13,7 +13,7 @@
 -- 2. Redistributions in binary form must reproduce the above copyright
 --    notice, this list of conditions and the following disclaimer in the
 --    documentation and/or other materials provided with the distribution.
--- 
+--
 -- THIS SOFTWARE IS PROVIDED BY AUTHOR AND CONTRIBUTORS ``AS IS'' AND
 -- ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
 -- IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
@@ -26,9 +26,7 @@
 -- OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 -- SUCH DAMAGE.
 --
--- $Begemot: bsnmp/snmpd/FOKUS-MIB.txt,v 1.5 2004/08/06 08:47:08 brandt Exp $
---
--- Begemot private definitions and fokus root.
+-- Fokus PEN root module.
 --
 FOKUS-MIB DEFINITIONS ::= BEGIN
 
@@ -37,21 +35,29 @@ IMPORTS
 	FROM SNMPv2-SMI;
 
 fokus MODULE-IDENTITY
-    LAST-UPDATED "200202050000Z"
-    ORGANIZATION "Fraunhofer FOKUS, CATS"
+    LAST-UPDATED "202304140000Z"
+    ORGANIZATION "Fraunhofer FOKUS"
     CONTACT-INFO
-	    "		Hartmut Brandt
+	    "		Bjoern Riemer
 
 	     Postal:	Fraunhofer Institute for Open Communication Systems
 			Kaiserin-Augusta-Allee 31
 			10589 Berlin
 			Germany
 
-	     Fax:	+49 30 3463 7352
-
-	     E-mail:	harti@freebsd.org"
+	     E-mail:	iana-pen@fokus.fraunhofer.de"
     DESCRIPTION
 	    "The root of the Fokus enterprises tree."
+    REVISION "202304140000Z"
+    DESCRIPTION
+	    "Contact info updated."
+    REVISION "200202050000Z"
+    DESCRIPTION
+	    "Initial revision."
     ::= { enterprises 12325 }
 
+--
+-- begemot ::= fokus.1
+--	contact: hartmut.brandt@dlr.de
+--
 END

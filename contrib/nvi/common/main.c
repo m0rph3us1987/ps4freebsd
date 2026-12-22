@@ -9,24 +9,12 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char copyright[] =
-"@(#) Copyright (c) 1992, 1993, 1994\n\
-	The Regents of the University of California.  All rights reserved.\n\
-@(#) Copyright (c) 1992, 1993, 1994, 1995, 1996\n\
-	Keith Bostic.  All rights reserved.\n";
-#endif /* not lint */
-
-#ifndef lint
-static const char sccsid[] = "@(#)main.c	10.48 (Berkeley) 10/11/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 
 #include <bitstring.h>
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -39,21 +27,17 @@ static const char sccsid[] = "@(#)main.c	10.48 (Berkeley) 10/11/96";
 #include "../vi/vi.h"
 #include "pathnames.h"
 
-static void	 attach __P((GS *));
-static void	 v_estr __P((char *, int, char *));
-static int	 v_obsolete __P((char *, char *[]));
+static void	 attach(GS *);
+static int	 v_obsolete(char *[]);
 
 /*
  * editor --
  *	Main editor routine.
  *
- * PUBLIC: int editor __P((GS *, int, char *[]));
+ * PUBLIC: int editor(GS *, int, char *[]);
  */
 int
-editor(gp, argc, argv)
-	GS *gp;
-	int argc;
-	char *argv[];
+editor(GS *gp, int argc, char *argv[])
 {
 	extern int optind;
 	extern char *optarg;
@@ -64,10 +48,9 @@ editor(gp, argc, argv)
 	size_t len;
 	u_int flags;
 	int ch, flagchk, lflag, secure, startup, readonly, rval, silent;
-#ifdef GTAGS
-	int gtags = 0;
-#endif
-	char *tag_f, *wsizearg, path[256];
+	char *tag_f, *wsizearg;
+	CHAR_T *w, path[256];
+	size_t wlen;
 
 	/* Initialize the busy routine, if not defined by the screen. */
 	if (gp->scr_busy == NULL)
@@ -75,28 +58,29 @@ editor(gp, argc, argv)
 	/* Initialize the message routine, if not defined by the screen. */
 	if (gp->scr_msg == NULL)
 		gp->scr_msg = vs_msg;
+	gp->catd = (nl_catd)-1;
 
 	/* Common global structure initialization. */
-	CIRCLEQ_INIT(&gp->dq);
-	CIRCLEQ_INIT(&gp->hq);
-	LIST_INIT(&gp->ecq);
-	LIST_INSERT_HEAD(&gp->ecq, &gp->excmd, q);
+	TAILQ_INIT(gp->dq);
+	TAILQ_INIT(gp->hq);
+	SLIST_INIT(gp->ecq);
+	SLIST_INSERT_HEAD(gp->ecq, &gp->excmd, q);
 	gp->noprint = DEFAULT_NOPRINT;
 
 	/* Structures shared by screens so stored in the GS structure. */
-	CIRCLEQ_INIT(&gp->frefq);
-	CIRCLEQ_INIT(&gp->dcb_store.textq);
-	LIST_INIT(&gp->cutq);
-	LIST_INIT(&gp->seqq);
+	TAILQ_INIT(gp->frefq);
+	TAILQ_INIT(gp->dcb_store.textq);
+	SLIST_INIT(gp->cutq);
+	SLIST_INIT(gp->seqq);
 
 	/* Set initial screen type and mode based on the program name. */
 	readonly = 0;
-	if (!strcmp(gp->progname, "ex") || !strcmp(gp->progname, "nex"))
+	if (!strcmp(getprogname(), "ex") || !strcmp(getprogname(), "nex"))
 		LF_INIT(SC_EX);
 	else {
 		/* Nview, view are readonly. */
-		if (!strcmp(gp->progname, "nview") ||
-		    !strcmp(gp->progname, "view"))
+		if (!strcmp(getprogname(), "nview") ||
+		    !strcmp(getprogname(), "view"))
 			readonly = 1;
 		
 		/* Vi is the default. */
@@ -104,7 +88,7 @@ editor(gp, argc, argv)
 	}
 
 	/* Convert old-style arguments into new-style ones. */
-	if (v_obsolete(gp->progname, argv))
+	if (v_obsolete(argv))
 		return (1);
 
 	/* Parse the arguments. */
@@ -116,18 +100,10 @@ editor(gp, argc, argv)
 	/* Set the file snapshot flag. */
 	F_SET(gp, G_SNAPSHOT);
 
-#ifdef GTAGS
-#ifdef DEBUG
-	while ((ch = getopt(argc, argv, "c:D:eFGlRrSsT:t:vw:")) != EOF)
-#else
-	while ((ch = getopt(argc, argv, "c:eFGlRrSst:vw:")) != EOF)
-#endif
-#else
 #ifdef DEBUG
 	while ((ch = getopt(argc, argv, "c:D:eFlRrSsT:t:vw:")) != EOF)
 #else
 	while ((ch = getopt(argc, argv, "c:eFlRrSst:vw:")) != EOF)
-#endif
 #endif
 		switch (ch) {
 		case 'c':		/* Run the command. */
@@ -136,8 +112,7 @@ editor(gp, argc, argv)
 			 * We should support multiple -c options.
 			 */
 			if (gp->c_option != NULL) {
-				v_estr(gp->progname, 0,
-				    "only one -c command may be specified.");
+				warnx("only one -c command may be specified.");
 				return (1);
 			}
 			gp->c_option = optarg;
@@ -152,8 +127,7 @@ editor(gp, argc, argv)
 				attach(gp);
 				break;
 			default:
-				v_estr(gp->progname, 0,
-				    "usage: -D requires s or w argument.");
+				warnx("usage: -D requires s or w argument.");
 				return (1);
 			}
 			break;
@@ -165,11 +139,6 @@ editor(gp, argc, argv)
 		case 'F':		/* No snapshot. */
 			F_CLR(gp, G_SNAPSHOT);
 			break;
-#ifdef GTAGS
-		case 'G':		/* gtags mode. */
-			gtags = 1;
-			break;
-#endif
 		case 'l':		/* Set lisp, showmatch options. */
 			lflag = 1;
 			break;
@@ -178,8 +147,7 @@ editor(gp, argc, argv)
 			break;
 		case 'r':		/* Recover. */
 			if (flagchk == 't') {
-				v_estr(gp->progname, 0,
-				    "only one of -r and -t may be specified.");
+				warnx("only one of -r and -t may be specified.");
 				return (1);
 			}
 			flagchk = 'r';
@@ -193,7 +161,7 @@ editor(gp, argc, argv)
 #ifdef DEBUG
 		case 'T':		/* Trace. */
 			if ((gp->tracefp = fopen(optarg, "w")) == NULL) {
-				v_estr(gp->progname, errno, optarg);
+				warn("%s", optarg);
 				goto err;
 			}
 			(void)fprintf(gp->tracefp,
@@ -202,13 +170,11 @@ editor(gp, argc, argv)
 #endif
 		case 't':		/* Tag. */
 			if (flagchk == 'r') {
-				v_estr(gp->progname, 0,
-				    "only one of -r and -t may be specified.");
+				warnx("only one of -r and -t may be specified.");
 				return (1);
 			}
 			if (flagchk == 't') {
-				v_estr(gp->progname, 0,
-				    "only one tag file may be specified.");
+				warnx("only one tag file may be specified.");
 				return (1);
 			}
 			flagchk = 't';
@@ -235,7 +201,7 @@ editor(gp, argc, argv)
 	 * If not reading from a terminal, it's like -s was specified.
 	 */
 	if (silent && !LF_ISSET(SC_EX)) {
-		v_estr(gp->progname, 0, "-s option is only applicable to ex.");
+		warnx("-s option is only applicable to ex.");
 		goto err;
 	}
 	if (LF_ISSET(SC_EX) && F_ISSET(gp, G_SCRIPTED))
@@ -252,11 +218,11 @@ editor(gp, argc, argv)
 	 */
 	if (screen_init(gp, NULL, &sp)) {
 		if (sp != NULL)
-			CIRCLEQ_INSERT_HEAD(&gp->dq, sp, q);
+			TAILQ_INSERT_HEAD(gp->dq, sp, q);
 		goto err;
 	}
 	F_SET(sp, SC_EX);
-	CIRCLEQ_INSERT_HEAD(&gp->dq, sp, q);
+	TAILQ_INSERT_HEAD(gp->dq, sp, q);
 
 	if (v_key_init(sp))		/* Special key initialization. */
 		goto err;
@@ -268,10 +234,6 @@ editor(gp, argc, argv)
 	}
 	if (readonly)
 		*oargp++ = O_READONLY;
-#ifdef GTAGS
-	if (gtags)
-		*oargp++ = O_GTAGSMODE;
-#endif
 	if (secure)
 		*oargp++ = O_SECURE;
 	*oargp = -1;			/* Options initialization. */
@@ -280,9 +242,9 @@ editor(gp, argc, argv)
 	}
 	if (wsizearg != NULL) {
 		ARGS *av[2], a, b;
-		(void)snprintf(path, sizeof(path), "window=%s", wsizearg);
+		(void)SPRINTF(path, SIZE(path), L("window=%s"), wsizearg);
 		a.bp = (CHAR_T *)path;
-		a.len = strlen(path);
+		a.len = SIZE(path);
 		b.bp = NULL;
 		b.len = 0;
 		av[0] = &a;
@@ -351,8 +313,11 @@ editor(gp, argc, argv)
 	}
 
 	/* Open a tag file if specified. */
-	if (tag_f != NULL && ex_tag_first(sp, tag_f))
-		goto err;
+	if (tag_f != NULL) {
+		CHAR2INT(sp, tag_f, strlen(tag_f) + 1, w, wlen);
+		if (ex_tag_first(sp, w))
+			goto err;
+	}
 
 	/*
 	 * Append any remaining arguments as file names.  Files are recovery
@@ -362,13 +327,11 @@ editor(gp, argc, argv)
 	if (*argv != NULL) {
 		if (sp->frp != NULL) {
 			/* Cheat -- we know we have an extra argv slot. */
-			MALLOC_NOMSG(sp,
-			    *--argv, char *, strlen(sp->frp->name) + 1);
+			*--argv = strdup(sp->frp->name);
 			if (*argv == NULL) {
-				v_estr(gp->progname, errno, NULL);
+				warn(NULL);
 				goto err;
 			}
-			(void)strcpy(*argv, sp->frp->name);
 		}
 		sp->argv = sp->cargv = argv;
 		F_SET(sp, SC_ARGNOFREE);
@@ -386,7 +349,7 @@ editor(gp, argc, argv)
 			if ((frp = file_add(sp, NULL)) == NULL)
 				goto err;
 		} else  {
-			if ((frp = file_add(sp, (CHAR_T *)sp->argv[0])) == NULL)
+			if ((frp = file_add(sp, sp->argv[0])) == NULL)
 				goto err;
 			if (F_ISSET(sp, SC_ARGRECOVER))
 				F_SET(frp, FR_RECOVER);
@@ -420,8 +383,8 @@ editor(gp, argc, argv)
 			if (v_event_get(sp, &ev, 0, 0))
 				goto err;
 			if (ev.e_event == E_INTERRUPT ||
-			    ev.e_event == E_CHARACTER &&
-			    (ev.e_value == K_CR || ev.e_value == K_NL))
+			    (ev.e_event == E_CHARACTER &&
+			     (ev.e_value == K_CR || ev.e_value == K_NL)))
 				break;
 			(void)gp->scr_bell(sp);
 		}
@@ -453,11 +416,10 @@ err:		rval = 1;
  * v_end --
  *	End the program, discarding screens and most of the global area.
  *
- * PUBLIC: void v_end __P((GS *));
+ * PUBLIC: void v_end(GS *);
  */
 void
-v_end(gp)
-	GS *gp;
+v_end(GS *gp)
 {
 	MSGS *mp;
 	SCR *sp;
@@ -467,31 +429,24 @@ v_end(gp)
 		(void)file_end(gp->ccl_sp, NULL, 1);
 		(void)screen_end(gp->ccl_sp);
 	}
-	while ((sp = gp->dq.cqh_first) != (void *)&gp->dq)
+	while ((sp = TAILQ_FIRST(gp->dq)) != NULL)
 		(void)screen_end(sp);
-	while ((sp = gp->hq.cqh_first) != (void *)&gp->hq)
+	while ((sp = TAILQ_FIRST(gp->hq)) != NULL)
 		(void)screen_end(sp);
 
-#ifdef HAVE_PERL_INTERP
-	perl_end(gp);
-#endif
-
-#if defined(DEBUG) || defined(PURIFY) || defined(LIBRARY)
+#if defined(DEBUG) || defined(PURIFY)
 	{ FREF *frp;
 		/* Free FREF's. */
-		while ((frp = gp->frefq.cqh_first) != (FREF *)&gp->frefq) {
-			CIRCLEQ_REMOVE(&gp->frefq, frp, q);
-			if (frp->name != NULL)
-				free(frp->name);
-			if (frp->tname != NULL)
-				free(frp->tname);
+		while ((frp = TAILQ_FIRST(gp->frefq)) != NULL) {
+			TAILQ_REMOVE(gp->frefq, frp, q);
+			free(frp->name);
+			free(frp->tname);
 			free(frp);
 		}
 	}
 
 	/* Free key input queue. */
-	if (gp->i_event != NULL)
-		free(gp->i_event);
+	free(gp->i_event);
 
 	/* Free cut buffers. */
 	cut_close(gp);
@@ -500,7 +455,7 @@ v_end(gp)
 	seq_close(gp);
 
 	/* Free default buffer storage. */
-	(void)text_lfree(&gp->dcb_store.textq);
+	(void)text_lfree(gp->dcb_store.textq);
 
 	/* Close message catalogs. */
 	msg_close(gp);
@@ -516,20 +471,19 @@ v_end(gp)
 	 * it's possible that the user is sourcing a file that exits from the
 	 * editor).
 	 */
-	while ((mp = gp->msgq.lh_first) != NULL) {
+	while ((mp = SLIST_FIRST(gp->msgq)) != NULL) {
 		(void)fprintf(stderr, "%s%.*s",
 		    mp->mtype == M_ERR ? "ex/vi: " : "", (int)mp->len, mp->buf);
-		LIST_REMOVE(mp, q);
-#if defined(DEBUG) || defined(PURIFY) || defined(LIBRARY)
+		SLIST_REMOVE_HEAD(gp->msgq, q);
+#if defined(DEBUG) || defined(PURIFY)
 		free(mp->buf);
 		free(mp);
 #endif
 	}
 
-#if defined(DEBUG) || defined(PURIFY) || defined(LIBRARY)
+#if defined(DEBUG) || defined(PURIFY)
 	/* Free any temporary space. */
-	if (gp->tmp_bp != NULL)
-		free(gp->tmp_bp);
+	free(gp->tmp_bp);
 
 #if defined(DEBUG)
 	/* Close debugging file descriptor. */
@@ -544,8 +498,7 @@ v_end(gp)
  *	Convert historic arguments into something getopt(3) will like.
  */
 static int
-v_obsolete(name, argv)
-	char *name, *argv[];
+v_obsolete(char *argv[])
 {
 	size_t len;
 	char *p;
@@ -566,46 +519,44 @@ v_obsolete(name, argv)
 	while (*++argv && strcmp(argv[0], "--"))
 		if (argv[0][0] == '+') {
 			if (argv[0][1] == '\0') {
-				MALLOC_NOMSG(NULL, argv[0], char *, 4);
+				argv[0] = strdup("-c$");
 				if (argv[0] == NULL)
 					goto nomem;
-				(void)strcpy(argv[0], "-c$");
 			} else  {
 				p = argv[0];
 				len = strlen(argv[0]);
-				MALLOC_NOMSG(NULL, argv[0], char *, len + 2);
+				argv[0] = malloc(len + 2);
 				if (argv[0] == NULL)
 					goto nomem;
 				argv[0][0] = '-';
 				argv[0][1] = 'c';
-				(void)strcpy(argv[0] + 2, p + 1);
+				(void)strlcpy(argv[0] + 2, p + 1, len);
 			}
-		} else if (argv[0][0] == '-')
+		} else if (argv[0][0] == '-') {
 			if (argv[0][1] == '\0') {
-				MALLOC_NOMSG(NULL, argv[0], char *, 3);
+				argv[0] = strdup("-s");
 				if (argv[0] == NULL) {
-nomem:					v_estr(name, errno, NULL);
+nomem:					warn(NULL);
 					return (1);
 				}
-				(void)strcpy(argv[0], "-s");
 			} else
 				if ((argv[0][1] == 'c' || argv[0][1] == 'T' ||
 				    argv[0][1] == 't' || argv[0][1] == 'w') &&
 				    argv[0][2] == '\0')
 					++argv;
+		}
 	return (0);
 }
 
 #ifdef DEBUG
 static void
-attach(gp)
-	GS *gp;
+attach(GS *gp)
 {
 	int fd;
 	char ch;
 
 	if ((fd = open(_PATH_TTY, O_RDONLY, 0)) < 0) {
-		v_estr(gp->progname, errno, _PATH_TTY);
+		warn("%s", _PATH_TTY);
 		return;
 	}
 
@@ -622,16 +573,3 @@ attach(gp)
 	(void)close(fd);
 }
 #endif
-
-static void
-v_estr(name, eno, msg)
-	char *name, *msg;
-	int eno;
-{
-	(void)fprintf(stderr, "%s", name);
-	if (msg != NULL)
-		(void)fprintf(stderr, ": %s", msg);
-	if (eno)
-		(void)fprintf(stderr, ": %s", strerror(errno));
-	(void)fprintf(stderr, "\n");
-}

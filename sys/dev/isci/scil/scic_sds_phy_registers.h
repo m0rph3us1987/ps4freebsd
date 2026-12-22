@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * This file is provided under a dual BSD/GPLv2 license.  When using or
  * redistributing this file, you may do so under either license.
  *
@@ -48,8 +50,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 #ifndef _SCIC_SDS_PHY_REGISTERS_H_
 #define _SCIC_SDS_PHY_REGISTERS_H_
@@ -137,7 +137,7 @@ extern "C" {
 //*****************************************************************************
 
 /**
- * THis macro requests the SCU register write for the specified link layer
+ * This macro requests the SCU register write for the specified link layer
  * register.
  */
 #define scu_link_layer_register_read(phy, reg) \
@@ -241,7 +241,7 @@ extern "C" {
 #define SCU_SAS_PHYCAP_WRITE(phy, value) \
     scu_link_layer_register_write(phy, phy_capabilities, value)
 
-/// This macro reads the Recieved PHY Capacity register
+/// This macro reads the Received PHY Capacity register
 #define SCU_SAS_RECPHYCAP_READ(phy) \
     scu_link_layer_register_read(phy, receive_phycap)
 

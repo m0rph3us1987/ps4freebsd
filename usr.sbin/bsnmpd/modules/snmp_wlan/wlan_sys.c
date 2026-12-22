@@ -1,7 +1,8 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 The FreeBSD Foundation
- * All rights reserved.
- 
+ *
  * This software was developed by Shteryana Sotirova Shopova under
  * sponsorship from the FreeBSD Foundation.
  *
@@ -25,8 +26,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/ioctl.h>
@@ -56,6 +55,7 @@
 #include <bsnmp/snmpmod.h>
 #include <bsnmp/snmp_mibII.h>
 
+#define	SNMPTREE_TYPES
 #include "wlan_tree.h"
 #include "wlan_snmp.h"
 
@@ -68,8 +68,8 @@ static uint32_t	wlan_cryptocaps_to_snmp(uint32_t);
 static uint32_t	wlan_htcaps_to_snmp(uint32_t);
 static uint32_t	wlan_peerstate_to_snmp(uint32_t);
 static uint32_t	wlan_peercaps_to_snmp(uint32_t );
-static uint32_t	wlan_channel_flags_to_snmp_phy(uint32_t);
-static uint32_t	wlan_regdomain_to_snmp(int);
+static enum WlanIfPhyMode wlan_channel_flags_to_snmp_phy(uint32_t);
+static enum WlanRegDomainCode wlan_regdomain_to_snmp(int);
 static uint32_t	wlan_snmp_to_scan_flags(int);
 static int	wlan_config_snmp2ioctl(int);
 static int	wlan_snmp_to_regdomain(enum WlanRegDomainCode);
@@ -158,7 +158,7 @@ wlan_kmodules_load(void)
 		syslog(LOG_NOTICE, "SNMP wlan loaded %s module",
 		    wmod_names[WLAN_KMOD_WEP]);
 
-	return (0);	
+	return (0);
 }
 
 /* XXX: FIXME */
@@ -2167,7 +2167,7 @@ wlan_add_new_scan_result(struct wlan_iface *wif,
 		return (-1);
 
 	sr->opchannel = wlan_channel_flags_to_snmp_phy(isr->isr_flags);
-	sr->rssi = isr->isr_rssi;
+	sr->rssi = (isr->isr_rssi / 2) - isr->isr_noise;
 	sr->frequency = isr->isr_freq;
 	sr->noise = isr->isr_noise;
 	sr->bintval = isr->isr_intval;
@@ -2387,7 +2387,7 @@ wlan_get_mac_policy(struct wlan_iface *wif)
 			wif->mac_policy = wlanMACAccessControlPolicy_open;
 			return (0);
 		}
-		
+
 	}
 
 	wif->macsupported = 1;

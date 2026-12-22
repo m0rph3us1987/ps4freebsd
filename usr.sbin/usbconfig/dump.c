@@ -1,6 +1,12 @@
-/* $FreeBSD$ */
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
+ * Copyright (c) 2024 Baptiste Daroussin <bapt@FreeBSD.org>
+ * Copyright (c) 2025 The FreeBSD Foundation
+ *
+ * Portions of this software were developed by Björn Zeeb
+ * under sponsorship from the FreeBSD Foundation.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -24,24 +30,52 @@
  * SUCH DAMAGE.
  */
 
+#include <sys/queue.h>
+
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <unistd.h>
 #include <err.h>
 #include <string.h>
 #include <pwd.h>
 #include <grp.h>
 #include <ctype.h>
+#include <fcntl.h>
 
 #include <libusb20.h>
 #include <libusb20_desc.h>
 
+#include <dev/usb/usb_ioctl.h>
+
 #include "dump.h"
+#include "pathnames.h"
+
+#ifndef IOUSB
+#define IOUSB(a) a
+#endif
 
 #define	DUMP0(n,type,field,...) dump_field(pdev, "  ", #field, n->field);
+#define	DUMP0L(n,type,field,...) dump_fieldl(pdev, "  ", #field, n->field);
 #define	DUMP1(n,type,field,...) dump_field(pdev, "    ", #field, n->field);
 #define	DUMP2(n,type,field,...) dump_field(pdev, "      ", #field, n->field);
 #define	DUMP3(n,type,field,...) dump_field(pdev, "        ", #field, n->field);
+
+struct usb_product_info {
+	STAILQ_ENTRY(usb_product_info)	link;
+	int				id;
+	char				*desc;
+};
+
+struct usb_vendor_info {
+	STAILQ_ENTRY(usb_vendor_info)	link;
+	STAILQ_HEAD(,usb_product_info)	devs;
+	int				id;
+	char				*desc;
+};
+
+STAILQ_HEAD(usb_vendors, usb_vendor_info);
 
 const char *
 dump_mode(uint8_t value)
@@ -66,6 +100,8 @@ dump_speed(uint8_t value)
 		return ("VARIABLE (52-480Mbps)");
 	case LIBUSB20_SPEED_SUPER:
 		return ("SUPER (5.0Gbps)");
+	case LIBUSB20_SPEED_SUPER_PLUS:
+		return ("SUPER+(10-20Gbps)");
 	default:
 		break;
 	}
@@ -93,11 +129,21 @@ dump_power_mode(uint8_t value)
 }
 
 static void
-dump_field(struct libusb20_device *pdev, const char *plevel,
-    const char *field, uint32_t value)
+_dump_field(struct libusb20_device *pdev, const char *plevel,
+    const char *field, uint32_t value, bool list_mode)
 {
 	uint8_t temp_string[256];
 
+	if (list_mode) {
+		/* Skip fields we are not interested in. */
+		if (strcmp(field, "bLength") == 0 ||
+		    strcmp(field, "bDescriptorType") == 0 ||
+		    strcmp(field, "bMaxPacketSize0") == 0)
+			return;
+
+		printf("%s=%#06x ", field, value);
+		return;
+	}
 	printf("%s%s = 0x%04x ", plevel, field, value);
 
 	if (strlen(plevel) == 8) {
@@ -238,6 +284,20 @@ dump_field(struct libusb20_device *pdev, const char *plevel,
 }
 
 static void
+dump_field(struct libusb20_device *pdev, const char *plevel,
+    const char *field, uint32_t value)
+{
+	_dump_field(pdev, plevel, field, value, false);
+}
+
+static void
+dump_fieldl(struct libusb20_device *pdev, const char *plevel,
+    const char *field, uint32_t value)
+{
+	_dump_field(pdev, plevel, field, value, true);
+}
+
+static void
 dump_extra(struct libusb20_me_struct *str, const char *plevel)
 {
 	const uint8_t *ptr;
@@ -262,7 +322,6 @@ dump_extra(struct libusb20_me_struct *str, const char *plevel)
 		}
 		printf("\n");
 	}
-	return;
 }
 
 static void
@@ -274,7 +333,6 @@ dump_endpoint(struct libusb20_device *pdev,
 	edesc = &ep->desc;
 	LIBUSB20_ENDPOINT_DESC(DUMP3, edesc);
 	dump_extra(&ep->extra, "  " "  " "  ");
-	return;
 }
 
 static void
@@ -292,27 +350,215 @@ dump_iface(struct libusb20_device *pdev,
 		printf("\n     Endpoint %u\n", z);
 		dump_endpoint(pdev, iface->endpoints + z);
 	}
-	return;
+}
+
+static struct usb_vendors *
+load_vendors(void)
+{
+	const char *dbf;
+	FILE *db = NULL;
+	struct usb_vendor_info *cv;
+	struct usb_product_info *cd;
+	struct usb_vendors *usb_vendors;
+	char buf[1024], str[1024];
+	char *ch;
+	int id;
+
+	usb_vendors = malloc(sizeof(*usb_vendors));
+	if (usb_vendors == NULL)
+		err(1, "out of memory");
+	STAILQ_INIT(usb_vendors);
+	if ((dbf = getenv("USB_VENDOR_DATABASE")) != NULL)
+		db = fopen(dbf, "r");
+	if (db == NULL) {
+		dbf = _PATH_LUSBVDB;
+		if ((db = fopen(dbf, "r")) == NULL) {
+			dbf = _PATH_USBVDB;
+			if ((db = fopen(dbf, "r")) == NULL)
+				return (usb_vendors);
+		}
+	}
+	cv = NULL;
+	cd = NULL;
+
+	for (;;) {
+		if (fgets(buf, sizeof(buf), db) == NULL)
+			break;
+
+		if ((ch = strchr(buf, '#')) != NULL)
+			*ch = '\0';
+		if (ch == buf)
+			continue;
+		ch = strchr(buf, '\0') - 1;
+		while (ch > buf && isspace(*ch))
+			*ch-- = '\0';
+		if (ch <= buf)
+			continue;
+
+		/* Can't handle subvendor / subdevice entries yet */
+		if (buf[0] == '\t' && buf[1] == '\t')
+			continue;
+
+		/* Check for vendor entry */
+		if (buf[0] != '\t' && sscanf(buf, "%04x %[^\n]", &id, str) == 2) {
+			if ((id == 0) || (strlen(str) < 1))
+				continue;
+			if ((cv = malloc(sizeof(struct usb_vendor_info))) == NULL)
+				err(1, "out of memory");
+			if ((cv->desc = strdup(str)) == NULL)
+				err(1, "out of memory");
+			cv->id = id;
+			STAILQ_INIT(&cv->devs);
+			STAILQ_INSERT_TAIL(usb_vendors, cv, link);
+			continue;
+		}
+
+		/* Check for device entry */
+		if (buf[0] == '\t' && sscanf(buf + 1, "%04x %[^\n]", &id, str) == 2) {
+			if ((id == 0) || (strlen(str) < 1))
+				continue;
+			if (cv == NULL)
+				continue;
+			if ((cd = malloc(sizeof(struct usb_product_info))) == NULL)
+				err(1, "out of memory");
+			if ((cd->desc = strdup(str)) == NULL)
+				err(1, "out of memory");
+			cd->id = id;
+			STAILQ_INSERT_TAIL(&cv->devs, cd, link);
+			continue;
+		}
+	}
+	if (ferror(db))
+		err(1, "error reading the usb id db");
+
+	fclose(db);
+	/* cleanup */
+	return (usb_vendors);
+}
+
+enum _device_descr_list_type {
+	_DEVICE_DESCR_LIST_TYPE_DEFAULT		= 0,
+	_DEVICE_DESCR_LIST_TYPE_UGEN		= 1,
+	_DEVICE_DESCR_LIST_TYPE_PRODUCT_VENDOR	= 2,
+};
+
+static char *
+_device_desc(struct libusb20_device *pdev,
+    enum _device_descr_list_type list_type)
+{
+	static struct usb_vendors *usb_vendors = NULL;
+	char *desc = NULL;
+	const char *vendor = NULL, *product = NULL;
+	uint16_t vid;
+	uint16_t pid;
+	struct usb_vendor_info *vi;
+	struct usb_product_info *pi;
+	struct usb_device_info devinfo;
+
+	if (list_type == _DEVICE_DESCR_LIST_TYPE_UGEN) {
+		asprintf(&desc, "ugen%u.%u",
+				libusb20_dev_get_bus_number(pdev),
+				libusb20_dev_get_address(pdev));
+		return (desc);
+	}
+
+	vid = libusb20_dev_get_device_desc(pdev)->idVendor;
+	pid = libusb20_dev_get_device_desc(pdev)->idProduct;
+
+	if (usb_vendors == NULL)
+		usb_vendors = load_vendors();
+
+	STAILQ_FOREACH(vi, usb_vendors, link) {
+		if (vi->id == vid) {
+			vendor = vi->desc;
+			break;
+		}
+	}
+	if (vi != NULL) {
+		STAILQ_FOREACH(pi, &vi->devs, link) {
+			if (pi->id == pid) {
+				product = pi->desc;
+				break;
+			}
+		}
+	}
+
+	/*
+	 * Try to gather the information; libusb2 unfortunately seems to
+	 * only build an entire string but not save vendor/product individually.
+	 */
+	if (vendor == NULL || product == NULL) {
+		char buf[64];
+		int f;
+
+		snprintf(buf, sizeof(buf), "/dev/" USB_GENERIC_NAME "%u.%u",
+		    libusb20_dev_get_bus_number(pdev),
+		    libusb20_dev_get_address(pdev));
+
+		f = open(buf, O_RDWR);
+		if (f < 0)
+			goto skip_vp_recovery;
+
+		if (ioctl(f, IOUSB(USB_GET_DEVICEINFO), &devinfo))
+			goto skip_vp_recovery;
+
+
+		if (vendor == NULL)
+			vendor = devinfo.udi_vendor;
+		if (product == NULL)
+			product = devinfo.udi_product;
+
+skip_vp_recovery:
+		if (f >= 0)
+			close(f);
+	}
+
+	if (list_type == _DEVICE_DESCR_LIST_TYPE_PRODUCT_VENDOR) {
+		asprintf(&desc, "vendor='%s' product='%s'",
+		    (vendor != NULL) ? vendor : "",
+		    (product != NULL) ? product : "");
+		return (desc);
+	}
+
+	if (vendor == NULL || product == NULL)
+		return (NULL);
+
+	asprintf(&desc, "ugen%u.%u: <%s %s> at usbus%u",
+			libusb20_dev_get_bus_number(pdev),
+			libusb20_dev_get_address(pdev),
+			product, vendor,
+			libusb20_dev_get_bus_number(pdev));
+
+	return (desc);
 }
 
 void
-dump_device_info(struct libusb20_device *pdev, uint8_t show_ifdrv)
+dump_device_info(struct libusb20_device *pdev, uint8_t show_ifdrv,
+    bool list_mode)
 {
 	char buf[128];
 	uint8_t n;
 	unsigned int usage;
+	char *desc;
 
 	usage = libusb20_dev_get_power_usage(pdev);
 
-	printf("%s, cfg=%u md=%s spd=%s pwr=%s (%umA)\n",
-	    libusb20_dev_get_desc(pdev),
-	    libusb20_dev_get_config_index(pdev),
-	    dump_mode(libusb20_dev_get_mode(pdev)),
-	    dump_speed(libusb20_dev_get_speed(pdev)),
-	    dump_power_mode(libusb20_dev_get_power_mode(pdev)),
-	    usage);
+	desc = _device_desc(pdev, (list_mode) ? _DEVICE_DESCR_LIST_TYPE_UGEN :
+	    _DEVICE_DESCR_LIST_TYPE_DEFAULT);
 
-	if (!show_ifdrv)
+	if (list_mode)
+		printf("%s: ", desc);
+	else
+		printf("%s, cfg=%u md=%s spd=%s pwr=%s (%umA)\n",
+		    desc ? desc : libusb20_dev_get_desc(pdev),
+		    libusb20_dev_get_config_index(pdev),
+		    dump_mode(libusb20_dev_get_mode(pdev)),
+		    dump_speed(libusb20_dev_get_speed(pdev)),
+		    dump_power_mode(libusb20_dev_get_power_mode(pdev)),
+		    usage);
+	free(desc);
+
+	if (list_mode || !show_ifdrv)
 		return;
 
 	for (n = 0; n != 255; n++) {
@@ -351,7 +597,6 @@ dump_be_quirk_names(struct libusb20_backend *pbe)
 			printf("%s\n", q.quirkname);
 	}
 	printf("\n");
-	return;
 }
 
 void
@@ -383,17 +628,24 @@ dump_be_dev_quirks(struct libusb20_backend *pbe)
 		}
 	}
 	printf("\n");
-	return;
 }
 
 void
-dump_device_desc(struct libusb20_device *pdev)
+dump_device_desc(struct libusb20_device *pdev, bool list_mode)
 {
 	struct LIBUSB20_DEVICE_DESC_DECODED *ddesc;
 
 	ddesc = libusb20_dev_get_device_desc(pdev);
-	LIBUSB20_DEVICE_DESC(DUMP0, ddesc);
-	return;
+	if (list_mode) {
+		char *desc;
+
+		LIBUSB20_DEVICE_DESC(DUMP0L, ddesc);
+		desc = _device_desc(pdev, _DEVICE_DESCR_LIST_TYPE_PRODUCT_VENDOR);
+		printf("%s\n", (desc != NULL) ? desc : "");
+		free(desc);
+	} else {
+		LIBUSB20_DEVICE_DESC(DUMP0, ddesc);
+	}
 }
 
 void
@@ -442,7 +694,6 @@ dump_config(struct libusb20_device *pdev, uint8_t all_cfg)
 		printf("\n");
 		free(pcfg);
 	}
-	return;
 }
 
 void
@@ -480,4 +731,33 @@ dump_string_by_index(struct libusb20_device *pdev, uint8_t str_index)
 		}
 	}
 	free(pbuf);
+}
+
+void
+dump_device_stats(struct libusb20_device *pdev)
+{
+	struct libusb20_device_stats st;
+
+	if (libusb20_dev_get_stats(pdev, &st)) {
+		printf("{}\n");
+	} else {
+		printf("{\n"
+		    "    UE_CONTROL_OK       : %llu\n"
+		    "    UE_ISOCHRONOUS_OK   : %llu\n"
+		    "    UE_BULK_OK          : %llu\n"
+		    "    UE_INTERRUPT_OK     : %llu\n"
+		    "    UE_CONTROL_FAIL     : %llu\n"
+		    "    UE_ISOCHRONOUS_FAIL : %llu\n"
+		    "    UE_BULK_FAIL        : %llu\n"
+		    "    UE_INTERRUPT_FAIL   : %llu\n"
+		    "}\n",
+		    (unsigned long long)st.xfer_ok[0],
+		    (unsigned long long)st.xfer_ok[1],
+		    (unsigned long long)st.xfer_ok[2],
+	            (unsigned long long)st.xfer_ok[3],
+		    (unsigned long long)st.xfer_fail[0],
+		    (unsigned long long)st.xfer_fail[1],
+		    (unsigned long long)st.xfer_fail[2],
+		    (unsigned long long)st.xfer_fail[3]);
+	}
 }

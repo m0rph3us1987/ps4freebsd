@@ -27,7 +27,7 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
+#include "opt_acpi.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -35,19 +35,20 @@ __FBSDID("$FreeBSD$");
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
+#include <sys/sbuf.h>
+#include <sys/taskqueue.h>
+#include <sys/tree.h>
 
 #include <contrib/dev/acpica/include/acpi.h>
 #include <contrib/dev/acpica/include/accommon.h>
 
 #include <dev/acpica/acpivar.h>
+#include <dev/acpica/acpi_pcivar.h>
 
 #include <sys/pciio.h>
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pci_private.h>
-
-#include "pcib_if.h"
-#include "pci_if.h"
 
 /* Hooks for the ACPI CA debugging infrastructure. */
 #define _COMPONENT	ACPI_BUS
@@ -56,8 +57,13 @@ ACPI_MODULE_NAME("PCI")
 struct acpi_pci_devinfo {
 	struct pci_devinfo	ap_dinfo;
 	ACPI_HANDLE		ap_handle;
+	bus_dma_tag_t		ap_dma_tag;
 	int			ap_flags;
+	int			ap_domain;
 };
+
+/* acpi_pxm_parse() returns -2, -1, or a non-negative domain. */
+#define	ACPI_PCI_DOMAIN_UNSET	(-3)
 
 ACPI_SERIAL_DECL(pci_powerstate, "ACPI PCI power methods");
 
@@ -67,9 +73,14 @@ CTASSERT(ACPI_STATE_D1 == PCI_POWERSTATE_D1);
 CTASSERT(ACPI_STATE_D2 == PCI_POWERSTATE_D2);
 CTASSERT(ACPI_STATE_D3 == PCI_POWERSTATE_D3);
 
+static struct pci_devinfo *acpi_pci_alloc_devinfo(device_t dev);
 static int	acpi_pci_attach(device_t dev);
-static int	acpi_pci_child_location_str_method(device_t cbdev,
-		    device_t child, char *buf, size_t buflen);
+static void	acpi_pci_child_deleted(device_t dev, device_t child);
+static int	acpi_pci_child_location_method(device_t cbdev,
+		    device_t child, struct sbuf *sb);
+static int	acpi_pci_get_device_path(device_t cbdev,
+		    device_t child, const char *locator, struct sbuf *sb);
+static int	acpi_pci_detach(device_t dev);
 static int	acpi_pci_probe(device_t dev);
 static int	acpi_pci_read_ivar(device_t dev, device_t child, int which,
 		    uintptr_t *result);
@@ -80,31 +91,52 @@ static ACPI_STATUS acpi_pci_save_handle(ACPI_HANDLE handle, UINT32 level,
 static int	acpi_pci_set_powerstate_method(device_t dev, device_t child,
 		    int state);
 static void	acpi_pci_update_device(ACPI_HANDLE handle, device_t pci_child);
+static bus_dma_tag_t acpi_pci_get_dma_tag(device_t bus, device_t child);
+static int	acpi_pci_get_cpus(device_t dev, device_t child,
+		    enum cpu_sets op, size_t setsize, cpuset_t *cpuset);
+static int	acpi_pci_get_domain(device_t dev, device_t child, int *domain);
+static device_t acpi_pci_get_locality_device(device_t child);
 
 static device_method_t acpi_pci_methods[] = {
 	/* Device interface */
 	DEVMETHOD(device_probe,		acpi_pci_probe),
 	DEVMETHOD(device_attach,	acpi_pci_attach),
+	DEVMETHOD(device_detach,	acpi_pci_detach),
 
 	/* Bus interface */
 	DEVMETHOD(bus_read_ivar,	acpi_pci_read_ivar),
 	DEVMETHOD(bus_write_ivar,	acpi_pci_write_ivar),
-	DEVMETHOD(bus_child_location_str, acpi_pci_child_location_str_method),
+	DEVMETHOD(bus_child_deleted,	acpi_pci_child_deleted),
+	DEVMETHOD(bus_child_location,	acpi_pci_child_location_method),
+	DEVMETHOD(bus_get_device_path,	acpi_pci_get_device_path),
+	DEVMETHOD(bus_get_cpus,		acpi_pci_get_cpus),
+	DEVMETHOD(bus_get_dma_tag,	acpi_pci_get_dma_tag),
+	DEVMETHOD(bus_get_domain,	acpi_pci_get_domain),
 
 	/* PCI interface */
+	DEVMETHOD(pci_alloc_devinfo,	acpi_pci_alloc_devinfo),
+	DEVMETHOD(pci_child_added,	acpi_pci_child_added),
 	DEVMETHOD(pci_set_powerstate,	acpi_pci_set_powerstate_method),
 
-	{ 0, 0 }
+	DEVMETHOD_END
 };
-
-static devclass_t pci_devclass;
 
 DEFINE_CLASS_1(pci, acpi_pci_driver, acpi_pci_methods, sizeof(struct pci_softc),
     pci_driver);
-DRIVER_MODULE(acpi_pci, pcib, acpi_pci_driver, pci_devclass, 0, 0);
+DRIVER_MODULE(acpi_pci, pcib, acpi_pci_driver, 0, 0);
 MODULE_DEPEND(acpi_pci, acpi, 1, 1, 1);
 MODULE_DEPEND(acpi_pci, pci, 1, 1, 1);
 MODULE_VERSION(acpi_pci, 1);
+
+static struct pci_devinfo *
+acpi_pci_alloc_devinfo(device_t dev)
+{
+	struct acpi_pci_devinfo *dinfo;
+
+	dinfo = malloc(sizeof(*dinfo), M_DEVBUF, M_WAITOK | M_ZERO);
+	dinfo->ap_domain = ACPI_PCI_DOMAIN_UNSET;
+	return (&dinfo->ap_dinfo);
+}
 
 static int
 acpi_pci_read_ivar(device_t dev, device_t child, int which, uintptr_t *result)
@@ -140,19 +172,114 @@ acpi_pci_write_ivar(device_t dev, device_t child, int which, uintptr_t value)
     return (pci_write_ivar(dev, child, which, value));
 }
 
-static int
-acpi_pci_child_location_str_method(device_t cbdev, device_t child, char *buf,
-    size_t buflen)
+static void
+acpi_pci_child_deleted(device_t dev, device_t child)
 {
-    struct acpi_pci_devinfo *dinfo = device_get_ivars(child);
+	struct acpi_pci_devinfo *dinfo = device_get_ivars(child);
 
-    pci_child_location_str_method(cbdev, child, buf, buflen);
-    
-    if (dinfo->ap_handle) {
-	strlcat(buf, " handle=", buflen);
-	strlcat(buf, acpi_name(dinfo->ap_handle), buflen);
-    }
-    return (0);
+	if (dinfo->ap_dma_tag != NULL)
+		bus_dma_tag_destroy(dinfo->ap_dma_tag);
+	if (acpi_get_device(dinfo->ap_handle) == child)
+		AcpiDetachData(dinfo->ap_handle, acpi_fake_objhandler);
+	pci_child_deleted(dev, child);
+}
+
+static int
+acpi_pci_child_location_method(device_t cbdev, device_t child, struct sbuf *sb)
+{
+	struct acpi_pci_devinfo *dinfo = device_get_ivars(child);
+	int pxm;
+
+	pci_child_location_method(cbdev, child, sb);
+
+	if (dinfo->ap_handle) {
+		sbuf_printf(sb, " handle=%s", acpi_name(dinfo->ap_handle));
+		if (ACPI_SUCCESS(acpi_GetInteger(dinfo->ap_handle, "_PXM", &pxm))) {
+			sbuf_printf(sb, " _PXM=%d", pxm);
+		}
+	}
+	return (0);
+}
+
+static int
+acpi_pci_get_device_path(device_t bus, device_t child, const char *locator, struct sbuf *sb)
+{
+
+	if (strcmp(locator, BUS_LOCATOR_ACPI) == 0)
+		return (acpi_get_acpi_device_path(bus, child, locator, sb));
+
+	/* Otherwise follow base class' actions */
+	return 	(pci_get_device_path_method(bus, child, locator, sb));
+}
+
+/* Use a VF's PF as the source of its ACPI locality information. */
+static device_t
+acpi_pci_get_locality_device(device_t child)
+{
+	device_t pf;
+
+	pf = pci_iov_get_pf(child);
+	return (pf != NULL ? pf : child);
+}
+
+/* Cache locality on its source device; all of a PF's VFs share its result. */
+static int
+acpi_pci_get_locality_domain(device_t child)
+{
+	struct acpi_pci_devinfo *dinfo;
+	device_t locality;
+	int domain;
+
+	locality = acpi_pci_get_locality_device(child);
+	dinfo = device_get_ivars(locality);
+	domain = dinfo->ap_domain;
+	if (domain == ACPI_PCI_DOMAIN_UNSET) {
+		domain = acpi_pxm_parse(locality);
+		/* Do not make a generic evaluation or mapping error permanent. */
+		if (domain != -1)
+			dinfo->ap_domain = domain;
+	}
+	return (domain);
+}
+
+static int
+acpi_pci_get_cpus(device_t dev, device_t child, enum cpu_sets op,
+    size_t setsize, cpuset_t *cpuset)
+{
+	device_t locality;
+
+	/* BUS_GET_CPUS may preserve a descendant below the PCI function. */
+	if (device_get_parent(child) != dev)
+		return (acpi_get_cpus(dev, child, op, setsize, cpuset));
+	locality = acpi_pci_get_locality_device(child);
+	return (acpi_get_cpus_for_domain(dev, locality,
+	    acpi_pci_get_locality_domain(locality), op, setsize, cpuset));
+}
+
+/*
+ * Fetch the NUMA domain for the given device 'dev'.
+ *
+ * If a device has a _PXM method, map that to a NUMA domain.
+ * Otherwise, pass the request up to the parent.
+ * If there's no matching domain or the domain cannot be
+ * determined, return ENOENT.
+ */
+static int
+acpi_pci_get_domain(device_t dev, device_t child, int *domain)
+{
+	int d;
+
+	d = acpi_pci_get_locality_domain(child);
+	if (d >= 0) {
+		*domain = d;
+		return (0);
+	}
+	if (d == -1)
+		return (ENOENT);
+
+	/* No _PXM node; go up a level */
+	return (bus_generic_get_domain(dev,
+	    acpi_pci_get_locality_device(child), domain));
 }
 
 /*
@@ -189,12 +316,13 @@ acpi_pci_set_powerstate_method(device_t dev, device_t child, int state)
 	status = acpi_pwr_switch_consumer(h, state);
 	if (ACPI_SUCCESS(status)) {
 		if (bootverbose)
-			device_printf(dev, "set ACPI power state D%d on %s\n",
-			    state, acpi_name(h));
+			device_printf(dev, "set ACPI power state %s on %s\n",
+			    acpi_d_state_to_str(state), acpi_name(h));
 	} else if (status != AE_NOT_FOUND)
 		device_printf(dev,
-		    "failed to set ACPI power state D%d on %s: %s\n",
-		    state, acpi_name(h), AcpiFormatException(status));
+		    "failed to set ACPI power state %s on %s: %s\n",
+		    acpi_d_state_to_str(state), acpi_name(h),
+		    AcpiFormatException(status));
 	if (old_state > state && pci_do_power_resume)
 		error = pci_set_powerstate_method(dev, child, state);
 
@@ -239,29 +367,57 @@ acpi_pci_save_handle(ACPI_HANDLE handle, UINT32 level, void *context,
     void **status)
 {
 	struct acpi_pci_devinfo *dinfo;
-	device_t *devlist;
-	int devcount, i, func, slot;
+	device_t child;
+	int func, slot;
 	UINT32 address;
 
 	ACPI_FUNCTION_TRACE((char *)(uintptr_t)__func__);
 
+	child = context;
 	if (ACPI_FAILURE(acpi_GetInteger(handle, "_ADR", &address)))
 		return_ACPI_STATUS (AE_OK);
 	slot = ACPI_ADR_PCI_SLOT(address);
 	func = ACPI_ADR_PCI_FUNC(address);
-	if (device_get_children((device_t)context, &devlist, &devcount) != 0)
-		return_ACPI_STATUS (AE_OK);
-	for (i = 0; i < devcount; i++) {
-		dinfo = device_get_ivars(devlist[i]);
-		if (dinfo->ap_dinfo.cfg.func == func &&
-		    dinfo->ap_dinfo.cfg.slot == slot) {
-			dinfo->ap_handle = handle;
-			acpi_pci_update_device(handle, devlist[i]);
-			break;
-		}
+	dinfo = device_get_ivars(child);
+	if (dinfo->ap_dinfo.cfg.func == func &&
+	    dinfo->ap_dinfo.cfg.slot == slot) {
+		dinfo->ap_handle = handle;
+		acpi_pci_update_device(handle, child);
+		return_ACPI_STATUS (AE_CTRL_TERMINATE);
 	}
-	free(devlist, M_TEMP);
 	return_ACPI_STATUS (AE_OK);
+}
+
+void
+acpi_pci_child_added(device_t dev, device_t child)
+{
+	struct acpi_pci_devinfo *dinfo;
+
+	dinfo = device_get_ivars(child);
+
+	/*
+	 * VFs are instantiated dynamically from their PF rather than enumerated
+	 * from ACPI.  A VF's runtime slot and function can match an unrelated
+	 * _ADR below the bridge, causing the ACPI handle for that device to be
+	 * attached to the VF.
+	 */
+	if ((dinfo->ap_dinfo.cfg.flags & PCICFG_VF) != 0)
+		return;
+
+	/*
+	 * PCI devices are added via the bus scan in the normal PCI
+	 * bus driver.  As each device is added, the
+	 * acpi_pci_child_added() callback walks the ACPI namespace
+	 * under the bridge driver to save ACPI handles to all the
+	 * devices that appear in the ACPI namespace as immediate
+	 * descendants of the bridge.
+	 *
+	 * XXX: Sometimes PCI devices show up in the ACPI namespace that
+	 * pci_add_children() doesn't find.  We currently just ignore
+	 * these devices.
+	 */
+	AcpiWalkNamespace(ACPI_TYPE_DEVICE, acpi_get_handle(dev), 1,
+	    acpi_pci_save_handle, NULL, child, NULL);
 }
 
 static int
@@ -271,40 +427,175 @@ acpi_pci_probe(device_t dev)
 	if (acpi_get_handle(dev) == NULL)
 		return (ENXIO);
 	device_set_desc(dev, "ACPI PCI bus");
-	return (0);
+	return (BUS_PROBE_DEFAULT);
+}
+
+static void
+acpi_pci_bus_notify_handler(ACPI_HANDLE h, UINT32 notify, void *context)
+{
+	device_t dev;
+
+	dev = context;
+
+	switch (notify) {
+	case ACPI_NOTIFY_BUS_CHECK:
+		bus_topo_lock();
+		BUS_RESCAN(dev);
+		bus_topo_unlock();
+		break;
+	default:
+		device_printf(dev, "unknown notify %#x\n", notify);
+		break;
+	}
+}
+
+static void
+acpi_pci_device_notify_handler(ACPI_HANDLE h, UINT32 notify, void *context)
+{
+	device_t child, dev;
+	ACPI_STATUS status;
+	int error;
+
+	dev = context;
+
+	switch (notify) {
+	case ACPI_NOTIFY_DEVICE_CHECK:
+		bus_topo_lock();
+		BUS_RESCAN(dev);
+		bus_topo_unlock();
+		break;
+	case ACPI_NOTIFY_EJECT_REQUEST:
+		child = acpi_get_device(h);
+		if (child == NULL) {
+			device_printf(dev, "no device to eject for %s\n",
+			    acpi_name(h));
+			return;
+		}
+		bus_topo_lock();
+		error = device_detach(child);
+		if (error) {
+			bus_topo_unlock();
+			device_printf(dev, "failed to detach %s: %d\n",
+			    device_get_nameunit(child), error);
+			return;
+		}
+		if ((acpi_quirks & ACPI_Q_CLEAR_PME_ON_DETACH) &&
+		    pci_has_pm(child))
+			pci_clear_pme(child);
+		status = acpi_SetInteger(h, "_EJ0", 1);
+		if (ACPI_FAILURE(status)) {
+			bus_topo_unlock();
+			device_printf(dev, "failed to eject %s: %s\n",
+			    acpi_name(h), AcpiFormatException(status));
+			return;
+		}
+		if (acpi_quirks & ACPI_Q_DELAY_BEFORE_EJECT_RESCAN)
+			DELAY(10 * 1000);
+		BUS_RESCAN(dev);
+		bus_topo_unlock();
+		break;
+	default:
+		device_printf(dev, "unknown notify %#x for %s\n", notify,
+		    acpi_name(h));
+		break;
+	}
+}
+
+static ACPI_STATUS
+acpi_pci_install_device_notify_handler(ACPI_HANDLE handle, UINT32 level,
+    void *context, void **status)
+{
+	ACPI_HANDLE h;
+
+	ACPI_FUNCTION_TRACE((char *)(uintptr_t)__func__);
+
+	if (ACPI_FAILURE(AcpiGetHandle(handle, "_EJ0", &h)))
+		return_ACPI_STATUS (AE_OK);
+
+	AcpiInstallNotifyHandler(handle, ACPI_SYSTEM_NOTIFY,
+	    acpi_pci_device_notify_handler, context);
+	return_ACPI_STATUS (AE_OK);
 }
 
 static int
 acpi_pci_attach(device_t dev)
 {
-	int busno, domain, error;
+	int error;
 
-	error = pci_attach_common(dev);
+	error = pci_attach(dev);
 	if (error)
 		return (error);
-
-	/*
-	 * Since there can be multiple independantly numbered PCI
-	 * busses on systems with multiple PCI domains, we can't use
-	 * the unit number to decide which bus we are probing. We ask
-	 * the parent pcib what our domain and bus numbers are.
-	 */
-	domain = pcib_get_domain(dev);
-	busno = pcib_get_bus(dev);
-
-	/*
-	 * First, PCI devices are added as in the normal PCI bus driver.
-	 * Afterwards, the ACPI namespace under the bridge driver is
-	 * walked to save ACPI handles to all the devices that appear in
-	 * the ACPI namespace as immediate descendants of the bridge.
-	 *
-	 * XXX: Sometimes PCI devices show up in the ACPI namespace that
-	 * pci_add_children() doesn't find.  We currently just ignore
-	 * these devices.
-	 */
-	pci_add_children(dev, domain, busno, sizeof(struct acpi_pci_devinfo));
+	AcpiInstallNotifyHandler(acpi_get_handle(dev), ACPI_SYSTEM_NOTIFY,
+	    acpi_pci_bus_notify_handler, dev);
 	AcpiWalkNamespace(ACPI_TYPE_DEVICE, acpi_get_handle(dev), 1,
-	    acpi_pci_save_handle, NULL, dev, NULL);
+	    acpi_pci_install_device_notify_handler, NULL, dev, NULL);
 
-	return (bus_generic_attach(dev));
+	return (0);
+}
+
+static ACPI_STATUS
+acpi_pci_remove_notify_handler(ACPI_HANDLE handle, UINT32 level, void *context,
+    void **status)
+{
+	ACPI_HANDLE h;
+
+	ACPI_FUNCTION_TRACE((char *)(uintptr_t)__func__);
+
+	if (ACPI_FAILURE(AcpiGetHandle(handle, "_EJ0", &h)))
+		return_ACPI_STATUS (AE_OK);
+
+	AcpiRemoveNotifyHandler(handle, ACPI_SYSTEM_NOTIFY,
+	    acpi_pci_device_notify_handler);
+	return_ACPI_STATUS (AE_OK);
+}
+
+static int
+acpi_pci_detach(device_t dev)
+{
+
+	AcpiWalkNamespace(ACPI_TYPE_DEVICE, acpi_get_handle(dev), 1,
+	    acpi_pci_remove_notify_handler, NULL, dev, NULL);
+	AcpiRemoveNotifyHandler(acpi_get_handle(dev), ACPI_SYSTEM_NOTIFY,
+	    acpi_pci_bus_notify_handler);
+	return (pci_detach(dev));
+}
+
+static bus_dma_tag_t
+acpi_pci_get_dma_tag(device_t bus, device_t child)
+{
+	struct acpi_pci_devinfo *dinfo;
+	bus_dma_tag_t parent, tag;
+	int domain, error;
+
+	if (device_get_parent(child) != bus)
+		return (pci_get_dma_tag(bus, child));
+	dinfo = device_get_ivars(child);
+	if (dinfo->ap_dma_tag != NULL)
+		return (dinfo->ap_dma_tag);
+
+	/*
+	 * The parent tag already carries the upstream bridge's proximity
+	 * domain.  Only create a private tag when this function (or its PF,
+	 * for a VF) supplies a more specific _PXM.  In particular, do not
+	 * change the shared PCI or IOMMU tag in place.
+	 */
+	domain = acpi_pci_get_locality_domain(child);
+	if (domain < 0)
+		return (pci_get_dma_tag(bus, child));
+
+	parent = pci_get_dma_tag(bus, child);
+	if (parent == NULL)
+		return (NULL);
+	error = bus_dma_tag_create(parent, 1, 0, BUS_SPACE_MAXADDR,
+	    BUS_SPACE_MAXADDR, NULL, NULL, BUS_SPACE_MAXSIZE,
+	    BUS_SPACE_UNRESTRICTED, BUS_SPACE_MAXSIZE, 0, NULL, NULL, &tag);
+	if (error != 0)
+		return (parent);
+	error = bus_dma_tag_set_domain(tag, domain);
+	if (error != 0) {
+		bus_dma_tag_destroy(tag);
+		return (parent);
+	}
+	dinfo->ap_dma_tag = tag;
+	return (tag);
 }

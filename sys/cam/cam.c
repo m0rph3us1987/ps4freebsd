@@ -1,6 +1,8 @@
 /*-
  * Generic utility routines for the Common Access Method layer.
  *
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1997 Justin T. Gibbs.
  * All rights reserved.
  *
@@ -26,13 +28,11 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #ifdef _KERNEL
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/memdesc.h>
 #include <sys/sysctl.h>
 #else /* _KERNEL */
 #include <stdlib.h>
@@ -49,6 +49,7 @@ __FBSDID("$FreeBSD$");
 
 #ifdef _KERNEL
 #include <sys/libkern.h>
+#include <machine/bus.h>
 #include <cam/cam_queue.h>
 #include <cam/cam_xpt.h>
 
@@ -86,10 +87,12 @@ const struct cam_status_entry cam_status_table[] = {
 	{ CAM_REQ_TERMIO,	 "CCB request terminated by the host"	     },
 	{ CAM_UNREC_HBA_ERROR,	 "Unrecoverable Host Bus Adapter Error"	     },
 	{ CAM_REQ_TOO_BIG,	 "The request was too large for this host"   },
-	{ CAM_REQUEUE_REQ,	 "Unconditionally Re-queue Request",	     },
+	{ CAM_REQUEUE_REQ,	 "Unconditionally Re-queue Request"	     },
 	{ CAM_ATA_STATUS_ERROR,	 "ATA Status Error"			     },
 	{ CAM_SCSI_IT_NEXUS_LOST,"Initiator/Target Nexus Lost"               },
 	{ CAM_SMP_STATUS_ERROR,	 "SMP Status Error"                          },
+	{ CAM_REQ_SOFTTIMEOUT,   "Completed w/o error, but took too long"    },
+	{ CAM_NVME_STATUS_ERROR, "NVME Status Error"			     },
 	{ CAM_IDE,		 "Initiator Detected Error Message Received" },
 	{ CAM_RESRC_UNAVAIL,	 "Resource Unavailable"			     },
 	{ CAM_UNACKED_EVENT,	 "Unacknowledged Event by Host"		     },
@@ -105,24 +108,40 @@ const struct cam_status_entry cam_status_table[] = {
 	{ CAM_SCSI_BUSY,	 "SCSI Bus Busy"			     },
 };
 
-const int num_cam_status_entries =
-    sizeof(cam_status_table)/sizeof(*cam_status_table);
-
 #ifdef _KERNEL
-SYSCTL_NODE(_kern, OID_AUTO, cam, CTLFLAG_RD, 0, "CAM Subsystem");
+SYSCTL_NODE(_kern, OID_AUTO, cam, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "CAM Subsystem");
 
 #ifndef CAM_DEFAULT_SORT_IO_QUEUES
 #define CAM_DEFAULT_SORT_IO_QUEUES 1
 #endif
 
 int cam_sort_io_queues = CAM_DEFAULT_SORT_IO_QUEUES;
-TUNABLE_INT("kern.cam.sort_io_queues", &cam_sort_io_queues);
 SYSCTL_INT(_kern_cam, OID_AUTO, sort_io_queues, CTLFLAG_RWTUN,
     &cam_sort_io_queues, 0, "Sort IO queues to try and optimise disk access patterns");
 #endif
 
 void
-cam_strvis(u_int8_t *dst, const u_int8_t *src, int srclen, int dstlen)
+cam_strvis(uint8_t *dst, const uint8_t *src, int srclen, int dstlen)
+{
+	cam_strvis_flag(dst, src, srclen, dstlen,
+	    CAM_STRVIS_FLAG_NONASCII_ESC);
+}
+
+void
+cam_strvis_flag(uint8_t *dst, const uint8_t *src, int srclen, int dstlen,
+		uint32_t flags)
+{
+	struct sbuf sb;
+
+	sbuf_new(&sb, dst, dstlen, SBUF_FIXEDLEN);
+	cam_strvis_sbuf(&sb, src, srclen, flags);
+	sbuf_finish(&sb);
+}
+
+void
+cam_strvis_sbuf(struct sbuf *sb, const uint8_t *src, int srclen,
+		uint32_t flags)
 {
 
 	/* Trim leading/trailing spaces, nulls. */
@@ -132,61 +151,129 @@ cam_strvis(u_int8_t *dst, const u_int8_t *src, int srclen, int dstlen)
 	    && (src[srclen-1] == ' ' || src[srclen-1] == '\0'))
 		srclen--;
 
-	while (srclen > 0 && dstlen > 1) {
-		u_int8_t *cur_pos = dst;
-
+	while (srclen > 0) {
 		if (*src < 0x20 || *src >= 0x80) {
 			/* SCSI-II Specifies that these should never occur. */
 			/* non-printable character */
-			if (dstlen > 4) {
-				*cur_pos++ = '\\';
-				*cur_pos++ = ((*src & 0300) >> 6) + '0';
-				*cur_pos++ = ((*src & 0070) >> 3) + '0';
-				*cur_pos++ = ((*src & 0007) >> 0) + '0';
-			} else {
-				*cur_pos++ = '?';
+			switch (flags & CAM_STRVIS_FLAG_NONASCII_MASK) {
+			case CAM_STRVIS_FLAG_NONASCII_ESC:
+				sbuf_printf(sb, "\\%c%c%c", 
+				    ((*src & 0300) >> 6) + '0',
+				    ((*src & 0070) >> 3) + '0',
+				    ((*src & 0007) >> 0) + '0');
+				break;
+			case CAM_STRVIS_FLAG_NONASCII_RAW:
+				/*
+				 * If we run into a NUL, just transform it
+				 * into a space.
+				 */
+				if (*src != 0x00)
+					sbuf_putc(sb, *src);
+				else
+					sbuf_putc(sb, ' ');
+				break;
+			case CAM_STRVIS_FLAG_NONASCII_SPC:
+				sbuf_putc(sb, ' ');
+				break;
+			case CAM_STRVIS_FLAG_NONASCII_TRIM:
+			default:
+				break;
 			}
 		} else {
 			/* normal character */
-			*cur_pos++ = *src;
+			sbuf_putc(sb, *src);
 		}
 		src++;
 		srclen--;
-		dstlen -= cur_pos - dst;
-		dst = cur_pos;
 	}
-	*dst = '\0';
 }
 
 /*
  * Compare string with pattern, returning 0 on match.
  * Short pattern matches trailing blanks in name,
- * wildcard '*' in pattern matches rest of name,
- * wildcard '?' matches a single non-space character.
+ * Shell globbing rules apply: * matches 0 or more characters,
+ * ? matchces one character, [...] denotes a set to match one char,
+ * [^...] denotes a complimented set to match one character.
+ * Spaces in str used to match anything in the pattern string
+ * but was removed because it's a bug. No current patterns require
+ * it, as far as I know, but it's impossible to know what drives
+ * returned.
+ *
+ * Each '*' generates recursion, so keep the number of * in check.
  */
 int
-cam_strmatch(const u_int8_t *str, const u_int8_t *pattern, int str_len)
+cam_strmatch(const uint8_t *str, const uint8_t *pattern, int str_len)
 {
 
-	while (*pattern != '\0'&& str_len > 0) {  
-
+	while (*pattern != '\0' && str_len > 0) {  
 		if (*pattern == '*') {
-			return (0);
-		}
-		if ((*pattern != *str)
-		 && (*pattern != '?' || *str == ' ')) {
+			pattern++;
+			if (*pattern == '\0')
+				return (0);
+			do {
+				if (cam_strmatch(str, pattern, str_len) == 0)
+					return (0);
+				str++;
+				str_len--;
+			} while (str_len > 0);
 			return (1);
+		} else if (*pattern == '[') {
+			int negate_range, ok;
+			uint8_t pc = UCHAR_MAX;
+			uint8_t sc;
+
+			ok = 0;
+			sc = *str++;
+			str_len--;
+			pattern++;
+			if ((negate_range = (*pattern == '^')) != 0)
+				pattern++;
+			while ((*pattern != ']') && *pattern != '\0') {
+				if (*pattern == '-') {
+					if (pattern[1] == '\0') /* Bad pattern */
+						return (1);
+					if (sc >= pc && sc <= pattern[1])
+						ok = 1;
+					pattern++;
+				} else if (*pattern == sc)
+					ok = 1;
+				pc = *pattern;
+				pattern++;
+			}
+			if (ok == negate_range)
+				return (1);
+			pattern++;
+		} else if (*pattern == '?') {
+			/*
+			 * NB: || *str == ' ' of the old code is a bug and was
+			 * removed.  If you add it back, keep this the last if
+			 * before the naked else */
+			pattern++;
+			str++;
+			str_len--;
+		} else {
+			if (*str != *pattern)
+				return (1);
+			pattern++;
+			str++;
+			str_len--;
 		}
-		pattern++;
-		str++;
-		str_len--;
 	}
+
+	/* '*' is allowed to match nothing, so gobble it */
+	while (*pattern == '*')
+		pattern++;
+
+	if ( *pattern != '\0') {
+		/* Pattern not fully consumed.  Not a match */
+		return (1);
+	}
+
+	/* Eat trailing spaces, which get added by SAT */
 	while (str_len > 0 && *str == ' ') {
 		str++;
 		str_len--;
 	}
-	if (str_len > 0 && *str == 0)
-		str_len = 0;
 
 	return (str_len);
 }
@@ -207,7 +294,7 @@ cam_fetch_status_entry(cam_status status)
 {
 	status &= CAM_STATUS_MASK;
 	return (bsearch(&status, &cam_status_table,
-			num_cam_status_entries,
+			nitems(cam_status_table),
 			sizeof(*cam_status_table),
 			camstatusentrycomp));
 }
@@ -223,7 +310,6 @@ camstatusentrycomp(const void *key, const void *member)
 
 	return (status - table_entry->status_code);
 }
-
 
 #ifdef _KERNEL
 char *
@@ -294,6 +380,20 @@ cam_error_string(struct cam_device *device, union ccb *ccb, char *str,
 				break;
 			}
 			break;
+		case XPT_NVME_IO:
+		case XPT_NVME_ADMIN:
+			switch (proto_flags & CAM_EPF_LEVEL_MASK) {
+			case CAM_EPF_NONE:
+				break;
+			case CAM_EPF_ALL:
+			case CAM_EPF_NORMAL:
+			case CAM_EPF_MINIMAL:
+				proto_flags |= CAM_ENF_PRINT_STATUS;
+				/* FALLTHROUGH */
+			default:
+				break;
+			}
+			break;
 		default:
 			break;
 	}
@@ -310,7 +410,6 @@ cam_error_string(struct cam_device *device, union ccb *ccb, char *str,
 		switch (ccb->ccb_h.func_code) {
 		case XPT_ATA_IO:
 			ata_command_sbuf(&ccb->ataio, &sb);
-			sbuf_printf(&sb, "\n");
 			break;
 		case XPT_SCSI_IO:
 #ifdef _KERNEL
@@ -318,17 +417,22 @@ cam_error_string(struct cam_device *device, union ccb *ccb, char *str,
 #else /* !_KERNEL */
 			scsi_command_string(device, &ccb->csio, &sb);
 #endif /* _KERNEL/!_KERNEL */
-			sbuf_printf(&sb, "\n");
 			break;
 		case XPT_SMP_IO:
 			smp_command_sbuf(&ccb->smpio, &sb, path_str, 79 -
 					 strlen(path_str), (proto_flags &
 					 CAM_ESMF_PRINT_FULL_CMD) ? 79 : 0);
-			sbuf_printf(&sb, "\n");
+			break;
+		case XPT_NVME_IO:
+		case XPT_NVME_ADMIN:
+			nvme_command_sbuf(&ccb->nvmeio, &sb);
 			break;
 		default:
+			sbuf_printf(&sb, "CAM func %#x",
+			    ccb->ccb_h.func_code);
 			break;
 		}
+		sbuf_putc(&sb, '\n');
 	}
 
 	if (flags & CAM_ESF_CAM_STATUS) {
@@ -359,12 +463,13 @@ cam_error_string(struct cam_device *device, union ccb *ccb, char *str,
 			if (proto_flags & CAM_EAF_PRINT_STATUS) {
 				sbuf_cat(&sb, path_str);
 				ata_status_sbuf(&ccb->ataio, &sb);
-				sbuf_printf(&sb, "\n");
+				sbuf_putc(&sb, '\n');
 			}
 			if (proto_flags & CAM_EAF_PRINT_RESULT) {
 				sbuf_cat(&sb, path_str);
-				ata_res_sbuf(&ccb->ataio, &sb);
-				sbuf_printf(&sb, "\n");
+				sbuf_cat(&sb, "RES: ");
+				ata_res_sbuf(&ccb->ataio.res, &sb);
+				sbuf_putc(&sb, '\n');
 			}
 
 			break;
@@ -382,7 +487,6 @@ cam_error_string(struct cam_device *device, union ccb *ccb, char *str,
 			if ((proto_flags & CAM_ESF_PRINT_SENSE)
 			 && (ccb->csio.scsi_status == SCSI_STATUS_CHECK_COND)
 			 && (ccb->ccb_h.status & CAM_AUTOSNS_VALID)) {
-
 #ifdef _KERNEL
 				scsi_sense_sbuf(&ccb->csio, &sb,
 						SSS_FLAG_NONE);
@@ -404,6 +508,20 @@ cam_error_string(struct cam_device *device, union ccb *ccb, char *str,
 						   ccb->smpio.smp_response[2]);
 			}
 			/* There is no SMP equivalent to SCSI sense. */
+			break;
+		case XPT_NVME_IO:
+		case XPT_NVME_ADMIN:
+			if ((ccb->ccb_h.status & CAM_STATUS_MASK) !=
+			     CAM_NVME_STATUS_ERROR)
+				break;
+
+			if (proto_flags & CAM_ESF_PRINT_STATUS) {
+				sbuf_cat(&sb, path_str);
+				sbuf_cat(&sb, "NVMe status: ");
+				nvme_status_sbuf(&ccb->nvmeio, &sb);
+				sbuf_putc(&sb, '\n');
+			}
+
 			break;
 		default:
 			break;
@@ -482,3 +600,93 @@ cam_calc_geometry(struct ccb_calc_geometry *ccg, int extended)
 	ccg->cylinders = ccg->volume_size / secs_per_cylinder;
 	ccg->ccb_h.status = CAM_REQ_CMP;
 }
+
+#ifdef _KERNEL
+struct memdesc
+memdesc_ccb(union ccb *ccb)
+{
+	struct ccb_hdr *ccb_h;
+	void *data_ptr;
+	uint32_t dxfer_len;
+	uint16_t sglist_cnt;
+
+	ccb_h = &ccb->ccb_h;
+	switch (ccb_h->func_code) {
+	case XPT_SCSI_IO: {
+		struct ccb_scsiio *csio;
+
+		csio = &ccb->csio;
+		data_ptr = csio->data_ptr;
+		dxfer_len = csio->dxfer_len;
+		sglist_cnt = csio->sglist_cnt;
+		break;
+	}
+	case XPT_CONT_TARGET_IO: {
+		struct ccb_scsiio *ctio;
+
+		ctio = &ccb->ctio;
+		data_ptr = ctio->data_ptr;
+		dxfer_len = ctio->dxfer_len;
+		sglist_cnt = ctio->sglist_cnt;
+		break;
+	}
+	case XPT_ATA_IO: {
+		struct ccb_ataio *ataio;
+
+		ataio = &ccb->ataio;
+		data_ptr = ataio->data_ptr;
+		dxfer_len = ataio->dxfer_len;
+		sglist_cnt = 0;
+		break;
+	}
+	case XPT_NVME_IO:
+	case XPT_NVME_ADMIN: {
+		struct ccb_nvmeio *nvmeio;
+
+		nvmeio = &ccb->nvmeio;
+		data_ptr = nvmeio->data_ptr;
+		dxfer_len = nvmeio->dxfer_len;
+		sglist_cnt = nvmeio->sglist_cnt;
+		break;
+	}
+	default:
+		panic("%s: Unsupported func code %d", __func__,
+		    ccb_h->func_code);
+	}
+
+	switch ((ccb_h->flags & CAM_DATA_MASK)) {
+	case CAM_DATA_VADDR:
+		return (memdesc_vaddr(data_ptr, dxfer_len));
+	case CAM_DATA_PADDR:
+		return (memdesc_paddr((vm_paddr_t)(uintptr_t)data_ptr,
+		    dxfer_len));
+	case CAM_DATA_SG:
+		return (memdesc_vlist(data_ptr, sglist_cnt));
+	case CAM_DATA_SG_PADDR:
+		return (memdesc_plist(data_ptr, sglist_cnt));
+	case CAM_DATA_BIO:
+		return (memdesc_bio(data_ptr));
+	default:
+		panic("%s: flags 0x%X unimplemented", __func__, ccb_h->flags);
+	}
+}
+
+int
+bus_dmamap_load_ccb(bus_dma_tag_t dmat, bus_dmamap_t map, union ccb *ccb,
+		    bus_dmamap_callback_t *callback, void *callback_arg,
+		    int flags)
+{
+	struct ccb_hdr *ccb_h;
+	struct memdesc mem;
+
+	ccb_h = &ccb->ccb_h;
+	if ((ccb_h->flags & CAM_DIR_MASK) == CAM_DIR_NONE) {
+		callback(callback_arg, NULL, 0, 0);
+		return (0);
+	}
+
+	mem = memdesc_ccb(ccb);
+	return (bus_dmamap_load_mem(dmat, map, &mem, callback, callback_arg,
+	    flags));
+}
+#endif

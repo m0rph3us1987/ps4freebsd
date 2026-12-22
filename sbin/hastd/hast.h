@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009-2010 The FreeBSD Foundation
  * Copyright (c) 2011 Pawel Jakub Dawidek <pawel@dawidek.net>
  * All rights reserved.
@@ -26,8 +28,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef	_HAST_H_
@@ -66,6 +66,7 @@
 #define	HASTCTL_CMD_UNKNOWN	0
 #define	HASTCTL_CMD_SETROLE	1
 #define	HASTCTL_CMD_STATUS	2
+#define	HASTCTL_CMD_STOP	3
 
 #define	HAST_ROLE_UNDEF		0
 #define	HAST_ROLE_INIT		1
@@ -265,7 +266,5 @@ struct hast_resource {
 
 struct hastd_config *yy_config_parse(const char *config, bool exitonerror);
 void yy_config_free(struct hastd_config *config);
-
-int yyparse(void);
 
 #endif	/* !_HAST_H_ */

@@ -28,9 +28,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd May 21, 2005
+.Dd October 11, 2024
 .Dt MAC_BSDEXTENDED 4
 .Os
 .Sh NAME
@@ -89,8 +87,7 @@ This means that not all rules are applied,
 only the first matched rule; thus if
 Rule A allows access and Rule B blocks
 access, Rule B will never be applied.
-.Pp
-.Ss Sysctls
+.Sh SYSCTL VARIABLES
 The following sysctls may be used to tweak the behavior of
 .Nm :
 .Bl -tag -width indent
@@ -118,6 +115,7 @@ Currently does nothing interesting.
 .Xr syslog 3 ,
 .Xr mac 4 ,
 .Xr mac_biba 4 ,
+.Xr mac_ddb 4 ,
 .Xr mac_ifoff 4 ,
 .Xr mac_lomac 4 ,
 .Xr mac_mls 4 ,
@@ -139,7 +137,7 @@ and was developed by the
 Project.
 .Pp
 The "match first case" and logging capabilities were later added by
-.An Tom Rhodes Aq trhodes@FreeBSD.org .
+.An Tom Rhodes Aq Mt trhodes@FreeBSD.org .
 .Sh AUTHORS
 This software was contributed to the
 .Fx

@@ -29,8 +29,6 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF WHISTLE COMMUNICATIONS IS ADVISED OF THE POSSIBILITY
 .\" OF SUCH DAMAGE.
-.\"
-.\" $FreeBSD$
 .\" $Whistle: nghook.8,v 1.4 1999/01/20 03:19:45 archie Exp $
 .\"
 .Dd October 24, 2003
@@ -38,9 +36,7 @@
 .Os
 .Sh NAME
 .Nm nghook
-.Nd connect to a
-.Xr netgraph 4
-node
+.Nd connect to a netgraph node
 .Sh SYNOPSIS
 .Nm
 .Op Fl adlnSs
@@ -135,7 +131,7 @@ in a version of
 .Fx 2.2
 customized for the Whistle InterJet.
 .Sh AUTHORS
-.An Archie Cobbs Aq archie@whistle.com
+.An Archie Cobbs Aq Mt archie@whistle.com
 .Sh BUGS
 Although all input is read in unbuffered mode,
 there is no way to control the packetization of the input.

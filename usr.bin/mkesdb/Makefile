@@ -1,9 +1,14 @@
-# $FreeBSD$
-
-.PATH: ${.CURDIR}/../../lib/libc/iconv
+.PATH: ${SRCTOP}/lib/libc/iconv
 
 PROG=	mkesdb
-LDFLAGS+= -L${.OBJDIR}/../../lib/libc
+.if defined(BOOTSTRAPPING)
+# When bootstrapping, the host libc might not contain these expected symbols
+# so compile them directly into the binary.
+SRCS=	citrus_bcs.c citrus_db_factory.c citrus_db_hash.c \
+	citrus_lookup_factory.c
+.endif
+
+NO_WMISSING_VARIABLE_DECLARATIONS=
 
 .include "${.CURDIR}/Makefile.inc"
 .include <bsd.prog.mk>

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000,2001 Michael Smith
  * Copyright (c) 2000 BSDi
  * All rights reserved.
@@ -25,14 +27,13 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include <sys/types.h>
+#include <sys/param.h>
 #include <sys/bus.h>
+#include <sys/kernel.h>
 #include <sys/sysctl.h>
 
 #include <contrib/dev/acpica/include/acpi.h>
+#include <contrib/dev/acpica/include/aclocal.h>
 #include <contrib/dev/acpica/include/actables.h>
 
 static u_long acpi_root_phys;
@@ -59,7 +60,7 @@ acpi_get_root_from_loader(void)
 {
 	long acpi_root;
 
-	if (resource_long_value("acpi", 0, "rsdp", &acpi_root) == 0)
+	if (TUNABLE_ULONG_FETCH("acpi.rsdp", &acpi_root))
 		return (acpi_root);
 
 	return (0);
@@ -68,7 +69,7 @@ acpi_get_root_from_loader(void)
 static u_long
 acpi_get_root_from_memory(void)
 {
-	ACPI_SIZE acpi_root;
+	ACPI_PHYSICAL_ADDRESS acpi_root;
 
 	if (ACPI_SUCCESS(AcpiFindRootPointer(&acpi_root)))
 		return (acpi_root);
@@ -76,14 +77,22 @@ acpi_get_root_from_memory(void)
 	return (0);
 }
 
+void
+acpi_set_root(vm_paddr_t addr)
+{
+
+	KASSERT(acpi_root_phys == 0, ("ACPI root pointer already set"));
+	acpi_root_phys = addr;
+}
+
 ACPI_PHYSICAL_ADDRESS
 AcpiOsGetRootPointer(void)
 {
 
 	if (acpi_root_phys == 0) {
-		acpi_root_phys = acpi_get_root_from_loader();
+		acpi_set_root(acpi_get_root_from_loader());
 		if (acpi_root_phys == 0)
-			acpi_root_phys = acpi_get_root_from_memory();
+			acpi_set_root(acpi_get_root_from_memory());
 	}
 
 	return (acpi_root_phys);

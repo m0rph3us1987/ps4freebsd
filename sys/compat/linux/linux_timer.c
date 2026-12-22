@@ -27,18 +27,12 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_compat.h"
 
 #include <sys/param.h>
-#include <sys/errno.h>
+#include <sys/proc.h>
 #include <sys/signal.h>
 #include <sys/syscallsubr.h>
-#include <sys/systm.h>
 #include <sys/time.h>
-#include <sys/types.h>
 
 #ifdef COMPAT_LINUX32
 #include <machine/../linux32/linux.h>
@@ -47,35 +41,19 @@ __FBSDID("$FreeBSD$");
 #include <machine/../linux/linux.h>
 #include <machine/../linux/linux_proto.h>
 #endif
-#include <compat/linux/linux_timer.h>
+#include <compat/linux/linux_time.h>
 
-static int
-linux_convert_l_clockid(clockid_t *clock_id)
-{
-
-	switch (*clock_id) {
-	case LINUX_CLOCK_REALTIME:
-		*clock_id = CLOCK_REALTIME;
-		break;
-	case LINUX_CLOCK_MONOTONIC:
-		*clock_id = CLOCK_MONOTONIC;
-		break;
-	default:
-		return (EINVAL);
-	}
-
-	return (0);
-}
-
-static int
-linux_convert_l_sigevent(struct l_sigevent *l_sig, struct sigevent *sig)
+int
+linux_convert_l_sigevent(const struct l_sigevent *l_sig, struct sigevent *sig)
 {
 
 	CP(*l_sig, *sig, sigev_notify);
 	switch (l_sig->sigev_notify) {
 	case L_SIGEV_SIGNAL:
+		if (!LINUX_SIG_VALID(l_sig->sigev_signo))
+			return (EINVAL);
 		sig->sigev_notify = SIGEV_SIGNAL;
-		CP(*l_sig, *sig, sigev_signo);
+		sig->sigev_signo = linux_to_bsd_signal(l_sig->sigev_signo);
 		PTRIN_CP(*l_sig, *sig, sigev_value.sival_ptr);
 		break;
 	case L_SIGEV_NONE:
@@ -90,9 +68,11 @@ linux_convert_l_sigevent(struct l_sigevent *l_sig, struct sigevent *sig)
 		return (EINVAL);
 #endif
 	case L_SIGEV_THREAD_ID:
+		if (!LINUX_SIG_VALID(l_sig->sigev_signo))
+			return (EINVAL);
 		sig->sigev_notify = SIGEV_THREAD_ID;
 		CP2(*l_sig, *sig, _l_sigev_un._tid, sigev_notify_thread_id);
-		CP(*l_sig, *sig, sigev_signo);
+		sig->sigev_signo = linux_to_bsd_signal(l_sig->sigev_signo);
 		PTRIN_CP(*l_sig, *sig, sigev_value.sival_ptr);
 		break;
 	default:
@@ -106,6 +86,7 @@ linux_timer_create(struct thread *td, struct linux_timer_create_args *uap)
 {
 	struct l_sigevent l_ev;
 	struct sigevent ev, *evp;
+	clockid_t nwhich;
 	int error, id;
 
 	if (uap->evp == NULL) {
@@ -119,10 +100,10 @@ linux_timer_create(struct thread *td, struct linux_timer_create_args *uap)
 			return (error);
 		evp = &ev;
 	}
-	error = linux_convert_l_clockid(&uap->clock_id);
+	error = linux_to_native_clockid(&nwhich, uap->clock_id);
 	if (error != 0)
 		return (error);
-	error = kern_ktimer_create(td, uap->clock_id, evp, &id, -1);
+	error = kern_ktimer_create(td, nwhich, evp, &id, -1);
 	if (error == 0) {
 		error = copyout(&id, uap->timerid, sizeof(int));
 		if (error != 0)
@@ -136,20 +117,54 @@ linux_timer_settime(struct thread *td, struct linux_timer_settime_args *uap)
 {
 	struct l_itimerspec l_val, l_oval;
 	struct itimerspec val, oval, *ovalp;
-	int error;
+	int flags, error;
 
 	error = copyin(uap->new, &l_val, sizeof(l_val));
 	if (error != 0)
 		return (error);
-	ITS_CP(l_val, val);
+	error = linux_to_native_itimerspec(&val, &l_val);
+	if (error != 0)
+		return (error);
 	ovalp = uap->old != NULL ? &oval : NULL;
-	error = kern_ktimer_settime(td, uap->timerid, uap->flags, &val, ovalp);
+	error = linux_to_native_timerflags(&flags, uap->flags);
+	if (error != 0)
+		return (error);
+	error = kern_ktimer_settime(td, uap->timerid, flags, &val, ovalp);
 	if (error == 0 && uap->old != NULL) {
-		ITS_CP(oval, l_oval);
-		error = copyout(&l_oval, uap->old, sizeof(l_oval));
+		error = native_to_linux_itimerspec(&l_oval, &oval);
+		if (error == 0)
+			error = copyout(&l_oval, uap->old, sizeof(l_oval));
 	}
 	return (error);
 }
+
+#if defined(__i386__) || (defined(__amd64__) && defined(COMPAT_LINUX32))
+int
+linux_timer_settime64(struct thread *td, struct linux_timer_settime64_args *uap)
+{
+	struct l_itimerspec64 l_val, l_oval;
+	struct itimerspec val, oval, *ovalp;
+	int flags, error;
+
+	error = copyin(uap->new, &l_val, sizeof(l_val));
+	if (error != 0)
+		return (error);
+	error = linux_to_native_itimerspec64(&val, &l_val);
+	if (error != 0)
+		return (error);
+	ovalp = uap->old != NULL ? &oval : NULL;
+	error = linux_to_native_timerflags(&flags, uap->flags);
+	if (error != 0)
+		return (error);
+	error = kern_ktimer_settime(td, uap->timerid, flags, &val, ovalp);
+	if (error == 0 && uap->old != NULL) {
+		error = native_to_linux_itimerspec64(&l_oval, &oval);
+		if (error == 0)
+			error = copyout(&l_oval, uap->old, sizeof(l_oval));
+	}
+	return (error);
+}
+#endif
 
 int
 linux_timer_gettime(struct thread *td, struct linux_timer_gettime_args *uap)
@@ -159,12 +174,29 @@ linux_timer_gettime(struct thread *td, struct linux_timer_gettime_args *uap)
 	int error;
 
 	error = kern_ktimer_gettime(td, uap->timerid, &val);
-	if (error == 0) {
-		ITS_CP(val, l_val);
+	if (error == 0)
+		error = native_to_linux_itimerspec(&l_val, &val);
+	if (error == 0)
 		error = copyout(&l_val, uap->setting, sizeof(l_val));
-	}
 	return (error);
 }
+
+#if defined(__i386__) || (defined(__amd64__) && defined(COMPAT_LINUX32))
+int
+linux_timer_gettime64(struct thread *td, struct linux_timer_gettime64_args *uap)
+{
+	struct l_itimerspec64 l_val;
+	struct itimerspec val;
+	int error;
+
+	error = kern_ktimer_gettime(td, uap->timerid, &val);
+	if (error == 0)
+		error = native_to_linux_itimerspec64(&l_val, &val);
+	if (error == 0)
+		error = copyout(&l_val, uap->setting, sizeof(l_val));
+	return (error);
+}
+#endif
 
 int
 linux_timer_getoverrun(struct thread *td, struct linux_timer_getoverrun_args *uap)
@@ -179,4 +211,3 @@ linux_timer_delete(struct thread *td, struct linux_timer_delete_args *uap)
 
 	return (kern_ktimer_delete(td, uap->timerid));
 }
-

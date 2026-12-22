@@ -1,4 +1,6 @@
 .\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
 .\" Copyright (c) 2006 Marcel Moolenaar
 .\" All rights reserved.
 .\"
@@ -23,15 +25,13 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd March 29, 2006
+.Dd May 26, 2025
 .Dt SCC 4
 .Os
 .\"
 .Sh NAME
 .Nm scc
-.Nd driver for Serial Communications Controllers (SCC) devices
+.Nd Serial Communications Controller driver
 .\"
 .Sh SYNOPSIS
 .Cd "device scc"
@@ -50,11 +50,11 @@ take care of the details of the communication itself.
 .Sh HARDWARE
 The
 .Nm
-driver supports the following classes of SCCs:
+driver supports the following classes of Serial Communications Controllers:
 .Pp
 .Bl -bullet -compact
 .It
-SAB82532: Siemens SAB 82532 based serial communications controllers.
+QUICC: Freescale/NXP QUad Integrated Communications Controllers.
 .It
 Z8530: Zilog 8530 based serial communications controllers.
 .El
@@ -72,4 +72,4 @@ device driver first appeared in
 The
 .Nm
 driver and this manual page were written by
-.An Marcel Moolenaar Aq marcel@xcllnt.net .
+.An Marcel Moolenaar Aq Mt marcel@xcllnt.net .

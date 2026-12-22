@@ -21,8 +21,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 	.text
@@ -30,14 +28,18 @@
 	.globl	.rtld_start
 	.type	.rtld_start,@function
 .rtld_start:
+	.cfi_startproc
+	.cfi_undefined %rip
 	xorq	%rbp,%rbp		# Clear frame pointer for good form
 	subq	$24,%rsp		# A place to store exit procedure addr
+	.cfi_def_cfa_offset 32
 	movq	%rdi,%r12
 	movq	%rsp,%rsi		# save address of exit proc
 	movq	%rsp,%rdx		# construct address of obj_main
 	addq	$8,%rdx
-	call	_rtld@PLT		# Call rtld(sp); returns entry point
+	call	_rtld			# Call rtld(sp); returns entry point
 	popq	%rsi			# Get exit procedure address
+	.cfi_def_cfa_offset 24
 	movq	%r12,%rdi		# *ap
 /*
  * At this point, %rax contains the entry point of the main program, and
@@ -47,6 +49,7 @@
 .globl .rtld_goto_main
 .rtld_goto_main:	# This symbol exists just to make debugging easier.
 	jmp	*%rax			# Enter main program
+	.cfi_endproc
 
 
 /*
@@ -118,7 +121,7 @@ _rtld_bind_start:
 	leaq	(%rsi,%rsi,2),%rsi	# multiply by 3
 	leaq	(,%rsi,8),%rsi		# now 8, for 24 (sizeof Elf_Rela)
 
-	call	_rtld_bind@PLT		# Transfer control to the binder
+	call	_rtld_bind		# Transfer control to the binder
 	/* Now %rax contains the entry point of the function being called. */
 
 	movq	%rax,0x60(%rsp)		# Store target over reloff argument
@@ -155,5 +158,82 @@ _rtld_bind_start:
 	ret				# "Return" to target address
 	.cfi_endproc
 	.size	_rtld_bind_start, . - _rtld_bind_start
+
+	.align	4
+	.globl	rtld_dynamic_addr
+	.type	rtld_dynamic_addr,@function
+rtld_dynamic_addr:
+	.cfi_startproc
+	.weak _DYNAMIC
+	.hidden _DYNAMIC
+	lea	_DYNAMIC(%rip),%rax
+	ret
+	.cfi_endproc
+	.size	rtld_dynamic_addr, . - rtld_dynamic_addr
+
+rtld_tlsdesc_static:
+	.globl	rtld_tlsdesc_static
+	.type	rtld_tlsdesc_static,@function
+	.cfi_startproc
+	movq	8(%rax), %rax
+	ret
+	.cfi_endproc
+	.size	rtld_tlsdesc_static, . - rtld_tlsdesc_static
+
+rtld_tlsdesc_undef:
+	.globl	rtld_tlsdesc_undef
+	.type	rtld_tlsdesc_undef,@function
+	.cfi_startproc
+	movq	8(%rax), %rax
+	subq	%fs:0, %rax
+	ret
+	.cfi_endproc
+	.size	rtld_tlsdesc_undef, . - rtld_tlsdesc_undef
+
+rtld_tlsdesc_dynamic:
+	.globl	rtld_tlsdesc_dynamic
+	.type	rtld_tlsdesc_dynamic,@function
+	.cfi_startproc
+	pushq	%rbp
+	/* XXXKIB cfi */
+	movq	%rsp,%rbp
+	pushq	%rdx
+	pushq	%rcx
+	pushq	%rsi
+	pushq	%rdi
+	movq	8(%rax), %rdi			/* arg->arg */
+	movq	%fs:0, %rsi			/* tcb */
+
+	movq	8(%rsi), %rcx			/* dtv */
+	movq	(%rcx), %rdx			/* dtv_gen */
+	cmpq	%rdx, tls_dtv_generation(%rip)
+	jne	2f
+	movq	(%rdi), %rax			/* arg->tlsinfo.ti_module */
+	dec	%rax
+	movq	16(%rcx, %rax, 8), %rax		/* dtv_tls */
+	testq	%rax, %rax
+	je	2f
+	addq	8(%rdi), %rax			/* arg->offset */
+	subq	%rsi, %rax
+1:
+	popq	%rdi
+	popq	%rsi
+	popq	%rcx
+	popq	%rdx
+	popq	%rbp
+	ret
+2:
+	pushq	%r8
+	pushq	%r9
+	pushq	%r10
+	pushq	%r11
+	call	rtld_tlsdesc_dynamic_impl
+	popq	%r11
+	popq	%r10
+	popq	%r9
+	popq	%r8
+	jmp	1b
+	.cfi_endproc
+	.size	rtld_tlsdesc_dynamic, . - rtld_tlsdesc_dynamic
 
 	.section .note.GNU-stack,"",%progbits

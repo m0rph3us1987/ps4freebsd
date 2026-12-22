@@ -1,5 +1,8 @@
 /*-
- * Copyright (c) 2011, 2012 LSI Corp.
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2007-2015 LSI Corp.
+ * Copyright (c) 2013-2015 Avago Technologies
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,13 +26,12 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * LSI MPT-Fusion Host Adapter FreeBSD
- *
- * $FreeBSD$
+ * Avago Technologies (LSI) MPT-Fusion Host Adapter FreeBSD
  */
 
 /*
- *  Copyright (c) 2000-2012 LSI Corporation.
+ *  Copyright (c) 2007-2015 LSI Corporation.
+ *  Copyright (c) 2013-2015 Avago Technologies
  *
  *
  *           Name:  mpi2_raid.h
@@ -165,7 +167,6 @@ typedef union _MPI2_RAID_ACTION_DATA
 } MPI2_RAID_ACTION_DATA, MPI2_POINTER PTR_MPI2_RAID_ACTION_DATA,
   Mpi2RaidActionData_t, MPI2_POINTER pMpi2RaidActionData_t;
 
-
 /* RAID Action Request Message */
 typedef struct _MPI2_RAID_ACTION_REQUEST
 {
@@ -206,7 +207,6 @@ typedef struct _MPI2_RAID_ACTION_REQUEST
 #define MPI2_RAID_ACTION_SYSTEM_SHUTDOWN_INITIATED  (0x20)
 #define MPI2_RAID_ACTION_START_RAID_FUNCTION        (0x21)
 #define MPI2_RAID_ACTION_STOP_RAID_FUNCTION         (0x22)
-
 
 /* RAID Volume Creation Structure */
 
@@ -259,7 +259,6 @@ typedef struct _MPI2_RAID_VOLUME_CREATION_STRUCT
  */
 #define MPI2_RAID_VOL_CREATION_USE_DEFAULT_SETTINGS (0x80)
 
-
 /* RAID Online Capacity Expansion Structure */
 
 typedef struct _MPI2_RAID_ONLINE_CAPACITY_EXPANSION
@@ -273,7 +272,6 @@ typedef struct _MPI2_RAID_ONLINE_CAPACITY_EXPANSION
   MPI2_POINTER PTR_MPI2_RAID_ONLINE_CAPACITY_EXPANSION,
   Mpi2RaidOnlineCapacityExpansion_t,
   MPI2_POINTER pMpi2RaidOnlineCapacityExpansion_t;
-
 
 /* RAID Volume Indicator Structure */
 
@@ -293,7 +291,6 @@ typedef struct _MPI2_RAID_VOL_INDICATOR
 #define MPI2_RAID_VOL_FLAGS_OP_RESYNC               (0x00000003)
 #define MPI2_RAID_VOL_FLAGS_OP_MDC                  (0x00000004)
 
-
 /* RAID Action Reply ActionData union */
 typedef union _MPI2_RAID_ACTION_REPLY_DATA
 {
@@ -306,7 +303,6 @@ typedef union _MPI2_RAID_ACTION_REPLY_DATA
   Mpi2RaidActionReplyData_t, MPI2_POINTER pMpi2RaidActionReplyData_t;
 
 /* use MPI2_RAIDVOL0_SETTING_ defines from mpi2_cnfg.h for MPI2_RAID_ACTION_CHANGE_VOL_WRITE_CACHE action */
-
 
 /* RAID Action Reply Message */
 typedef struct _MPI2_RAID_ACTION_REPLY
@@ -328,6 +324,4 @@ typedef struct _MPI2_RAID_ACTION_REPLY
 } MPI2_RAID_ACTION_REPLY, MPI2_POINTER PTR_MPI2_RAID_ACTION_REPLY,
   Mpi2RaidActionReply_t, MPI2_POINTER pMpi2RaidActionReply_t;
 
-
 #endif
-

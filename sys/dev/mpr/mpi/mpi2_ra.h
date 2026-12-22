@@ -1,6 +1,5 @@
 /*-
- * Copyright (c) 2013 LSI Corp.
- * All rights reserved.
+ *  Copyright 2000-2020 Broadcom Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -26,20 +25,18 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * LSI MPT-Fusion Host Adapter FreeBSD
- *
- * $FreeBSD$
+ * Broadcom Inc. (LSI) MPT-Fusion Host Adapter FreeBSD
  */
 
 /*
- *  Copyright (c) 2009 LSI Corporation.
+ *  Copyright 2000-2020 Broadcom Inc. All rights reserved.
  *
  *
  *           Name:  mpi2_ra.h
  *          Title:  MPI RAID Accelerator messages and structures
  *  Creation Date:  April 13, 2009
  *
- *  mpi2_ra.h Version:  02.00.00
+ *  mpi2_ra.h Version:  02.00.01
  *
  *  Version History
  *  ---------------
@@ -47,6 +44,7 @@
  *  Date      Version   Description
  *  --------  --------  ------------------------------------------------------
  *  05-06-09  02.00.00  Initial version.
+ *  11-18-14  02.00.01  Updated copyright information.
  *  --------------------------------------------------------------------------
  */
 
@@ -62,7 +60,6 @@ typedef struct _MPI2_RAID_ACCELERATOR_CONTROL_BLOCK
   MPI2_POINTER PTR_MPI2_RAID_ACCELERATOR_CONTROL_BLOCK,
   Mpi2RAIDAcceleratorControlBlock_t,
   MPI2_POINTER pMpi2RAIDAcceleratorControlBlock_t;
-
 
 /******************************************************************************
 *
@@ -92,7 +89,6 @@ typedef struct _MPI2_RAID_ACCELERATOR_REQUEST
 } MPI2_RAID_ACCELERATOR_REQUEST, MPI2_POINTER PTR_MPI2_RAID_ACCELERATOR_REQUEST,
   Mpi2RAIDAcceleratorRequest_t, MPI2_POINTER pMpi2RAIDAcceleratorRequest_t;
 
-
 /* RAID Accelerator Error Reply Message */
 typedef struct _MPI2_RAID_ACCELERATOR_REPLY
 {
@@ -112,7 +108,4 @@ typedef struct _MPI2_RAID_ACCELERATOR_REPLY
 } MPI2_RAID_ACCELERATOR_REPLY, MPI2_POINTER PTR_MPI2_RAID_ACCELERATOR_REPLY,
   Mpi2RAIDAcceleratorReply_t, MPI2_POINTER pMpi2RAIDAcceleratorReply_t;
 
-
 #endif
-
-

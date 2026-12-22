@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1980, 1992, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,21 +29,10 @@
  * SUCH DAMAGE.
  */
 
-#if 0
-#ifndef lint
-/* From: */
-static char sccsid[] = "@(#)mbufs.c	8.1 (Berkeley) 6/6/93";
-static const char rcsid[] =
-	"Id: mbufs.c,v 1.5 1997/02/24 20:59:03 wollman Exp";
-#endif /* not lint */
-#endif
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/queue.h>
 #include <sys/sysctl.h>
 
 #include <netinet/in.h>
@@ -50,9 +41,9 @@ __FBSDID("$FreeBSD$");
 #include <netinet/tcp.h>
 #include <netinet/tcp_seq.h>
 #include <netinet/tcp_fsm.h>
-#include <netinet/tcp_timer.h>
 #include <netinet/tcp_var.h>
 
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include <paths.h>
@@ -121,8 +112,8 @@ labeltcp(void)
 	L(5, "- in embryonic state");		R(5, "- ack-only");
 	L(6, "- on retransmit timeout");	R(6, "- window probes");
 	L(7, "- by keepalive");			R(7, "- window updates");
-	L(8, "- from listen queue");		R(8, "- urgent data only");
-						R(9, "- control");
+	L(8, "- exceeded progress time");	R(8, "- urgent data only");
+	L(9, "- from listen queue");		R(9, "- control");
 						R(10, "- resends by PMTU discovery");
 	L(11, "TCP Timers");			R(11, "total packets received");
 	L(12, "potential rtt updates");		R(12, "- in sequence");
@@ -175,6 +166,7 @@ domode(struct tcpstat *ret)
 	DO(tcps_keeptimeo);
 	DO(tcps_keepprobe);
 	DO(tcps_keepdrops);
+	DO(tcps_progdrops);
 
 	DO(tcps_sndtotal);
 	DO(tcps_sndpack);
@@ -234,7 +226,7 @@ showtcp(void)
 	domode(&stats);
 
 #define DO(stat, row, col) \
-	mvwprintw(wnd, row, col, "%12lu", stats.stat)
+	mvwprintw(wnd, row, col, "%12"PRIu64, stats.stat)
 #define	L(row, stat) DO(stat, row, 0)
 #define	R(row, stat) DO(stat, row, 38)
 	L(1, tcps_connattempt);		R(1, tcps_sndtotal);
@@ -244,8 +236,8 @@ showtcp(void)
 	L(5, tcps_conndrops);		R(5, tcps_sndacks);
 	L(6, tcps_timeoutdrop);		R(6, tcps_sndprobe);
 	L(7, tcps_keepdrops);		R(7, tcps_sndwinup);
-	L(8, tcps_listendrop);		R(8, tcps_sndurg);
-					R(9, tcps_sndctrl);
+	L(8, tcps_progdrops);		R(8, tcps_sndurg);
+	L(9, tcps_listendrop);		R(9, tcps_sndctrl);
 					R(10, tcps_mturesent);
 					R(11, tcps_rcvtotal);
 	L(12, tcps_segstimed);		R(12, tcps_rcvpack);
@@ -324,4 +316,3 @@ fetchtcp(void)
 	if (sysctl(name, 4, &curstat, &len, 0, 0) < 0)
 		return;
 }
-

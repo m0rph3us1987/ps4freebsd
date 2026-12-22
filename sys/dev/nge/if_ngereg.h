@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 2001 Wind River Systems
  * Copyright (c) 1997, 1998, 1999, 2000, 2001
  *	Bill Paul <wpaul@bsdi.com>.  All rights reserved.
@@ -29,8 +31,6 @@
  * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #define NGE_CSR			0x00
@@ -383,7 +383,6 @@
 #define NGE_RXFILTCTL_BROAD	0x40000000
 #define NGE_RXFILTCTL_ENABLE	0x80000000
 
-
 #define NGE_FILTADDR_PAR0	0x00000000
 #define NGE_FILTADDR_PAR1	0x00000002
 #define NGE_FILTADDR_PAR2	0x00000004
@@ -432,7 +431,6 @@
 #define NGE_CLKRUN_PMESTS	0x00008000
 #define NGE_CLKRUN_PMEENB	0x00000100
 #define NGE_CLNRUN_CLKRUN_ENB	0x00000001
-
 
 /* TBI BMCR */
 #define NGE_TBIBMCR_RESTART_ANEG	0x00000200
@@ -634,7 +632,7 @@ struct nge_stats {
 };
 
 struct nge_softc {
-	struct ifnet		*nge_ifp;
+	if_t			nge_ifp;
 	device_t		nge_dev;
 	struct resource		*nge_res;
 	int			nge_res_type;

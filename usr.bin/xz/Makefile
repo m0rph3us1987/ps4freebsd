@@ -1,4 +1,6 @@
-# $FreeBSD$
+.include <src.opts.mk>
+
+PACKAGE=xz
 
 PROG=	xz
 
@@ -10,8 +12,8 @@ LINKS+=	${BINDIR}/xz ${BINDIR}/lzcat
 
 MLINKS= xz.1 unxz.1 xz.1 lzma.1 xz.1 unlzma.1 xz.1 xzcat.1 xz.1 lzcat.1
 
-XZDIR=	${.CURDIR}/../../contrib/xz/src
-LZMALIBDIR=	${.CURDIR}/../../lib/liblzma
+XZDIR=	${SRCTOP}/contrib/xz/src
+LZMALIBDIR=	${SRCTOP}/lib/liblzma
 
 .PATH: ${XZDIR}/xz
 
@@ -22,7 +24,9 @@ SRCS=	args.c \
 	list.c \
 	main.c \
 	message.c \
+	mytime.c \
 	options.c \
+	sandbox.c \
 	signals.c \
 	suffix.c \
 	util.c
@@ -34,7 +38,9 @@ SRCS+=	tuklib_open_stdxxx.c \
 	tuklib_exit.c \
 	tuklib_cpucores.c \
 	tuklib_mbstr_width.c \
-	tuklib_mbstr_fw.c
+	tuklib_mbstr_fw.c \
+	tuklib_mbstr_nonprint.c \
+	tuklib_mbstr_wrap.c
 
 WARNS?=	3
 
@@ -42,7 +48,6 @@ CFLAGS+=	-DHAVE_CONFIG_H \
 		-I${LZMALIBDIR} \
 		-I${XZDIR}/common
 
-DPADD=	${LIBLZMA}
-LDADD=	-llzma
+LIBADD=	lzma
 
 .include <bsd.prog.mk>

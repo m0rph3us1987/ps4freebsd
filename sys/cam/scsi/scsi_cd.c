@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1997 Justin T. Gibbs.
  * Copyright (c) 1997, 1998, 1999, 2000, 2001, 2002, 2003 Kenneth D. Merry.
  * All rights reserved.
@@ -45,9 +47,6 @@
  *      from: cd.c,v 1.83 1997/05/04 15:24:22 joerg Exp $
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_cd.h"
 
 #include <sys/param.h>
@@ -61,6 +60,8 @@ __FBSDID("$FreeBSD$");
 #include <sys/cdrio.h>
 #include <sys/dvdio.h>
 #include <sys/devicestat.h>
+#include <sys/proc.h>
+#include <sys/sbuf.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
 #include <geom/geom_disk.h>
@@ -79,7 +80,7 @@ __FBSDID("$FreeBSD$");
 #define LEADOUT         0xaa            /* leadout toc entry */
 
 struct cd_params {
-	u_int32_t blksize;
+	uint32_t blksize;
 	u_long    disksize;
 };
 
@@ -87,8 +88,6 @@ typedef enum {
 	CD_Q_NONE		= 0x00,
 	CD_Q_NO_TOUCH		= 0x01,
 	CD_Q_BCD_TRACKS		= 0x02,
-	CD_Q_NO_CHANGER		= 0x04,
-	CD_Q_CHANGER		= 0x08,
 	CD_Q_10_BYTE_ONLY	= 0x10,
 	CD_Q_RETRY_BUSY		= 0x40
 } cd_quirks;
@@ -97,48 +96,47 @@ typedef enum {
 	"\020"			\
 	"\001NO_TOUCH"		\
 	"\002BCD_TRACKS"	\
-	"\003NO_CHANGER"	\
-	"\004CHANGER"		\
 	"\00510_BYTE_ONLY"	\
 	"\007RETRY_BUSY"
 
 typedef enum {
-	CD_FLAG_INVALID		= 0x0001,
 	CD_FLAG_NEW_DISC	= 0x0002,
 	CD_FLAG_DISC_LOCKED	= 0x0004,
 	CD_FLAG_DISC_REMOVABLE	= 0x0008,
-	CD_FLAG_SAW_MEDIA	= 0x0010,
-	CD_FLAG_CHANGER		= 0x0040,
 	CD_FLAG_ACTIVE		= 0x0080,
 	CD_FLAG_SCHED_ON_COMP	= 0x0100,
 	CD_FLAG_RETRY_UA	= 0x0200,
 	CD_FLAG_VALID_MEDIA	= 0x0400,
 	CD_FLAG_VALID_TOC	= 0x0800,
-	CD_FLAG_SCTX_INIT	= 0x1000
+	CD_FLAG_SCTX_INIT	= 0x1000,
+	CD_FLAG_MEDIA_WAIT	= 0x2000,
+	CD_FLAG_MEDIA_SCAN_ACT	= 0x4000
 } cd_flags;
 
 typedef enum {
 	CD_CCB_PROBE		= 0x01,
 	CD_CCB_BUFFER_IO	= 0x02,
-	CD_CCB_WAITING		= 0x03,
-	CD_CCB_TUR		= 0x04,
+	CD_CCB_TUR		= 0x03,
+	CD_CCB_MEDIA_PREVENT	= 0x04,
+	CD_CCB_MEDIA_ALLOW	= 0x05,
+	CD_CCB_MEDIA_SIZE	= 0x06,
+	CD_CCB_MEDIA_TOC_HDR	= 0x07,
+	CD_CCB_MEDIA_TOC_FULL	= 0x08,
+	CD_CCB_MEDIA_TOC_LEAD	= 0x09,
 	CD_CCB_TYPE_MASK	= 0x0F,
 	CD_CCB_RETRY_UA		= 0x10
 } cd_ccb_state;
 
-typedef enum {
-	CHANGER_TIMEOUT_SCHED		= 0x01,
-	CHANGER_SHORT_TMOUT_SCHED	= 0x02,
-	CHANGER_MANUAL_CALL		= 0x04,
-	CHANGER_NEED_TIMEOUT		= 0x08
-} cd_changer_flags;
-
 #define ccb_state ppriv_field0
 #define ccb_bp ppriv_ptr1
 
+/*
+ * According to the MMC-6 spec, 6.25.3.2.11, the lead-out is reported by
+ * READ_TOC as logical track 170, so at most 169 tracks may be reported.
+ */
 struct cd_tocdata {
 	struct ioc_toc_header header;
-	struct cd_toc_entry entries[100];
+	struct cd_toc_entry entries[170];
 };
 
 struct cd_toc_single {
@@ -148,7 +146,13 @@ struct cd_toc_single {
 
 typedef enum {
 	CD_STATE_PROBE,
-	CD_STATE_NORMAL
+	CD_STATE_NORMAL,
+	CD_STATE_MEDIA_PREVENT,
+	CD_STATE_MEDIA_ALLOW,
+	CD_STATE_MEDIA_SIZE,
+	CD_STATE_MEDIA_TOC_HDR,
+	CD_STATE_MEDIA_TOC_FULL,
+	CD_STATE_MEDIA_TOC_LEAD
 } cd_state;
 
 struct cd_softc {
@@ -158,11 +162,7 @@ struct cd_softc {
 	struct bio_queue_head	bio_queue;
 	LIST_HEAD(, ccb_hdr)	pending_ccbs;
 	struct cd_params	params;
-	union ccb		saved_ccb;
 	cd_quirks		quirks;
-	STAILQ_ENTRY(cd_softc)	changer_links;
-	struct cdchanger	*changer;
-	int			bufs_left;
 	struct cam_periph	*periph;
 	int			minimum_command_size;
 	int			outstanding_cmds;
@@ -172,8 +172,15 @@ struct cd_softc {
 	struct sysctl_oid	*sysctl_tree;
 	STAILQ_HEAD(, cd_mode_params)	mode_queue;
 	struct cd_tocdata	toc;
+	int			toc_read_len;
+	struct cd_toc_single	leadout;
 	struct disk		*disk;
 	struct callout		mediapoll_c;
+
+#define CD_ANNOUNCETMP_SZ 120
+	char			announce_temp[CD_ANNOUNCETMP_SZ];
+#define CD_ANNOUNCE_SZ 400
+	char			announce_buf[CD_ANNOUNCE_SZ];
 };
 
 struct cd_page_sizes {
@@ -192,13 +199,6 @@ struct cd_quirk_entry {
 };
 
 /*
- * The changer quirk entries aren't strictly necessary.  Basically, what
- * they do is tell cdregister() up front that a device is a changer.
- * Otherwise, it will figure that fact out once it sees a LUN on the device
- * that is greater than 0.  If it is known up front that a device is a changer,
- * all I/O to the device will go through the changer scheduling routines, as
- * opposed to the "normal" CD code.
- *
  * NOTE ON 10_BYTE_ONLY quirks:  Any 10_BYTE_ONLY quirks MUST be because
  * your device hangs when it gets a 10 byte command.  Adding a quirk just
  * to get rid of the informative diagnostic message is not acceptable.  All
@@ -211,18 +211,6 @@ struct cd_quirk_entry {
  */
 static struct cd_quirk_entry cd_quirk_table[] =
 {
-	{
-		{ T_CDROM, SIP_MEDIA_REMOVABLE, "NRC", "MBR-7", "*"},
-		 /*quirks*/ CD_Q_CHANGER
-	},
-	{
-		{ T_CDROM, SIP_MEDIA_REMOVABLE, "PIONEER", "CD-ROM DRM*",
-		  "*"}, /* quirks */ CD_Q_CHANGER
-	},
-	{
-		{ T_CDROM, SIP_MEDIA_REMOVABLE, "NAKAMICH", "MJ-*", "*"},
-		 /* quirks */ CD_Q_CHANGER
-	},
 	{
 		{ T_CDROM, SIP_MEDIA_REMOVABLE, "CHINON", "CD-ROM CDS-535","*"},
 		/* quirks */ CD_Q_BCD_TRACKS
@@ -237,6 +225,17 @@ static struct cd_quirk_entry cd_quirk_table[] =
 	}
 };
 
+#ifdef COMPAT_FREEBSD32
+struct ioc_read_toc_entry32 {
+	u_char	address_format;
+	u_char	starting_track;
+	u_short	data_len;
+	uint32_t data;	/* (struct cd_toc_entry *) */
+};
+#define	CDIOREADTOCENTRYS_32	\
+    _IOC_NEWTYPE(CDIOREADTOCENTRYS, struct ioc_read_toc_entry32)
+#endif
+
 static	disk_open_t	cdopen;
 static	disk_close_t	cdclose;
 static	disk_ioctl_t	cdioctl;
@@ -247,63 +246,57 @@ static	periph_ctor_t	cdregister;
 static	periph_dtor_t	cdcleanup;
 static	periph_start_t	cdstart;
 static	periph_oninv_t	cdoninvalidate;
-static	void		cdasync(void *callback_arg, u_int32_t code,
+static	void		cdasync(void *callback_arg, uint32_t code,
 				struct cam_path *path, void *arg);
 static	int		cdcmdsizesysctl(SYSCTL_HANDLER_ARGS);
-static	void		cdshorttimeout(void *arg);
-static	void		cdschedule(struct cam_periph *periph, int priority);
-static	void		cdrunchangerqueue(void *arg);
-static	void		cdchangerschedule(struct cd_softc *softc);
 static	int		cdrunccb(union ccb *ccb,
 				 int (*error_routine)(union ccb *ccb,
-						      u_int32_t cam_flags,
-						      u_int32_t sense_flags),
-				 u_int32_t cam_flags, u_int32_t sense_flags);
-static	union ccb 	*cdgetccb(struct cam_periph *periph,
-				  u_int32_t priority);
+						      uint32_t cam_flags,
+						      uint32_t sense_flags),
+				 uint32_t cam_flags, uint32_t sense_flags);
 static	void		cddone(struct cam_periph *periph,
 			       union ccb *start_ccb);
 static	union cd_pages	*cdgetpage(struct cd_mode_params *mode_params);
 static	int		cdgetpagesize(int page_num);
 static	void		cdprevent(struct cam_periph *periph, int action);
-static	int		cdcheckmedia(struct cam_periph *periph);
-static	int		cdsize(struct cam_periph *periph, u_int32_t *size);
+static	void		cdmediaprobedone(struct cam_periph *periph);
+static	int		cdcheckmedia(struct cam_periph *periph, bool do_wait);
 static	int		cd6byteworkaround(union ccb *ccb);
-static	int		cderror(union ccb *ccb, u_int32_t cam_flags,
-				u_int32_t sense_flags);
-static	int		cdreadtoc(struct cam_periph *periph, u_int32_t mode, 
-				  u_int32_t start, u_int8_t *data, 
-				  u_int32_t len, u_int32_t sense_flags);
-static	int		cdgetmode(struct cam_periph *periph, 
-				  struct cd_mode_params *data, u_int32_t page);
+static	int		cderror(union ccb *ccb, uint32_t cam_flags,
+				uint32_t sense_flags);
+static	int		cdreadtoc(struct cam_periph *periph, uint32_t mode,
+				  uint32_t start, uint8_t *data,
+				  uint32_t len, uint32_t sense_flags);
+static	int		cdgetmode(struct cam_periph *periph,
+				  struct cd_mode_params *data, uint32_t page);
 static	int		cdsetmode(struct cam_periph *periph,
 				  struct cd_mode_params *data);
-static	int		cdplay(struct cam_periph *periph, u_int32_t blk, 
-			       u_int32_t len);
-static	int		cdreadsubchannel(struct cam_periph *periph, 
-					 u_int32_t mode, u_int32_t format, 
-					 int track, 
-					 struct cd_sub_channel_info *data, 
-					 u_int32_t len);
-static	int		cdplaymsf(struct cam_periph *periph, u_int32_t startm, 
-				  u_int32_t starts, u_int32_t startf, 
-				  u_int32_t endm, u_int32_t ends, 
-				  u_int32_t endf);
-static	int		cdplaytracks(struct cam_periph *periph, 
-				     u_int32_t strack, u_int32_t sindex,
-				     u_int32_t etrack, u_int32_t eindex);
-static	int		cdpause(struct cam_periph *periph, u_int32_t go);
-static	int		cdstopunit(struct cam_periph *periph, u_int32_t eject);
+static	int		cdplay(struct cam_periph *periph, uint32_t blk,
+			       uint32_t len);
+static	int		cdreadsubchannel(struct cam_periph *periph,
+					 uint32_t mode, uint32_t format,
+					 int track,
+					 struct cd_sub_channel_info *data,
+					 uint32_t len);
+static	int		cdplaymsf(struct cam_periph *periph, uint32_t startm,
+				  uint32_t starts, uint32_t startf,
+				  uint32_t endm, uint32_t ends,
+				  uint32_t endf);
+static	int		cdplaytracks(struct cam_periph *periph,
+				     uint32_t strack, uint32_t sindex,
+				     uint32_t etrack, uint32_t eindex);
+static	int		cdpause(struct cam_periph *periph, uint32_t go);
+static	int		cdstopunit(struct cam_periph *periph, uint32_t eject);
 static	int		cdstartunit(struct cam_periph *periph, int load);
 static	int		cdsetspeed(struct cam_periph *periph,
-				   u_int32_t rdspeed, u_int32_t wrspeed);
+				   uint32_t rdspeed, uint32_t wrspeed);
 static	int		cdreportkey(struct cam_periph *periph,
 				    struct dvd_authinfo *authinfo);
 static	int		cdsendkey(struct cam_periph *periph,
 				  struct dvd_authinfo *authinfo);
 static	int		cdreaddvdstructure(struct cam_periph *periph,
 					   struct dvd_struct *dvdstruct);
-static timeout_t	cdmediapoll;
+static	callout_func_t	cdmediapoll;
 
 static struct periph_driver cddriver =
 {
@@ -322,55 +315,19 @@ PERIPHDRIVER_DECLARE(cd, cddriver);
 #ifndef	CD_DEFAULT_TIMEOUT
 #define	CD_DEFAULT_TIMEOUT	30000
 #endif
-#ifndef CHANGER_MIN_BUSY_SECONDS
-#define CHANGER_MIN_BUSY_SECONDS	5
-#endif
-#ifndef CHANGER_MAX_BUSY_SECONDS
-#define CHANGER_MAX_BUSY_SECONDS	15
-#endif
 
 static int cd_poll_period = CD_DEFAULT_POLL_PERIOD;
 static int cd_retry_count = CD_DEFAULT_RETRY;
 static int cd_timeout = CD_DEFAULT_TIMEOUT;
-static int changer_min_busy_seconds = CHANGER_MIN_BUSY_SECONDS;
-static int changer_max_busy_seconds = CHANGER_MAX_BUSY_SECONDS;
 
-static SYSCTL_NODE(_kern_cam, OID_AUTO, cd, CTLFLAG_RD, 0, "CAM CDROM driver");
-static SYSCTL_NODE(_kern_cam_cd, OID_AUTO, changer, CTLFLAG_RD, 0,
-    "CD Changer");
-SYSCTL_INT(_kern_cam_cd, OID_AUTO, poll_period, CTLFLAG_RW,
+static SYSCTL_NODE(_kern_cam, OID_AUTO, cd, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "CAM CDROM driver");
+SYSCTL_INT(_kern_cam_cd, OID_AUTO, poll_period, CTLFLAG_RWTUN,
            &cd_poll_period, 0, "Media polling period in seconds");
-TUNABLE_INT("kern.cam.cd.poll_period", &cd_poll_period);
-SYSCTL_INT(_kern_cam_cd, OID_AUTO, retry_count, CTLFLAG_RW,
+SYSCTL_INT(_kern_cam_cd, OID_AUTO, retry_count, CTLFLAG_RWTUN,
            &cd_retry_count, 0, "Normal I/O retry count");
-TUNABLE_INT("kern.cam.cd.retry_count", &cd_retry_count);
-SYSCTL_INT(_kern_cam_cd, OID_AUTO, timeout, CTLFLAG_RW,
+SYSCTL_INT(_kern_cam_cd, OID_AUTO, timeout, CTLFLAG_RWTUN,
 	   &cd_timeout, 0, "Timeout, in us, for read operations");
-TUNABLE_INT("kern.cam.cd.timeout", &cd_timeout);
-SYSCTL_INT(_kern_cam_cd_changer, OID_AUTO, min_busy_seconds, CTLFLAG_RW,
-	   &changer_min_busy_seconds, 0, "Minimum changer scheduling quantum");
-TUNABLE_INT("kern.cam.cd.changer.min_busy_seconds", &changer_min_busy_seconds);
-SYSCTL_INT(_kern_cam_cd_changer, OID_AUTO, max_busy_seconds, CTLFLAG_RW,
-	   &changer_max_busy_seconds, 0, "Maximum changer scheduling quantum");
-TUNABLE_INT("kern.cam.cd.changer.max_busy_seconds", &changer_max_busy_seconds);
-
-struct cdchanger {
-	path_id_t			 path_id;
-	target_id_t			 target_id;
-	int				 num_devices;
-	struct camq			 devq;
-	struct timeval			 start_time;
-	struct cd_softc			 *cur_device;
-	struct callout			 short_handle;
-	struct callout			 long_handle;
-	volatile cd_changer_flags	 flags;
-	STAILQ_ENTRY(cdchanger)		 changer_links;
-	STAILQ_HEAD(chdevlist, cd_softc) chluns;
-};
-
-static struct mtx changerq_mtx;
-static STAILQ_HEAD(changerlist, cdchanger) changerq;
-static int num_changers;
 
 static MALLOC_DEFINE(M_SCSICD, "scsi_cd", "scsi_cd buffers");
 
@@ -378,9 +335,6 @@ static void
 cdinit(void)
 {
 	cam_status status;
-
-	mtx_init(&changerq_mtx, "cdchangerq", "SCSI CD Changer List", MTX_DEF);
-	STAILQ_INIT(&changerq);
 
 	/*
 	 * Install a global async callback.  This callback will
@@ -412,6 +366,7 @@ cdoninvalidate(struct cam_periph *periph)
 {
 	struct cd_softc *softc;
 
+	cam_periph_assert(periph, MA_OWNED);
 	softc = (struct cd_softc *)periph->softc;
 
 	/*
@@ -419,23 +374,12 @@ cdoninvalidate(struct cam_periph *periph)
 	 */
 	xpt_register_async(0, cdasync, periph, periph->path);
 
-	softc->flags |= CD_FLAG_INVALID;
-
 	/*
 	 * Return all queued I/O with ENXIO.
 	 * XXX Handle any transactions queued to the card
 	 *     with XPT_ABORT_CCB.
 	 */
 	bioq_flush(&softc->bio_queue, NULL, ENXIO);
-
-	/*
-	 * If this device is part of a changer, and it was scheduled
-	 * to run, remove it from the run queue since we just nuked
-	 * all of its scheduled I/O.
-	 */
-	if ((softc->flags & CD_FLAG_CHANGER)
-	 && (softc->pinfo.index != CAM_UNQUEUED_INDEX))
-		camq_remove(&softc->changer->devq, softc->pinfo.index);
 
 	disk_gone(softc->disk);
 }
@@ -447,73 +391,6 @@ cdcleanup(struct cam_periph *periph)
 
 	softc = (struct cd_softc *)periph->softc;
 
-	/*
-	 * In the queued, non-active case, the device in question
-	 * has already been removed from the changer run queue.  Since this
-	 * device is active, we need to de-activate it, and schedule
-	 * another device to run.  (if there is another one to run)
-	 */
-	if ((softc->flags & CD_FLAG_CHANGER)
-	 && (softc->flags & CD_FLAG_ACTIVE)) {
-
-		/*
-		 * The purpose of the short timeout is soley to determine
-		 * whether the current device has finished or not.  Well,
-		 * since we're removing the active device, we know that it
-		 * is finished.  So, get rid of the short timeout.
-		 * Otherwise, if we're in the time period before the short
-		 * timeout fires, and there are no other devices in the
-		 * queue to run, there won't be any other device put in the
-		 * active slot.  i.e., when we call cdrunchangerqueue()
-		 * below, it won't do anything.  Then, when the short
-		 * timeout fires, it'll look at the "current device", which
-		 * we are free below, and possibly panic the kernel on a
-		 * bogus pointer reference.
-		 *
-		 * The long timeout doesn't really matter, since we
-		 * decrement the qfrozen_cnt to indicate that there is
-		 * nothing in the active slot now.  Therefore, there won't
-		 * be any bogus pointer references there.
-		 */
-		if (softc->changer->flags & CHANGER_SHORT_TMOUT_SCHED) {
-			callout_stop(&softc->changer->short_handle);
-			softc->changer->flags &= ~CHANGER_SHORT_TMOUT_SCHED;
-		}
-		softc->changer->devq.qfrozen_cnt--;
-		softc->changer->flags |= CHANGER_MANUAL_CALL;
-		cdrunchangerqueue(softc->changer);
-	}
-
-	/*
-	 * If we're removing the last device on the changer, go ahead and
-	 * remove the changer device structure.
-	 */
-	if ((softc->flags & CD_FLAG_CHANGER)
-	 && (--softc->changer->num_devices == 0)) {
-
-		/*
-		 * Theoretically, there shouldn't be any timeouts left, but
-		 * I'm not completely sure that that will be the case.  So,
-		 * it won't hurt to check and see if there are any left.
-		 */
-		if (softc->changer->flags & CHANGER_TIMEOUT_SCHED) {
-			callout_stop(&softc->changer->long_handle);
-			softc->changer->flags &= ~CHANGER_TIMEOUT_SCHED;
-		}
-
-		if (softc->changer->flags & CHANGER_SHORT_TMOUT_SCHED) {
-			callout_stop(&softc->changer->short_handle);
-			softc->changer->flags &= ~CHANGER_SHORT_TMOUT_SCHED;
-		}
-
-		mtx_lock(&changerq_mtx);
-		STAILQ_REMOVE(&changerq, softc->changer, cdchanger,
-			      changer_links);
-		num_changers--;
-		mtx_unlock(&changerq_mtx);
-		xpt_print(periph->path, "removing changer entry\n");
-		free(softc->changer, M_DEVBUF);
-	}
 	cam_periph_unlock(periph);
 	if ((softc->flags & CD_FLAG_SCTX_INIT) != 0
 	    && sysctl_ctx_free(&softc->sysctl_ctx) != 0) {
@@ -527,7 +404,7 @@ cdcleanup(struct cam_periph *periph)
 }
 
 static void
-cdasync(void *callback_arg, u_int32_t code,
+cdasync(void *callback_arg, uint32_t code,
 	struct cam_path *path, void *arg)
 {
 	struct cam_periph *periph;
@@ -546,7 +423,8 @@ cdasync(void *callback_arg, u_int32_t code,
 
 		if (cgd->protocol != PROTO_SCSI)
 			break;
-
+		if (SID_QUAL(&cgd->inq_data) != SID_QUAL_LU_CONNECTED)
+			break;
 		if (SID_TYPE(&cgd->inq_data) != T_CDROM
 		    && SID_TYPE(&cgd->inq_data) != T_WORM)
 			break;
@@ -559,7 +437,7 @@ cdasync(void *callback_arg, u_int32_t code,
 		status = cam_periph_alloc(cdregister, cdoninvalidate,
 					  cdcleanup, cdstart,
 					  "cd", CAM_PERIPH_BIO,
-					  cgd->ccb_h.path, cdasync,
+					  path, cdasync,
 					  AC_FOUND_DEVICE, cgd);
 
 		if (status != CAM_REQ_CMP
@@ -567,7 +445,7 @@ cdasync(void *callback_arg, u_int32_t code,
 			printf("cdasync: Unable to attach new device "
 			       "due to status 0x%x\n", status);
 
-		break;
+		return;
 	}
 	case AC_UNIT_ATTENTION:
 	{
@@ -584,16 +462,17 @@ cdasync(void *callback_arg, u_int32_t code,
 		if (xpt_path_periph(ccb->ccb_h.path) != periph &&
 		    scsi_extract_sense_ccb(ccb,
 		     &error_code, &sense_key, &asc, &ascq)) {
+			/* 28/0: NOT READY TO READY CHANGE, MEDIUM MAY HAVE CHANGED */
 			if (asc == 0x28 && ascq == 0x00)
 				disk_media_changed(softc->disk, M_NOWAIT);
 		}
-		cam_periph_async(periph, code, path, arg);
 		break;
 	}
 	case AC_SCSI_AEN:
+		cam_periph_assert(periph, MA_OWNED);
 		softc = (struct cd_softc *)periph->softc;
 		if (softc->state == CD_STATE_NORMAL && !softc->tur) {
-			if (cam_periph_acquire(periph) == CAM_REQ_CMP) {
+			if (cam_periph_acquire(periph) == 0) {
 				softc->tur = 1;
 				xpt_schedule(periph, CAM_PRIORITY_NORMAL);
 			}
@@ -604,6 +483,7 @@ cdasync(void *callback_arg, u_int32_t code,
 	{
 		struct ccb_hdr *ccbh;
 
+		cam_periph_assert(periph, MA_OWNED);
 		softc = (struct cd_softc *)periph->softc;
 		/*
 		 * Don't fail on the expected unit attention
@@ -612,12 +492,13 @@ cdasync(void *callback_arg, u_int32_t code,
 		softc->flags |= CD_FLAG_RETRY_UA;
 		LIST_FOREACH(ccbh, &softc->pending_ccbs, periph_links.le)
 			ccbh->ccb_state |= CD_CCB_RETRY_UA;
-		/* FALLTHROUGH */
-	}
-	default:
-		cam_periph_async(periph, code, path, arg);
 		break;
 	}
+	default:
+		break;
+	}
+
+	cam_periph_async(periph, code, path, arg);
 }
 
 static void
@@ -625,10 +506,10 @@ cdsysctlinit(void *context, int pending)
 {
 	struct cam_periph *periph;
 	struct cd_softc *softc;
-	char tmpstr[80], tmpstr2[80];
+	char tmpstr[32], tmpstr2[16];
 
 	periph = (struct cam_periph *)context;
-	if (cam_periph_acquire(periph) != CAM_REQ_CMP)
+	if (cam_periph_acquire(periph) != 0)
 		return;
 
 	softc = (struct cd_softc *)periph->softc;
@@ -636,10 +517,13 @@ cdsysctlinit(void *context, int pending)
 	snprintf(tmpstr2, sizeof(tmpstr2), "%d", periph->unit_number);
 
 	sysctl_ctx_init(&softc->sysctl_ctx);
+	cam_periph_lock(periph);
 	softc->flags |= CD_FLAG_SCTX_INIT;
-	softc->sysctl_tree = SYSCTL_ADD_NODE(&softc->sysctl_ctx,
+	cam_periph_unlock(periph);
+	softc->sysctl_tree = SYSCTL_ADD_NODE_WITH_LABEL(&softc->sysctl_ctx,
 		SYSCTL_STATIC_CHILDREN(_kern_cam_cd), OID_AUTO,
-		tmpstr2, CTLFLAG_RD, 0, tmpstr);
+		tmpstr2, CTLFLAG_RD | CTLFLAG_MPSAFE, 0, tmpstr,
+		"device_index");
 
 	if (softc->sysctl_tree == NULL) {
 		printf("cdsysctlinit: unable to allocate sysctl tree\n");
@@ -652,7 +536,8 @@ cdsysctlinit(void *context, int pending)
 	 * the fly.
 	 */
 	SYSCTL_ADD_PROC(&softc->sysctl_ctx,SYSCTL_CHILDREN(softc->sysctl_tree),
-		OID_AUTO, "minimum_cmd_size", CTLTYPE_INT | CTLFLAG_RW,
+		OID_AUTO, "minimum_cmd_size",
+		CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
 		&softc->minimum_command_size, 0, cdcmdsizesysctl, "I",
 		"Minimum CDB size");
 
@@ -715,7 +600,7 @@ cdregister(struct cam_periph *periph, void *arg)
 	    M_NOWAIT | M_ZERO);
 	if (softc == NULL) {
 		printf("cdregister: Unable to probe new device. "
-		       "Unable to allocate softc\n");				
+		       "Unable to allocate softc\n");
 		return(CAM_REQ_CMP_ERR);
 	}
 
@@ -734,7 +619,7 @@ cdregister(struct cam_periph *periph, void *arg)
 	 */
 	match = cam_quirkmatch((caddr_t)&cgd->inq_data,
 			       (caddr_t)cd_quirk_table,
-			       sizeof(cd_quirk_table)/sizeof(*cd_quirk_table),
+			       nitems(cd_quirk_table),
 			       sizeof(*cd_quirk_table), scsi_inquiry_match);
 
 	if (match != NULL)
@@ -743,10 +628,7 @@ cdregister(struct cam_periph *periph, void *arg)
 		softc->quirks = CD_Q_NONE;
 
 	/* Check if the SIM does not want 6 byte commands */
-	bzero(&cpi, sizeof(cpi));
-	xpt_setup_ccb(&cpi.ccb_h, periph->path, CAM_PRIORITY_NORMAL);
-	cpi.ccb_h.func_code = XPT_PATH_INQ;
-	xpt_action((union ccb *)&cpi);
+	xpt_path_inq(&cpi, periph->path);
 	if (cpi.ccb_h.status == CAM_REQ_CMP && (cpi.hba_misc & PIM_NO_6_BYTE))
 		softc->quirks |= CD_Q_10_BYTE_ONLY;
 
@@ -759,10 +641,10 @@ cdregister(struct cam_periph *periph, void *arg)
 		softc->minimum_command_size = 6;
 
 	/*
-	 * Refcount and block open attempts until we are setup
-	 * Can't block
+	 * Take a reference on the periph while cdstart is called to finish the
+	 * probe.  The reference will be dropped in cddone at the end of probe.
 	 */
-	(void)cam_periph_hold(periph, PRIBIO);
+	(void)cam_periph_acquire(periph);
 	cam_periph_unlock(periph);
 	/*
 	 * Load the user's default, if any.
@@ -812,8 +694,8 @@ cdregister(struct cam_periph *periph, void *arg)
 	softc->disk->d_drv1 = periph;
 	if (cpi.maxio == 0)
 		softc->disk->d_maxsize = DFLTPHYS;	/* traditional default */
-	else if (cpi.maxio > MAXPHYS)
-		softc->disk->d_maxsize = MAXPHYS;	/* for safety */
+	else if (cpi.maxio > maxphys)
+		softc->disk->d_maxsize = maxphys;	/* for safety */
 	else
 		softc->disk->d_maxsize = cpi.maxio;
 	softc->disk->d_flags = 0;
@@ -821,20 +703,8 @@ cdregister(struct cam_periph *periph, void *arg)
 	softc->disk->d_hba_device = cpi.hba_device;
 	softc->disk->d_hba_subvendor = cpi.hba_subvendor;
 	softc->disk->d_hba_subdevice = cpi.hba_subdevice;
-
-	/*
-	 * Acquire a reference to the periph before we register with GEOM.
-	 * We'll release this reference once GEOM calls us back (via
-	 * dadiskgonecb()) telling us that our provider has been freed.
-	 */
-	if (cam_periph_acquire(periph) != CAM_REQ_CMP) {
-		xpt_print(periph->path, "%s: lost periph during "
-			  "registration!\n", __func__);
-		cam_periph_lock(periph);
-		return (CAM_REQ_CMP_ERR);
-	}
-
-	disk_create(softc->disk, DISK_VERSION);
+	snprintf(softc->disk->d_attachment, sizeof(softc->disk->d_attachment),
+	    "%s%d", cpi.dev_name, cpi.unit_number);
 	cam_periph_lock(periph);
 
 	/*
@@ -845,237 +715,20 @@ cdregister(struct cam_periph *periph, void *arg)
 	    AC_SCSI_AEN | AC_UNIT_ATTENTION, cdasync, periph, periph->path);
 
 	/*
-	 * If the target lun is greater than 0, we most likely have a CD
-	 * changer device.  Check the quirk entries as well, though, just
-	 * in case someone has a CD tower with one lun per drive or
-	 * something like that.  Also, if we know up front that a
-	 * particular device is a changer, we can mark it as such starting
-	 * with lun 0, instead of lun 1.  It shouldn't be necessary to have
-	 * a quirk entry to define something as a changer, however.
-	 */
-	if (((cgd->ccb_h.target_lun > 0)
-	  && ((softc->quirks & CD_Q_NO_CHANGER) == 0))
-	 || ((softc->quirks & CD_Q_CHANGER) != 0)) {
-		struct cdchanger *nchanger;
-		struct cam_periph *nperiph;
-		struct cam_path *path;
-		cam_status status;
-		int found;
-
-		/* Set the changer flag in the current device's softc */
-		softc->flags |= CD_FLAG_CHANGER;
-
-		/*
-		 * Now, look around for an existing changer device with the
-		 * same path and target ID as the current device.
-		 */
-		mtx_lock(&changerq_mtx);
-		for (found = 0,
-		     nchanger = (struct cdchanger *)STAILQ_FIRST(&changerq);
-		     nchanger != NULL;
-		     nchanger = STAILQ_NEXT(nchanger, changer_links)){
-			if ((nchanger->path_id == cgd->ccb_h.path_id) 
-			 && (nchanger->target_id == cgd->ccb_h.target_id)) {
-				found = 1;
-				break;
-			}
-		}
-		mtx_unlock(&changerq_mtx);
-
-		/*
-		 * If we found a matching entry, just add this device to
-		 * the list of devices on this changer.
-		 */
-		if (found == 1) {
-			struct chdevlist *chlunhead;
-
-			chlunhead = &nchanger->chluns;
-
-			/*
-			 * XXX KDM look at consolidating this code with the
-			 * code below in a separate function.
-			 */
-
-			/*
-			 * Create a path with lun id 0, and see if we can
-			 * find a matching device
-			 */
-			status = xpt_create_path(&path, /*periph*/ periph,
-						 cgd->ccb_h.path_id,
-						 cgd->ccb_h.target_id, 0);
-
-			if ((status == CAM_REQ_CMP)
-			 && ((nperiph = cam_periph_find(path, "cd")) != NULL)){
-				struct cd_softc *nsoftc;
-
-				nsoftc = (struct cd_softc *)nperiph->softc;
-
-				if ((nsoftc->flags & CD_FLAG_CHANGER) == 0){
-					nsoftc->flags |= CD_FLAG_CHANGER;
-					nchanger->num_devices++;
-					if (camq_resize(&nchanger->devq,
-					   nchanger->num_devices)!=CAM_REQ_CMP){
-						printf("cdregister: "
-						       "camq_resize "
-						       "failed, changer "
-						       "support may "
-						       "be messed up\n");
-					}
-					nsoftc->changer = nchanger;
-					nsoftc->pinfo.index =CAM_UNQUEUED_INDEX;
-
-					STAILQ_INSERT_TAIL(&nchanger->chluns,
-							  nsoftc,changer_links);
-				}
-				xpt_free_path(path);
-			} else if (status == CAM_REQ_CMP)
-				xpt_free_path(path);
-			else {
-				printf("cdregister: unable to allocate path\n"
-				       "cdregister: changer support may be "
-				       "broken\n");
-			}
-
-			nchanger->num_devices++;
-
-			softc->changer = nchanger;
-			softc->pinfo.index = CAM_UNQUEUED_INDEX;
-
-			if (camq_resize(&nchanger->devq,
-			    nchanger->num_devices) != CAM_REQ_CMP) {
-				printf("cdregister: camq_resize "
-				       "failed, changer support may "
-				       "be messed up\n");
-			}
-
-			STAILQ_INSERT_TAIL(chlunhead, softc, changer_links);
-		}
-		/*
-		 * In this case, we don't already have an entry for this
-		 * particular changer, so we need to create one, add it to
-		 * the queue, and queue this device on the list for this
-		 * changer.  Before we queue this device, however, we need
-		 * to search for lun id 0 on this target, and add it to the
-		 * queue first, if it exists.  (and if it hasn't already
-		 * been marked as part of the changer.)
-		 */
-		else {
-			nchanger = malloc(sizeof(struct cdchanger),
-				M_DEVBUF, M_NOWAIT | M_ZERO);
-			if (nchanger == NULL) {
-				softc->flags &= ~CD_FLAG_CHANGER;
-				printf("cdregister: unable to malloc "
-				       "changer structure\ncdregister: "
-				       "changer support disabled\n");
-
-				/*
-				 * Yes, gotos can be gross but in this case
-				 * I think it's justified..
-				 */
-				goto cdregisterexit;
-			}
-			if (camq_init(&nchanger->devq, 1) != 0) {
-				softc->flags &= ~CD_FLAG_CHANGER;
-				printf("cdregister: changer support "
-				       "disabled\n");
-				goto cdregisterexit;
-			}
-
-			nchanger->path_id = cgd->ccb_h.path_id;
-			nchanger->target_id = cgd->ccb_h.target_id;
-
-			/* this is superfluous, but it makes things clearer */
-			nchanger->num_devices = 0;
-
-			STAILQ_INIT(&nchanger->chluns);
-
-			callout_init_mtx(&nchanger->long_handle,
-			    periph->sim->mtx, 0);
-			callout_init_mtx(&nchanger->short_handle,
-			    periph->sim->mtx, 0);
-
-			mtx_lock(&changerq_mtx);
-			num_changers++;
-			STAILQ_INSERT_TAIL(&changerq, nchanger,
-					   changer_links);
-			mtx_unlock(&changerq_mtx);
-			
-			/*
-			 * Create a path with lun id 0, and see if we can
-			 * find a matching device
-			 */
-			status = xpt_create_path(&path, /*periph*/ periph,
-						 cgd->ccb_h.path_id,
-						 cgd->ccb_h.target_id, 0);
-
-			/*
-			 * If we were able to allocate the path, and if we
-			 * find a matching device and it isn't already
-			 * marked as part of a changer, then we add it to
-			 * the current changer.
-			 */
-			if ((status == CAM_REQ_CMP)
-			 && ((nperiph = cam_periph_find(path, "cd")) != NULL)
-			 && ((((struct cd_softc *)periph->softc)->flags &
-			       CD_FLAG_CHANGER) == 0)) {
-				struct cd_softc *nsoftc;
-
-				nsoftc = (struct cd_softc *)nperiph->softc;
-
-				nsoftc->flags |= CD_FLAG_CHANGER;
-				nchanger->num_devices++;
-				if (camq_resize(&nchanger->devq,
-				    nchanger->num_devices) != CAM_REQ_CMP) {
-					printf("cdregister: camq_resize "
-					       "failed, changer support may "
-					       "be messed up\n");
-				}
-				nsoftc->changer = nchanger;
-				nsoftc->pinfo.index = CAM_UNQUEUED_INDEX;
-
-				STAILQ_INSERT_TAIL(&nchanger->chluns,
-						   nsoftc, changer_links);
-				xpt_free_path(path);
-			} else if (status == CAM_REQ_CMP)
-				xpt_free_path(path);
-			else {
-				printf("cdregister: unable to allocate path\n"
-				       "cdregister: changer support may be "
-				       "broken\n");
-			}
-
-			softc->changer = nchanger;
-			softc->pinfo.index = CAM_UNQUEUED_INDEX;
-			nchanger->num_devices++;
-			if (camq_resize(&nchanger->devq,
-			    nchanger->num_devices) != CAM_REQ_CMP) {
-				printf("cdregister: camq_resize "
-				       "failed, changer support may "
-				       "be messed up\n");
-			}
-			STAILQ_INSERT_TAIL(&nchanger->chluns, softc,
-					   changer_links);
-		}
-	}
-
-	/*
 	 * Schedule a periodic media polling events.
 	 */
-	callout_init_mtx(&softc->mediapoll_c, periph->sim->mtx, 0);
+	callout_init_mtx(&softc->mediapoll_c, cam_periph_mtx(periph), 0);
 	if ((softc->flags & CD_FLAG_DISC_REMOVABLE) &&
-	    (softc->flags & CD_FLAG_CHANGER) == 0 &&
 	    (cgd->inq_flags & SID_AEN) == 0 &&
-	    cd_poll_period != 0)
-		callout_reset(&softc->mediapoll_c, cd_poll_period * hz,
-		    cdmediapoll, periph);
+	    cd_poll_period != 0) {
+		callout_reset_sbt(&softc->mediapoll_c, cd_poll_period * SBT_1S,
+		    0, cdmediapoll, periph, C_PREL(1));
+	}
 
-cdregisterexit:
+	/* Released after probe when disk_create() call pass it to GEOM. */
+	cam_periph_hold_boot(periph);
 
-	if ((softc->flags & CD_FLAG_CHANGER) == 0)
-		xpt_schedule(periph, CAM_PRIORITY_DEV);
-	else
-		cdschedule(periph, CAM_PRIORITY_DEV);
-
+	xpt_schedule(periph, CAM_PRIORITY_DEV);
 	return(CAM_REQ_CMP);
 }
 
@@ -1083,22 +736,14 @@ static int
 cdopen(struct disk *dp)
 {
 	struct cam_periph *periph;
-	struct cd_softc *softc;
 	int error;
 
 	periph = (struct cam_periph *)dp->d_drv1;
-	softc = (struct cd_softc *)periph->softc;
 
-	if (cam_periph_acquire(periph) != CAM_REQ_CMP)
+	if (cam_periph_acquire(periph) != 0)
 		return(ENXIO);
 
 	cam_periph_lock(periph);
-
-	if (softc->flags & CD_FLAG_INVALID) {
-		cam_periph_release_locked(periph);
-		cam_periph_unlock(periph);
-		return(ENXIO);
-	}
 
 	if ((error = cam_periph_hold(periph, PRIBIO | PCATCH)) != 0) {
 		cam_periph_release_locked(periph);
@@ -1114,7 +759,7 @@ cdopen(struct disk *dp)
 	 * if we don't have media, but then we don't allow anything but the
 	 * CDIOCEJECT/CDIOCCLOSE ioctls if there is no media.
 	 */
-	cdcheckmedia(periph);
+	cdcheckmedia(periph, /*do_wait*/ true);
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("leaving cdopen\n"));
 	cam_periph_unhold(periph);
@@ -1164,256 +809,11 @@ cdclose(struct disk *dp)
 	return (0);
 }
 
-static void
-cdshorttimeout(void *arg)
-{
-	struct cdchanger *changer;
-
-	changer = (struct cdchanger *)arg;
-
-	/* Always clear the short timeout flag, since that's what we're in */
-	changer->flags &= ~CHANGER_SHORT_TMOUT_SCHED;
-
-	/*
-	 * Check to see if there is any more pending or outstanding I/O for
-	 * this device.  If not, move it out of the active slot.
-	 */
-	if ((bioq_first(&changer->cur_device->bio_queue) == NULL)
-	 && (changer->cur_device->outstanding_cmds == 0)) {
-		changer->flags |= CHANGER_MANUAL_CALL;
-		cdrunchangerqueue(changer);
-	}
-}
-
-/*
- * This is a wrapper for xpt_schedule.  It only applies to changers.
- */
-static void
-cdschedule(struct cam_periph *periph, int priority)
-{
-	struct cd_softc *softc;
-
-	softc = (struct cd_softc *)periph->softc;
-
-	/*
-	 * If this device isn't currently queued, and if it isn't
-	 * the active device, then we queue this device and run the
-	 * changer queue if there is no timeout scheduled to do it.
-	 * If this device is the active device, just schedule it
-	 * to run again.  If this device is queued, there should be
-	 * a timeout in place already that will make sure it runs.
-	 */
-	if ((softc->pinfo.index == CAM_UNQUEUED_INDEX) 
-	 && ((softc->flags & CD_FLAG_ACTIVE) == 0)) {
-		/*
-		 * We don't do anything with the priority here.
-		 * This is strictly a fifo queue.
-		 */
-		softc->pinfo.priority = CAM_PRIORITY_NORMAL;
-		softc->pinfo.generation = ++softc->changer->devq.generation;
-		camq_insert(&softc->changer->devq, (cam_pinfo *)softc);
-
-		/*
-		 * Since we just put a device in the changer queue,
-		 * check and see if there is a timeout scheduled for
-		 * this changer.  If so, let the timeout handle
-		 * switching this device into the active slot.  If
-		 * not, manually call the timeout routine to
-		 * bootstrap things.
-		 */
-		if (((softc->changer->flags & CHANGER_TIMEOUT_SCHED)==0)
-		 && ((softc->changer->flags & CHANGER_NEED_TIMEOUT)==0)
-		 && ((softc->changer->flags & CHANGER_SHORT_TMOUT_SCHED)==0)){
-			softc->changer->flags |= CHANGER_MANUAL_CALL;
-			cdrunchangerqueue(softc->changer);
-		}
-	} else if ((softc->flags & CD_FLAG_ACTIVE)
-		&& ((softc->flags & CD_FLAG_SCHED_ON_COMP) == 0))
-		xpt_schedule(periph, priority);
-}
-
-static void
-cdrunchangerqueue(void *arg)
-{
-	struct cd_softc *softc;
-	struct cdchanger *changer;
-	int called_from_timeout;
-
-	changer = (struct cdchanger *)arg;
-
-	/*
-	 * If we have NOT been called from cdstrategy() or cddone(), and
-	 * instead from a timeout routine, go ahead and clear the
-	 * timeout flag.
-	 */
-	if ((changer->flags & CHANGER_MANUAL_CALL) == 0) {
-		changer->flags &= ~CHANGER_TIMEOUT_SCHED;
-		called_from_timeout = 1;
-	} else
-		called_from_timeout = 0;
-
-	/* Always clear the manual call flag */
-	changer->flags &= ~CHANGER_MANUAL_CALL;
-
-	/* nothing to do if the queue is empty */
-	if (changer->devq.entries <= 0) {
-		return;
-	}
-
-	/*
-	 * If the changer queue is frozen, that means we have an active
-	 * device.
-	 */
-	if (changer->devq.qfrozen_cnt > 0) {
-
-		/*
-		 * We always need to reset the frozen count and clear the
-		 * active flag.
-		 */
-		changer->devq.qfrozen_cnt--;
-		changer->cur_device->flags &= ~CD_FLAG_ACTIVE;
-		changer->cur_device->flags &= ~CD_FLAG_SCHED_ON_COMP;
-
-		if (changer->cur_device->outstanding_cmds > 0) {
-			changer->cur_device->flags |= CD_FLAG_SCHED_ON_COMP;
-			changer->cur_device->bufs_left = 
-				changer->cur_device->outstanding_cmds;
-			if (called_from_timeout) {
-				callout_reset(&changer->long_handle,
-			            changer_max_busy_seconds * hz,
-				    cdrunchangerqueue, changer);
-				changer->flags |= CHANGER_TIMEOUT_SCHED;
-			}
-			return;
-		}
-
-		/*
-		 * Check to see whether the current device has any I/O left
-		 * to do.  If so, requeue it at the end of the queue.  If
-		 * not, there is no need to requeue it.
-		 */
-		if (bioq_first(&changer->cur_device->bio_queue) != NULL) {
-
-			changer->cur_device->pinfo.generation =
-				++changer->devq.generation;
-			camq_insert(&changer->devq,
-				(cam_pinfo *)changer->cur_device);
-		} 
-	}
-
-	softc = (struct cd_softc *)camq_remove(&changer->devq, CAMQ_HEAD);
-
-	changer->cur_device = softc;
-
-	changer->devq.qfrozen_cnt++;
-	softc->flags |= CD_FLAG_ACTIVE;
-
-	/* Just in case this device is waiting */
-	wakeup(&softc->changer);
-	xpt_schedule(softc->periph, CAM_PRIORITY_NORMAL);
-
-	/*
-	 * Get rid of any pending timeouts, and set a flag to schedule new
-	 * ones so this device gets its full time quantum.
-	 */
-	if (changer->flags & CHANGER_TIMEOUT_SCHED) {
-		callout_stop(&changer->long_handle);
-		changer->flags &= ~CHANGER_TIMEOUT_SCHED;
-	}
-
-	if (changer->flags & CHANGER_SHORT_TMOUT_SCHED) {
-		callout_stop(&changer->short_handle);
-		changer->flags &= ~CHANGER_SHORT_TMOUT_SCHED;
-	}
-
-	/*
-	 * We need to schedule timeouts, but we only do this after the
-	 * first transaction has completed.  This eliminates the changer
-	 * switch time.
-	 */
-	changer->flags |= CHANGER_NEED_TIMEOUT;
-}
-
-static void
-cdchangerschedule(struct cd_softc *softc)
-{
-	struct cdchanger *changer;
-
-	changer = softc->changer;
-
-	/*
-	 * If this is a changer, and this is the current device,
-	 * and this device has at least the minimum time quantum to
-	 * run, see if we can switch it out.
-	 */
-	if ((softc->flags & CD_FLAG_ACTIVE) 
-	 && ((changer->flags & CHANGER_SHORT_TMOUT_SCHED) == 0)
-	 && ((changer->flags & CHANGER_NEED_TIMEOUT) == 0)) {
-		/*
-		 * We try three things here.  The first is that we
-		 * check to see whether the schedule on completion
-		 * flag is set.  If it is, we decrement the number
-		 * of buffers left, and if it's zero, we reschedule.
-		 * Next, we check to see whether the pending buffer
-		 * queue is empty and whether there are no
-		 * outstanding transactions.  If so, we reschedule.
-		 * Next, we see if the pending buffer queue is empty.
-		 * If it is, we set the number of buffers left to
-		 * the current active buffer count and set the
-		 * schedule on complete flag.
-		 */
-		if (softc->flags & CD_FLAG_SCHED_ON_COMP) {
-		 	if (--softc->bufs_left == 0) {
-				softc->changer->flags |=
-					CHANGER_MANUAL_CALL;
-				softc->flags &= ~CD_FLAG_SCHED_ON_COMP;
-				cdrunchangerqueue(softc->changer);
-			}
-		} else if ((bioq_first(&softc->bio_queue) == NULL)
-		        && (softc->outstanding_cmds == 0)) {
-			softc->changer->flags |= CHANGER_MANUAL_CALL;
-			cdrunchangerqueue(softc->changer);
-		}
-	} else if ((softc->changer->flags & CHANGER_NEED_TIMEOUT) 
-		&& (softc->flags & CD_FLAG_ACTIVE)) {
-
-		/*
-		 * Now that the first transaction to this
-		 * particular device has completed, we can go ahead
-		 * and schedule our timeouts.
-		 */
-		if ((changer->flags & CHANGER_TIMEOUT_SCHED) == 0) {
-			callout_reset(&changer->long_handle,
-			    changer_max_busy_seconds * hz,
-			    cdrunchangerqueue, changer);
-			changer->flags |= CHANGER_TIMEOUT_SCHED;
-		} else
-			printf("cdchangerschedule: already have a long"
-			       " timeout!\n");
-
-		if ((changer->flags & CHANGER_SHORT_TMOUT_SCHED) == 0) {
-			callout_reset(&changer->short_handle,
-			    changer_min_busy_seconds * hz,
-			    cdshorttimeout, changer);
-			changer->flags |= CHANGER_SHORT_TMOUT_SCHED;
-		} else
-			printf("cdchangerschedule: already have a short "
-			       "timeout!\n");
-
-		/*
-		 * We just scheduled timeouts, no need to schedule
-		 * more.
-		 */
-		changer->flags &= ~CHANGER_NEED_TIMEOUT;
-
-	}
-}
-
 static int
 cdrunccb(union ccb *ccb, int (*error_routine)(union ccb *ccb,
-					      u_int32_t cam_flags,
-					      u_int32_t sense_flags),
-	 u_int32_t cam_flags, u_int32_t sense_flags)
+					      uint32_t cam_flags,
+					      uint32_t sense_flags),
+	 uint32_t cam_flags, uint32_t sense_flags)
 {
 	struct cd_softc *softc;
 	struct cam_periph *periph;
@@ -1425,49 +825,8 @@ cdrunccb(union ccb *ccb, int (*error_routine)(union ccb *ccb,
 	error = cam_periph_runccb(ccb, error_routine, cam_flags, sense_flags,
 				  softc->disk->d_devstat);
 
-	if (softc->flags & CD_FLAG_CHANGER)
-		cdchangerschedule(softc);
-
 	return(error);
 }
-
-static union ccb *
-cdgetccb(struct cam_periph *periph, u_int32_t priority)
-{
-	struct cd_softc *softc;
-
-	softc = (struct cd_softc *)periph->softc;
-
-	if (softc->flags & CD_FLAG_CHANGER) {
-		/*
-		 * This should work the first time this device is woken up,
-		 * but just in case it doesn't, we use a while loop.
-		 */
-		while ((softc->flags & CD_FLAG_ACTIVE) == 0) {
-			/*
-			 * If this changer isn't already queued, queue it up.
-			 */
-			if (softc->pinfo.index == CAM_UNQUEUED_INDEX) {
-				softc->pinfo.priority = CAM_PRIORITY_NORMAL;
-				softc->pinfo.generation =
-					++softc->changer->devq.generation;
-				camq_insert(&softc->changer->devq,
-					    (cam_pinfo *)softc);
-			}
-			if (((softc->changer->flags & CHANGER_TIMEOUT_SCHED)==0)
-			 && ((softc->changer->flags & CHANGER_NEED_TIMEOUT)==0)
-			 && ((softc->changer->flags
-			      & CHANGER_SHORT_TMOUT_SCHED)==0)) {
-				softc->changer->flags |= CHANGER_MANUAL_CALL;
-				cdrunchangerqueue(softc->changer);
-			} else
-				cam_periph_sleep(periph, &softc->changer,
-				    PRIBIO, "cgticb", 0);
-		}
-	}
-	return(cam_periph_getccb(periph, priority));
-}
-
 
 /*
  * Actually translate the requested transfer into one the physical driver
@@ -1490,25 +849,10 @@ cdstrategy(struct bio *bp)
 	/*
 	 * If the device has been made invalid, error out
 	 */
-	if ((softc->flags & CD_FLAG_INVALID)) {
+	if ((periph->flags & CAM_PERIPH_INVALID) != 0) {
 		cam_periph_unlock(periph);
 		biofinish(bp, NULL, ENXIO);
 		return;
-	}
-
-        /*
-	 * If we don't have valid media, look for it before trying to
-	 * schedule the I/O.
-	 */
-	if ((softc->flags & CD_FLAG_VALID_MEDIA) == 0) {
-		int error;
-
-		error = cdcheckmedia(periph);
-		if (error != 0) {
-			cam_periph_unlock(periph);
-			biofinish(bp, NULL, error);
-			return;
-		}
 	}
 
 	/*
@@ -1516,14 +860,14 @@ cdstrategy(struct bio *bp)
 	 */
 	bioq_disksort(&softc->bio_queue, bp);
 
-	/*
-	 * Schedule ourselves for performing the work.  We do things
-	 * differently for changers.
+        /*
+	 * If we don't know that we have valid media, schedule the media
+	 * check first.  The I/O will get executed after the media check.
 	 */
-	if ((softc->flags & CD_FLAG_CHANGER) == 0)
-		xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+	if ((softc->flags & CD_FLAG_VALID_MEDIA) == 0)
+		cdcheckmedia(periph, /*do_wait*/ false);
 	else
-		cdschedule(periph, CAM_PRIORITY_NORMAL);
+		xpt_schedule(periph, CAM_PRIORITY_NORMAL);
 
 	cam_periph_unlock(periph);
 	return;
@@ -1535,8 +879,8 @@ cdstart(struct cam_periph *periph, union ccb *start_ccb)
 	struct cd_softc *softc;
 	struct bio *bp;
 	struct ccb_scsiio *csio;
-	struct scsi_read_capacity_data *rcap;
 
+	cam_periph_assert(periph, MA_OWNED);
 	softc = (struct cd_softc *)periph->softc;
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("entering cdstart\n"));
@@ -1545,14 +889,7 @@ cdstart(struct cam_periph *periph, union ccb *start_ccb)
 	case CD_STATE_NORMAL:
 	{
 		bp = bioq_first(&softc->bio_queue);
-		if (periph->immediate_priority <= periph->pinfo.priority) {
-			start_ccb->ccb_h.ccb_state = CD_CCB_WAITING;
-
-			SLIST_INSERT_HEAD(&periph->ccb_list, &start_ccb->ccb_h,
-					  periph_links.sle);
-			periph->immediate_priority = CAM_PRIORITY_NONE;
-			wakeup(&periph->ccb_list);
-		} else if (bp == NULL) {
+		if (bp == NULL) {
 			if (softc->tur) {
 				softc->tur = 0;
 				csio = &start_ccb->csio;
@@ -1573,6 +910,23 @@ cdstart(struct cam_periph *periph, union ccb *start_ccb)
 				cam_periph_release_locked(periph);
 			}
 			bioq_remove(&softc->bio_queue, bp);
+
+			if ((bp->bio_cmd != BIO_READ) &&
+			    (bp->bio_cmd != BIO_WRITE)) {
+				biofinish(bp, NULL, EOPNOTSUPP);
+				xpt_release_ccb(start_ccb);
+				return;
+			}
+
+			if (softc->params.blksize == 0) {
+				/*
+				 * Something went utterly wrong.
+				 * Avoid integer divide fault below.
+				 */
+				biofinish(bp, NULL, ENXIO);
+				xpt_release_ccb(start_ccb);
+				return;
+			}
 
 			scsi_read_write(&start_ccb->csio,
 					/*retries*/ cd_retry_count,
@@ -1600,7 +954,6 @@ cdstart(struct cam_periph *periph, union ccb *start_ccb)
 			}
 			start_ccb->ccb_h.ccb_state = CD_CCB_BUFFER_IO;
 
-			
 			LIST_INSERT_HEAD(&softc->pending_ccbs,
 					 &start_ccb->ccb_h, periph_links.le);
 			softc->outstanding_cmds++;
@@ -1616,25 +969,47 @@ cdstart(struct cam_periph *periph, union ccb *start_ccb)
 
 			xpt_action(start_ccb);
 		}
-		if (bp != NULL || softc->tur ||
-		    periph->immediate_priority != CAM_PRIORITY_NONE) {
+		if (bp != NULL || softc->tur) {
 			/* Have more work to do, so ensure we stay scheduled */
-			xpt_schedule(periph, min(CAM_PRIORITY_NORMAL,
-			    periph->immediate_priority));
+			xpt_schedule(periph, CAM_PRIORITY_NORMAL);
 		}
 		break;
 	}
 	case CD_STATE_PROBE:
+	case CD_STATE_MEDIA_SIZE:
 	{
+		struct scsi_read_capacity_data *rcap;
 
 		rcap = (struct scsi_read_capacity_data *)malloc(sizeof(*rcap),
 		    M_SCSICD, M_NOWAIT | M_ZERO);
 		if (rcap == NULL) {
 			xpt_print(periph->path,
-			    "cdstart: Couldn't malloc read_capacity data\n");
-			/* cd_free_periph??? */
+			    "%s: Couldn't malloc read_capacity data\n",
+			    __func__);
+			xpt_release_ccb(start_ccb);
+			/*
+			 * We can't probe because we can't allocate memory,
+			 * so invalidate the peripheral.  The system probably
+			 * has larger problems at this stage.  If we've
+			 * already probed (and are re-probing capacity), we
+			 * don't need to invalidate.
+			 *
+			 * XXX KDM need to reset probe state and kick out
+			 * pending I/O.
+			 */
+			if (softc->state == CD_STATE_PROBE)
+				cam_periph_invalidate(periph);
 			break;
 		}
+
+		/*
+		 * Set the default capacity and sector size to something that
+		 * GEOM can handle.  This will get reset when a read capacity
+		 * completes successfully.
+		 */
+		softc->disk->d_sectorsize = 2048;
+		softc->disk->d_mediasize = 0;
+
 		csio = &start_ccb->csio;
 		scsi_read_capacity(csio,
 				   /*retries*/ cd_retry_count,
@@ -1644,7 +1019,108 @@ cdstart(struct cam_periph *periph, union ccb *start_ccb)
 				   SSD_FULL_SIZE,
 				   /*timeout*/20000);
 		start_ccb->ccb_h.ccb_bp = NULL;
-		start_ccb->ccb_h.ccb_state = CD_CCB_PROBE;
+		if (softc->state == CD_STATE_PROBE)
+			start_ccb->ccb_h.ccb_state = CD_CCB_PROBE;
+		else
+			start_ccb->ccb_h.ccb_state = CD_CCB_MEDIA_SIZE;
+		xpt_action(start_ccb);
+		break;
+	}
+	case CD_STATE_MEDIA_ALLOW:
+	case CD_STATE_MEDIA_PREVENT:
+	{
+		/*
+		 * If the CD is already locked, we don't need to do this.
+		 * Move on to the capacity check.
+		 */
+		if (softc->state == CD_STATE_MEDIA_PREVENT
+		 && (softc->flags & CD_FLAG_DISC_LOCKED) != 0) {
+			softc->state = CD_STATE_MEDIA_SIZE;
+			xpt_release_ccb(start_ccb);
+			xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+			break;
+		}
+
+		scsi_prevent(&start_ccb->csio,
+			     /*retries*/ cd_retry_count,
+			     /*cbfcnp*/ cddone,
+			     /*tag_action*/ MSG_SIMPLE_Q_TAG,
+			     /*action*/ (softc->state == CD_STATE_MEDIA_ALLOW) ?
+					PR_ALLOW : PR_PREVENT,
+			     /*sense_len*/ SSD_FULL_SIZE,
+			     /*timeout*/ 60000);
+
+		start_ccb->ccb_h.ccb_bp = NULL;
+		if (softc->state == CD_STATE_MEDIA_ALLOW)
+			start_ccb->ccb_h.ccb_state = CD_CCB_MEDIA_ALLOW;
+		else
+			start_ccb->ccb_h.ccb_state = CD_CCB_MEDIA_PREVENT;
+		xpt_action(start_ccb);
+		break;
+	}
+	case CD_STATE_MEDIA_TOC_HDR: {
+		struct ioc_toc_header *toch;
+
+		bzero(&softc->toc, sizeof(softc->toc));
+
+		toch = &softc->toc.header;
+
+		scsi_read_toc(&start_ccb->csio,
+			      /*retries*/ cd_retry_count,
+			      /*cbfcnp*/ cddone,
+			      /*tag_action*/ MSG_SIMPLE_Q_TAG,
+			      /*byte1_flags*/ 0,
+			      /*format*/ SRTOC_FORMAT_TOC,
+			      /*track*/ 0,
+			      /*data_ptr*/ (uint8_t *)toch,
+			      /*dxfer_len*/ sizeof(*toch),
+			      /*sense_len*/ SSD_FULL_SIZE,
+			      /*timeout*/ 50000);
+		start_ccb->ccb_h.ccb_bp = NULL;
+		start_ccb->ccb_h.ccb_state = CD_CCB_MEDIA_TOC_HDR;
+		xpt_action(start_ccb);
+		break;
+	}
+	case CD_STATE_MEDIA_TOC_FULL: {
+		bzero(&softc->toc, sizeof(softc->toc));
+
+		scsi_read_toc(&start_ccb->csio,
+			      /*retries*/ cd_retry_count,
+			      /*cbfcnp*/ cddone,
+			      /*tag_action*/ MSG_SIMPLE_Q_TAG,
+			      /*byte1_flags*/ 0,
+			      /*format*/ SRTOC_FORMAT_TOC,
+			      /*track*/ 0,
+			      /*data_ptr*/ (uint8_t *)&softc->toc,
+			      /*dxfer_len*/ softc->toc_read_len ?
+					    softc->toc_read_len :
+					    sizeof(softc->toc),
+			      /*sense_len*/ SSD_FULL_SIZE,
+			      /*timeout*/ 50000);
+		start_ccb->ccb_h.ccb_bp = NULL;
+		start_ccb->ccb_h.ccb_state = CD_CCB_MEDIA_TOC_FULL;
+		xpt_action(start_ccb);
+		break;
+	}
+	case CD_STATE_MEDIA_TOC_LEAD: {
+		struct cd_toc_single *leadout;
+
+		leadout = &softc->leadout;
+		bzero(leadout, sizeof(*leadout));
+
+		scsi_read_toc(&start_ccb->csio,
+			      /*retries*/ cd_retry_count,
+			      /*cbfcnp*/ cddone,
+			      /*tag_action*/ MSG_SIMPLE_Q_TAG,
+			      /*byte1_flags*/ CD_MSF,
+			      /*format*/ SRTOC_FORMAT_TOC,
+			      /*track*/ LEADOUT,
+			      /*data_ptr*/ (uint8_t *)leadout,
+			      /*dxfer_len*/ sizeof(*leadout),
+			      /*sense_len*/ SSD_FULL_SIZE,
+			      /*timeout*/ 50000);
+		start_ccb->ccb_h.ccb_bp = NULL;
+		start_ccb->ccb_h.ccb_state = CD_CCB_MEDIA_TOC_LEAD;
 		xpt_action(start_ccb);
 		break;
 	}
@@ -1653,12 +1129,13 @@ cdstart(struct cam_periph *periph, union ccb *start_ccb)
 
 static void
 cddone(struct cam_periph *periph, union ccb *done_ccb)
-{ 
+{
 	struct cd_softc *softc;
 	struct ccb_scsiio *csio;
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("entering cddone\n"));
 
+	cam_periph_assert(periph, MA_OWNED);
 	softc = (struct cd_softc *)periph->softc;
 	csio = &done_ccb->csio;
 
@@ -1708,7 +1185,7 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 			bp->bio_error = 0;
 			if (bp->bio_resid != 0) {
 				/*
-				 * Short transfer ??? 
+				 * Short transfer ???
 				 * XXX: not sure this is correct for partial
 				 * transfers at EOM
 				 */
@@ -1719,40 +1196,22 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 		LIST_REMOVE(&done_ccb->ccb_h, periph_links.le);
 		softc->outstanding_cmds--;
 
-		if (softc->flags & CD_FLAG_CHANGER)
-			cdchangerschedule(softc);
-
 		biofinish(bp, NULL, 0);
 		break;
 	}
 	case CD_CCB_PROBE:
 	{
 		struct	   scsi_read_capacity_data *rdcap;
-		char	   announce_buf[120]; /*
-					       * Currently (9/30/97) the 
-					       * longest possible announce 
-					       * buffer is 108 bytes, for the 
-					       * first error case below.  
-					       * That is 39 bytes for the 
-					       * basic string, 16 bytes for the
-					       * biggest sense key (hardware 
-					       * error), 52 bytes for the
-					       * text of the largest sense 
-					       * qualifier valid for a CDROM,
-					       * (0x72, 0x03 or 0x04,
-					       * 0x03), and one byte for the
-					       * null terminating character.
-					       * To allow for longer strings, 
-					       * the announce buffer is 120
-					       * bytes.
-					       */
+		char	   *announce_buf;
 		struct	   cd_params *cdp;
 		int error;
 
 		cdp = &softc->params;
+		announce_buf = softc->announce_temp;
+		bzero(announce_buf, CD_ANNOUNCETMP_SZ);
 
 		rdcap = (struct scsi_read_capacity_data *)csio->data_ptr;
-		
+
 		cdp->disksize = scsi_4btoul (rdcap->addr) + 1;
 		cdp->blksize = scsi_4btoul (rdcap->length);
 
@@ -1763,11 +1222,11 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 		if ((csio->ccb_h.status & CAM_STATUS_MASK) == CAM_REQ_CMP ||
 		    (error = cderror(done_ccb, CAM_RETRY_SELTO,
 				SF_RETRY_UA | SF_NO_PRINT)) == 0) {
-
-			snprintf(announce_buf, sizeof(announce_buf),
-				"cd present [%lu x %lu byte records]",
-				cdp->disksize, (u_long)cdp->blksize);
-
+			snprintf(announce_buf, CD_ANNOUNCETMP_SZ,
+			    "%juMB (%ju %u byte sectors)",
+			    ((uintmax_t)cdp->disksize * cdp->blksize) /
+			     (1024 * 1024),
+			    (uintmax_t)cdp->disksize, cdp->blksize);
 		} else {
 			if (error == ERESTART) {
 				/*
@@ -1791,12 +1250,7 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 						 /*getcount_only*/0);
 
 				status = done_ccb->ccb_h.status;
-
-				xpt_setup_ccb(&cgd.ccb_h, 
-					      done_ccb->ccb_h.path,
-					      CAM_PRIORITY_NORMAL);
-				cgd.ccb_h.func_code = XPT_GDEV_TYPE;
-				xpt_action((union ccb *)&cgd);
+				xpt_gdev_type(&cgd, done_ccb->ccb_h.path);
 
 				if (scsi_extract_sense_ccb(done_ccb,
 				    &error_code, &sense_key, &asc, &ascq))
@@ -1809,9 +1263,12 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 				 * CDROM or WORM device, as long as it
 				 * doesn't return a "Logical unit not
 				 * supported" (0x25) error.
+				 *
+				 * 25/0: LOGICAL UNIT NOT SUPPORTED
 				 */
 				if ((have_sense) && (asc != 0x25)
-				 && (error_code == SSD_CURRENT_ERROR)) {
+				 && (error_code == SSD_CURRENT_ERROR
+				  || error_code == SSD_DESC_CURRENT_ERROR)) {
 					const char *sense_key_desc;
 					const char *asc_desc;
 
@@ -1820,20 +1277,20 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 							&sense_key_desc,
 							&asc_desc);
 					snprintf(announce_buf,
-					    sizeof(announce_buf),
+					    CD_ANNOUNCETMP_SZ,
 						"Attempt to query device "
 						"size failed: %s, %s",
 						sense_key_desc,
 						asc_desc);
- 				} else if ((have_sense == 0) 
- 				      && ((status & CAM_STATUS_MASK) ==
- 					   CAM_SCSI_STATUS_ERROR)
- 				      && (csio->scsi_status ==
- 					  SCSI_STATUS_BUSY)) {
- 					snprintf(announce_buf,
- 					    sizeof(announce_buf),
- 					    "Attempt to query device "
- 					    "size failed: SCSI Status: %s",
+				} else if ((have_sense == 0)
+				      && ((status & CAM_STATUS_MASK) ==
+					   CAM_SCSI_STATUS_ERROR)
+				      && (csio->scsi_status ==
+					  SCSI_STATUS_BUSY)) {
+					snprintf(announce_buf,
+					    CD_ANNOUNCETMP_SZ,
+					    "Attempt to query device "
+					    "size failed: SCSI Status: %s",
 					    scsi_status_string(csio));
 				} else if (SID_TYPE(&cgd.inq_data) == T_CDROM) {
 					/*
@@ -1844,7 +1301,7 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 					 * don't support CDROM commands.
 					 * If we have sense information, go
 					 * ahead and print it out.
-					 * Otherwise, just say that we 
+					 * Otherwise, just say that we
 					 * couldn't attach.
 					 */
 
@@ -1868,31 +1325,35 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 					 */
 					cam_periph_invalidate(periph);
 
-					announce_buf[0] = '\0';
+					announce_buf = NULL;
 				} else {
-
 					/*
 					 * Invalidate this peripheral.
 					 */
 					cam_periph_invalidate(periph);
-					announce_buf[0] = '\0';
+					announce_buf = NULL;
 				}
 			}
 		}
 		free(rdcap, M_SCSICD);
-		if (announce_buf[0] != '\0') {
-			xpt_announce_periph(periph, announce_buf);
-			xpt_announce_quirks(periph, softc->quirks,
+		if (announce_buf != NULL) {
+			struct sbuf sb;
+
+			sbuf_new(&sb, softc->announce_buf, CD_ANNOUNCE_SZ,
+			    SBUF_FIXEDLEN);
+			xpt_announce_periph_sbuf(periph, &sb, announce_buf);
+			xpt_announce_quirks_sbuf(periph, &sb, softc->quirks,
 			    CD_Q_BIT_STRING);
-			if (softc->flags & CD_FLAG_CHANGER)
-				cdchangerschedule(softc);
+			sbuf_finish(&sb);
+			sbuf_putbuf(&sb);
+
 			/*
 			 * Create our sysctl variables, now that we know
 			 * we have successfully attached.
 			 */
 			taskqueue_enqueue(taskqueue_thread,&softc->sysctl_task);
 		}
-		softc->state = CD_STATE_NORMAL;		
+		softc->state = CD_STATE_NORMAL;
 		/*
 		 * Since our peripheral may be invalidated by an error
 		 * above or an external event, we must release our CCB
@@ -1902,22 +1363,21 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 		 * operation.
 		 */
 		xpt_release_ccb(done_ccb);
-		cam_periph_unhold(periph);
-		return;
-	}
-	case CD_CCB_WAITING:
-	{
-		/* Caller will release the CCB */
-		CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, 
-			  ("trying to wakeup ccbwait\n"));
 
-		wakeup(&done_ccb->ccb_h.cbfcnp);
+		/*
+		 * We'll release this reference once GEOM calls us back via
+		 * cddiskgonecb(), telling us that our provider has been freed.
+		 */
+		if (cam_periph_acquire(periph) == 0)
+			disk_create(softc->disk, DISK_VERSION);
+
+		cam_periph_release_boot(periph);
+		cam_periph_release_locked(periph);
 		return;
 	}
 	case CD_CCB_TUR:
 	{
 		if ((done_ccb->ccb_h.status & CAM_STATUS_MASK) != CAM_REQ_CMP) {
-
 			if (cderror(done_ccb, CAM_RETRY_SELTO,
 			    SF_RETRY_UA | SF_NO_RECOVERY | SF_NO_PRINT) ==
 			    ERESTART)
@@ -1931,6 +1391,294 @@ cddone(struct cam_periph *periph, union ccb *done_ccb)
 		}
 		xpt_release_ccb(done_ccb);
 		cam_periph_release_locked(periph);
+		return;
+	}
+	case CD_CCB_MEDIA_ALLOW:
+	case CD_CCB_MEDIA_PREVENT:
+	{
+		int error;
+		int is_prevent;
+
+		error = 0;
+
+		if ((done_ccb->ccb_h.status & CAM_STATUS_MASK) != CAM_REQ_CMP) {
+			error = cderror(done_ccb, CAM_RETRY_SELTO,
+			    SF_RETRY_UA | SF_NO_PRINT);
+		}
+		if (error == ERESTART)
+			return;
+		if ((done_ccb->ccb_h.status & CAM_DEV_QFRZN) != 0)
+			cam_release_devq(done_ccb->ccb_h.path,
+					 /*relsim_flags*/0,
+					 /*reduction*/0,
+					 /*timeout*/0,
+					 /*getcount_only*/0);
+
+		/*
+		 * Note that just like the original cdcheckmedia(), we do
+		 * a prevent without failing the whole operation if the
+		 * prevent fails.  We try, but keep going if it doesn't
+		 * work.
+		 */
+
+		if ((done_ccb->ccb_h.ccb_state & CD_CCB_TYPE_MASK) ==
+		     CD_CCB_MEDIA_PREVENT)
+			is_prevent = 1;
+		else
+			is_prevent = 0;
+
+		xpt_release_ccb(done_ccb);
+
+		if (is_prevent != 0) {
+			if (error == 0)
+				softc->flags |= CD_FLAG_DISC_LOCKED;
+			else
+				softc->flags &= ~CD_FLAG_DISC_LOCKED;
+			softc->state = CD_STATE_MEDIA_SIZE;
+			xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+		} else {
+			if (error == 0)
+				softc->flags &= ~CD_FLAG_DISC_LOCKED;
+			softc->state = CD_STATE_NORMAL;
+			if (bioq_first(&softc->bio_queue) != NULL)
+				xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+		}
+		return;
+	}
+	case CD_CCB_MEDIA_SIZE:
+	{
+		struct scsi_read_capacity_data *rdcap;
+		int error;
+
+		error = 0;
+		if ((csio->ccb_h.status & CAM_STATUS_MASK) != CAM_REQ_CMP) {
+			error = cderror(done_ccb, CAM_RETRY_SELTO,
+			    SF_RETRY_UA | SF_NO_PRINT);
+		}
+		if (error == ERESTART)
+			return;
+		if ((done_ccb->ccb_h.status & CAM_DEV_QFRZN) != 0)
+			cam_release_devq(done_ccb->ccb_h.path,
+					 /*relsim_flags*/0,
+					 /*reduction*/0,
+					 /*timeout*/0,
+					 /*getcount_only*/0);
+		rdcap = (struct scsi_read_capacity_data *)csio->data_ptr;
+
+		if (error == 0) {
+			softc->params.disksize =scsi_4btoul(rdcap->addr) + 1;
+			softc->params.blksize  = scsi_4btoul(rdcap->length);
+
+			/* Make sure we got at least some block size. */
+			if (softc->params.blksize == 0)
+				error = EIO;
+			/*
+			 * SCSI-3 mandates that the reported blocksize shall be
+			 * 2048.  Older drives sometimes report funny values,
+			 * trim it down to 2048, or other parts of the kernel
+			 * will get confused.
+			 *
+			 * XXX we leave drives alone that might report 512
+			 * bytes, as well as drives reporting more weird
+			 * sizes like perhaps 4K.
+			 */
+			if (softc->params.blksize > 2048
+			 && softc->params.blksize <= 2352)
+				softc->params.blksize = 2048;
+		}
+		free(rdcap, M_SCSICD);
+
+		if (error == 0) {
+			softc->disk->d_sectorsize = softc->params.blksize;
+			softc->disk->d_mediasize =
+			    (off_t)softc->params.blksize *
+			    softc->params.disksize;
+			softc->flags |= CD_FLAG_VALID_MEDIA;
+			softc->state = CD_STATE_MEDIA_TOC_HDR;
+		} else {
+			softc->flags &= ~(CD_FLAG_VALID_MEDIA |
+					  CD_FLAG_VALID_TOC);
+			bioq_flush(&softc->bio_queue, NULL, EINVAL);
+			softc->state = CD_STATE_MEDIA_ALLOW;
+			cdmediaprobedone(periph);
+		}
+		xpt_release_ccb(done_ccb);
+		xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+		return;
+	}
+	case CD_CCB_MEDIA_TOC_HDR:
+	case CD_CCB_MEDIA_TOC_FULL:
+	case CD_CCB_MEDIA_TOC_LEAD:
+	{
+		int error;
+		struct ioc_toc_header *toch;
+		int num_entries;
+		int cdindex;
+
+		error = 0;
+
+		if ((done_ccb->ccb_h.status & CAM_STATUS_MASK) != CAM_REQ_CMP) {
+			error = cderror(done_ccb, CAM_RETRY_SELTO,
+			    SF_RETRY_UA | SF_NO_PRINT);
+		}
+		if (error == ERESTART)
+			return;
+
+		if ((done_ccb->ccb_h.status & CAM_DEV_QFRZN) != 0)
+			cam_release_devq(done_ccb->ccb_h.path,
+					 /*relsim_flags*/0,
+					 /*reduction*/0,
+					 /*timeout*/0,
+					 /*getcount_only*/0);
+
+		/*
+		 * We will get errors here for media that doesn't have a table
+		 * of contents.  According to the MMC-3 spec: "When a Read
+		 * TOC/PMA/ATIP command is presented for a DDCD/CD-R/RW media,
+		 * where the first TOC has not been recorded (no complete
+		 * session) and the Format codes 0000b, 0001b, or 0010b are
+		 * specified, this command shall be rejected with an INVALID
+		 * FIELD IN CDB.  Devices that are not capable of reading an
+		 * incomplete session on DDC/CD-R/RW media shall report
+		 * CANNOT READ MEDIUM - INCOMPATIBLE FORMAT."
+		 *
+		 * So this isn't fatal if we can't read the table of contents,
+		 * it just means that the user won't be able to issue the
+		 * play tracks ioctl, and likely lots of other stuff won't
+		 * work either.  They need to burn the CD before we can do
+		 * a whole lot with it.  So we don't print anything here if
+		 * we get an error back.
+		 *
+		 * We also bail out if the drive doesn't at least give us
+		 * the full TOC header.
+		 */
+		if ((error != 0)
+		 || ((csio->dxfer_len - csio->resid) <
+		      sizeof(struct ioc_toc_header))) {
+			softc->flags &= ~CD_FLAG_VALID_TOC;
+			bzero(&softc->toc, sizeof(softc->toc));
+			/*
+			 * Failing the TOC read is not an error.
+			 */
+			softc->state = CD_STATE_NORMAL;
+			xpt_release_ccb(done_ccb);
+
+			cdmediaprobedone(periph);
+
+			/*
+			 * Go ahead and schedule I/O execution if there is
+			 * anything in the queue.  It'll probably get
+			 * kicked out with an error.
+			 */
+			if (bioq_first(&softc->bio_queue) != NULL)
+				xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+			return;
+		}
+
+		/*
+		 * Note that this is NOT the storage location used for the
+		 * leadout!
+		 */
+		toch = &softc->toc.header;
+
+		if (softc->quirks & CD_Q_BCD_TRACKS) {
+			toch->starting_track = bcd2bin(toch->starting_track);
+			toch->ending_track = bcd2bin(toch->ending_track);
+		}
+
+		/* Number of TOC entries, plus leadout */
+		num_entries = toch->ending_track - toch->starting_track + 2;
+		cdindex = toch->starting_track + num_entries - 1;
+
+		if ((done_ccb->ccb_h.ccb_state & CD_CCB_TYPE_MASK) ==
+		     CD_CCB_MEDIA_TOC_HDR) {
+			if (num_entries <= 0 ||
+			    num_entries > nitems(softc->toc.entries)) {
+				softc->flags &= ~CD_FLAG_VALID_TOC;
+				bzero(&softc->toc, sizeof(softc->toc));
+				/*
+				 * Failing the TOC read is not an error.
+				 */
+				softc->state = CD_STATE_NORMAL;
+				xpt_release_ccb(done_ccb);
+
+				cdmediaprobedone(periph);
+
+				/*
+				 * Go ahead and schedule I/O execution if
+				 * there is anything in the queue.  It'll
+				 * probably get kicked out with an error.
+				 */
+				if (bioq_first(&softc->bio_queue) != NULL)
+					xpt_schedule(periph,
+					    CAM_PRIORITY_NORMAL);
+			} else {
+				softc->toc_read_len = num_entries *
+				    sizeof(struct cd_toc_entry);
+				softc->toc_read_len += sizeof(*toch);
+
+				softc->state = CD_STATE_MEDIA_TOC_FULL;
+				xpt_release_ccb(done_ccb);
+				xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+			}
+
+			return;
+		} else if ((done_ccb->ccb_h.ccb_state & CD_CCB_TYPE_MASK) ==
+			    CD_CCB_MEDIA_TOC_LEAD) {
+			struct cd_toc_single *leadout;
+
+			leadout = (struct cd_toc_single *)csio->data_ptr;
+			softc->toc.entries[cdindex - toch->starting_track] =
+			    leadout->entry;
+		} else if (((done_ccb->ccb_h.ccb_state & CD_CCB_TYPE_MASK) ==
+			    CD_CCB_MEDIA_TOC_FULL)
+			&& (cdindex == toch->ending_track + 1)) {
+			/*
+			 * XXX KDM is this necessary?  Probably only if the
+			 * drive doesn't return leadout information with the
+			 * table of contents.
+			 */
+			softc->state = CD_STATE_MEDIA_TOC_LEAD;
+			xpt_release_ccb(done_ccb);
+			xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+			return;
+		}
+
+		if (softc->quirks & CD_Q_BCD_TRACKS) {
+			for (cdindex = 0; cdindex < num_entries - 1; cdindex++){
+				softc->toc.entries[cdindex].track =
+				    bcd2bin(softc->toc.entries[cdindex].track);
+			}
+		}
+
+		softc->flags |= CD_FLAG_VALID_TOC;
+		/* If the first track is audio, correct sector size. */
+		if ((softc->toc.entries[0].control & 4) == 0) {
+			softc->disk->d_sectorsize =softc->params.blksize = 2352;
+			softc->disk->d_mediasize =
+			    (off_t)softc->params.blksize *
+			    softc->params.disksize;
+		}
+		softc->state = CD_STATE_NORMAL;
+
+		/*
+		 * We unconditionally (re)set the blocksize each time the
+		 * CD device is opened.  This is because the CD can change,
+		 * and therefore the blocksize might change.
+		 * XXX problems here if some slice or partition is still
+		 * open with the old size?
+		 */
+		if ((softc->disk->d_devstat->flags & DEVSTAT_BS_UNAVAILABLE)!=0)
+			softc->disk->d_devstat->flags &=
+			    ~DEVSTAT_BS_UNAVAILABLE;
+		softc->disk->d_devstat->block_size = softc->params.blksize;
+
+		xpt_release_ccb(done_ccb);
+
+		cdmediaprobedone(periph);
+
+		if (bioq_first(&softc->bio_queue) != NULL)
+			xpt_schedule(periph, CAM_PRIORITY_NORMAL);
 		return;
 	}
 	default:
@@ -1957,15 +1705,37 @@ cdgetpage(struct cd_mode_params *mode_params)
 static int
 cdgetpagesize(int page_num)
 {
-	int i;
+	u_int i;
 
-	for (i = 0; i < (sizeof(cd_page_size_table)/
-	     sizeof(cd_page_size_table[0])); i++) {
+	for (i = 0; i < nitems(cd_page_size_table); i++) {
 		if (cd_page_size_table[i].page == page_num)
 			return (cd_page_size_table[i].page_size);
 	}
 
 	return (-1);
+}
+
+static struct cd_toc_entry *
+te_data_get_ptr(void *irtep, u_long cmd)
+{
+	union {
+		struct ioc_read_toc_entry irte;
+#ifdef COMPAT_FREEBSD32
+		struct ioc_read_toc_entry32 irte32;
+#endif
+	} *irteup;
+
+	irteup = irtep;
+	switch (IOCPARM_LEN(cmd)) {
+	case sizeof(irteup->irte):
+		return (irteup->irte.data);
+#ifdef COMPAT_FREEBSD32
+	case sizeof(irteup->irte32):
+		return ((struct cd_toc_entry *)(uintptr_t)irteup->irte32.data);
+#endif
+	default:
+		panic("Unhandled ioctl command %ld", cmd);
+	}
 }
 
 static int
@@ -1974,7 +1744,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 
 	struct 	cam_periph *periph;
 	struct	cd_softc *softc;
-	int	nocopyout, error = 0;
+	int	error = 0;
 
 	periph = (struct cam_periph *)dp->d_drv1;
 	cam_periph_lock(periph);
@@ -2003,7 +1773,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 	 && ((cmd != CDIOCCLOSE)
 	  && (cmd != CDIOCEJECT))
 	 && (IOCGROUP(cmd) == 'c')) {
-		error = cdcheckmedia(periph);
+		error = cdcheckmedia(periph, /*do_wait*/ true);
 		if (error != 0) {
 			cam_periph_unhold(periph);
 			cam_periph_unlock(periph);
@@ -2016,9 +1786,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 	 */
 	cam_periph_unlock(periph);
 
-	nocopyout = 0;
 	switch (cmd) {
-
 	case CDIOCPLAYTRACKS:
 		{
 			struct ioc_play_track *args
@@ -2031,7 +1799,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCPLAYTRACKS\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2062,23 +1830,19 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			 */
 			if (softc->flags & CD_FLAG_VALID_TOC) {
 				union msf_lba *sentry, *eentry;
+				struct ioc_toc_header *th;
 				int st, et;
 
-				if (args->end_track <
-				    softc->toc.header.ending_track + 1)
+				th = &softc->toc.header;
+				if (args->end_track < th->ending_track + 1)
 					args->end_track++;
-				if (args->end_track >
-				    softc->toc.header.ending_track + 1)
-					args->end_track =
-					    softc->toc.header.ending_track + 1;
-				st = args->start_track -
-					softc->toc.header.starting_track;
-				et = args->end_track -
-					softc->toc.header.starting_track;
-				if ((st < 0)
-				 || (et < 0)
-			 	 || (st > (softc->toc.header.ending_track -
-				     softc->toc.header.starting_track))) {
+				if (args->end_track > th->ending_track + 1)
+					args->end_track = th->ending_track + 1;
+				st = args->start_track - th->starting_track;
+				et = args->end_track - th->starting_track;
+				if (st < 0 || et < 0 ||
+				    st > th->ending_track - th->starting_track ||
+				    et > th->ending_track - th->starting_track) {
 					error = EINVAL;
 					cam_periph_unlock(periph);
 					break;
@@ -2127,7 +1891,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCPLAYMSF\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2168,9 +1932,8 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCPLAYBLOCKS\n"));
-
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
 			if (error) {
@@ -2192,21 +1955,18 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			cam_periph_unlock(periph);
 		}
 		break;
-	case CDIOCREADSUBCHANNEL_SYSSPACE:
-		nocopyout = 1;
-		/* Fallthrough */
 	case CDIOCREADSUBCHANNEL:
 		{
 			struct ioc_read_subchannel *args
 				= (struct ioc_read_subchannel *) addr;
 			struct cd_sub_channel_info *data;
-			u_int32_t len = args->data_len;
+			uint32_t len = args->data_len;
 
-			data = malloc(sizeof(struct cd_sub_channel_info), 
+			data = malloc(sizeof(struct cd_sub_channel_info),
 				      M_SCSICD, M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCREADSUBCHANNEL\n"));
 
 			if ((len > sizeof(struct cd_sub_channel_info)) ||
@@ -2230,7 +1990,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			if (error) {
 				free(data, M_SCSICD);
 				cam_periph_unlock(periph);
-	 			break;
+				break;
 			}
 			if (softc->quirks & CD_Q_BCD_TRACKS)
 				data->what.track_info.track_number =
@@ -2239,13 +1999,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 				data->header.data_len[1] +
 				sizeof(struct cd_sub_channel_header)));
 			cam_periph_unlock(periph);
-			if (nocopyout == 0) {
-				if (copyout(data, args->data, len) != 0) {
-					error = EFAULT;
-				}
-			} else {
-				bcopy(data, args->data, len);
-			}
+			error = copyout(data, args->data, len);
 			free(data, M_SCSICD);
 		}
 		break;
@@ -2258,10 +2012,10 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 				    M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOREADTOCHEADER\n"));
 
-			error = cdreadtoc(periph, 0, 0, (u_int8_t *)th, 
+			error = cdreadtoc(periph, 0, 0, (uint8_t *)th,
 				          sizeof (*th), /*sense_flags*/SF_NO_PRINT);
 			if (error) {
 				free(th, M_SCSICD);
@@ -2272,7 +2026,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 				/* we are going to have to convert the BCD
 				 * encoding on the cd to what is expected
 				 */
-				th->starting_track = 
+				th->starting_track =
 					bcd2bin(th->starting_track);
 				th->ending_track = bcd2bin(th->ending_track);
 			}
@@ -2283,20 +2037,23 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 		}
 		break;
 	case CDIOREADTOCENTRYS:
+#ifdef COMPAT_FREEBSD32
+	case CDIOREADTOCENTRYS_32:
+#endif
 		{
 			struct cd_tocdata *data;
 			struct cd_toc_single *lead;
 			struct ioc_read_toc_entry *te =
 				(struct ioc_read_toc_entry *) addr;
 			struct ioc_toc_header *th;
-			u_int32_t len, readlen, idx, num;
-			u_int32_t starting_track = te->starting_track;
+			uint32_t len, readlen, idx, num;
+			uint32_t starting_track = te->starting_track;
 
 			data = malloc(sizeof(*data), M_SCSICD, M_WAITOK | M_ZERO);
 			lead = malloc(sizeof(*lead), M_SCSICD, M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOREADTOCENTRYS\n"));
 
 			if (te->data_len < sizeof(struct cd_toc_entry)
@@ -2313,7 +2070,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			}
 
 			th = &data->header;
-			error = cdreadtoc(periph, 0, 0, (u_int8_t *)th, 
+			error = cdreadtoc(periph, 0, 0, (uint8_t *)th,
 					  sizeof (*th), /*sense_flags*/0);
 			if (error) {
 				free(data, M_SCSICD);
@@ -2371,7 +2128,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			if (readlen > 0) {
 				error = cdreadtoc(periph, te->address_format,
 						  starting_track,
-						  (u_int8_t *)data,
+						  (uint8_t *)data,
 						  readlen + sizeof (*th),
 						  /*sense_flags*/0);
 				if (error) {
@@ -2388,7 +2145,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 				th->ending_track = bcd2bin(th->ending_track);
 			if (idx == th->ending_track + 1) {
 				error = cdreadtoc(periph, te->address_format,
-						  LEADOUT, (u_int8_t *)lead,
+						  LEADOUT, (uint8_t *)lead,
 						  sizeof(*lead),
 						  /*sense_flags*/0);
 				if (error) {
@@ -2397,7 +2154,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 					cam_periph_unlock(periph);
 					break;
 				}
-				data->entries[idx - starting_track] = 
+				data->entries[idx - starting_track] =
 					lead->entry;
 			}
 			if (softc->quirks & CD_Q_BCD_TRACKS) {
@@ -2408,7 +2165,8 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			}
 
 			cam_periph_unlock(periph);
-			error = copyout(data->entries, te->data, len);
+			error = copyout(data->entries, te_data_get_ptr(te, cmd),
+			    len);
 			free(data, M_SCSICD);
 			free(lead, M_SCSICD);
 		}
@@ -2419,12 +2177,12 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			struct ioc_read_toc_single_entry *te =
 				(struct ioc_read_toc_single_entry *) addr;
 			struct ioc_toc_header *th;
-			u_int32_t track;
+			uint32_t track;
 
 			data = malloc(sizeof(*data), M_SCSICD, M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOREADTOCENTRY\n"));
 
 			if (te->address_format != CD_MSF_FORMAT
@@ -2438,7 +2196,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			}
 
 			th = &data->header;
-			error = cdreadtoc(periph, 0, 0, (u_int8_t *)th,
+			error = cdreadtoc(periph, 0, 0, (uint8_t *)th,
 					  sizeof (*th), /*sense_flags*/0);
 			if (error) {
 				free(data, M_SCSICD);
@@ -2470,7 +2228,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			}
 
 			error = cdreadtoc(periph, te->address_format, track,
-					  (u_int8_t *)data, sizeof(*data),
+					  (uint8_t *)data, sizeof(*data),
 					  /*sense_flags*/0);
 			if (error) {
 				free(data, M_SCSICD);
@@ -2493,11 +2251,11 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			union cd_pages *page;
 
 			params.alloc_len = sizeof(union cd_mode_data_6_10);
-			params.mode_buf = malloc(params.alloc_len, M_SCSICD, 
+			params.mode_buf = malloc(params.alloc_len, M_SCSICD,
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCSETPATCH\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2508,9 +2266,9 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			}
 			page = cdgetpage(&params);
 
-			page->audio.port[LEFT_PORT].channels = 
+			page->audio.port[LEFT_PORT].channels =
 				arg->patch[0];
-			page->audio.port[RIGHT_PORT].channels = 
+			page->audio.port[RIGHT_PORT].channels =
 				arg->patch[1];
 			page->audio.port[2].channels = arg->patch[2];
 			page->audio.port[3].channels = arg->patch[3];
@@ -2526,11 +2284,11 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			union cd_pages *page;
 
 			params.alloc_len = sizeof(union cd_mode_data_6_10);
-			params.mode_buf = malloc(params.alloc_len, M_SCSICD, 
+			params.mode_buf = malloc(params.alloc_len, M_SCSICD,
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCGETVOL\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2541,9 +2299,9 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			}
 			page = cdgetpage(&params);
 
-			arg->vol[LEFT_PORT] = 
+			arg->vol[LEFT_PORT] =
 				page->audio.port[LEFT_PORT].volume;
-			arg->vol[RIGHT_PORT] = 
+			arg->vol[RIGHT_PORT] =
 				page->audio.port[RIGHT_PORT].volume;
 			arg->vol[2] = page->audio.port[2].volume;
 			arg->vol[3] = page->audio.port[3].volume;
@@ -2558,11 +2316,11 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			union cd_pages *page;
 
 			params.alloc_len = sizeof(union cd_mode_data_6_10);
-			params.mode_buf = malloc(params.alloc_len, M_SCSICD, 
+			params.mode_buf = malloc(params.alloc_len, M_SCSICD,
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCSETVOL\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2574,10 +2332,10 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			page = cdgetpage(&params);
 
 			page->audio.port[LEFT_PORT].channels = CHANNEL_0;
-			page->audio.port[LEFT_PORT].volume = 
+			page->audio.port[LEFT_PORT].volume =
 				arg->vol[LEFT_PORT];
 			page->audio.port[RIGHT_PORT].channels = CHANNEL_1;
-			page->audio.port[RIGHT_PORT].volume = 
+			page->audio.port[RIGHT_PORT].volume =
 				arg->vol[RIGHT_PORT];
 			page->audio.port[2].volume = arg->vol[2];
 			page->audio.port[3].volume = arg->vol[3];
@@ -2596,7 +2354,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCSETMONO\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2607,9 +2365,9 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			}
 			page = cdgetpage(&params);
 
-			page->audio.port[LEFT_PORT].channels = 
+			page->audio.port[LEFT_PORT].channels =
 				LEFT_CHANNEL | RIGHT_CHANNEL;
-			page->audio.port[RIGHT_PORT].channels = 
+			page->audio.port[RIGHT_PORT].channels =
 				LEFT_CHANNEL | RIGHT_CHANNEL;
 			page->audio.port[2].channels = 0;
 			page->audio.port[3].channels = 0;
@@ -2628,7 +2386,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCSETSTEREO\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2639,9 +2397,9 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 			}
 			page = cdgetpage(&params);
 
-			page->audio.port[LEFT_PORT].channels = 
+			page->audio.port[LEFT_PORT].channels =
 				LEFT_CHANNEL;
-			page->audio.port[RIGHT_PORT].channels = 
+			page->audio.port[RIGHT_PORT].channels =
 				RIGHT_CHANNEL;
 			page->audio.port[2].channels = 0;
 			page->audio.port[3].channels = 0;
@@ -2660,7 +2418,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCSETMUTE\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2690,7 +2448,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCSETLEFT\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2720,7 +2478,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 						 M_WAITOK | M_ZERO);
 
 			cam_periph_lock(periph);
-			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE, 
+			CAM_DEBUG(periph->path, CAM_DEBUG_SUBTRACE,
 				  ("trying to do CDIOCSETRIGHT\n"));
 
 			error = cdgetmode(periph, &params, AUDIO_PAGE);
@@ -2794,12 +2552,12 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 		break;
 	case CDRIOCREADSPEED:
 		cam_periph_lock(periph);
-		error = cdsetspeed(periph, *(u_int32_t *)addr, CDR_MAX_SPEED);
+		error = cdsetspeed(periph, *(uint32_t *)addr, CDR_MAX_SPEED);
 		cam_periph_unlock(periph);
 		break;
 	case CDRIOCWRITESPEED:
 		cam_periph_lock(periph);
-		error = cdsetspeed(periph, CDR_MAX_SPEED, *(u_int32_t *)addr);
+		error = cdsetspeed(periph, CDR_MAX_SPEED, *(uint32_t *)addr);
 		cam_periph_unlock(periph);
 		break;
 	case CDRIOCGETBLOCKSIZE:
@@ -2842,7 +2600,7 @@ cdioctl(struct disk *dp, u_long cmd, void *addr, int flag, struct thread *td)
 
 	cam_periph_lock(periph);
 	cam_periph_unhold(periph);
-	
+
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("leaving cdioctl\n"));
 	if (error && bootverbose) {
 		printf("scsi_cd.c::ioctl cmd=%08lx error=%d\n", cmd, error);
@@ -2861,25 +2619,26 @@ cdprevent(struct cam_periph *periph, int action)
 
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("entering cdprevent\n"));
 
+	cam_periph_assert(periph, MA_OWNED);
 	softc = (struct cd_softc *)periph->softc;
-	
+
 	if (((action == PR_ALLOW)
 	  && (softc->flags & CD_FLAG_DISC_LOCKED) == 0)
 	 || ((action == PR_PREVENT)
 	  && (softc->flags & CD_FLAG_DISC_LOCKED) != 0)) {
 		return;
 	}
-	    
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
 
-	scsi_prevent(&ccb->csio, 
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
+
+	scsi_prevent(&ccb->csio,
 		     /*retries*/ cd_retry_count,
-		     cddone,
+		     /*cbfcnp*/NULL,
 		     MSG_SIMPLE_Q_TAG,
 		     action,
 		     SSD_FULL_SIZE,
 		     /* timeout */60000);
-	
+
 	error = cdrunccb(ccb, cderror, /*cam_flags*/CAM_RETRY_SELTO,
 			/*sense_flags*/SF_RETRY_UA|SF_NO_PRINT);
 
@@ -2893,211 +2652,69 @@ cdprevent(struct cam_periph *periph, int action)
 	}
 }
 
+static void
+cdmediaprobedone(struct cam_periph *periph)
+{
+	struct cd_softc *softc;
+
+	cam_periph_assert(periph, MA_OWNED);
+	softc = (struct cd_softc *)periph->softc;
+
+	softc->flags &= ~CD_FLAG_MEDIA_SCAN_ACT;
+
+	if ((softc->flags & CD_FLAG_MEDIA_WAIT) != 0) {
+		softc->flags &= ~CD_FLAG_MEDIA_WAIT;
+		wakeup(&softc->toc);
+	}
+	cam_periph_release_locked(periph);
+}
+
 /*
  * XXX: the disk media and sector size is only really able to change
  * XXX: while the device is closed.
  */
-static int
-cdcheckmedia(struct cam_periph *periph)
-{
-	struct cd_softc *softc;
-	struct ioc_toc_header *toch;
-	struct cd_toc_single leadout;
-	u_int32_t size, toclen;
-	int error, num_entries, cdindex;
-
-	softc = (struct cd_softc *)periph->softc;
-
-	cdprevent(periph, PR_PREVENT);
-	softc->disk->d_sectorsize = 2048;
-	softc->disk->d_mediasize = 0;
-
-	/*
-	 * Get the disc size and block size.  If we can't get it, we don't
-	 * have media, most likely.
-	 */
-	if ((error = cdsize(periph, &size)) != 0) {
-		softc->flags &= ~(CD_FLAG_VALID_MEDIA|CD_FLAG_VALID_TOC);
-		cdprevent(periph, PR_ALLOW);
-		return (error);
-	} else {
-		softc->flags |= CD_FLAG_SAW_MEDIA | CD_FLAG_VALID_MEDIA;
-		softc->disk->d_sectorsize = softc->params.blksize;
-		softc->disk->d_mediasize =
-		    (off_t)softc->params.blksize * softc->params.disksize;
-	}
-
-	/*
-	 * Now we check the table of contents.  This (currently) is only
-	 * used for the CDIOCPLAYTRACKS ioctl.  It may be used later to do
-	 * things like present a separate entry in /dev for each track,
-	 * like that acd(4) driver does.
-	 */
-	bzero(&softc->toc, sizeof(softc->toc));
-	toch = &softc->toc.header;
-	/*
-	 * We will get errors here for media that doesn't have a table of
-	 * contents.  According to the MMC-3 spec: "When a Read TOC/PMA/ATIP
-	 * command is presented for a DDCD/CD-R/RW media, where the first TOC
-	 * has not been recorded (no complete session) and the Format codes
-	 * 0000b, 0001b, or 0010b are specified, this command shall be rejected
-	 * with an INVALID FIELD IN CDB.  Devices that are not capable of
-	 * reading an incomplete session on DDC/CD-R/RW media shall report
-	 * CANNOT READ MEDIUM - INCOMPATIBLE FORMAT."
-	 *
-	 * So this isn't fatal if we can't read the table of contents, it
-	 * just means that the user won't be able to issue the play tracks
-	 * ioctl, and likely lots of other stuff won't work either.  They
-	 * need to burn the CD before we can do a whole lot with it.  So
-	 * we don't print anything here if we get an error back.
-	 */
-	error = cdreadtoc(periph, 0, 0, (u_int8_t *)toch, sizeof(*toch),
-			  SF_NO_PRINT);
-	/*
-	 * Errors in reading the table of contents aren't fatal, we just
-	 * won't have a valid table of contents cached.
-	 */
-	if (error != 0) {
-		error = 0;
-		bzero(&softc->toc, sizeof(softc->toc));
-		goto bailout;
-	}
-
-	if (softc->quirks & CD_Q_BCD_TRACKS) {
-		toch->starting_track = bcd2bin(toch->starting_track);
-		toch->ending_track = bcd2bin(toch->ending_track);
-	}
-
-	/* Number of TOC entries, plus leadout */
-	num_entries = (toch->ending_track - toch->starting_track) + 2;
-
-	if (num_entries <= 0)
-		goto bailout;
-
-	toclen = num_entries * sizeof(struct cd_toc_entry);
-
-	error = cdreadtoc(periph, CD_MSF_FORMAT, toch->starting_track,
-			  (u_int8_t *)&softc->toc, toclen + sizeof(*toch),
-			  SF_NO_PRINT);
-	if (error != 0) {
-		error = 0;
-		bzero(&softc->toc, sizeof(softc->toc));
-		goto bailout;
-	}
-
-	if (softc->quirks & CD_Q_BCD_TRACKS) {
-		toch->starting_track = bcd2bin(toch->starting_track);
-		toch->ending_track = bcd2bin(toch->ending_track);
-	}
-	/*
-	 * XXX KDM is this necessary?  Probably only if the drive doesn't
-	 * return leadout information with the table of contents.
-	 */
-	cdindex = toch->starting_track + num_entries -1;
-	if (cdindex == toch->ending_track + 1) {
-
-		error = cdreadtoc(periph, CD_MSF_FORMAT, LEADOUT, 
-				  (u_int8_t *)&leadout, sizeof(leadout),
-				  SF_NO_PRINT);
-		if (error != 0) {
-			error = 0;
-			goto bailout;
-		}
-		softc->toc.entries[cdindex - toch->starting_track] =
-			leadout.entry;
-	}
-	if (softc->quirks & CD_Q_BCD_TRACKS) {
-		for (cdindex = 0; cdindex < num_entries - 1; cdindex++) {
-			softc->toc.entries[cdindex].track =
-				bcd2bin(softc->toc.entries[cdindex].track);
-		}
-	}
-
-	softc->flags |= CD_FLAG_VALID_TOC;
-
-	/* If the first track is audio, correct sector size. */
-	if ((softc->toc.entries[0].control & 4) == 0) {
-		softc->disk->d_sectorsize = softc->params.blksize = 2352;
-		softc->disk->d_mediasize =
-		    (off_t)softc->params.blksize * softc->params.disksize;
-	}
-
-bailout:
-
-	/*
-	 * We unconditionally (re)set the blocksize each time the
-	 * CD device is opened.  This is because the CD can change,
-	 * and therefore the blocksize might change.
-	 * XXX problems here if some slice or partition is still
-	 * open with the old size?
-	 */
-	if ((softc->disk->d_devstat->flags & DEVSTAT_BS_UNAVAILABLE) != 0)
-		softc->disk->d_devstat->flags &= ~DEVSTAT_BS_UNAVAILABLE;
-	softc->disk->d_devstat->block_size = softc->params.blksize;
-
-	return (error);
-}
 
 static int
-cdsize(struct cam_periph *periph, u_int32_t *size)
+cdcheckmedia(struct cam_periph *periph, bool do_wait)
 {
 	struct cd_softc *softc;
-	union ccb *ccb;
-	struct scsi_read_capacity_data *rcap_buf;
 	int error;
 
-	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("entering cdsize\n"));
-
+	cam_periph_assert(periph, MA_OWNED);
 	softc = (struct cd_softc *)periph->softc;
-             
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	error = 0;
 
-	/* XXX Should be M_WAITOK */
-	rcap_buf = malloc(sizeof(struct scsi_read_capacity_data), 
-			  M_SCSICD, M_NOWAIT | M_ZERO);
-	if (rcap_buf == NULL)
-		return (ENOMEM);
+	/* Released by cdmediaprobedone(). */
+	error = cam_periph_acquire(periph);
+	if (error != 0)
+		return (error);
 
-	scsi_read_capacity(&ccb->csio, 
-			   /*retries*/ cd_retry_count,
-			   cddone,
-			   MSG_SIMPLE_Q_TAG,
-			   rcap_buf,
-			   SSD_FULL_SIZE,
-			   /* timeout */20000);
+	if (do_wait)
+		softc->flags |= CD_FLAG_MEDIA_WAIT;
+	if ((softc->flags & CD_FLAG_MEDIA_SCAN_ACT) == 0) {
+		softc->state = CD_STATE_MEDIA_PREVENT;
+		softc->flags |= CD_FLAG_MEDIA_SCAN_ACT;
+		xpt_schedule(periph, CAM_PRIORITY_NORMAL);
+	}
+	if (!do_wait)
+		return (0);
 
-	error = cdrunccb(ccb, cderror, /*cam_flags*/CAM_RETRY_SELTO,
-			 /*sense_flags*/SF_RETRY_UA|SF_NO_PRINT);
+	error = msleep(&softc->toc, cam_periph_mtx(periph), PRIBIO,"cdmedia",0);
 
-	xpt_release_ccb(ccb);
-
-	softc->params.disksize = scsi_4btoul(rcap_buf->addr) + 1;
-	softc->params.blksize  = scsi_4btoul(rcap_buf->length);
-	/* Make sure we got at least some block size. */
-	if (error == 0 && softc->params.blksize == 0)
-		error = EIO;
 	/*
-	 * SCSI-3 mandates that the reported blocksize shall be 2048.
-	 * Older drives sometimes report funny values, trim it down to
-	 * 2048, or other parts of the kernel will get confused.
-	 *
-	 * XXX we leave drives alone that might report 512 bytes, as
-	 * well as drives reporting more weird sizes like perhaps 4K.
+	 * Check to see whether we have a valid size from the media.  We
+	 * may or may not have a valid TOC.
 	 */
-	if (softc->params.blksize > 2048 && softc->params.blksize <= 2352)
-		softc->params.blksize = 2048;
-
-	free(rcap_buf, M_SCSICD);
-	*size = softc->params.disksize;
+	if (error == 0 && (softc->flags & CD_FLAG_VALID_MEDIA) == 0)
+		error = EINVAL;
 
 	return (error);
-
 }
 
 static int
 cd6byteworkaround(union ccb *ccb)
 {
-	u_int8_t *cdb;
+	uint8_t *cdb;
 	struct cam_periph *periph;
 	struct cd_softc *softc;
 	struct cd_mode_params *params;
@@ -3157,9 +2774,9 @@ cd6byteworkaround(union ccb *ccb)
 		ms6 = (struct scsi_mode_sense_6 *)cdb;
 
 		bzero(&ms10, sizeof(ms10));
- 		ms10.opcode = MODE_SENSE_10;
- 		ms10.byte2 = ms6->byte2;
- 		ms10.page = ms6->page;
+		ms10.opcode = MODE_SENSE_10;
+		ms10.byte2 = ms6->byte2;
+		ms10.page = ms6->page;
 
 		/*
 		 * 10 byte mode header, block descriptor,
@@ -3244,7 +2861,7 @@ cd6byteworkaround(union ccb *ccb)
 }
 
 static int
-cderror(union ccb *ccb, u_int32_t cam_flags, u_int32_t sense_flags)
+cderror(union ccb *ccb, uint32_t cam_flags, uint32_t sense_flags)
 {
 	struct cd_softc *softc;
 	struct cam_periph *periph;
@@ -3253,25 +2870,32 @@ cderror(union ccb *ccb, u_int32_t cam_flags, u_int32_t sense_flags)
 	periph = xpt_path_periph(ccb->ccb_h.path);
 	softc = (struct cd_softc *)periph->softc;
 
-	error = 0;
+	cam_periph_assert(periph, MA_OWNED);
 
 	/*
 	 * We use a status of CAM_REQ_INVALID as shorthand -- if a 6 byte
 	 * CDB comes back with this particular error, try transforming it
 	 * into the 10 byte version.
 	 */
+	error = 0;
 	if ((ccb->ccb_h.status & CAM_STATUS_MASK) == CAM_REQ_INVALID) {
 		error = cd6byteworkaround(ccb);
 	} else if (scsi_extract_sense_ccb(ccb,
 	    &error_code, &sense_key, &asc, &ascq)) {
-		if (sense_key == SSD_KEY_ILLEGAL_REQUEST)
+		if (sense_key == SSD_KEY_ILLEGAL_REQUEST) {
 			error = cd6byteworkaround(ccb);
-		else if (sense_key == SSD_KEY_UNIT_ATTENTION &&
-		    asc == 0x28 && ascq == 0x00)
+		} else if (sense_key == SSD_KEY_UNIT_ATTENTION &&
+		    asc == 0x28 && ascq == 0x00) {
+			/* 28/0: NOT READY TO READY CHANGE, MEDIUM MAY HAVE CHANGED */
 			disk_media_changed(softc->disk, M_NOWAIT);
-		else if (sense_key == SSD_KEY_NOT_READY &&
-		    asc == 0x3a && (softc->flags & CD_FLAG_SAW_MEDIA)) {
-			softc->flags &= ~CD_FLAG_SAW_MEDIA;
+		} else if (sense_key == SSD_KEY_NOT_READY &&
+		    asc == 0x3a && (softc->flags & CD_FLAG_VALID_MEDIA)) {
+			/* 3a/0: MEDIUM NOT PRESENT */
+			/* 3a/1: MEDIUM NOT PRESENT - TRAY CLOSED */
+			/* 3a/2: MEDIUM NOT PRESENT - TRAY OPEN */
+			/* 3a/3: MEDIUM NOT PRESENT - LOADABLE */
+			/* 3a/4: MEDIUM NOT PRESENT - MEDIUM AUXILIARY MEMORY ACCESSIBLE */
+			softc->flags &= ~CD_FLAG_VALID_MEDIA;
 			disk_media_gone(softc->disk, M_NOWAIT);
 		}
 	}
@@ -3288,8 +2912,7 @@ cderror(union ccb *ccb, u_int32_t cam_flags, u_int32_t sense_flags)
 
 	if (softc->quirks & CD_Q_RETRY_BUSY)
 		sense_flags |= SF_RETRY_BUSY;
-	return (cam_periph_error(ccb, cam_flags, sense_flags, 
-				 &softc->saved_ccb));
+	return (cam_periph_error(ccb, cam_flags, sense_flags));
 }
 
 static void
@@ -3298,63 +2921,49 @@ cdmediapoll(void *arg)
 	struct cam_periph *periph = arg;
 	struct cd_softc *softc = periph->softc;
 
-	if (softc->flags & CD_FLAG_CHANGER)
-		return;
-
 	if (softc->state == CD_STATE_NORMAL && !softc->tur &&
 	    softc->outstanding_cmds == 0) {
-		if (cam_periph_acquire(periph) == CAM_REQ_CMP) {
+		if (cam_periph_acquire(periph) == 0) {
 			softc->tur = 1;
 			xpt_schedule(periph, CAM_PRIORITY_NORMAL);
 		}
 	}
+
 	/* Queue us up again */
-	if (cd_poll_period != 0)
-		callout_schedule(&softc->mediapoll_c, cd_poll_period * hz);
+	if (cd_poll_period != 0) {
+		callout_schedule_sbt(&softc->mediapoll_c,
+		    cd_poll_period * SBT_1S, 0, C_PREL(1));
+	}
 }
 
 /*
  * Read table of contents
  */
-static int 
-cdreadtoc(struct cam_periph *periph, u_int32_t mode, u_int32_t start, 
-	  u_int8_t *data, u_int32_t len, u_int32_t sense_flags)
+static int
+cdreadtoc(struct cam_periph *periph, uint32_t mode, uint32_t start,
+	  uint8_t *data, uint32_t len, uint32_t sense_flags)
 {
-	struct scsi_read_toc *scsi_cmd;
-	u_int32_t ntoc;
         struct ccb_scsiio *csio;
 	union ccb *ccb;
 	int error;
 
-	ntoc = len;
 	error = 0;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	csio = &ccb->csio;
 
-	cam_fill_csio(csio, 
-		      /* retries */ cd_retry_count, 
-		      /* cbfcnp */ cddone, 
-		      /* flags */ CAM_DIR_IN,
+	scsi_read_toc(csio,
+		      /* retries */ cd_retry_count,
+		      /* cbfcnp */ NULL,
 		      /* tag_action */ MSG_SIMPLE_Q_TAG,
+		      /* byte1_flags */ (mode == CD_MSF_FORMAT) ? CD_MSF : 0,
+		      /* format */ SRTOC_FORMAT_TOC,
+		      /* track*/ start,
 		      /* data_ptr */ data,
 		      /* dxfer_len */ len,
 		      /* sense_len */ SSD_FULL_SIZE,
-		      sizeof(struct scsi_read_toc),
- 		      /* timeout */ 50000);
-
-	scsi_cmd = (struct scsi_read_toc *)&csio->cdb_io.cdb_bytes;
-	bzero (scsi_cmd, sizeof(*scsi_cmd));
-
-	if (mode == CD_MSF_FORMAT)
-		scsi_cmd->byte2 |= CD_MSF;
-	scsi_cmd->from_track = start;
-	/* scsi_ulto2b(ntoc, (u_int8_t *)scsi_cmd->data_len); */
-	scsi_cmd->data_len[0] = (ntoc) >> 8;
-	scsi_cmd->data_len[1] = (ntoc) & 0xff;
-
-	scsi_cmd->op_code = READ_TOC;
+		      /* timeout */ 50000);
 
 	error = cdrunccb(ccb, cderror, /*cam_flags*/CAM_RETRY_SELTO,
 			 /*sense_flags*/SF_RETRY_UA | sense_flags);
@@ -3365,9 +2974,9 @@ cdreadtoc(struct cam_periph *periph, u_int32_t mode, u_int32_t start,
 }
 
 static int
-cdreadsubchannel(struct cam_periph *periph, u_int32_t mode, 
-		 u_int32_t format, int track, 
-		 struct cd_sub_channel_info *data, u_int32_t len) 
+cdreadsubchannel(struct cam_periph *periph, uint32_t mode,
+		 uint32_t format, int track,
+		 struct cd_sub_channel_info *data, uint32_t len)
 {
 	struct scsi_read_subchannel *scsi_cmd;
         struct ccb_scsiio *csio;
@@ -3376,20 +2985,20 @@ cdreadsubchannel(struct cam_periph *periph, u_int32_t mode,
 
 	error = 0;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	csio = &ccb->csio;
 
-	cam_fill_csio(csio, 
-		      /* retries */ cd_retry_count, 
-		      /* cbfcnp */ cddone, 
+	cam_fill_csio(csio,
+		      /* retries */ cd_retry_count,
+		      /* cbfcnp */ NULL,
 		      /* flags */ CAM_DIR_IN,
 		      /* tag_action */ MSG_SIMPLE_Q_TAG,
-		      /* data_ptr */ (u_int8_t *)data,
+		      /* data_ptr */ (uint8_t *)data,
 		      /* dxfer_len */ len,
 		      /* sense_len */ SSD_FULL_SIZE,
 		      sizeof(struct scsi_read_subchannel),
- 		      /* timeout */ 50000);
+		      /* timeout */ 50000);
 
 	scsi_cmd = (struct scsi_read_subchannel *)&csio->cdb_io.cdb_bytes;
 	bzero (scsi_cmd, sizeof(*scsi_cmd));
@@ -3400,7 +3009,7 @@ cdreadsubchannel(struct cam_periph *periph, u_int32_t mode,
 	scsi_cmd->byte2 = SRS_SUBQ;
 	scsi_cmd->subchan_format = format;
 	scsi_cmd->track = track;
-	scsi_ulto2b(len, (u_int8_t *)scsi_cmd->data_len);
+	scsi_ulto2b(len, (uint8_t *)scsi_cmd->data_len);
 	scsi_cmd->control = 0;
 
 	error = cdrunccb(ccb, cderror, /*cam_flags*/CAM_RETRY_SELTO,
@@ -3411,14 +3020,13 @@ cdreadsubchannel(struct cam_periph *periph, u_int32_t mode,
 	return(error);
 }
 
-
 /*
  * All MODE_SENSE requests in the cd(4) driver MUST go through this
  * routine.  See comments in cd6byteworkaround() for details.
  */
 static int
 cdgetmode(struct cam_periph *periph, struct cd_mode_params *data,
-	  u_int32_t page)
+	  uint32_t page)
 {
 	struct ccb_scsiio *csio;
 	struct cd_softc *softc;
@@ -3428,7 +3036,7 @@ cdgetmode(struct cam_periph *periph, struct cd_mode_params *data,
 
 	softc = (struct cd_softc *)periph->softc;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	csio = &ccb->csio;
 
@@ -3443,7 +3051,7 @@ cdgetmode(struct cam_periph *periph, struct cd_mode_params *data,
 
 	scsi_mode_sense_len(csio,
 			    /* retries */ cd_retry_count,
-			    /* cbfcnp */ cddone,
+			    /* cbfcnp */ NULL,
 			    /* tag_action */ MSG_SIMPLE_Q_TAG,
 			    /* dbd */ 0,
 			    /* page_code */ SMS_PAGE_CTRL_CURRENT,
@@ -3479,7 +3087,7 @@ cdgetmode(struct cam_periph *periph, struct cd_mode_params *data,
 	 * potentially access memory beyond our malloced region.
 	 */
 	if (error == 0) {
-		u_int32_t data_len;
+		uint32_t data_len;
 
 		if (data->cdb_size == 10) {
 			struct scsi_mode_header_10 *hdr10;
@@ -3527,7 +3135,7 @@ cdsetmode(struct cam_periph *periph, struct cd_mode_params *data)
 
 	softc = (struct cd_softc *)periph->softc;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	csio = &ccb->csio;
 
@@ -3545,7 +3153,7 @@ cdsetmode(struct cam_periph *periph, struct cd_mode_params *data)
 
 	if (cdb_size >= 10) {
 		struct scsi_mode_header_10 *mode_header;
-		u_int32_t data_len;
+		uint32_t data_len;
 
 		mode_header = (struct scsi_mode_header_10 *)data->mode_buf;
 
@@ -3586,7 +3194,7 @@ cdsetmode(struct cam_periph *periph, struct cd_mode_params *data)
 
 	scsi_mode_select_len(csio,
 			     /* retries */ cd_retry_count,
-			     /* cbfcnp */ cddone,
+			     /* cbfcnp */ NULL,
 			     /* tag_action */ MSG_SIMPLE_Q_TAG,
 			     /* scsi_page_fmt */ 1,
 			     /* save_pages */ 0,
@@ -3609,17 +3217,16 @@ cdsetmode(struct cam_periph *periph, struct cd_mode_params *data)
 	return (error);
 }
 
-
-static int 
-cdplay(struct cam_periph *periph, u_int32_t blk, u_int32_t len)
+static int
+cdplay(struct cam_periph *periph, uint32_t blk, uint32_t len)
 {
 	struct ccb_scsiio *csio;
 	union ccb *ccb;
 	int error;
-	u_int8_t cdb_len;
+	uint8_t cdb_len;
 
 	error = 0;
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 	csio = &ccb->csio;
 	/*
 	 * Use the smallest possible command to perform the operation.
@@ -3633,8 +3240,8 @@ cdplay(struct cam_periph *periph, u_int32_t blk, u_int32_t len)
 		scsi_cmd = (struct scsi_play_10 *)&csio->cdb_io.cdb_bytes;
 		bzero (scsi_cmd, sizeof(*scsi_cmd));
 		scsi_cmd->op_code = PLAY_10;
-		scsi_ulto4b(blk, (u_int8_t *)scsi_cmd->blk_addr);
-		scsi_ulto2b(len, (u_int8_t *)scsi_cmd->xfer_len);
+		scsi_ulto4b(blk, (uint8_t *)scsi_cmd->blk_addr);
+		scsi_ulto2b(len, (uint8_t *)scsi_cmd->xfer_len);
 		cdb_len = sizeof(*scsi_cmd);
 	} else  {
 		struct scsi_play_12 *scsi_cmd;
@@ -3642,13 +3249,13 @@ cdplay(struct cam_periph *periph, u_int32_t blk, u_int32_t len)
 		scsi_cmd = (struct scsi_play_12 *)&csio->cdb_io.cdb_bytes;
 		bzero (scsi_cmd, sizeof(*scsi_cmd));
 		scsi_cmd->op_code = PLAY_12;
-		scsi_ulto4b(blk, (u_int8_t *)scsi_cmd->blk_addr);
-		scsi_ulto4b(len, (u_int8_t *)scsi_cmd->xfer_len);
+		scsi_ulto4b(blk, (uint8_t *)scsi_cmd->blk_addr);
+		scsi_ulto4b(len, (uint8_t *)scsi_cmd->xfer_len);
 		cdb_len = sizeof(*scsi_cmd);
 	}
 	cam_fill_csio(csio,
 		      /*retries*/ cd_retry_count,
-		      cddone,
+		      /*cbfcnp*/NULL,
 		      /*flags*/CAM_DIR_NONE,
 		      MSG_SIMPLE_Q_TAG,
 		      /*dataptr*/NULL,
@@ -3666,8 +3273,8 @@ cdplay(struct cam_periph *periph, u_int32_t blk, u_int32_t len)
 }
 
 static int
-cdplaymsf(struct cam_periph *periph, u_int32_t startm, u_int32_t starts,
-	  u_int32_t startf, u_int32_t endm, u_int32_t ends, u_int32_t endf)
+cdplaymsf(struct cam_periph *periph, uint32_t startm, uint32_t starts,
+	  uint32_t startf, uint32_t endm, uint32_t ends, uint32_t endf)
 {
 	struct scsi_play_msf *scsi_cmd;
         struct ccb_scsiio *csio;
@@ -3676,20 +3283,20 @@ cdplaymsf(struct cam_periph *periph, u_int32_t startm, u_int32_t starts,
 
 	error = 0;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	csio = &ccb->csio;
 
-	cam_fill_csio(csio, 
-		      /* retries */ cd_retry_count, 
-		      /* cbfcnp */ cddone, 
+	cam_fill_csio(csio,
+		      /* retries */ cd_retry_count,
+		      /* cbfcnp */ NULL,
 		      /* flags */ CAM_DIR_NONE,
 		      /* tag_action */ MSG_SIMPLE_Q_TAG,
 		      /* data_ptr */ NULL,
 		      /* dxfer_len */ 0,
 		      /* sense_len */ SSD_FULL_SIZE,
 		      sizeof(struct scsi_play_msf),
- 		      /* timeout */ 50000);
+		      /* timeout */ 50000);
 
 	scsi_cmd = (struct scsi_play_msf *)&csio->cdb_io.cdb_bytes;
 	bzero (scsi_cmd, sizeof(*scsi_cmd));
@@ -3700,20 +3307,19 @@ cdplaymsf(struct cam_periph *periph, u_int32_t startm, u_int32_t starts,
         scsi_cmd->start_f = startf;
         scsi_cmd->end_m = endm;
         scsi_cmd->end_s = ends;
-        scsi_cmd->end_f = endf; 
+        scsi_cmd->end_f = endf;
 
 	error = cdrunccb(ccb, cderror, /*cam_flags*/CAM_RETRY_SELTO,
 			 /*sense_flags*/SF_RETRY_UA);
-	
+
 	xpt_release_ccb(ccb);
 
 	return(error);
 }
 
-
 static int
-cdplaytracks(struct cam_periph *periph, u_int32_t strack, u_int32_t sindex,
-	     u_int32_t etrack, u_int32_t eindex)
+cdplaytracks(struct cam_periph *periph, uint32_t strack, uint32_t sindex,
+	     uint32_t etrack, uint32_t eindex)
 {
 	struct scsi_play_track *scsi_cmd;
         struct ccb_scsiio *csio;
@@ -3722,20 +3328,20 @@ cdplaytracks(struct cam_periph *periph, u_int32_t strack, u_int32_t sindex,
 
 	error = 0;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	csio = &ccb->csio;
 
-	cam_fill_csio(csio, 
-		      /* retries */ cd_retry_count, 
-		      /* cbfcnp */ cddone, 
+	cam_fill_csio(csio,
+		      /* retries */ cd_retry_count,
+		      /* cbfcnp */ NULL,
 		      /* flags */ CAM_DIR_NONE,
 		      /* tag_action */ MSG_SIMPLE_Q_TAG,
 		      /* data_ptr */ NULL,
 		      /* dxfer_len */ 0,
 		      /* sense_len */ SSD_FULL_SIZE,
 		      sizeof(struct scsi_play_track),
- 		      /* timeout */ 50000);
+		      /* timeout */ 50000);
 
 	scsi_cmd = (struct scsi_play_track *)&csio->cdb_io.cdb_bytes;
 	bzero (scsi_cmd, sizeof(*scsi_cmd));
@@ -3755,7 +3361,7 @@ cdplaytracks(struct cam_periph *periph, u_int32_t strack, u_int32_t sindex,
 }
 
 static int
-cdpause(struct cam_periph *periph, u_int32_t go)
+cdpause(struct cam_periph *periph, uint32_t go)
 {
 	struct scsi_pause *scsi_cmd;
         struct ccb_scsiio *csio;
@@ -3764,20 +3370,20 @@ cdpause(struct cam_periph *periph, u_int32_t go)
 
 	error = 0;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	csio = &ccb->csio;
 
-	cam_fill_csio(csio, 
-		      /* retries */ cd_retry_count, 
-		      /* cbfcnp */ cddone, 
+	cam_fill_csio(csio,
+		      /* retries */ cd_retry_count,
+		      /* cbfcnp */ NULL,
 		      /* flags */ CAM_DIR_NONE,
 		      /* tag_action */ MSG_SIMPLE_Q_TAG,
 		      /* data_ptr */ NULL,
 		      /* dxfer_len */ 0,
 		      /* sense_len */ SSD_FULL_SIZE,
 		      sizeof(struct scsi_pause),
- 		      /* timeout */ 50000);
+		      /* timeout */ 50000);
 
 	scsi_cmd = (struct scsi_pause *)&csio->cdb_io.cdb_bytes;
 	bzero (scsi_cmd, sizeof(*scsi_cmd));
@@ -3801,11 +3407,11 @@ cdstartunit(struct cam_periph *periph, int load)
 
 	error = 0;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	scsi_start_stop(&ccb->csio,
 			/* retries */ cd_retry_count,
-			/* cbfcnp */ cddone,
+			/* cbfcnp */ NULL,
 			/* tag_action */ MSG_SIMPLE_Q_TAG,
 			/* start */ TRUE,
 			/* load_eject */ load,
@@ -3822,18 +3428,18 @@ cdstartunit(struct cam_periph *periph, int load)
 }
 
 static int
-cdstopunit(struct cam_periph *periph, u_int32_t eject)
+cdstopunit(struct cam_periph *periph, uint32_t eject)
 {
 	union ccb *ccb;
 	int error;
 
 	error = 0;
 
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	scsi_start_stop(&ccb->csio,
 			/* retries */ cd_retry_count,
-			/* cbfcnp */ cddone,
+			/* cbfcnp */ NULL,
 			/* tag_action */ MSG_SIMPLE_Q_TAG,
 			/* start */ FALSE,
 			/* load_eject */ eject,
@@ -3850,7 +3456,7 @@ cdstopunit(struct cam_periph *periph, u_int32_t eject)
 }
 
 static int
-cdsetspeed(struct cam_periph *periph, u_int32_t rdspeed, u_int32_t wrspeed)
+cdsetspeed(struct cam_periph *periph, uint32_t rdspeed, uint32_t wrspeed)
 {
 	struct scsi_set_speed *scsi_cmd;
 	struct ccb_scsiio *csio;
@@ -3858,7 +3464,7 @@ cdsetspeed(struct cam_periph *periph, u_int32_t rdspeed, u_int32_t wrspeed)
 	int error;
 
 	error = 0;
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 	csio = &ccb->csio;
 
 	/* Preserve old behavior: units in multiples of CDROM speed */
@@ -3869,14 +3475,14 @@ cdsetspeed(struct cam_periph *periph, u_int32_t rdspeed, u_int32_t wrspeed)
 
 	cam_fill_csio(csio,
 		      /* retries */ cd_retry_count,
-		      /* cbfcnp */ cddone,
+		      /* cbfcnp */ NULL,
 		      /* flags */ CAM_DIR_NONE,
 		      /* tag_action */ MSG_SIMPLE_Q_TAG,
 		      /* data_ptr */ NULL,
 		      /* dxfer_len */ 0,
 		      /* sense_len */ SSD_FULL_SIZE,
 		      sizeof(struct scsi_set_speed),
- 		      /* timeout */ 50000);
+		      /* timeout */ 50000);
 
 	scsi_cmd = (struct scsi_set_speed *)&csio->cdb_io.cdb_bytes;
 	bzero(scsi_cmd, sizeof(*scsi_cmd));
@@ -3897,8 +3503,8 @@ static int
 cdreportkey(struct cam_periph *periph, struct dvd_authinfo *authinfo)
 {
 	union ccb *ccb;
-	u_int8_t *databuf;
-	u_int32_t lba;
+	uint8_t *databuf;
+	uint32_t lba;
 	int error;
 	int length;
 
@@ -3940,11 +3546,11 @@ cdreportkey(struct cam_periph *periph, struct dvd_authinfo *authinfo)
 		databuf = NULL;
 
 	cam_periph_lock(periph);
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	scsi_report_key(&ccb->csio,
 			/* retries */ cd_retry_count,
-			/* cbfcnp */ cddone,
+			/* cbfcnp */ NULL,
 			/* tag_action */ MSG_SIMPLE_Q_TAG,
 			/* lba */ lba,
 			/* agid */ authinfo->agid,
@@ -4056,7 +3662,7 @@ static int
 cdsendkey(struct cam_periph *periph, struct dvd_authinfo *authinfo)
 {
 	union ccb *ccb;
-	u_int8_t *databuf;
+	uint8_t *databuf;
 	int length;
 	int error;
 
@@ -4071,7 +3677,7 @@ cdsendkey(struct cam_periph *periph, struct dvd_authinfo *authinfo)
 
 		challenge_data = malloc(length, M_DEVBUF, M_WAITOK | M_ZERO);
 
-		databuf = (u_int8_t *)challenge_data;
+		databuf = (uint8_t *)challenge_data;
 
 		scsi_ulto2b(length - sizeof(challenge_data->data_len),
 			    challenge_data->data_len);
@@ -4088,7 +3694,7 @@ cdsendkey(struct cam_periph *periph, struct dvd_authinfo *authinfo)
 
 		key2_data = malloc(length, M_DEVBUF, M_WAITOK | M_ZERO);
 
-		databuf = (u_int8_t *)key2_data;
+		databuf = (uint8_t *)key2_data;
 
 		scsi_ulto2b(length - sizeof(key2_data->data_len),
 			    key2_data->data_len);
@@ -4105,7 +3711,7 @@ cdsendkey(struct cam_periph *periph, struct dvd_authinfo *authinfo)
 
 		rpc_data = malloc(length, M_DEVBUF, M_WAITOK | M_ZERO);
 
-		databuf = (u_int8_t *)rpc_data;
+		databuf = (uint8_t *)rpc_data;
 
 		scsi_ulto2b(length - sizeof(rpc_data->data_len),
 			    rpc_data->data_len);
@@ -4118,11 +3724,11 @@ cdsendkey(struct cam_periph *periph, struct dvd_authinfo *authinfo)
 	}
 
 	cam_periph_lock(periph);
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	scsi_send_key(&ccb->csio,
 		      /* retries */ cd_retry_count,
-		      /* cbfcnp */ cddone,
+		      /* cbfcnp */ NULL,
 		      /* tag_action */ MSG_SIMPLE_Q_TAG,
 		      /* agid */ authinfo->agid,
 		      /* key_format */ authinfo->format,
@@ -4147,8 +3753,8 @@ static int
 cdreaddvdstructure(struct cam_periph *periph, struct dvd_struct *dvdstruct)
 {
 	union ccb *ccb;
-	u_int8_t *databuf;
-	u_int32_t address;
+	uint8_t *databuf;
+	uint32_t address;
 	int error;
 	int length;
 
@@ -4222,11 +3828,11 @@ cdreaddvdstructure(struct cam_periph *periph, struct dvd_struct *dvdstruct)
 		databuf = NULL;
 
 	cam_periph_lock(periph);
-	ccb = cdgetccb(periph, CAM_PRIORITY_NORMAL);
+	ccb = cam_periph_getccb(periph, CAM_PRIORITY_NORMAL);
 
 	scsi_read_dvd_structure(&ccb->csio,
 				/* retries */ cd_retry_count,
-				/* cbfcnp */ cddone,
+				/* cbfcnp */ NULL,
 				/* tag_action */ MSG_SIMPLE_Q_TAG,
 				/* lba */ address,
 				/* layer_number */ dvdstruct->layer_num,
@@ -4299,7 +3905,7 @@ cdreaddvdstructure(struct cam_periph *periph, struct dvd_struct *dvdstruct)
 		 * Tell the user what the overall length is, no matter
 		 * what we can actually fit in the data buffer.
 		 */
-		dvdstruct->length = length - ccb->csio.resid - 
+		dvdstruct->length = length - ccb->csio.resid -
 			sizeof(struct scsi_read_dvd_struct_data_header);
 
 		/*
@@ -4323,11 +3929,11 @@ bailout:
 }
 
 void
-scsi_report_key(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_report_key(struct ccb_scsiio *csio, uint32_t retries,
 		void (*cbfcnp)(struct cam_periph *, union ccb *),
-		u_int8_t tag_action, u_int32_t lba, u_int8_t agid,
-		u_int8_t key_format, u_int8_t *data_ptr, u_int32_t dxfer_len,
-		u_int8_t sense_len, u_int32_t timeout)
+		uint8_t tag_action, uint32_t lba, uint8_t agid,
+		uint8_t key_format, uint8_t *data_ptr, uint32_t dxfer_len,
+		uint8_t sense_len, uint32_t timeout)
 {
 	struct scsi_report_key *scsi_cmd;
 
@@ -4352,11 +3958,11 @@ scsi_report_key(struct ccb_scsiio *csio, u_int32_t retries,
 }
 
 void
-scsi_send_key(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_send_key(struct ccb_scsiio *csio, uint32_t retries,
 	      void (*cbfcnp)(struct cam_periph *, union ccb *),
-	      u_int8_t tag_action, u_int8_t agid, u_int8_t key_format,
-	      u_int8_t *data_ptr, u_int32_t dxfer_len, u_int8_t sense_len,
-	      u_int32_t timeout)
+	      uint8_t tag_action, uint8_t agid, uint8_t key_format,
+	      uint8_t *data_ptr, uint32_t dxfer_len, uint8_t sense_len,
+	      uint32_t timeout)
 {
 	struct scsi_send_key *scsi_cmd;
 
@@ -4380,14 +3986,13 @@ scsi_send_key(struct ccb_scsiio *csio, u_int32_t retries,
 		      timeout);
 }
 
-
 void
-scsi_read_dvd_structure(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_read_dvd_structure(struct ccb_scsiio *csio, uint32_t retries,
 			void (*cbfcnp)(struct cam_periph *, union ccb *),
-			u_int8_t tag_action, u_int32_t address,
-			u_int8_t layer_number, u_int8_t format, u_int8_t agid,
-			u_int8_t *data_ptr, u_int32_t dxfer_len,
-			u_int8_t sense_len, u_int32_t timeout)
+			uint8_t tag_action, uint32_t address,
+			uint8_t layer_number, uint8_t format, uint8_t agid,
+			uint8_t *data_ptr, uint32_t dxfer_len,
+			uint8_t sense_len, uint32_t timeout)
 {
 	struct scsi_read_dvd_structure *scsi_cmd;
 
@@ -4412,4 +4017,39 @@ scsi_read_dvd_structure(struct ccb_scsiio *csio, u_int32_t retries,
 		      sense_len,
 		      sizeof(*scsi_cmd),
 		      timeout);
+}
+
+void
+scsi_read_toc(struct ccb_scsiio *csio, uint32_t retries,
+	      void (*cbfcnp)(struct cam_periph *, union ccb *),
+	      uint8_t tag_action, uint8_t byte1_flags, uint8_t format,
+	      uint8_t track, uint8_t *data_ptr, uint32_t dxfer_len,
+	      int sense_len, int timeout)
+{
+	struct scsi_read_toc *scsi_cmd;
+
+	scsi_cmd = (struct scsi_read_toc *)&csio->cdb_io.cdb_bytes;
+	bzero(scsi_cmd, sizeof(*scsi_cmd));
+	scsi_cmd->op_code = READ_TOC;
+
+	/*
+	 * The structure is counting from 1, the function counting from 0.
+	 * The spec counts from 0.  In MMC-6, there is only one flag, the
+	 * MSF flag.  But we put the whole byte in for a bit a future-proofing.
+	 */
+	scsi_cmd->byte2 = byte1_flags;
+	scsi_cmd->format = format;
+	scsi_cmd->from_track = track;
+	scsi_ulto2b(dxfer_len, scsi_cmd->data_len);
+
+	cam_fill_csio(csio,
+		      /* retries */ retries,
+		      /* cbfcnp */ cbfcnp,
+		      /* flags */ CAM_DIR_IN,
+		      /* tag_action */ tag_action,
+		      /* data_ptr */ data_ptr,
+		      /* dxfer_len */ dxfer_len,
+		      /* sense_len */ sense_len,
+		      sizeof(*scsi_cmd),
+		      /* timeout */ timeout);
 }

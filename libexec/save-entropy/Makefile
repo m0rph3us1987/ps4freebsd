@@ -1,6 +1,4 @@
-# $FreeBSD$
-
 SCRIPTS=	save-entropy.sh
-NO_OBJ=
+MAN=		save-entropy.8
 
 .include <bsd.prog.mk>

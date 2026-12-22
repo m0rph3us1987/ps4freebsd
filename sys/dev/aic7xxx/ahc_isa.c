@@ -1,6 +1,8 @@
 /*-
  * FreeBSD, VLB/ISA product support functions
  *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2004 Justin T. Gibbs.
  * All rights reserved.
  *
@@ -35,14 +37,10 @@
  * $Id$
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/aic7xxx/aic7xxx_osm.h>
 
 #include <sys/limits.h>		/* For CHAR_BIT*/
 #include <isa/isavar.h>		/* For ISA attach glue */
-
 
 static struct aic7770_identity *ahc_isa_find_device(bus_space_tag_t tag,
 						    bus_space_handle_t bsh);
@@ -98,7 +96,7 @@ ahc_isa_identify(driver_t *driver, device_t parent)
 					  RF_ACTIVE);
 		if (regs == NULL) {
 			if (bootverbose)
-				printf("ahc_isa_probe %d: ioport 0x%x "
+				printf("ahc_isa_identify %d: ioport 0x%x "
 				       "alloc failed\n", slot, iobase);
 			continue;
 		}
@@ -287,7 +285,7 @@ static device_method_t ahc_isa_device_methods[] = {
 	DEVMETHOD(device_probe,		ahc_isa_probe),
 	DEVMETHOD(device_attach,	ahc_isa_attach),
 	DEVMETHOD(device_detach,	ahc_detach),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t ahc_isa_driver = {
@@ -296,6 +294,6 @@ static driver_t ahc_isa_driver = {
 	sizeof(struct ahc_softc)
 };
 
-DRIVER_MODULE(ahc_isa, isa, ahc_isa_driver, ahc_devclass, 0, 0);
+DRIVER_MODULE(ahc_isa, isa, ahc_isa_driver, 0, 0);
 MODULE_DEPEND(ahc_isa, ahc, 1, 1, 1);
 MODULE_VERSION(ahc_isa, 1);

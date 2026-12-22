@@ -1,6 +1,8 @@
 /*	$NetBSD: undefined.h,v 1.4 2001/12/20 01:20:23 thorpej Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1995-1996 Mark Brinicombe.
  * Copyright (c) 1995 Brini.
  * All rights reserved.
@@ -41,10 +43,7 @@
  * Undefined instruction types, symbols and prototypes
  *
  * Created      : 08/02/95
- *
- * $FreeBSD$
  */
-
 
 #ifndef _MACHINE_UNDEFINED_H_
 #define _MACHINE_UNDEFINED_H_
@@ -52,7 +51,9 @@
 
 #include <sys/queue.h>
 
-typedef int (*undef_handler_t) (unsigned int, unsigned int, trapframe_t *, int);
+struct trapframe;
+
+typedef int (*undef_handler_t) (unsigned int, unsigned int, struct trapframe *, int);
 
 #define FP_COPROC	1
 #define FP_COPROC2	2

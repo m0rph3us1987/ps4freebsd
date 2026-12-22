@@ -90,10 +90,9 @@ Proofpoint, Inc.
 .de Ve
 Version \\$2
 ..
-.Ve $Revision: 8.759 $
 .rm Ve
 .sp
-For Sendmail Version 8.15
+For Sendmail Version 8.18
 .)l
 .(f
 Sendmail is a trademark of Proofpoint, Inc.
@@ -149,8 +148,9 @@ RFC 2554 (SMTP Service Extension for Authentication),
 RFC 2821 (Simple Mail Transfer Protocol),
 RFC 2822 (Internet Message Format),
 RFC 2852 (Deliver By SMTP Service Extension),
+RFC 2920 (SMTP Service Extension for Command Pipelining),
 and
-RFC 2920 (SMTP Service Extension for Command Pipelining).
+RFC 7505 (A "Null MX" No Service Resource Record for Domains That Accept No Mail).
 However, since
 .i sendmail
 is designed to work in a wider world,
@@ -309,9 +309,8 @@ program; for details see
 .sh 3 "Creating a Site Configuration File"
 .\"XXX
 .pp
-(This section is not yet complete.
-For now, see the file devtools/README for details.)
-See sendmail/README for various compilation flags that can be set.
+See sendmail/README for various compilation flags that can be set,
+and devtools/README for details how to set them.
 .sh 3 "Tweaking the Makefile"
 .pp
 .\" .b "XXX This should all be in the Site Configuration File section."
@@ -323,6 +322,8 @@ notably the
 database.
 At least one of these should be defined if at all possible.
 .nr ii 1i
+.ip CDB
+Constant DataBase (tinycdb).
 .ip NDBM
 The ``new DBM'' format,
 available on nearly all systems around today.
@@ -1224,7 +1225,9 @@ A recipient address is mapped to a queue group as follows.
 First, if there is a ruleset called ``queuegroup'',
 and if this ruleset maps the address to a queue group name,
 then that queue group is chosen.
-That is, the argument for the ruleset is the recipient address
+That is, the argument for the ruleset is
+the recipient address
+(i.e., the address part of the resolved triple)
 and the result should be
 .b $#
 followed by the name of a queue group.
@@ -1282,7 +1285,7 @@ In case one of the queue runners tries delivery to a slow recipient site
 at the end of a queue run, the next queue run may be substantially delayed.
 In general this should be smoothed out due to the distribution of
 those slow jobs, however, for sites with small number of
-queue entries this might introduce noticable delays.
+queue entries this might introduce noticeable delays.
 In general, persistent queue runners are only useful for
 sites with big queues.
 .sh 3 "Manual Intervention"
@@ -1610,6 +1613,20 @@ hosts	files dns
 will not avoid DNS lookups even if a host can be found
 in /etc/hosts.
 .pp
+Note: in contrast to the
+.i sendmail
+stub implementation
+some operating systems do not preserve temporary failures.
+For example, if DNS returns a TRY_AGAIN status for this setup
+.(b
+hosts	files dns myhostname
+.)b
+but myhostname does not find the requested entry,
+then a permanent error is returned to
+.i sendmail
+which obviously can cause problems,
+e.g., an immediate bounce instead of a deferral.
+.pp
 Service switches are not completely integrated.
 For example, despite the fact that the host entry listed in the above example
 specifies to look in NIS,
@@ -1673,22 +1690,17 @@ Blank lines and lines beginning with a sharp sign
 .q # )
 are comments.
 .pp
-The second form is processed by the
+The second form is processed by one of the available map types,
+e.g.,
 .i ndbm \|(3)\**
 .(f
 \**The
 .i gdbm
 package does not work.
 .)f
-or the Berkeley DB library.
-This form is in the file
-.i /etc/mail/aliases.db
-(if using NEWDB)
+the Berkeley DB library,
 or
-.i /etc/mail/aliases.dir
-and
-.i /etc/mail/aliases.pag
-(if using NDBM).
+.i cdb .
 This is the form that
 .i sendmail
 actually uses to resolve aliases.
@@ -2908,7 +2920,7 @@ Therefore it is necessary to run the client mail queue periodically.
 .pp
 .i Sendmail
 has several parameters to control resource usage.
-Besides those mentionted in the previous section, there are at least
+Besides those mentioned in the previous section, there are at least
 .b MaxDaemonChildren ,
 .b ConnectionRateThrottle ,
 .b MaxQueueChildren ,
@@ -2954,7 +2966,7 @@ by looking for the macro definitions of
 and
 .b MAXETRNCOMMANDS .
 If an SMTP command is issued more often than the corresponding
-.b MAXcmdCOMMANDS 
+.b MAXcmdCOMMANDS
 value, then the response is delayed exponentially,
 starting with a sleep time of one second,
 up to a maximum of four minutes (as defined by
@@ -2966,7 +2978,7 @@ then this could make a DoS attack even worse since it
 keeps a connection open longer than necessary.
 Therefore a connection is terminated with a 421 SMTP reply code
 if the number of commands exceeds the limit by a factor of two and
-.b MAXBADCOMMANDS 
+.b MAXBADCOMMANDS
 is set to a value greater than zero (the default is 25).
 .sh 2 "Delivery Mode"
 .pp
@@ -3038,8 +3050,9 @@ should not be used by the SMTP server.
 .pp
 The level of logging can be set for
 .i sendmail .
-The default using a standard configuration table is level 9.
-The levels are as follows:
+The default using a standard configuration is level 9.
+The levels are approximately as follows
+(some log types are using different level depending on various factors):
 .nr ii 0.5i
 .ip 0
 Minimal logging.
@@ -3078,7 +3091,7 @@ questionable situations.
 .ip 14
 Logs refused connections.
 .ip 15
-Log all incoming and outgoing SMTP commands.
+Log all incoming SMTP commands.
 .ip 20
 Logs attempts to run locked queue files.
 These are not errors,
@@ -3228,6 +3241,9 @@ often cannot assume that a given file was created by the owner,
 particularly when it is in a writable directory.
 You can set this flag if you know that file giveaway is restricted
 on your system.
+.ip CertOwner
+Accept certificate public and private key files
+which are not owned by RunAsUser for STARTTLS.
 .ip ClassFileInUnsafeDirPath
 When reading class files (using the
 .b F
@@ -3280,7 +3296,7 @@ Accept group-writable
 .i \&.forward
 files as safe for program and file delivery.
 .ip GroupWritableIncludeFile
-Allow group wriable
+Allow group writable
 .i :include:
 files.
 .ip GroupWritableIncludeFileSafe
@@ -3355,7 +3371,7 @@ Allow world writable
 .i \&.forward
 files.
 .ip WorldWritableIncludefile
-Allow world wriable
+Allow world writable
 .i :include:
 files.
 .ip WriteMapToHardLink
@@ -3932,7 +3948,7 @@ The complete syntax for ruleset 0 is:
 .)b
 This specifies the
 {mailer, host, user}
-3-tuple necessary to direct the mailer.
+3-tuple (triple) necessary to direct the mailer.
 Note: the third element (
 .i user
 ) is often also called
@@ -3964,9 +3980,11 @@ If the
 is the built-in IPC mailer,
 the
 .i host
-may be a colon-separated list of hosts
-that are searched in order for the first working address
-(exactly like MX records).
+may be a colon (or comma) separated list of hosts.
+Each is separately MX expanded and the results are concatenated
+to make (essentially) one long MX list.
+Hosts separated by a comma have the same MX preference,
+and for each colon separated host the MX preference is increased.
 The
 .i user
 is later rewritten by the mailer-specific envelope rewriting set
@@ -4148,7 +4166,7 @@ macro
 for use in the argv expansion of the specified mailer.
 Notice: since the envelope sender address will be used if
 a delivery status notification must be send,
-i.e., is may specify a recipient,
+i.e., it may specify a recipient,
 it is also run through ruleset zero.
 If ruleset zero returns a temporary error
 .b 4xy
@@ -4249,6 +4267,43 @@ ruleset is called after the
 .sm "SMTP DATA"
 command, its parameter is the number of recipients.
 It can accept or reject the command.
+.sh 4 "check_other"
+.pp
+The
+.i check_other
+ruleset is invoked for all unknown SMTP commands
+and for commands which do not have specific rulesets,
+e.g., NOOP and VERB.
+Internal checks, e.g., those explained in
+"Measures against Denial of Service Attacks",
+are performed first.
+The ruleset is passed
+.(b
+entire-SMTP-command $| SMTP-reply-first-digit
+.)b
+where
+.b $|
+is a metacharacter separating the two parts.
+For example,
+.(b
+VERB $| 2
+.)b
+reflects receiving the "VERB" SMTP command and the
+intent to return a "2XX" SMTP success reply.
+Alternatively,
+.(b
+JUNK TYPE=I $| 5
+.)b
+reflects receiving the unknown "JUNK TYPE=I" SMTP command
+and the intent to return a "5XX" SMTP failure reply.
+If the ruleset returns the SMTP reply code 421:
+.(b
+$#error $@ 4.7.0 $: 421 bad command
+.)b
+the session is terminated.
+Note: it is a bad idea to return the original command in the error text
+to the client as that might be abused for certain attacks.
+The ruleset cannot override a rejection triggered by the built-in rules.
 .sh 4 "check_compat"
 .pp
 The
@@ -4353,6 +4408,31 @@ ruleset is passed the user name parameter of the
 .sm "SMTP VRFY"
 command.
 It can accept or reject the command.
+.sh 4 "clt_features"
+.pp
+The
+.i clt_features
+ruleset is called with the server's host name
+before sendmail connects to it
+(only if sendmail is compiled with STARTTLS or SASL).
+This ruleset should return
+.b $#
+followed by a list of options
+(in general, single characters delimited by white space).
+If the return value starts with anything else it is silently ignored.
+Generally upper case characters turn off a feature
+while lower case characters turn it on.
+Options `D'/`M' cause the client to not use DANE/MTA-STS,
+respectively,
+which is useful to interact with MTAs that have broken
+DANE/MTA-STS setups by simply not using it.
+Note:
+The
+.i d
+option in
+.i tls_clt_features
+to turn off DANE does not work when the server does not
+even offer STARTTLS.
 .sh 4 "trust_auth"
 .pp
 The
@@ -4373,15 +4453,18 @@ not passed on to the next relay.
 .pp
 The
 .i tls_client
-ruleset is called when sendmail acts as server, after a STARTTLS command
-has been issued, and from
+ruleset is called when sendmail acts as server:
+after a STARTTLS command has been issued and the TLS handshake
+was performed,
+and from
 .i check_mail.
 The parameter is the value of
 .b ${verify}
 and STARTTLS or MAIL, respectively.
 If the ruleset does resolve to the
 .q error
-mailer, the appropriate error code is returned to the client.
+mailer, the appropriate error code is returned to the client,
+for STARTTLS this happens for (most) subsequent commands.
 .sh 4 "tls_server"
 .pp
 The
@@ -4398,11 +4481,11 @@ mailer, the connection is aborted
 .pp
 The
 .i tls_rcpt
-ruleset is called each time before a RCPT TO command is sent.
+ruleset is called each time before a RCPT command is sent.
 The parameter is the current recipient.
 If the ruleset does resolve to the
 .q error
-mailer, the RCPT TO command is suppressed
+mailer, the RCPT command is suppressed
 (treated as non-deliverable with a permanent or temporary error).
 This ruleset allows to require encryption or verification of
 the recipient's MTA even if the mail is somehow redirected
@@ -4425,8 +4508,8 @@ ruleset is called with the connecting client's host name
 when a client connects to sendmail.
 This ruleset should return
 .b $#
-followed by a list of options (single characters
-delimited by white space).
+followed by a list of options
+(in general, single characters delimited by white space).
 If the return value starts with anything else it is silently ignored.
 Generally upper case characters turn off a feature
 while lower case characters turn it on.
@@ -4441,6 +4524,44 @@ passive attack (e.g., PLAIN, LOGIN), unless a security layer is active.
 Option `l' requires SMTP AUTH for a connection.
 Options 'B', 'D', 'E', and 'X' suppress SMTP VERB, DSN, ETRN, and EXPN,
 respectively.
+If a client sends one of the (HTTP) commands GET, POST, CONNECT, or USER
+the connection is immediately terminated in the following cases:
+if sent as first command, if sent as first command after STARTTLS,
+or if the 'h' option is set.
+Option 'F' disables SMTP transaction stuffing protection which is
+enabled by default.
+The protection checks for clients which try to send commands
+without waiting for the server HELO/EHLO and DATA response.
+Option 'o' causes the server to accept only
+CRLF . CRLF
+as end of an SMTP message as required by the RFCs
+which is also a defense against SMTP smuggling (CVE-2023-51765).
+Option 'O' allows the server to accept a single dot on a line by itself
+as end of an SMTP message.
+Option 'g' instructs the server to fail SMTP messages
+which have a LF without a CR directly before it ("bare LF")
+by dropping the session with a 421 error.
+Option 'G' accepts SMTP messages which have a "bare LF".
+Option 'u' instructs the server to fail SMTP messages
+which have a CR without a LF directly after it ("bare CR")
+by dropping the session with a 421 error.
+Option 'U' accepts SMTP messages which have a "bare CR".
+There is a variant for the options 'u' and 'g':
+a '2' can be appended to the single character,
+in which case the server will replace the offending bare CR
+or bare LF with a space.
+This allows to accept mail from broken systems,
+but the message is modified to avoid SMTP smuggling.
+If needed, systems with broken SMTP implementations
+can be allowed some violations, e.g., a combination of
+.(b
+G U g2 u2 O
+.)b
+A command like
+.(b
+egrep 'Bare.*(CR|LF).*not allowed' $MAILLOG
+.)b
+can be used to find hosts which send bare CR or LF.
 .(b
 .ta 9n
 A	Do not offer AUTH
@@ -4454,12 +4575,24 @@ D	Do not offer DSN
 d	Offer DSN (default)
 E	Do not offer ETRN
 e	Offer ETRN (default)
+F	Disable transaction stuffing protection
+f	Enforce transaction stuffing protection (default)
+G	Accept "bare LF"s in a message
+g	Do not accept "bare LF"s in a message (default)
+g2	Replace "bare LF" in a message with space
+h	Terminate session after HTTP commands
 L	Do not require AUTH (default)
 l	Require AUTH
+O	Accept a single dot on a line by itself
+	as end of an SMTP message
+o	Require CRLF . CRLF as end of an SMTP message (default)
 P	Do not offer PIPELINING
 p	Offer PIPELINING (default)
 S	Do not offer STARTTLS
 s	Offer STARTTLS (default)
+U	Accept "bare CR"s in a message
+u	Do not accept "bare CR"s in a message (default)
+u2	Replace "bare CR" in a message with space
 V	Do not request a client certificate
 v	Request a client certificate (default)
 X	Do not offer EXPN
@@ -4480,6 +4613,7 @@ accept email.
 The
 .i try_tls
 ruleset is called when sendmail connects to another MTA.
+The argument for the ruleset is the name of the server.
 If the ruleset does resolve to the
 .q error
 mailer, sendmail does not try STARTTLS even if it is offered.
@@ -4489,10 +4623,14 @@ by simply not using it.
 .pp
 The
 .i tls_clt_features
-ruleset is called when sendmail connects to another MTA
+ruleset is called right before sendmail issues the
+.i STARTTLS
+command to another MTA
 and the
 .i tls_srv_features
-ruleset is called when a client connects to
+ruleset is called when a client sends the
+.i STARTTLS
+command to
 .i sendmail .
 The arguments for the rulesets are the host name and IP address
 of the other side separated by
@@ -4515,7 +4653,7 @@ for details, as well as
 and note this warning:
 Options already set before are not cleared!
 .ip CipherList
-Specify cipher list for STARTTLS,
+Specify cipher list for STARTTLS (does not apply to TLSv1.3),
 see
 .i ciphers (1)
 for possible values.
@@ -4526,6 +4664,28 @@ for the session.
 File containing a certificate.
 .ip KeyFile
 File containing the private key for the certificate.
+.ip Flags
+Currently the only valid flags are
+.br
+.i R
+to require a CRL for each encountered certificate during verification
+(by default a missing CRL is ignored),
+.br
+.i c
+and
+.i C
+which basically clears/sets the option
+.i TLSFallbacktoClear
+for just this session, respectively,
+.br
+.i d
+to turn off DANE which is obviously only valid for
+.i tls_clt_features
+and requires DANE to be compiled in.
+This might be needed in case of a misconfiguration,
+e.g.,
+specifying invalid TLSA RRs.
+.br
 .lp
 .lp
 Example:
@@ -4550,14 +4710,15 @@ and
 .i KeyFile
 must be specified together;
 specifying only one is an error.
-.pp
-These rulesets require the sendmail binary to be built with _FFR_TLS_SE_OPTS
-enabled (see the "For Future Release" section).
 .sh 4 "authinfo"
 .pp
 The
 .i authinfo
 ruleset is called when sendmail tries to authenticate to another MTA.
+The arguments for the ruleset are the host name and IP address
+of the server separated by
+.b $|
+(which is a metacharacter).
 It should return
 .b $#
 followed by a list of tokens that are used for SMTP AUTH.
@@ -4589,9 +4750,9 @@ is ignored (even if the ruleset does not return a ``useful'' result).
 The
 .i queuegroup
 ruleset is used to map a recipient address to a queue group name.
-The input for the ruleset is a recipient address as specified by the
-.sm "SMTP RCPT"
-command.
+The input for the ruleset is
+the recipient address
+(i.e., the address part of the resolved triple)
 The ruleset should return
 .b $#
 followed by the name of a queue group.
@@ -4604,6 +4765,10 @@ The
 .i greet_pause
 ruleset is used to specify the amount of time to pause before sending the
 initial SMTP 220 greeting.
+The arguments for the ruleset are the host name and IP address
+of the client separated by
+.b $|
+(which is a metacharacter).
 If any traffic is received during that pause, an SMTP 554 rejection
 response is given instead of the 220 greeting and all SMTP commands are
 rejected during that connection.
@@ -4615,7 +4780,7 @@ pause.
 If the return value starts with anything else or is not a number,
 it is silently ignored.
 Note: this ruleset is not invoked (and hence the feature is disabled)
-when the smtps (SMTP over SSL) is used, i.e.,
+when smtps (SMTP over SSL) is used, i.e.,
 the
 .i s
 modifier is set for the daemon via
@@ -4651,9 +4816,11 @@ to an IP host address.
 .pp
 The host name passed in after the
 .q $@
-may also be a colon-separated list of hosts.
+may also be a colon or comma separated list of hosts.
 Each is separately MX expanded and the results are concatenated
 to make (essentially) one long MX list.
+Hosts separated by a comma have the same MX preference,
+and for each colon separated host the MX preference is increased.
 The intent here is to create
 .q fake
 MX records that are not published in DNS
@@ -4856,26 +5023,6 @@ a richer set of operators is
 which adds support for UUCP, the %-hack, and X.400 addresses.
 .ip $p
 Sendmail's process id.
-.ip $q\(dg
-Default format of sender address.
-The
-.b $q
-macro specifies how an address should appear in a message
-when it is defaulted.
-Defaults to
-.q "<$g>" .
-It is commonly redefined to be
-.q "$?x$x <$g>$|$g$."
-or
-.q "$g$?x ($x)$." ,
-corresponding to the following two formats:
-.(b
-Eric Allman <eric@CS.Berkeley.EDU>
-eric@CS.Berkeley.EDU (Eric Allman)
-.)b
-.i Sendmail
-properly quotes names that have special characters
-if the first form is used.
 .ip $r
 Protocol used to receive the message.
 Set from the
@@ -5107,6 +5254,13 @@ The current delivery mode sendmail is using.
 It is initially set to the value of the
 .b DeliveryMode
 option.
+.ip ${dsn_envid}
+The envelope id parameter (ENVID=) passed to sendmail as part of the envelope.
+.ip ${dsn_notify}
+Value of DSN NOTIFY= parameter
+(never, success, failure, delay, or empty string).
+.ip ${dsn_ret}
+Value of DSN RET= parameter (hdrs, full, or empty string).
 .ip ${envid}
 The envelope id parameter (ENVID=) passed to sendmail as part of the envelope.
 .ip ${hdrlen}
@@ -5216,15 +5370,17 @@ Defined in the SMTP server only after a RCPT command.
 .ip ${server_addr}
 The address of the server of the current outgoing SMTP connection.
 For LMTP delivery the macro is set to the name of the mailer.
+(only if sendmail is compiled with STARTTLS or SASL.)
 .ip ${server_name}
 The name of the server of the current outgoing SMTP or LMTP connection.
+(only if sendmail is compiled with STARTTLS or SASL.)
 .ip ${time}
 The output of the
 .i time (3)
 function, i.e., the number of seconds since 0 hours, 0 minutes,
 0 seconds, January 1, 1970, Coordinated Universal Time (UTC).
 .ip ${tls_version}
-The TLS/SSL version used for the connection, e.g., TLSv1, SSLv3, SSLv2;
+The TLS/SSL version used for the connection, e.g., TLSv1.2, TLSv1;
 defined after STARTTLS has been used.
 .ip ${total_rate}
 The total number of incoming connections over the time interval specified
@@ -5235,15 +5391,22 @@ only defined after STARTTLS has been used (or attempted).
 Possible values are:
 .(b
 .ta 13n
+TRUSTED	verification via DANE succeeded.
+DANE_FAIL	verification via DANE failed.
+DANE_TEMP	verification via DANE failed temporarily.
+DANE_NOTLS	DANE required but STARTTLS was not available.
 OK	verification succeeded.
 NO	no cert presented.
 NOT	no cert requested.
 FAIL	cert presented but could not be verified,
 	e.g., the signing CA is missing.
 NONE	STARTTLS has not been performed.
+CLEAR	STARTTLS has been disabled internally
+	for a clear text delivery attempt.
 TEMP	temporary error occurred.
 PROTOCOL	some protocol error occurred
 	at the ESMTP level (not TLS).
+CONFIG	tls_*_features failed due to a syntax error.
 SOFTWARE	STARTTLS handshake failed,
 	which is a fatal error for this session,
 	the e-mail will be queued.
@@ -5548,7 +5711,7 @@ will fill the class
 .b $={VirtHosts}
 from an LDAP map lookup and
 .b $={MyClass}
-from a hash database map lookup of the
+from a hash database map lookup of the key
 .b foo .
 There is also a built-in schema that can be accessed by only specifying:
 .(b
@@ -5581,7 +5744,7 @@ Some classes have internal meaning to
 .nr ii 0.5i
 .\".ip $=b
 .\"A set of Content-Types that will not have the newline character
-.\"translated to CR-LF before encoding into base64 MIME.
+.\"translated to CRLF before encoding into base64 MIME.
 .\"The class can have major times
 .\"(e.g.,
 .\".q image )
@@ -5671,6 +5834,24 @@ file into a class, use
 FL/etc/passwd %[^:]
 .)b
 which reads every line up to the first colon.
+.sh 2 "E \*- Set or Propagate Environment Variables"
+.pp
+.b E
+configuration lines set or propagate environment variables into children.
+.(b F
+.b E \c
+.i name
+.)b
+will propagate the named variable from the environment when
+.i sendmail
+was invoked into any children it calls;
+.(b F
+.b E \c
+.i name =\c
+.i value
+.)b
+sets the named variable to the indicated value.
+Any variables not explicitly named will not be in the child environment.
 .sh 2 "M \*- Define Mailer"
 .pp
 Programs and interfaces to mailers
@@ -5697,7 +5878,7 @@ Path	The pathname of the mailer
 Flags	Special flags for this mailer
 Sender	Rewriting set(s) for sender addresses
 Recipient	Rewriting set(s) for recipient addresses
-recipients	Maximum number of recipients per connection
+recipients	Maximum number of recipients per envelope
 Argv	An argument vector to pass to this mailer
 Eol	The end-of-line string for this mailer
 Maxsize	The maximum message length to this mailer
@@ -5859,7 +6040,7 @@ Do User Database rewriting on recipients as well as senders.
 Normally when
 .i sendmail
 connects to a host via SMTP,
-it checks to make sure that this isn't accidently the same host name
+it checks to make sure that this isn't accidentally the same host name
 as might happen if
 .i sendmail
 is misconfigured or if a long-haul network interface is set in loopback mode.
@@ -5893,7 +6074,7 @@ macro occurs in the
 part of the mailer definition,
 that field will be repeated as necessary
 for all qualifying users.
-Removing this flag can defeat duplicate supression on a remote site
+Removing this flag can defeat duplicate suppression on a remote site
 as each recipient is sent in a separate transaction.
 .ip M\(dg
 This mailer wants a
@@ -5922,7 +6103,7 @@ This flag is ignored if the
 flag is set.
 .ip p
 Use the route-addr style reverse-path in the SMTP
-.q "MAIL FROM:"
+.sm "SMTP MAIL"
 command
 rather than just the return address;
 although this is required in RFC 821 section 3.1,
@@ -5990,7 +6171,7 @@ i.e.,
 must succeed.
 If not, the mail is bounced.
 See also the
-.b MailBoxDatabase
+.b MailboxDatabase
 option.
 This is required to get
 .q \&.forward
@@ -6024,7 +6205,7 @@ Do not apply
 .b FallbackMXhost
 either.
 .ip 1
-Don't send null characters ('\\0') to this mailer.
+Strip null characters ('\\0') when sending to this mailer.
 .ip 2
 Don't use ESMTP even if offered; this is useful for broken
 systems that offer ESMTP but fail on EHLO (without recovering
@@ -6065,7 +6246,7 @@ do
 7\(->8 bit MIME conversions.
 These conversions are limited to text/plain data.
 .ip :
-Check addresses to see if they begin
+Check addresses to see if they begin with
 .q :include: ;
 if they do, convert them to the
 .q *include*
@@ -6225,7 +6406,7 @@ is used when converting a message to MIME;
 this is the character set used in the
 Content-Type: header.
 If this is not set, the
-.b DefaultCharset
+.b DefaultCharSet
 option is used,
 and if that is not set, the value
 .q unknown-8bit
@@ -6519,6 +6700,10 @@ is specified),
 (if
 .sm NDBM
 is specified),
+.q cdb
+(if
+.sm CDB
+is specified),
 .q stab
 (internal symbol table \*- not normally used
 unless you have no other database lookup),
@@ -6553,13 +6738,11 @@ If it does not appear in the
 .i timeout
 interval issue a warning.
 .ip AllowBogusHELO
-[no short name]
 If set, allow HELO SMTP commands that don't include a host name.
 Setting this violates RFC 1123 section 5.2.5,
 but is necessary to interoperate with several SMTP clients.
 If there is a value, it is still checked for legitimacy.
 .ip AuthMaxBits=\fIN\fP
-[no short name]
 Limit the maximum encryption strength for the security layer in
 SMTP AUTH (SASL). Default is essentially unlimited.
 This allows to turn off additional encryption in SASL if
@@ -6567,12 +6750,11 @@ STARTTLS is already encrypting the communication, because the
 existing encryption strength is taken into account when choosing
 an algorithm for the security layer.
 For example, if STARTTLS is used and the symmetric cipher is 3DES,
-then the the keylength (in bits) is 168.
+then the keylength (in bits) is 168.
 Hence setting
 .b AuthMaxBits
 to 168 will disable any encryption in SASL.
 .ip AuthMechanisms
-[no short name]
 List of authentication mechanisms for AUTH (separated by spaces).
 The advertised list of authentication mechanisms will be the
 intersection of this list and the list of available mechanisms as
@@ -6580,12 +6762,11 @@ determined by the Cyrus SASL library.
 If STARTTLS is active, EXTERNAL will be added to this list.
 In that case, the value of {cert_subject} is used as authentication id.
 .ip AuthOptions
-[no short name]
 List of options for SMTP AUTH consisting of single characters
 with intervening white space or commas.
 .(b
 .ta 4n
-A	Use the AUTH= parameter for the MAIL FROM
+A	Use the AUTH= parameter for the MAIL
 	command only when authentication succeeded.
 	This can be used as a workaround for broken
 	MTAs that do not implement RFC 2554 correctly.
@@ -6617,14 +6798,12 @@ The options 'a', 'c', 'd', 'f', 'p', and 'y' refer to properties of the
 selected SASL mechanisms.
 Explanations of these properties can be found in the Cyrus SASL documentation.
 .ip AuthRealm
-[no short name]
 The authentication realm that is passed to the Cyrus SASL library.
 If no realm is specified,
 .b $j
 is used.
 See also KNOWNBUGS.
 .ip BadRcptThrottle=\fIN\fP
-[no short name]
 If set and the specified number of recipients in a single SMTP
 transaction have been rejected, sleep for one second after each subsequent
 RCPT command in that transaction.
@@ -6635,19 +6814,17 @@ Set the blank substitution character to
 Unquoted spaces in addresses are replaced by this character.
 Defaults to space (i.e., no change is made).
 .ip CACertPath
-[no short name]
 Path to directory with certificates of CAs.
 This directory directory must contain the hashes of each CA certificate
 as filenames (or as links to them).
 .ip CACertFile
-[no short name]
 File containing one or more CA certificates;
 see section about STARTTLS for more information.
 .ip CertFingerprintAlgorithm
 Specify the fingerprint algorithm (digest) to use for the presented cert.
 If the option is not set,
 md5 is used and the macro
-.p ${cert_md5}
+.b ${cert_md5}
 contains the cert fingerprint.
 If the option is explicitly set,
 the specified algorithm (e.g., sha1) is used
@@ -6655,7 +6832,7 @@ and the macro
 .b ${cert_fp}
 contains the cert fingerprint.
 .ip CipherList
-Specify cipher list for STARTTLS.
+Specify cipher list for STARTTLS (does not apply to TLSv1.3).
 See
 .i ciphers (1)
 for possible values.
@@ -6685,19 +6862,16 @@ and subtracted from the priority.
 Thus, messages with a higher Priority: will be favored.
 Defaults to 1800.
 .ip ClientCertFile
-[no short name]
 File containing the certificate of the client, i.e., this certificate
 is used when
 .i sendmail
 acts as client (for STARTTLS).
 .ip ClientKeyFile
-[no short name]
 File containing the private key belonging to the client certificate
 (for STARTTLS if
 .i sendmail
 runs as client).
 .ip ClientPortOptions=\fIoptions\fP
-[O]
 Set client SMTP options.
 The options are
 .i key=value
@@ -6756,11 +6930,10 @@ By default,
 .i -SSL_OP_TLSEXT_PADDING
 are used
 (if those options are available).
-Options can be cleared by preceeding them with a minus sign.
+Options can be cleared by preceding them with a minus sign.
 It is also possible to specify numerical values, e.g.,
 .b -0x0010 .
 .ip ColonOkInAddr
-[no short name]
 If set, colons are acceptable in e-mail addresses
 (e.g.,
 .q host:user ).
@@ -6809,11 +6982,9 @@ and avoid using up excessive resources
 on the other end.
 The default is five minutes.
 .ip ConnectOnlyTo=\fIaddress\fP
-[no short name]
 This can be used to
 override the connection address (for testing purposes).
 .ip ConnectionRateThrottle=\fIN\fP
-[no short name]
 If set to a positive value,
 allow no more than
 .i N
@@ -6822,12 +6993,10 @@ This is intended to flatten out peaks
 and allow the load average checking to cut in.
 Defaults to zero (no limits).
 .ip ConnectionRateWindowSize=\fIN\fP
-[no short name]
 Define the length of the interval for which
 the number of incoming connections is maintained.
 The default is 60 seconds.
 .ip ControlSocketName=\fIname\fP
-[no short name]
 Name of the control socket for daemon management.
 A running
 .i sendmail
@@ -6848,12 +7017,19 @@ and the load average of the machine expressed as an integer.
 If not set, no control socket will be available.
 Solaris and pre-4.4BSD kernel users should see the note in sendmail/README .
 .ip CRLFile=\fIname\fP
-[no short name]
 Name of file that contains certificate
 revocation status, useful for X.509v3 authentication.
-CRL checking requires at least OpenSSL version 0.9.7.
 Note: if a CRLFile is specified but the file is unusable,
 STARTTLS is disabled.
+.ip CRLPath=\fIname\fP
+Name of directory that contains hashes pointing to
+certificate revocation status files.
+Symbolic links can be generated with the following
+two (Bourne) shell commands:
+.(b
+C=FileName_of_CRL
+ln -s $C `openssl crl -noout -hash < $C`.r0
+.)b
 .ip DHParameters
 This option applies to the server side only.
 Possible values are:
@@ -6948,7 +7124,7 @@ can be a sequence (without any delimiters)
 of the following characters:
 .(b
 .ta 1i
-a	always require authentication
+a	always require AUTH
 b	bind to interface through which mail has been received
 c	perform hostname canonification (.cf)
 f	require fully qualified hostname (.cf)
@@ -6961,7 +7137,7 @@ O	optional; if opening the socket fails ignore it
 S	don't offer STARTTLS
 .)b
 That is, one way to specify a message submission agent (MSA) that
-always requires authentication is:
+always requires AUTH is:
 .(b
 O DaemonPortOptions=Name=MSA, Port=587, M=Ea
 .)b
@@ -7000,14 +7176,13 @@ This will also override possible settings via
 Note,
 .i sendmail
 will listen on a new socket
-for each occurence of the
+for each occurrence of the
 .b DaemonPortOptions
 option in a configuration file.
 The modifier ``O'' causes sendmail to ignore a socket
 if it can't be opened.
 This applies to failures from the socket(2) and bind(2) calls.
 .ip DefaultAuthInfo
-[no short name]
 Filename that contains default authentication information for outgoing
 connections. This file must contain the user id, the authorization id,
 the password (plain text), the realm and the list of mechanisms to use
@@ -7027,7 +7202,6 @@ will complain).
 Use the authinfo ruleset instead which provides more control over
 the usage of the data anyway.
 .ip DefaultCharSet=\fIcharset\fP
-[no short name]
 When a message that has 8-bit characters but is not in MIME format
 is converted to MIME
 (see the EightBitMode option)
@@ -7039,7 +7213,6 @@ If this option is not set, the value
 .q unknown-8bit
 is used.
 .ip DataFileBufferSize=\fIthreshold\fP
-[no short name]
 Set the
 .i threshold ,
 in bytes,
@@ -7048,7 +7221,6 @@ queue data file
 becomes disk-based.
 The default is 4096 bytes.
 .ip DeadLetterDrop=\fIfile\fP
-[no short name]
 Defines the location of the system-wide dead.letter file,
 formerly hardcoded to /usr/tmp/dead.letter.
 If this option is not set (the default),
@@ -7089,14 +7261,12 @@ option has been combined into the
 option.
 .)f
 .ip DelayLA=\fILA\fP
-[no short name]
 When the system load average exceeds
 .i LA ,
 .i sendmail
 will sleep for one second on most SMTP commands and
 before accepting connections.
 .ip DeliverByMin=\fItime\fP
-[0]
 Set minimum time for Deliver By SMTP Service Extension (RFC 2852).
 If 0, no time is listed, if less than 0, the extension is not offered,
 if greater than 0, it is listed as minimum time
@@ -7125,7 +7295,6 @@ Note: for internal reasons,
 if a milter is enabled which can reject or delete recipients.
 In that case the mode will be changed to ``b''.
 .ip DialDelay=\fIsleeptime\fP
-[no short name]
 Dial-on-demand network connections can see timeouts
 if a connection is opened before the call is set up.
 If this is set to an interval and a connection times out
@@ -7150,9 +7319,8 @@ If not set,
 is either "CC f" if the option
 .b \-G
 is used or "c u" otherwise.
-Note that only the the "CC", "c", "f", and "u" flags are checked.
+Note that only the "CC", "c", "f", and "u" flags are checked.
 .ip DontBlameSendmail=\fIoption,option,...\fP
-[no short name]
 In order to avoid possible cracking attempts
 caused by world- and group-writable files and directories,
 .i sendmail
@@ -7169,7 +7337,6 @@ The details of these flags are described above.
 .\"XXX should have more here!!!  XXX
 .b "Use of this option is not recommended."
 .ip DontExpandCnames
-[no short name]
 The standards say that all host addresses used in a mail message
 must be fully canonical.
 For example, if your host is named
@@ -7187,7 +7354,6 @@ so the behavior may become acceptable.
 Please note that hosts downstream may still rewrite the address
 to be the true canonical name however.
 .ip DontInitGroups
-[no short name]
 If set,
 .i sendmail
 will avoid using the initgroups(3) call.
@@ -7199,7 +7365,6 @@ will be their primary group (the one in the password file),
 which will make file access permissions somewhat more restrictive.
 Has no effect on systems that don't have group lists.
 .ip DontProbeInterfaces
-[no short name]
 .i Sendmail
 normally finds the names of all interfaces active on your machine
 when it starts up
@@ -7240,7 +7405,6 @@ and the mail will be sent to the first address in the route,
 even if later addresses are known.
 This may be useful if you are caught behind a firewall.
 .ip DoubleBounceAddress=\fIerror-address\fP
-[no short name]
 If an error occurs when sending an error message,
 send the error report
 (termed a
@@ -7296,6 +7460,18 @@ are:
 .\"8BITMIME\(->7BIT conversions are done.
 In all cases properly declared 8BITMIME data will be converted to 7BIT
 as needed.
+.p
+Note: if an automatic conversion is performed, a header with
+the following format will be added:
+.(b
+X-MIME-Autoconverted: from OLD to NEW by $j id $i
+.)b
+where
+.\" format?
+OLD
+and
+NEW
+describe the original format and the converted format, respectively.
 .ip ErrorHeader=\fIfile-or-message\fP
 [E]
 Prepend error messages with the indicated message.
@@ -7336,7 +7512,7 @@ background delivery.
 If specified, the
 .i fallbackhost
 acts like a very low priority MX
-on every host.
+on a host.
 MX records will be looked up for this host,
 unless the name is surrounded by square brackets.
 This is intended to be used by sites with poor network connectivity.
@@ -7346,12 +7522,11 @@ also go to the FallbackMXhost.
 .ip FallBackSmartHost=\fIhostname\fP
 If specified, the
 .i FallBackSmartHost
-will be used in a last-ditch effort for each host.
+will be used in a last-ditch effort for a host.
 This is intended to be used by sites with "fake internal DNS",
 e.g., a company whose DNS accurately reflects the world
 inside that company's domain but not outside.
 .ip FastSplit
-[no short name]
 If set to a value greater than zero (the default is one),
 it suppresses the MX lookups on addresses
 when they are initially sorted, i.e., for the first delivery attempt.
@@ -7391,14 +7566,22 @@ and then in
 .i ~username /.forward
 (but only if the first file does not exist).
 .ip HeloName=\fIname\fP
-[no short name]
 Set the name to be used for HELO/EHLO (instead of $j).
+.ip HelpFile=\fIfile\fP
+[H]
+Specify the help file for SMTP.
+If no file name is specified, "helpfile" is used.
+If the help file does not exist (cannot be opened for reading)
+.i sendmail
+will print a note including its version in response to a
+.b HELP
+command.
+To avoid providing this information to a client specify an empty file.
 .ip HoldExpensive
 [c]
 If an outgoing mailer is marked as being expensive,
 don't connect immediately.
 .ip HostsFile=\fIpath\fP
-[no short name]
 The path to the hosts database,
 normally
 .q /etc/hosts .
@@ -7416,7 +7599,6 @@ that is under the control of the system
 .i gethostbyname (3)
 routine.
 .ip HostStatusDirectory=\fIpath\fP
-[no short name]
 The location of the long term host status information.
 When set,
 information about the status of hosts
@@ -7435,16 +7617,15 @@ A suggested value for sites desiring persistent host status is
 (i.e., a subdirectory of the queue directory).
 .ip IgnoreDots
 [i]
-Ignore dots in incoming messages.
-This is always disabled (that is, dots are always accepted)
-when reading SMTP mail.
+Do not treat leading dots in incoming messages in a special way,
+e.g., as end of a message if it is the only character in a line.
+This is always disabled when reading SMTP mail.
 .ip InputMailFilters=\fIname,name,...\fP
 A comma separated list of filters which determines which filters
 (see the "X \*- Mail Filter (Milter) Definitions" section)
 and the invocation sequence are contacted for incoming SMTP messages.
 If none are set, no filters will be contacted.
 .ip LDAPDefaultSpec=\fIspec\fP
-[no short name]
 Sets a default map specification for LDAP maps.
 The value should only contain LDAP specific settings
 such as
@@ -7468,14 +7649,12 @@ The
 .b \-M
 flag is preferred.
 .ip MailboxDatabase
-[no short name]
 Type of lookup to find information about local mailboxes,
 defaults to ``pw'' which uses
 .i getpwnam .
 Other types can be introduced by adding them to the source code,
 see libsm/mbdb.c for details.
 .ip UseMSP
-[no short name]
 Use as mail submission program, i.e.,
 allow group writable queue files
 if the group is the same as that of a set-group-ID sendmail binary.
@@ -7496,10 +7675,8 @@ This also requires that MATCHGECOS
 be turned on during compilation.
 This option is not recommended.
 .ip MaxAliasRecursion=\fIN\fP
-[no short name]
 The maximum depth of alias recursion (default: 10).
 .ip MaxDaemonChildren=\fIN\fP
-[no short name]
 If set,
 .i sendmail
 will refuse connections when it has more than
@@ -7519,10 +7696,10 @@ other than background must be used.
 If not set, there is no limit to the number of children --
 that is, the system load average controls this.
 .ip MaxHeadersLength=\fIN\fP
-[no short name]
-The maximum length of the sum of all headers.
+If set to a value greater than zero it specifies
+the maximum length of the sum of all headers.
 This can be used to prevent a denial of service attack.
-The default is no limit.
+The default is 32K.
 .ip MaxHopCount=\fIN\fP
 [h]
 The maximum hop count.
@@ -7531,7 +7708,6 @@ Messages that have been processed more than
 times are assumed to be in a loop and are rejected.
 Defaults to 25.
 .ip MaxMessageSize=\fIN\fP
-[no short name]
 Specify the maximum message size
 to be advertised in the ESMTP EHLO response.
 Messages larger than this will be rejected.
@@ -7540,7 +7716,6 @@ that value will be listed in the SIZE response,
 otherwise SIZE is advertised in the ESMTP EHLO response
 without a parameter.
 .ip MaxMimeHeaderLength=\fIN[/M]\fP
-[no short name]
 Sets the maximum length of certain MIME header field values to
 .i N
 characters.
@@ -7566,7 +7741,6 @@ for the number of
 commands, see Section
 "Measures against Denial of Service Attacks".
 .ip MaxQueueChildren=\fIN\fP
-[no short name]
 When set, this limits the number of concurrent queue runner processes to
 .i N.
 This helps to control the amount of system resources used when processing
@@ -7590,7 +7764,6 @@ imposed by
 This discrepancy can be large if some queue runners have to wait
 for a slow server and if short intervals are used.
 .ip MaxQueueRunSize=\fIN\fP
-[no short name]
 The maximum number of jobs that will be processed
 in a single queue run.
 If not set, there is no limit on the size.
@@ -7615,14 +7788,12 @@ then only
 .b N
 entries are printed per queue group.
 .ip MaxRecipientsPerMessage=\fIN\fP
-[no short name]
 The maximum number of recipients that will be accepted per message
 in an SMTP transaction.
 Note: setting this too low can interfere with sending mail from
 MUAs that use SMTP for initial submission.
 If not set, there is no limit on the number of recipients per envelope.
 .ip MaxRunnersPerQueue=\fIN\fP
-[no short name]
 This sets the default maximum number of queue runners for queue groups.
 Up to
 .i N
@@ -7641,7 +7812,6 @@ even if I am in an alias expansion.
 This option is deprecated
 and will be removed from a future version.
 .ip Milter
-[no short name]
 This option has several sub(sub)options.
 The names of the suboptions are separated by dots.
 At the first level the following options are available:
@@ -7658,8 +7828,8 @@ after a certain event occurred.
 .ta \w'envfrom'u+3n
 connect	After session connection start
 helo	After EHLO/HELO command
-envfrom	After MAIL From command
-envrcpt	After RCPT To command
+envfrom	After MAIL command
+envrcpt	After RCPT command
 data	After DATA command.
 eoh	After DATA command and header
 eom	After DATA command and terminating ``.''
@@ -7682,14 +7852,12 @@ gives a 452 response
 to the MAIL command.
 This invites the sender to try again later.
 .ip MaxQueueAge=\fIage\fP
-[no short name]
 If this is set to a value greater than zero,
 entries in the queue will be retried during a queue run
 only if the individual retry time has been reached
 which is doubled for each attempt.
 The maximum retry time is limited by the specified value.
 .ip MinQueueAge=\fIage\fP
-[no short name]
 Don't process any queued jobs
 that have been in the queue less than the indicated time interval.
 This is intended to allow you to get responsiveness
@@ -7701,17 +7869,20 @@ This option is ignored for queue runs that select a subset
 of the queue, i.e.,
 .q \-q[!][I|R|S|Q][string]
 .ip MustQuoteChars=\fIs\fP
-[no short name]
 Sets the list of characters that must be quoted if used in a full name
 that is in the phrase part of a ``phrase <address>'' syntax.
 The default is ``\'.''.
 The characters ``@,;:\e()[]'' are always added to this list.
+Note: To avoid potential breakage of
+DKIM signatures it is useful to set
+.(b
+O MustQuoteChars=.
+.)b
+Moreover, relaxed header signing should be used for DKIM signatures.
 .ip NiceQueueRun
-[no short name]
 The priority of queue runners (nice(3)).
 This value must be greater or equal zero.
 .ip NoRecipientAction
-[no short name]
 The action to take when you receive a message that has no valid
 recipient headers (To:, Cc:, Bcc:, or Apparently-To: \(em
 the last included for back compatibility with old
@@ -7769,7 +7940,6 @@ are always operators.
 Note that OperatorChars must be set in the
 configuration file before any rulesets.
 .ip PidFile=\fIfilename\fP
-[no short name]
 Filename of the pid file.
 (default is _PATH_SENDMAILPID).
 The
@@ -7865,7 +8035,6 @@ Authentication Warnings add warnings about various conditions
 that may indicate attempts to spoof the mail system,
 such as using a non-standard queue directory.
 .ip ProcessTitlePrefix=\fIstring\fP
-[no short name]
 Prefix the process title shown on 'ps' listings with
 .i string .
 The
@@ -7928,12 +8097,10 @@ Defaults to 8 multiplied by
 the number of processors online on the system
 (if that can be determined).
 .ip QueueFileMode=\fImode\fP
-[no short name]
 Default permissions for queue files (octal).
 If not set, sendmail uses 0600 unless its real
 and effective uid are different in which case it uses 0644.
 .ip QueueSortOrder=\fIalgorithm\fP
-[no short name]
 Sets the
 .i algorithm
 used for sorting the queue.
@@ -7978,7 +8145,6 @@ Use that form instead of the
 .q QueueTimeout
 form.
 .ip RandFile
-[no short name]
 Name of file containing random data or the name of the UNIX socket
 if EGD is used.
 A (required) prefix "egd:" or "file:" specifies the type.
@@ -8027,7 +8193,6 @@ Notice: it might be necessary to apply the same (or similar) options to
 .i submit.cf
 too.
 .ip RequiresDirfsync
-[no short name]
 This option can be used to override the compile time flag
 .b REQUIRES_DIR_FSYNC
 at runtime by setting it to
@@ -8041,14 +8206,12 @@ it is enabled by default for Linux.
 According to some information this flag is not needed
 anymore for kernel 2.4.16 and newer.
 .ip RrtImpliesDsn
-[R]
 If this option is set, a
 .q Return-Receipt-To:
 header causes the request of a DSN, which is sent to
 the envelope sender as required by RFC 1891,
 not to the address given in the header.
 .ip RunAsUser=\fIuser\fP
-[no short name]
 The
 .i user
 parameter may be a user name
@@ -8112,7 +8275,6 @@ Defaults to 12 multiplied by
 the number of processors online on the system
 (if that can be determined).
 .ip RejectLogInterval=\fItimeout\fP
-[no short name]
 Log interval when refusing connections for this long
 (default: 3h).
 .ip RetryFactor=\fIfact\fP
@@ -8128,7 +8290,6 @@ In most environments this should be positive,
 since hosts that are down are all too often down for a long time.
 Defaults to 90000.
 .ip SafeFileEnvironment=\fIdir\fP
-[no short name]
 If this option is set,
 .i sendmail
 will do a
@@ -8168,12 +8329,10 @@ will not return the DSN keyword in response to an EHLO
 and will not do Delivery Status Notification processing as described in
 RFC 1891.
 .ip ServerCertFile
-[no short name]
 File containing the certificate of the server, i.e., this certificate
 is used when sendmail acts as server
 (used for STARTTLS).
 .ip ServerKeyFile
-[no short name]
 File containing the private key belonging to the server certificate
 (used for STARTTLS).
 .ip ServerSSLOptions
@@ -8189,11 +8348,10 @@ By default,
 .i -SSL_OP_TLSEXT_PADDING
 are used
 (if those options are available).
-Options can be cleared by preceeding them with a minus sign.
+Options can be cleared by preceding them with a minus sign.
 It is also possible to specify numerical values, e.g.,
 .b -0x0010 .
 .ip ServiceSwitchFile=\fIfilename\fP
-[no short name]
 If your host operating system has a service switch abstraction
 (e.g., /etc/nsswitch.conf on Solaris
 or /etc/svc.conf on Ultrix and DEC OSF/1)
@@ -8233,7 +8391,6 @@ The default file is
 Strip input to seven bits for compatibility with old systems.
 This shouldn't be necessary.
 .ip SharedMemoryKey
-[no short name]
 Key to use for shared memory segment;
 if not set (or 0), shared memory will not be used.
 If set to
@@ -8253,7 +8410,6 @@ This allows for more efficient program execution, since only
 one process needs to update the data instead of each individual
 process gathering the data each time it is required.
 .ip SharedMemoryKeyFile
-[no short name]
 If
 .b SharedMemoryKey
 is set to
@@ -8261,13 +8417,11 @@ is set to
 then the automatically selected shared memory key will be stored
 in the specified file.
 .ip SingleLineFromHeader
-[no short name]
 If set, From: lines that have embedded newlines are unwrapped
 onto one line.
 This is to get around a botch in Lotus Notes
 that apparently cannot understand legally wrapped RFC 822 headers.
 .ip SingleThreadDelivery
-[no short name]
 If set, a client machine will never try to open two SMTP connections
 to a single server machine at the same time,
 even in different processes.
@@ -8297,10 +8451,37 @@ option.
 The message printed when the SMTP server starts up.
 Defaults to
 .q "$j Sendmail $v ready at $b".
+.ip SMTPUTF8
+Enable runtime support for SMTPUTF8.
 .ip SoftBounce
 If set, issue temporary errors (4xy) instead of permanent errors (5xy).
 This can be useful during testing of a new configuration to avoid
 erroneous bouncing of mails.
+.ip SSLEngine
+Name of SSL engine to use.
+The available values depend on the OpenSSL version against which
+.i sendmail
+is compiled,
+see
+.(b
+openssl engine -v
+.)b
+for some information.
+.ip SSLEnginePath
+Path to dynamic library for SSL engine.
+This option is only useful if
+.i SSLEngine
+is set.
+If both are set, the engine will be loaded dynamically at runtime
+using the concatenation of the path,
+a slash "/",
+the string "lib",
+the value of
+.i SSLEngine ,
+and the string ".so".
+If only
+.i SSLEngine
+is set then the static version of the engine is used.
 .ip StatusFile=\fIfile\fP
 [S]
 Log summary statistics in the named
@@ -8340,8 +8521,22 @@ PostMilter is useful only when
 .i sendmail
 is running as an SMTP server; in all other situations it
 acts the same as True.
+.ip TLSFallbacktoClear
+If set,
+.i sendmail
+immediately tries an outbound connection again without STARTTLS
+after a TLS handshake failure.
+Note:
+this applies to all connections even if TLS specific requirements are set
+(see rulesets
+.i tls_rcpt
+and
+.i tls_client
+).
+Hence such requirements will cause an error on a retry without STARTTLS.
+Therefore they should only trigger a temporary failure so the connection
+is later on tried again.
 .ip TLSSrvOptions
-[no short name]
 List of options for SMTP STARTTLS for the server
 consisting of single characters
 with intervening white space or commas.
@@ -8380,7 +8575,6 @@ the TZ environment variable is cleared (so the system default is used);
 if set but null, the user's TZ variable is used,
 and if set and non-null the TZ variable is set to this value.
 .ip TrustedUser=\fIuser\fP
-[no short name]
 The
 .i user
 parameter may be a user name
@@ -8426,7 +8620,6 @@ Defaults to
 Don't change this unless your system uses a different UNIX mailbox format
 (very unlikely).
 .ip UnsafeGroupWrites
-[no short name]
 If set (default),
 :include: and .forward files that are group writable are considered
 .q unsafe ,
@@ -8438,7 +8631,6 @@ Note: use
 .b DontBlameSendmail
 instead; this option is deprecated.
 .ip UseCompressedIPv6Addresses
-[no short name]
 If set, the compressed format of IPv6 addresses,
 such as IPV6:::1, will be used,
 instead of the uncompressed format,
@@ -8492,7 +8684,6 @@ SMTP command with a suitable
 .b PrivacyOptions
 setting.
 .ip XscriptFileBufferSize=\fIthreshold\fP
-[no short name]
 Set the
 .i threshold ,
 in bytes,
@@ -8797,7 +8988,7 @@ For example, the rule
 .ta 1.5i
 R$\- ! $+	$: $(uucp $1 $@ $2 $: $2 @ $1 . UUCP $)
 .)b
-Looks up the UUCP name in a (user defined) UUCP map;
+looks up the UUCP name in a (user defined) UUCP map;
 if not found it turns it into
 .q \&.UUCP
 form.
@@ -8824,6 +9015,12 @@ $[\fIhostname\fP$]
 .)b
 .pp
 There are many defined classes.
+.ip cdb
+Database lookups using the cdb(3) library.
+.i Sendmail
+must be compiled with
+.b CDB
+defined.
 .ip dbm
 Database lookups using the ndbm(3) library.
 .i Sendmail
@@ -8885,7 +9082,7 @@ only the first value will be returned
 unless the
 .b \-z
 (value separator)
-map flag is set.
+map option is set.
 Also, the
 .b \-1
 map flag will treat a multiple value return
@@ -8906,14 +9103,11 @@ The format of the text file is defined by the
 and
 .b \-z
 (field delimiter)
-flags.
+options.
 .ip ph
 PH query map.
 Contributed and supported by
 Mark Roth, roth@uiuc.edu.
-For more information,
-consult the web site
-.q http://www-dev.cites.uiuc.edu/sendmail/ .
 .ip nsd
 nsd map for IRIX 6.5 and later.
 Contributed and supported by Bob Mende of SGI,
@@ -8922,11 +9116,15 @@ mende@sgi.com.
 Internal symbol table lookups.
 Used internally for aliasing.
 .ip implicit
-Really should be called
-.q alias
-\(em this is used to get the default lookups
-for alias files,
-and is the default if no class is specified for alias files.
+Sequentially try a list of available map types:
+.i hash ,
+.i dbm ,
+and
+.i cdb .
+It is the default for alias files if no class is specified.
+If is no matching map type is found,
+the text version is used for the alias file,
+but other maps fail to open.
 .ip user
 Looks up users using
 .i getpwnam (3).
@@ -8948,15 +9146,24 @@ This can be used to find out if this machine is the target for an MX record,
 and mail can be accepted on that basis.
 If the
 .b \-z
-flag is given, then all MX names are returned,
+option is given, then all MX names are returned,
 separated by the given delimiter.
+Note: the return value is deterministic,
+i.e., even if multiple MX records have the same preference,
+they will be returned in the same order.
 .ip dns
 This map requires the option -R to specify the DNS resource record
-type to lookup. The following types are supported:
+type to lookup.
+The following types are supported:
 A, AAAA, AFSDB, CNAME, MX, NS, PTR, SRV, and TXT.
-A map lookup will return only one record.
+A map lookup will return only one record
+unless the
+.b \-z
+(value separator)
+option is set.
 Hence for some types, e.g., MX records, the return value might be a random
-element of the list due to randomizing in the DNS resolver.
+element of the results due to randomizing in the DNS resolver,
+if only one element is returned.
 .ip arpa
 Returns the ``reverse'' for the given IP (IPv4 or IPv6) address,
 i.e., the string for the PTR lookup,
@@ -8969,7 +9176,7 @@ For example, the following configuration lines:
 Karpa arpa
 SArpa
 R$+	$: $(arpa $1 $)
-.)b 
+.)b
 work like this in test mode:
 .(b
 sendmail -bt
@@ -9067,35 +9274,47 @@ flag is used.  Without it, the key is discarded or if
 .b \-s
 if used, it is substituted by the substring matches, delimited by
 .b $|
-or the string specified with the the
+or the string specified with the
 .b \-d
-flag.  The flags available for the map are
+option.
+The options available for the map are
 .(b
 .ta 4n
 -n	not
 -f	case sensitive
 -b	basic regular expressions (default is extended)
 -s	substring match
--d	set the delimiter used for -s
+-d	set the delimiter string used for -s
 -a	append string to key
 -m	match only, do not replace/discard value
 -D	perform no lookup in deferred delivery mode.
 .)b
 The
 .b \-s
-flag can include an optional parameter which can be used
-to select the substrings in the result of the lookup.  For example,
+option can include an optional parameter which can be used
+to select the substrings in the result of the lookup.
+For example,
 .(b
 -s1,3,4
 .)b
+The delimiter string specified via the
+.b \-d
+option is the sequence of characters after
+.b d
+ending at the first space.
+Hence it isn't possible to specify a space as delimiter,
+so if the option is immediately followed by a space
+the delimiter string is empty,
+which means the substrings are joined.
+
 Notes: to match a
 .b $
 in a string,
 \\$$
 must be used.
-If the pattern contains spaces, they must be replaced
-with the blank substitution character, unless it is
-space itself.
+If the pattern contains spaces,
+they must be replaced with the blank substitution character,
+unless it is space itself.
 .ip program
 The arguments on the
 .b K
@@ -9185,12 +9404,12 @@ and is one of the following upper case words:
 .ta 9n
 OK	the key was found, result contains the looked up value
 NOTFOUND	the key was not found, the result is empty
-TEMP	a temporary failure occured
-TIMEOUT	a timeout occured on the server side
-PERM	a permanent failure occured
+TEMP	a temporary failure occurred
+TIMEOUT	a timeout occurred on the server side
+PERM	a permanent failure occurred
 .)b
 
-In case of errors (status TEMP, TIMEOUT or PERM) the result field may 
+In case of errors (status TEMP, TIMEOUT or PERM) the result field may
 contain an explanatory message.
 However, the explanatory message is not used any further by
 .i sendmail .
@@ -9206,7 +9425,7 @@ Example replies:
 
 in case of successful lookups, or:
 .(b
-8:NOTFOUND, 
+8:NOTFOUND,
 .)b
 
 in case the key was not found, or:
@@ -9331,7 +9550,7 @@ or
 to indicate newline or tab respectively.
 If omitted entirely,
 the column separator is any sequence of white space.
-For LDAP maps this is the separator character
+For LDAP and some other maps this is the separator character
 to combine multiple values
 into a single return string.
 If not set,
@@ -9413,6 +9632,11 @@ timeout: specify the timeout (in seconds) for communication
 with the socket map server.
 .pp
 The following additional flags are present in the ldap map only:
+.ip "\-c\fItimeout\fP"
+Set the LDAP network timeout.
+sendmail must be compiled with
+.b \-DLDAP_OPT_NETWORK_TIMEOUT
+to use this flag.
 .ip "\-R"
 Do not auto chase referrals.  sendmail must be compiled with
 .b \-DLDAP_REFERRALS
@@ -9437,7 +9661,7 @@ number to override the default LDAP port.
 LDAP service port.
 .ip "\-H \fILDAPURI\fP"
 Use the specified LDAP URI instead of specifying the hostname and port
-separately with the the
+separately with the
 .b \-h
 and
 .b \-p
@@ -9480,6 +9704,9 @@ Should be one of
 .b LDAP_AUTH_SIMPLE ,
 or
 .b LDAP_AUTH_KRBV4 .
+The leading
+.b LDAP_AUTH_
+can be omitted and the value is case-insensitive.
 .ip "\-P\fIpasswordfile\fP"
 The file containing the secret key for the
 .b LDAP_AUTH_SIMPLE
@@ -9530,8 +9757,9 @@ and the data is located in
 .pp
 The program
 .i makemap (8)
-can be used to build any of the three database-oriented maps.
-It takes the following flags:
+can be used to build database-oriented maps.
+It takes at least the following flags
+(for a complete list see its man page):
 .ip \-f
 Do not fold upper to lower case in the map.
 .ip \-N
@@ -9980,8 +10208,10 @@ configuration file.
 If set,
 the new version of the DBM library
 that allows multiple databases will be used.
-If neither NDBM nor NEWDB are set,
+If neither CDB, NDBM, nor NEWDB are set,
 a much less efficient method of alias lookup is used.
+.ip CDB
+If set, use the cdb (tinycdb) package.
 .ip NEWDB
 If set, use the new database package from Berkeley (from 4.4BSD).
 This package is substantially faster than DBM or NDBM.
@@ -10418,7 +10648,7 @@ Addresses in this header should receive error messages.
 This header is a Content-Transfer-Encoding header.
 .ip H_CTYPE
 This header is a Content-Type header.
-.ip H_STRIPVAL
+.ip H_BCC
 Strip the value from the header (for Bcc:).
 .nr ii 5n
 .lp
@@ -10440,7 +10670,7 @@ struct hdrinfo	HdrInfo[] =
 	"to",	H_RCPT,
 	"resent-to",	H_RCPT,
 	"cc",	H_RCPT,
-	"bcc",	H_RCPT\^|\^H_STRIPVAL,
+	"bcc",	H_RCPT\^|\^H_BCC,
 	     /* message identification and control */
 	"message",	H_EOH,
 	"text",	H_EOH,
@@ -10864,7 +11094,7 @@ it is necessary to understand at least some basics about X.509 certificates
 and public key cryptography.
 This information can be found in books about SSL/TLS
 or on WWW sites, e.g.,
-.q http://www.OpenSSL.org/ .
+.q https://www.OpenSSL.org/ .
 .sh 3 "Certificates for STARTTLS"
 .pp
 When acting as a server,
@@ -11003,6 +11233,117 @@ The macros which are subject to this encoding are
 {cert_subject}, {cert_issuer}, {cn_subject}, {cn_issuer},
 as well as
 {auth_authen} and {auth_author}.
+.sh 2 "DANE"
+.pp
+Support for DANE (see RFC 7672 et.al.)
+is available if
+.i sendmail
+is compiled with the option
+.b DANE .
+If OpenSSL 1.1.1 or at least 3.0.0 are used,
+then full DANE support for DANE-EE and DANE-TA
+(as required by RFC 7672)
+is available via the functions
+provided by those OpenSSL versions
+(run
+.(b
+sendmail -bt -d0.3 < /dev/null
+.)b
+and check that HAVE_SSL_CTX_dane_enable is in the output),
+otherwise support for TLSA RR 3-1-x
+is implemented directly in 
+.i sendmail .
+Note: if OpenSSL functions related to DANE cause a failure,
+then the macro
+.b ${verify}
+is set to
+.b DANE_TEMP .
+This also applies if TLS cannot be initialized at all.
+The option
+.(b
+O DANE=true
+.)b
+enables this feature at run time
+and it automatically adds
+.b use_dnssec
+and
+.b use_edns0
+to
+.(b
+O ResolverOptions
+.)b
+This requires a DNSSEC-validating recursive resolver
+which supports those options.
+The resolver must be reachable via a trusted connection,
+hence it is best to run it locally.
+
+If the client finds a usable TLSA RR and the check
+succeeds the macro
+.b ${verify}
+is set to
+.b TRUSTED .
+All non-DNS maps are considered
+.i secure
+just like DNS lookups with DNSSEC.
+Be aware that
+TLSA RRs are not looked up for some features,
+e.g.,
+.i FallBackSmartHost .
+.sh 2 "EAI"
+.pp
+Experimental support for SMTPUTF8 (EAI, see RFC 6530-6533)
+is available when
+the compile time option
+.b USE_EAI,
+(see also
+.i devtools/Site/site.config.m4.sample
+for other settings that might be needed),
+and the cf option
+.i SMTPUTF8
+are used.
+This allows the use of UTF-8 for envelope addresses
+as well as the entire message.
+DNS lookups are done using the A-label format (Punycode)
+as required by the RFCs.
+For all other interactions with external programs and maps,
+the actual value are used,
+i.e., no conversions between UTF-8 and ASCII encodings are made.
+This applies to
+.\" how to make a list?
+.\" .(l
+the keys in map lookups, which might require to specify both versions in a map;
+the data exchanged with a milter, i.e., each milter must be "8 bit clean";
+mail delivery agents which must be able to handle 8 bit addresses.
+.\" .)l
+Some values must be ASCII as those are used before SMTPUTF8 support
+can be requested, e.g.,
+the macros
+.b $j
+and
+.b $m.
+Please test and provide feedback.
+.sh 2 "MTA-STS"
+.pp
+Experimental support for SMTP MTA Strict Transport Security
+(MTA-STS, see RFC 8461)
+is available when using
+the compile time option _FFR_MTA_STS
+(as well as some others, e.g., _FFR_TLS_ALTNAMES and obviously STARTTLS),
+.\"(which requires in a default setting
+.\"MAP_REGEX, SOCKETMAP, _FFR_TLS_ALTNAMES, and obviously STARTTLS),
+FEATURE(sts)
+(which implicitly sets the cf option StrictTransportSecurity),
+and
+postfix-mta-sts-resolver
+(see https://github.com/Snawoot/postfix-mta-sts-resolver.git).
+.pp
+Note: this implementation uses a socket map to communicate with
+postfix-mta-sts-resolver
+and handles only the values returned by that program,
+which might not fully implement MTA-STS.
+.pp
+If both DANE and MTA-STS are enabled and available for the receiving domain,
+DANE is used because it offers a much higher level of security.
 .sh 1 "ACKNOWLEDGEMENTS"
 .pp
 I've worked on
@@ -11243,7 +11584,6 @@ this is equivalent to using \-p.)
 .ip \-q\fItime\fP
 Try to process the queued up mail.
 If the time is given,
-a
 .i sendmail
 will start one or more processes to run through the queue(s) at the specified
 time interval to deliver queued mail; otherwise, it only runs once.
@@ -11307,7 +11647,7 @@ together, and items with different key letters
 .q and'ed
 together.
 .ip "\-Q[reason]"
-Quarantine a normal queue items with the given reason or
+Quarantine normal queue items with the given reason or
 unquarantine quarantined queue items if no reason is given.
 This should only be used with some sort of item matching using
 .b \-q[!]\fIXstring\fP
@@ -11337,6 +11677,19 @@ The
 line will be deleted before sending.
 Any addresses in the argument vector will be deleted
 from the send list.
+.ip \-U
+This option is required when sending mail using UTF-8;
+it sets the
+.q SMTPUTF8
+argument for
+.q MAIL
+command.
+Only available if
+.q EAI
+support is enabled,
+and the
+.q SMTPUTF8
+option is set.
 .ip "\-V envid"
 The indicated
 .i envid
@@ -11461,7 +11814,8 @@ file to
 and send it again.
 .pp
 The queue control file is structured as a series of lines
-each beginning with a code letter.
+each beginning with a code letter;
+the file must end with a line containing only a single dot.
 The lines are as follows:
 .ip V
 The version number of the queue file format,
@@ -11470,10 +11824,10 @@ used to allow new
 binaries to read queue files created by older versions.
 Defaults to version zero.
 Must be the first line of the file if present.
-For 8.12 the version number is 6.
+For 8.13 and later the version number is 8.
 .ip A
 The information given by the AUTH= parameter of the
-.q "MAIL FROM:"
+.sm "SMTP MAIL"
 command or $f@$j
 if sendmail has been called directly.
 .ip H
@@ -11512,11 +11866,10 @@ but is actually realiased when the job is processed.
 There will be one line for each recipient.
 Version 1 qf files
 also include a leading colon-terminated list of flags,
-which can be
+some of which are
 `S' to return a message on successful final delivery,
 `F' to return a message on failure,
 `D' to return a message if the message is delayed,
-`B' to indicate that the body should be returned,
 `N' to suppress returning the body,
 and
 `P' to declare this as a ``primary'' (command line or SMTP-session) address.
@@ -11593,6 +11946,8 @@ and
 .ip Z
 The original envelope id (from the ESMTP transaction).
 For Deliver Status Notifications only.
+.ip !
+Information for Deliver-By SMTP extension.
 .pp
 As an example,
 the following is a queue file sent to
@@ -11630,6 +11985,9 @@ H?x?Full-name: Eric Allman
 H??Message-id: <9207170931.AA22757@foo.bar.baz.de>
 H??To: sendmail@vangogh.CS.Berkeley.EDU
 H??Subject: this is an example message
+.cc '
+.
+'cc
 .)b
 This shows
 the person who sent the message,
@@ -11727,7 +12085,6 @@ replace it with a blank sheet for double-sided output.
 .\".sz 10
 .\"Eric Allman
 .\".sp
-.\"Version $Revision: 8.759 $
 .\".ce 0
 .bp 3
 .ce

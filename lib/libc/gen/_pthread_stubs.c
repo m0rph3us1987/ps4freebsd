@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2001 Daniel Eischen <deischen@FreeBSD.org>.
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <signal.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -51,80 +50,92 @@ struct pthread {
 static struct pthread	main_thread;
 
 static int		stub_main(void);
-static void 		*stub_null(void);
+static void		stub_void(void);
+static void		*stub_null(void);
 static struct pthread	*stub_self(void);
 static int		stub_zero(void);
 static int		stub_fail(void);
 static int		stub_true(void);
 static void		stub_exit(void);
+static int		stub_esrch(void);
+static int		stub_getname_np(pthread_t, char *, size_t);
 
 #define	PJT_DUAL_ENTRY(entry)	\
 	(pthread_func_t)entry, (pthread_func_t)entry
 
+__attribute__((visibility("protected")))
 pthread_func_entry_t __thr_jtable[PJT_MAX] = {
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATFORK */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_DESTROY */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_GETDETACHSTATE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_GETGUARDSIZE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_GETINHERITSCHED */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_GETSCHEDPARAM */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_GETSCHEDPOLICY */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_GETSCOPE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_GETSTACKADDR */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_GETSTACKSIZE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_INIT */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_SETDETACHSTATE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_SETGUARDSIZE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_SETINHERITSCHED */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_SETSCHEDPARAM */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_SETSCHEDPOLICY */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_SETSCOPE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_SETSTACKADDR */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_ATTR_SETSTACKSIZE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_CANCEL */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_CLEANUP_POP */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_CLEANUP_PUSH */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_COND_BROADCAST */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_COND_DESTROY */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_COND_INIT */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_COND_SIGNAL */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_COND_TIMEDWAIT */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_COND_WAIT */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_DETACH */
-	{PJT_DUAL_ENTRY(stub_true)},    /* PJT_EQUAL */
-	{PJT_DUAL_ENTRY(stub_exit)},    /* PJT_EXIT */
-	{PJT_DUAL_ENTRY(stub_null)},    /* PJT_GETSPECIFIC */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_JOIN */
-	{PJT_DUAL_ENTRY(stub_fail)},    /* PJT_KEY_CREATE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_KEY_DELETE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_KILL */
-	{PJT_DUAL_ENTRY(stub_main)},    /* PJT_MAIN_NP */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_MUTEXATTR_DESTROY */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_MUTEXATTR_INIT */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_MUTEXATTR_SETTYPE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_MUTEX_DESTROY */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_MUTEX_INIT */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_MUTEX_LOCK */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_MUTEX_TRYLOCK */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_MUTEX_UNLOCK */
-	{PJT_DUAL_ENTRY(stub_fail)},    /* PJT_ONCE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_RWLOCK_DESTROY */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_RWLOCK_INIT */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_RWLOCK_RDLOCK */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_RWLOCK_TRYRDLOCK */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_RWLOCK_TRYWRLOCK */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_RWLOCK_UNLOCK */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_RWLOCK_WRLOCK */
-	{PJT_DUAL_ENTRY(stub_self)},    /* PJT_SELF */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_SETCANCELSTATE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_SETCANCELTYPE */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_SETSPECIFIC */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_SIGMASK */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_TESTCANCEL */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_CLEANUP_POP_IMP */
-	{PJT_DUAL_ENTRY(stub_zero)},    /* PJT_CLEANUP_PUSH_IMP */
-	{PJT_DUAL_ENTRY(stub_zero)},	/* PJT_CANCEL_ENTER */
-	{PJT_DUAL_ENTRY(stub_zero)},	/* PJT_CANCEL_LEAVE */
+	[PJT_ATFORK] =			{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_DESTROY] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GETDETACHSTATE] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GETGUARDSIZE] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GETINHERITSCHED] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GETSCHEDPARAM] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GETSCHEDPOLICY] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GETSCOPE] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GETSTACKADDR] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GETSTACKSIZE] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_INIT] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_SETDETACHSTATE] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_SETGUARDSIZE] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_SETINHERITSCHED] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_SETSCHEDPARAM] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_SETSCHEDPOLICY] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_SETSCOPE] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_SETSTACKADDR] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_SETSTACKSIZE] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_CANCEL] =			{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_CLEANUP_POP] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_CLEANUP_PUSH] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_COND_BROADCAST] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_COND_DESTROY] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_COND_INIT] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_COND_SIGNAL] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_COND_TIMEDWAIT] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_COND_WAIT] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_DETACH] =			{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_EQUAL] =			{PJT_DUAL_ENTRY(stub_true)},
+	[PJT_EXIT] =			{PJT_DUAL_ENTRY(stub_exit)},
+	[PJT_GETSPECIFIC] =		{PJT_DUAL_ENTRY(stub_null)},
+	[PJT_JOIN] =			{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_KEY_CREATE] =		{PJT_DUAL_ENTRY(stub_fail)},
+	[PJT_KEY_DELETE] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_KILL] =			{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MAIN_NP] =			{PJT_DUAL_ENTRY(stub_main)},
+	[PJT_MUTEXATTR_DESTROY] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEXATTR_INIT] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEXATTR_SETTYPE] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEX_DESTROY] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEX_INIT] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEX_LOCK] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEX_TRYLOCK] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEX_UNLOCK] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ONCE] =			{PJT_DUAL_ENTRY(stub_fail)},
+	[PJT_RWLOCK_DESTROY] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_RWLOCK_INIT] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_RWLOCK_RDLOCK] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_RWLOCK_TRYRDLOCK] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_RWLOCK_TRYWRLOCK] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_RWLOCK_UNLOCK] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_RWLOCK_WRLOCK] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_SELF] =			{PJT_DUAL_ENTRY(stub_self)},
+	[PJT_SETCANCELSTATE] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_SETCANCELTYPE] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_SETSPECIFIC] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_SIGMASK] =			{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_TESTCANCEL] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_CLEANUP_POP_IMP] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_CLEANUP_PUSH_IMP] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_CANCEL_ENTER] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_CANCEL_LEAVE] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEX_CONSISTENT] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEXATTR_GETROBUST] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_MUTEXATTR_SETROBUST] =	{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_GETTHREADID_NP] =		{PJT_DUAL_ENTRY(stub_zero)},
+	[PJT_ATTR_GET_NP] =		{PJT_DUAL_ENTRY(stub_esrch)},
+	[PJT_GETNAME_NP] =		{PJT_DUAL_ENTRY(stub_getname_np)},
+	[PJT_SUSPEND_ALL_NP] =		{PJT_DUAL_ENTRY(stub_void)},
+	[PJT_RESUME_ALL_NP] =		{PJT_DUAL_ENTRY(stub_void)},
 };
 
 /*
@@ -226,10 +237,15 @@ STUB_FUNC2(pthread_mutex_init,	PJT_MUTEX_INIT, int, void *, void *)
 STUB_FUNC1(pthread_mutex_lock,	PJT_MUTEX_LOCK, int, void *)
 STUB_FUNC1(pthread_mutex_trylock, PJT_MUTEX_TRYLOCK, int, void *)
 STUB_FUNC1(pthread_mutex_unlock, PJT_MUTEX_UNLOCK, int, void *)
+STUB_FUNC1(pthread_mutex_consistent, PJT_MUTEX_CONSISTENT, int, void *)
 STUB_FUNC1(pthread_mutexattr_destroy, PJT_MUTEXATTR_DESTROY, int, void *)
 STUB_FUNC1(pthread_mutexattr_init, PJT_MUTEXATTR_INIT, int, void *)
 STUB_FUNC2(pthread_mutexattr_settype, PJT_MUTEXATTR_SETTYPE, int, void *, int)
-STUB_FUNC2(pthread_once, 	PJT_ONCE, int, void *, void *)
+STUB_FUNC2(pthread_mutexattr_getrobust, PJT_MUTEXATTR_GETROBUST, int, void *,
+    int *)
+STUB_FUNC2(pthread_mutexattr_setrobust, PJT_MUTEXATTR_SETROBUST, int, void *,
+    int)
+STUB_FUNC2(pthread_once,	PJT_ONCE, int, void *, void *)
 STUB_FUNC1(pthread_rwlock_destroy, PJT_RWLOCK_DESTROY, int, void *)
 STUB_FUNC2(pthread_rwlock_init,	PJT_RWLOCK_INIT, int, void *, void *)
 STUB_FUNC1(pthread_rwlock_rdlock, PJT_RWLOCK_RDLOCK, int, void *)
@@ -238,6 +254,7 @@ STUB_FUNC1(pthread_rwlock_trywrlock, PJT_RWLOCK_TRYWRLOCK, int, void *)
 STUB_FUNC1(pthread_rwlock_unlock, PJT_RWLOCK_UNLOCK, int, void *)
 STUB_FUNC1(pthread_rwlock_wrlock, PJT_RWLOCK_WRLOCK, int, void *)
 STUB_FUNC(pthread_self,		PJT_SELF, pthread_t)
+STUB_FUNC(pthread_getthreadid_np, PJT_GETTHREADID_NP, int)
 STUB_FUNC2(pthread_setspecific, PJT_SETSPECIFIC, int, pthread_key_t, void *)
 STUB_FUNC3(pthread_sigmask, PJT_SIGMASK, int, int, void *, void *)
 STUB_FUNC3(pthread_atfork, PJT_ATFORK, int, void *, void *, void*)
@@ -271,15 +288,26 @@ STUB_FUNC2(pthread_kill, PJT_KILL, int, void *, int)
 STUB_FUNC2(pthread_setcancelstate, PJT_SETCANCELSTATE, int, int, void *)
 STUB_FUNC2(pthread_setcanceltype, PJT_SETCANCELTYPE, int, int, void *)
 STUB_FUNC(pthread_testcancel, PJT_TESTCANCEL, void)
-STUB_FUNC1(__pthread_cleanup_pop_imp, PJT_CLEANUP_POP_IMP, int, int)
-STUB_FUNC2(__pthread_cleanup_push_imp, PJT_CLEANUP_PUSH_IMP, void, void*, void *);
-STUB_FUNC1(_pthread_cancel_enter, PJT_CANCEL_ENTER, int, int)
-STUB_FUNC1(_pthread_cancel_leave, PJT_CANCEL_LEAVE, int, int)
+STUB_FUNC1(__pthread_cleanup_pop_imp, PJT_CLEANUP_POP_IMP, void, int)
+STUB_FUNC3(__pthread_cleanup_push_imp, PJT_CLEANUP_PUSH_IMP, void, void *,
+    void *, void *)
+STUB_FUNC1(_pthread_cancel_enter, PJT_CANCEL_ENTER, void, int)
+STUB_FUNC1(_pthread_cancel_leave, PJT_CANCEL_LEAVE, void, int)
+STUB_FUNC2(pthread_attr_get_np, PJT_ATTR_GET_NP, int, pthread_t, pthread_attr_t *)
+STUB_FUNC3(pthread_getname_np, PJT_GETNAME_NP, int, pthread_t, char *, size_t)
+STUB_FUNC(pthread_suspend_all_np, PJT_SUSPEND_ALL_NP, void);
+STUB_FUNC(pthread_resume_all_np, PJT_RESUME_ALL_NP, void);
 
 static int
 stub_zero(void)
 {
 	return (0);
+}
+
+static void
+stub_void(void)
+{
+
 }
 
 static void *
@@ -316,4 +344,20 @@ static void
 stub_exit(void)
 {
 	exit(0);
+}
+
+static int
+stub_esrch(void)
+{
+	return (ESRCH);
+}
+
+static int
+stub_getname_np(pthread_t thread, char *buf, size_t len)
+{
+	if (thread != &main_thread)
+		return (ESRCH);
+	if (len >= 1)
+		buf[0] = '\0';
+	return (0);
 }

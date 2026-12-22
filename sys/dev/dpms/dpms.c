@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2008 Yahoo!, Inc.
  * All rights reserved.
  * Written by: John Baldwin <jhb@FreeBSD.org>
@@ -58,9 +60,6 @@
  * Support for managing the display via DPMS for suspend/resume.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/bus.h>
 #include <sys/kernel.h>
@@ -107,7 +106,7 @@ static device_method_t dpms_methods[] = {
 	DEVMETHOD(device_detach,	dpms_detach),
 	DEVMETHOD(device_suspend,	dpms_suspend),
 	DEVMETHOD(device_resume,	dpms_resume),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t dpms_driver = {
@@ -116,9 +115,7 @@ static driver_t dpms_driver = {
 	sizeof(struct dpms_softc),
 };
 
-static devclass_t dpms_devclass;
-
-DRIVER_MODULE(dpms, vgapm, dpms_driver, dpms_devclass, NULL, NULL);
+DRIVER_MODULE(dpms, vgapm, dpms_driver, NULL, NULL);
 MODULE_DEPEND(dpms, x86bios, 1, 1, 1);
 
 static void

@@ -18,206 +18,248 @@
  * WARRANTIES, INCLUDING, WITHOUT LIMITATION, THE IMPLIED WARRANTIES OF
  * MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.
  *
- * Format and print Novell IPX packets.
  * Contributed by Brad Parker (brad@fcr.com).
- *
- * $FreeBSD$
  */
 
-#ifndef lint
-static const char rcsid[] _U_ =
-    "@(#) $Header: /tcpdump/master/tcpdump/print-ipx.c,v 1.42 2005-05-06 08:26:44 guy Exp $";
-#endif
+/* \summary: Novell IPX printer */
 
-#ifdef HAVE_CONFIG_H
-#include "config.h"
-#endif
+#include <config.h>
 
-#include <tcpdump-stdinc.h>
+#include "netdissect-stdinc.h"
 
-#include <stdlib.h>
 #include <stdio.h>
-#include <string.h>
 
-#include "interface.h"
+#define ND_LONGJMP_FROM_TCHECK
+#include "netdissect.h"
 #include "addrtoname.h"
-#include "ipx.h"
 #include "extract.h"
 
+/* well-known sockets */
+#define	IPX_SKT_NCP		0x0451
+#define	IPX_SKT_SAP		0x0452
+#define	IPX_SKT_RIP		0x0453
+#define	IPX_SKT_NETBIOS		0x0455
+#define	IPX_SKT_DIAGNOSTICS	0x0456
+#define	IPX_SKT_NWLINK_DGM	0x0553	/* NWLink datagram, may contain SMB */
+#define	IPX_SKT_EIGRP		0x85be	/* Cisco EIGRP over IPX */
 
-static const char *ipxaddr_string(u_int32_t, const u_char *);
-void ipx_decode(const struct ipxHdr *, const u_char *, u_int);
-void ipx_sap_print(const u_short *, u_int);
-void ipx_rip_print(const u_short *, u_int);
+/* IPX transport header */
+struct ipxHdr {
+    nd_uint16_t	cksum;		/* Checksum */
+    nd_uint16_t	length;		/* Length, in bytes, including header */
+    nd_uint8_t	tCtl;		/* Transport Control (i.e. hop count) */
+    nd_uint8_t	pType;		/* Packet Type (i.e. level 2 protocol) */
+    nd_uint32_t	dstNet;		/* destination net */
+    nd_mac_addr	dstNode;	/* destination node */
+    nd_uint16_t	dstSkt;		/* destination socket */
+    nd_uint32_t	srcNet;		/* source net */
+    nd_mac_addr	srcNode;	/* source node */
+    nd_uint16_t	srcSkt;		/* source socket */
+};
+
+#define ipxSize	30
+
+static const char *ipxaddr_string(netdissect_options *, uint32_t, const u_char *);
+static void ipx_decode(netdissect_options *, const struct ipxHdr *, const u_char *, u_int);
+static void ipx_sap_print(netdissect_options *, const u_char *, u_int);
+static void ipx_rip_print(netdissect_options *, const u_char *, u_int);
 
 /*
  * Print IPX datagram packets.
  */
 void
-ipx_print(const u_char *p, u_int length)
+ipx_print(netdissect_options *ndo, const u_char *p, u_int length)
 {
 	const struct ipxHdr *ipx = (const struct ipxHdr *)p;
 
-	if (!eflag)
-		printf("IPX ");
+	ndo->ndo_protocol = "ipx";
+	if (!ndo->ndo_eflag)
+		ND_PRINT("IPX ");
 
-	TCHECK(ipx->srcSkt);
-	(void)printf("%s.%04x > ",
-		     ipxaddr_string(EXTRACT_32BITS(ipx->srcNet), ipx->srcNode),
-		     EXTRACT_16BITS(&ipx->srcSkt));
+	ND_PRINT("%s.%04x > ",
+		     ipxaddr_string(ndo, GET_BE_U_4(ipx->srcNet), ipx->srcNode),
+		     GET_BE_U_2(ipx->srcSkt));
 
-	(void)printf("%s.%04x: ",
-		     ipxaddr_string(EXTRACT_32BITS(ipx->dstNet), ipx->dstNode),
-		     EXTRACT_16BITS(&ipx->dstSkt));
+	ND_PRINT("%s.%04x: ",
+		     ipxaddr_string(ndo, GET_BE_U_4(ipx->dstNet), ipx->dstNode),
+		     GET_BE_U_2(ipx->dstSkt));
 
 	/* take length from ipx header */
-	TCHECK(ipx->length);
-	length = EXTRACT_16BITS(&ipx->length);
+	length = GET_BE_U_2(ipx->length);
 
-	ipx_decode(ipx, (u_char *)ipx + ipxSize, length - ipxSize);
-	return;
-trunc:
-	printf("[|ipx %d]", length);
+	if (length < ipxSize) {
+		ND_PRINT("[length %u < %u]", length, ipxSize);
+		nd_print_invalid(ndo);
+		return;
+	}
+	ipx_decode(ndo, ipx, p + ipxSize, length - ipxSize);
 }
 
 static const char *
-ipxaddr_string(u_int32_t net, const u_char *node)
+ipxaddr_string(netdissect_options *ndo, uint32_t net, const u_char *node)
 {
     static char line[256];
 
     snprintf(line, sizeof(line), "%08x.%02x:%02x:%02x:%02x:%02x:%02x",
-	    net, node[0], node[1], node[2], node[3], node[4], node[5]);
+	    net, GET_U_1(node), GET_U_1(node + 1),
+	    GET_U_1(node + 2), GET_U_1(node + 3),
+	    GET_U_1(node + 4), GET_U_1(node + 5));
 
     return line;
 }
 
-void
-ipx_decode(const struct ipxHdr *ipx, const u_char *datap, u_int length)
+static void
+ipx_decode(netdissect_options *ndo, const struct ipxHdr *ipx, const u_char *datap, u_int length)
 {
-    register u_short dstSkt;
+    u_short dstSkt;
 
-    dstSkt = EXTRACT_16BITS(&ipx->dstSkt);
+    dstSkt = GET_BE_U_2(ipx->dstSkt);
     switch (dstSkt) {
       case IPX_SKT_NCP:
-	(void)printf("ipx-ncp %d", length);
+	ND_PRINT("ipx-ncp %u", length);
 	break;
       case IPX_SKT_SAP:
-	ipx_sap_print((u_short *)datap, length);
+	ipx_sap_print(ndo, datap, length);
 	break;
       case IPX_SKT_RIP:
-	ipx_rip_print((u_short *)datap, length);
+	ipx_rip_print(ndo, datap, length);
 	break;
       case IPX_SKT_NETBIOS:
-	(void)printf("ipx-netbios %d", length);
-#ifdef TCPDUMP_DO_SMB
-	ipx_netbios_print(datap, length);
+	ND_PRINT("ipx-netbios %u", length);
+#ifdef ENABLE_SMB
+	ipx_netbios_print(ndo, datap, length);
 #endif
 	break;
       case IPX_SKT_DIAGNOSTICS:
-	(void)printf("ipx-diags %d", length);
+	ND_PRINT("ipx-diags %u", length);
 	break;
       case IPX_SKT_NWLINK_DGM:
-	(void)printf("ipx-nwlink-dgm %d", length);
-#ifdef TCPDUMP_DO_SMB
-	ipx_netbios_print(datap, length);
+	ND_PRINT("ipx-nwlink-dgm %u", length);
+#ifdef ENABLE_SMB
+	ipx_netbios_print(ndo, datap, length);
 #endif
 	break;
       case IPX_SKT_EIGRP:
-	eigrp_print(datap, length);
+	eigrp_print(ndo, datap, length);
 	break;
       default:
-	(void)printf("ipx-#%x %d", dstSkt, length);
+	ND_PRINT("ipx-#%x %u", dstSkt, length);
 	break;
     }
 }
 
-void
-ipx_sap_print(const u_short *ipx, u_int length)
+static void
+ipx_sap_print(netdissect_options *ndo, const u_char *ipx, u_int length)
 {
     int command, i;
 
-    TCHECK(ipx[0]);
-    command = EXTRACT_16BITS(ipx);
-    ipx++;
+    command = GET_BE_U_2(ipx);
+    ND_ICHECK_U(length, <, 2);
+    ipx += 2;
     length -= 2;
 
     switch (command) {
       case 1:
       case 3:
 	if (command == 1)
-	    (void)printf("ipx-sap-req");
+	    ND_PRINT("ipx-sap-req");
 	else
-	    (void)printf("ipx-sap-nearest-req");
+	    ND_PRINT("ipx-sap-nearest-req");
 
-	TCHECK(ipx[0]);
-	(void)printf(" %s", ipxsap_string(htons(EXTRACT_16BITS(&ipx[0]))));
+	ND_PRINT(" %s", ipxsap_string(ndo, htons(GET_BE_U_2(ipx))));
 	break;
 
       case 2:
       case 4:
 	if (command == 2)
-	    (void)printf("ipx-sap-resp");
+	    ND_PRINT("ipx-sap-resp");
 	else
-	    (void)printf("ipx-sap-nearest-resp");
+	    ND_PRINT("ipx-sap-nearest-resp");
 
-	for (i = 0; i < 8 && length > 0; i++) {
-	    TCHECK(ipx[0]);
-	    (void)printf(" %s '", ipxsap_string(htons(EXTRACT_16BITS(&ipx[0]))));
-	    if (fn_printzp((u_char *)&ipx[1], 48, snapend)) {
-		printf("'");
-		goto trunc;
+	for (i = 0; i < 8 && length != 0; i++) {
+	    ND_TCHECK_2(ipx);
+	    if (length < 2)
+		goto invalid;
+	    ND_PRINT(" %s '", ipxsap_string(ndo, htons(GET_BE_U_2(ipx))));
+	    ipx += 2;
+	    length -= 2;
+	    if (length < 48) {
+		ND_PRINT("'");
+		goto invalid;
 	    }
-	    TCHECK2(ipx[25], 10);
-	    printf("' addr %s",
-		ipxaddr_string(EXTRACT_32BITS(&ipx[25]), (u_char *)&ipx[27]));
-	    ipx += 32;
-	    length -= 64;
+	    nd_printjnp(ndo, ipx, 48);
+	    ND_PRINT("'");
+	    ipx += 48;
+	    length -= 48;
+	    /*
+	     * 10 bytes of IPX address.
+	     */
+	    ND_TCHECK_LEN(ipx, 10);
+	    if (length < 10)
+		goto invalid;
+	    ND_PRINT(" addr %s",
+		ipxaddr_string(ndo, GET_BE_U_4(ipx), ipx + 4));
+	    ipx += 10;
+	    length -= 10;
+	    /*
+	     * 2 bytes of socket and 2 bytes of number of intermediate
+	     * networks.
+	     */
+	    ND_TCHECK_4(ipx);
+	    if (length < 4)
+		goto invalid;
+	    ipx += 4;
+	    length -= 4;
 	}
 	break;
       default:
-	(void)printf("ipx-sap-?%x", command);
+	ND_PRINT("ipx-sap-?%x", command);
 	break;
     }
     return;
-trunc:
-    printf("[|ipx %d]", length);
+
+invalid:
+    nd_print_invalid(ndo);
 }
 
-void
-ipx_rip_print(const u_short *ipx, u_int length)
+static void
+ipx_rip_print(netdissect_options *ndo, const u_char *ipx, u_int length)
 {
     int command, i;
 
-    TCHECK(ipx[0]);
-    command = EXTRACT_16BITS(ipx);
-    ipx++;
+    command = GET_BE_U_2(ipx);
+    ND_ICHECK_U(length, <, 2);
+    ipx += 2;
     length -= 2;
 
     switch (command) {
       case 1:
-	(void)printf("ipx-rip-req");
-	if (length > 0) {
-	    TCHECK(ipx[3]);
-	    (void)printf(" %08x/%d.%d", EXTRACT_32BITS(&ipx[0]),
-			 EXTRACT_16BITS(&ipx[2]), EXTRACT_16BITS(&ipx[3]));
+	ND_PRINT("ipx-rip-req");
+	if (length != 0) {
+	    if (length < 8)
+		goto invalid;
+	    ND_PRINT(" %08x/%u.%u", GET_BE_U_4(ipx),
+			 GET_BE_U_2(ipx + 4), GET_BE_U_2(ipx + 6));
 	}
 	break;
       case 2:
-	(void)printf("ipx-rip-resp");
-	for (i = 0; i < 50 && length > 0; i++) {
-	    TCHECK(ipx[3]);
-	    (void)printf(" %08x/%d.%d", EXTRACT_32BITS(&ipx[0]),
-			 EXTRACT_16BITS(&ipx[2]), EXTRACT_16BITS(&ipx[3]));
+	ND_PRINT("ipx-rip-resp");
+	for (i = 0; i < 50 && length != 0; i++) {
+	    if (length < 8)
+		goto invalid;
+	    ND_PRINT(" %08x/%u.%u", GET_BE_U_4(ipx),
+			 GET_BE_U_2(ipx + 4), GET_BE_U_2(ipx + 6));
 
-	    ipx += 4;
+	    ipx += 8;
 	    length -= 8;
 	}
 	break;
       default:
-	(void)printf("ipx-rip-?%x", command);
+	ND_PRINT("ipx-rip-?%x", command);
 	break;
     }
     return;
-trunc:
-    printf("[|ipx %d]", length);
+
+invalid:
+    nd_print_invalid(ndo);
 }

@@ -1,10 +1,9 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
-
+PACKAGE=hast
 PROG=	hastd
 SRCS=	activemap.c
-SRCS+=	control.c crc32.c
+SRCS+=	control.c
 SRCS+=	ebuf.c event.c
 SRCS+=	hast_checksum.c hast_compression.c hast_proto.c hastd.c hooks.c
 SRCS+=	lzf.c
@@ -21,6 +20,7 @@ MAN=	hastd.8 hast.conf.5
 
 NO_WFORMAT=
 NO_WCAST_ALIGN=
+NO_WMISSING_VARIABLE_DECLARATIONS=
 CFLAGS+=-I${.CURDIR}
 CFLAGS+=-DHAVE_CAPSICUM
 CFLAGS+=-DPROTO_TCP_DEFAULT_PORT=8457
@@ -29,13 +29,7 @@ CFLAGS+=-DINET
 CFLAGS+=-DINET6
 .endif
 
-DPADD=	${LIBGEOM} ${LIBBSDXML} ${LIBSBUF} ${LIBPTHREAD} ${LIBUTIL}
-LDADD=	-lgeom -lbsdxml -lsbuf -lpthread -lutil
-.if ${MK_OPENSSL} != "no"
-DPADD+=	${LIBCRYPTO}
-LDADD+=	-lcrypto
-CFLAGS+=-DHAVE_CRYPTO
-.endif
+LIBADD=	geom md pthread util z
 
 YFLAGS+=-v
 

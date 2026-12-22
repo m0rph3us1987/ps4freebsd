@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1994 Christos Zoulas
  * Copyright (c) 1995 Frank van der Linden
  * Copyright (c) 1995 Scott Bartram
@@ -28,55 +30,28 @@
  *
  * from: svr4_util.h,v 1.5 1994/11/18 02:54:31 christos Exp
  * from: linux_util.h,v 1.2 1995/03/05 23:23:50 fvdl Exp
- * $FreeBSD$
  */
 
 #ifndef	_LINUX_UTIL_H_
 #define	_LINUX_UTIL_H_
 
-#include <vm/vm.h>
-#include <vm/vm_param.h>
-#include <vm/pmap.h>
-#include <machine/vmparam.h>
-#include <sys/exec.h>
-#include <sys/sysent.h>
-#include <sys/syslog.h>
-#include <sys/cdefs.h>
+#include <sys/malloc.h>
 #include <sys/uio.h>
 
-extern const char linux_emul_path[];
+extern int linux_debug;
 
-int linux_emul_convpath(struct thread *, const char *, enum uio_seg, char **, int, int);
+MALLOC_DECLARE(M_LINUX);
+MALLOC_DECLARE(M_EPOLL);
 
-#define LCONVPATH_AT(td, upath, pathp, i, dfd)				\
-	do {								\
-		int _error;						\
-									\
-		_error = linux_emul_convpath(td, upath, UIO_USERSPACE,	\
-		    pathp, i, dfd);					\
-		if (*(pathp) == NULL)					\
-			return (_error);				\
-	} while (0)
-
-#define LCONVPATH(td, upath, pathp, i) 	\
-   LCONVPATH_AT(td, upath, pathp, i, AT_FDCWD)
-
-#define LCONVPATHEXIST(td, upath, pathp) LCONVPATH(td, upath, pathp, 0)
-#define LCONVPATHEXIST_AT(td, upath, pathp, dfd) LCONVPATH_AT(td, upath, pathp, 0, dfd)
-#define LCONVPATHCREAT(td, upath, pathp) LCONVPATH(td, upath, pathp, 1)
-#define LCONVPATHCREAT_AT(td, upath, pathp, dfd) LCONVPATH_AT(td, upath, pathp, 1, dfd)
-#define LFREEPATH(path)	free(path, M_TEMP)
+int linux_pwd_onexec(struct thread *);
+void linux_pwd_onexec_native(struct thread *);
 
 #define DUMMY(s)							\
-LIN_SDT_PROBE_DEFINE0(dummy, s, entry);					\
 LIN_SDT_PROBE_DEFINE0(dummy, s, not_implemented);			\
-LIN_SDT_PROBE_DEFINE1(dummy, s, return, "int");				\
 int									\
 linux_ ## s(struct thread *td, struct linux_ ## s ## _args *args)	\
 {									\
 	static pid_t pid;						\
-									\
-	LIN_SDT_PROBE0(dummy, s, entry);				\
 									\
 	if (pid != td->td_proc->p_pid) {				\
 		linux_msg(td, "syscall %s not implemented", #s);	\
@@ -84,10 +59,17 @@ linux_ ## s(struct thread *td, struct linux_ ## s ## _args *args)	\
 		pid = td->td_proc->p_pid;				\
 	};								\
 									\
-	LIN_SDT_PROBE1(dummy, s, return, ENOSYS);			\
 	return (ENOSYS);						\
 }									\
 struct __hack
+
+/*
+ * This is for the syscalls that are not even yet implemented in Linux.
+ *
+ * They're marked as UNIMPL in syscall.master so it will
+ * have nosys record in linux_sysent[].
+ */
+#define UNIMPLEMENTED(s)
 
 void linux_msg(const struct thread *td, const char *fmt, ...)
 	__printflike(2, 3);
@@ -102,12 +84,16 @@ struct linux_device_handler {
 	int	linux_char_device;
 };
 
+struct stat;
+
 int	linux_device_register_handler(struct linux_device_handler *h);
 int	linux_device_unregister_handler(struct linux_device_handler *h);
 char	*linux_driver_get_name_dev(device_t dev);
 int	linux_driver_get_major_minor(const char *node, int *major, int *minor);
+int	linux_vn_get_major_minor(const struct vnode *vn, int *major, int *minor);
 char	*linux_get_char_devices(void);
 void	linux_free_get_char_devices(char *string);
+void	translate_vnhook_major_minor(struct vnode *vp, struct stat *sb);
 
 #if defined(KTR)
 
@@ -115,7 +101,6 @@ void	linux_free_get_char_devices(char *string);
 #define	LINUX_CTRFMT(nm, fmt)	#nm"("fmt")"
 
 #define	LINUX_CTR6(f, m, p1, p2, p3, p4, p5, p6) do {			\
-	if (ldebug(f))							\
 		CTR6(KTR_LINUX, LINUX_CTRFMT(f, m),			\
 		    p1, p2, p3, p4, p5, p6);				\
 } while (0)
@@ -138,4 +123,57 @@ void	linux_free_get_char_devices(char *string);
 #define	LINUX_CTR6(f, m, p1, p2, p3, p4, p5, p6)
 #endif
 
-#endif /* !_LINUX_UTIL_H_ */
+/*
+ * Some macros for rate limiting messages:
+ *  - noisy if compat.linux.debug = 1
+ *  - print only once if compat.linux.debug > 1
+ */
+#define LINUX_RATELIMIT_MSG_NOTTESTED(_what)			\
+	do {						\
+		static int seen = 0;			\
+							\
+		if (seen == 0 && linux_debug >= 2) {			\
+			linux_msg(curthread, "%s is not tested, please report on emulation@FreeBSD.org how it works", _what);	\
+							\
+			if (linux_debug < 3)		\
+				seen = 1;		\
+		}					\
+	} while (0)
+
+#define LINUX_RATELIMIT_MSG(_message)				\
+	do {							\
+		static int seen = 0;				\
+								\
+		if (seen == 0) {				\
+			linux_msg(curthread, _message);		\
+								\
+			if (linux_debug < 3)			\
+				seen = 1;			\
+		}						\
+	} while (0)
+
+#define LINUX_RATELIMIT_MSG_OPT1(_message, _opt1)	 	\
+	do {							\
+		static int seen = 0;				\
+								\
+		if (seen == 0) {				\
+			linux_msg(curthread, _message, _opt1);	\
+								\
+			if (linux_debug < 3)			\
+				seen = 1;			\
+		}						\
+	} while (0)
+
+#define LINUX_RATELIMIT_MSG_OPT2(_message, _opt1, _opt2)	\
+	do {							\
+		static int seen = 0;				\
+								\
+		if (seen == 0) {				\
+			linux_msg(curthread, _message, _opt1, _opt2); \
+								\
+			if (linux_debug < 3)			\
+				seen = 1;			\
+		}						\
+	} while (0)
+
+#endif /* ! _LINUX_UTIL_H_ */

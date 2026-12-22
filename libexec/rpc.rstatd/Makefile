@@ -1,11 +1,9 @@
-# $FreeBSD$
+PACKAGE= rcmds
+PROG=	rpc.rstatd
+SRCS=	rstatd.c rstat_proc.c
+MAN=	rpc.rstatd.8
 
-PROG =	rpc.rstatd
-SRCS =	rstatd.c rstat_proc.c
-MAN =	rpc.rstatd.8
-
-DPADD=	${LIBRPCSVC} ${LIBUTIL} ${LIBDEVSTAT} ${LIBKVM}
-LDADD=	-lrpcsvc -lutil -ldevstat -lkvm
+LIBADD=	rpcsvc devstat
 
 WARNS?=	1
 

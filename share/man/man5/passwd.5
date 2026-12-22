@@ -12,11 +12,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 3. All advertising materials mentioning features or use of this software
-.\"    must display the following acknowledgement:
-.\"	This product includes software developed by the University of
-.\"	California, Berkeley and its contributors.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -32,15 +28,14 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     From: @(#)passwd.5	8.1 (Berkeley) 6/5/93
-.\" $FreeBSD$
-.\"
-.Dd May 29, 2014
+.Dd April 19, 2026
 .Dt PASSWD 5
 .Os
 .Sh NAME
 .Nm passwd ,
-.Nm master.passwd
+.Nm master.passwd ,
+.Nm pwd.db ,
+.Nm spwd.db
 .Nd format of the password file
 .Sh DESCRIPTION
 The
@@ -51,7 +46,7 @@ They can be used in conjunction with the Hesiod domains
 and
 .Sq Li uid ,
 and the
-.Tn NIS
+NIS
 maps
 .Sq Li passwd.byname ,
 .Sq Li passwd.byuid ,
@@ -133,7 +128,7 @@ The login name must not begin with a hyphen
 .Pq Ql \&- ,
 and cannot contain 8-bit characters, tabs or spaces, or any of these
 symbols:
-.Ql \&,:+&#%^\&(\&)!@~*?<>=|\e\\&/" .
+.Ql \&,:+&#%^\&(\&)!@~*?<>=|\e\\&/"\&; .
 The dollar symbol
 .Pq Ql \&$
 is allowed only as the last character for use with Samba.
@@ -244,7 +239,7 @@ user's home phone number
 .Pp
 The full
 .Ar name
-may contain a ampersand
+may contain an ampersand
 .Pq Ql &
 which will be replaced by
 the capitalized login
@@ -312,7 +307,7 @@ lookups occur from the
 .Sq Li master.passwd.byname ,
 and
 .Sq Li master.passwd.byuid
-.Tn NIS
+NIS
 maps.
 .Sh COMPAT SUPPORT
 If
@@ -363,7 +358,7 @@ or
 .Sq Li passwd.byname
 and
 .Sq Li passwd.byuid
-.Tn NIS
+NIS
 maps (with
 .Sq Li passwd_compat: nis )
 to be included.
@@ -374,7 +369,7 @@ or
 .Ar gid
 fields, the specified numbers will override the information retrieved
 from the Hesiod domain or the
-.Tn NIS
+NIS
 maps.
 Likewise, if the
 .Ar gecos ,
@@ -383,20 +378,20 @@ or
 .Ar shell
 entries contain text, it will override the information included via
 Hesiod or
-.Tn NIS .
+NIS .
 On some systems, the
 .Ar passwd
 field may also be overridden.
 .Sh FILES
 .Bl -tag -width ".Pa /etc/master.passwd" -compact
 .It Pa /etc/passwd
-.Tn ASCII
+ASCII
 password file, with passwords removed
 .It Pa /etc/pwd.db
 .Xr db 3 Ns -format
 password database, with passwords removed
 .It Pa /etc/master.passwd
-.Tn ASCII
+ASCII
 password file, with passwords intact
 .It Pa /etc/spwd.db
 .Xr db 3 Ns -format
@@ -430,6 +425,7 @@ BEGIN { FS = ":"}
 .Xr login.conf 5 ,
 .Xr netgroup 5 ,
 .Xr nsswitch.conf 5 ,
+.Xr groups 7 ,
 .Xr adduser 8 ,
 .Xr nologin 8 ,
 .Xr pw 8 ,
@@ -442,11 +438,11 @@ BEGIN { FS = ":"}
 .Sh HISTORY
 A
 .Nm
-file format appeared in
-.At v6 .
+file format first appeared in
+.At v1 .
 .Pp
 The
-.Tn NIS
+NIS
 .Nm
 file format first appeared in SunOS.
 .Pp

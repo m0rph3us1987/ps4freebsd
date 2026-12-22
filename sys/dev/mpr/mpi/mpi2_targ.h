@@ -1,6 +1,5 @@
 /*-
- * Copyright (c) 2013 LSI Corp.
- * All rights reserved.
+ *  Copyright 2000-2020 Broadcom Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -26,20 +25,18 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * LSI MPT-Fusion Host Adapter FreeBSD
- *
- * $FreeBSD$
+ * Broadcom Inc. (LSI) MPT-Fusion Host Adapter FreeBSD
  */
 
 /*
- *  Copyright (c) 2000-2012 LSI Corporation.
+ *  Copyright 2000-2020 Broadcom Inc. All rights reserved.
  *
  *
  *           Name:  mpi2_targ.h
  *          Title:  MPI Target mode messages and structures
  *  Creation Date:  September 8, 2006
  *
- *  mpi2_targ.h Version: 02.00.06
+ *  mpi2_targ.h Version: 02.00.09
  *
  *  NOTE: Names (typedefs, defines, etc.) beginning with an MPI25 or Mpi25
  *        prefix are for use only on MPI v2.5 products, and must not be used
@@ -65,12 +62,16 @@
  *                      request message structure.
  *                      Added AbortType MPI2_TARGET_MODE_ABORT_DEVHANDLE and
  *                      MPI2_TARGET_MODE_ABORT_ALL_COMMANDS.
+ *  06-13-14  02.00.07  Added MinMSIxIndex and MaxMSIxIndex fields to
+ *                      MPI2_TARGET_CMD_BUF_POST_BASE_REQUEST.
+ *  11-18-14  02.00.08  Updated copyright information.
+ *  03-16-15  02.00.09  Updated for MPI v2.6.
+ *                      Added MPI26_TARGET_ASSIST_IOFLAGS_ESCAPE_PASSTHROUGH.
  *  --------------------------------------------------------------------------
  */
 
 #ifndef MPI2_TARG_H
 #define MPI2_TARG_H
-
 
 /******************************************************************************
 *
@@ -96,7 +97,8 @@ typedef struct _MPI2_TARGET_CMD_BUF_POST_BASE_REQUEST
     U16                     Reserved2;              /* 0x0A */
     U32                     Reserved3;              /* 0x0C */
     U16                     CmdBufferLength;        /* 0x10 */
-    U16                     Reserved4;              /* 0x12 */
+    U8                      MinMSIxIndex;           /* 0x12 */ /* MPI 2.5 and newer only; Reserved in MPI 2.0 */
+    U8                      MaxMSIxIndex;           /* 0x13 */ /* MPI 2.5 and newer only; Reserved in MPI 2.0 */
     U32                     BaseAddressLow;         /* 0x14 */
     U32                     BaseAddressHigh;        /* 0x18 */
 } MPI2_TARGET_CMD_BUF_POST_BASE_REQUEST,
@@ -108,11 +110,11 @@ typedef struct _MPI2_TARGET_CMD_BUF_POST_BASE_REQUEST
 #define MPI2_CMD_BUF_POST_BASE_ADDRESS_SPACE_MASK            (0x0C)
 #define MPI2_CMD_BUF_POST_BASE_SYSTEM_ADDRESS_SPACE          (0x00)
 #define MPI2_CMD_BUF_POST_BASE_IOCDDR_ADDRESS_SPACE          (0x04)
-#define MPI2_CMD_BUF_POST_BASE_IOCPLB_ADDRESS_SPACE          (0x08)
-#define MPI2_CMD_BUF_POST_BASE_IOCPLBNTA_ADDRESS_SPACE       (0x0C)
+#define MPI2_CMD_BUF_POST_BASE_IOCPLB_ADDRESS_SPACE          (0x08) /* only for MPI v2.5 and earlier */
+#define MPI26_CMD_BUF_POST_BASE_IOCCTL_ADDRESS_SPACE         (0x08) /* for MPI v2.6 only */
+#define MPI2_CMD_BUF_POST_BASE_IOCPLBNTA_ADDRESS_SPACE       (0x0C) /* only for MPI v2.5 and earlier */
 
 #define MPI2_CMD_BUF_POST_BASE_FLAGS_AUTO_POST_ALL           (0x01)
-
 
 /****************************************************************************
 *  Target Command Buffer Post List Request
@@ -165,7 +167,6 @@ typedef struct _MPI2_TARGET_BUF_POST_BASE_LIST_REPLY
 
 /* Flags defines */
 #define MPI2_CMD_BUF_POST_REPLY_IOINDEX_VALID       (0x01)
-
 
 /****************************************************************************
 *  Command Buffer Formats (with 16 byte CDB)
@@ -222,7 +223,6 @@ typedef struct _MPI2_TARGET_SSP_TASK_BUFFER
 /* mask and shift for HashedSourceSASAddress field */
 #define MPI2_TARGET_HASHED_SAS_ADDRESS_MASK     (0xFFFFFF00)
 #define MPI2_TARGET_HASHED_SAS_ADDRESS_SHIFT    (8)
-
 
 /****************************************************************************
 *   MPI v2.0 Target Assist Request
@@ -327,7 +327,6 @@ typedef struct _MPI2_TARGET_ASSIST_REQUEST
 #define MPI2_TA_EEDPFLAGS_REPLACE_OP                (0x0006)
 #define MPI2_TA_EEDPFLAGS_CHECK_REGEN_OP            (0x0007)
 
-
 /****************************************************************************
 *   MPI v2.5 Target Assist Request
 ****************************************************************************/
@@ -404,6 +403,7 @@ typedef struct _MPI25_TARGET_ASSIST_REQUEST
 #define MPI25_TA_DMAFLAGS_OP_D_H_I_I                (0x0F)
 
 /* defines for the IoFlags field */
+#define MPI26_TARGET_ASSIST_IOFLAGS_ESCAPE_PASSTHROUGH  (0x2000) /* MPI v2.6 and later */
 #define MPI25_TARGET_ASSIST_IOFLAGS_BIDIRECTIONAL       (0x0800)
 #define MPI25_TARGET_ASSIST_IOFLAGS_RECEIVE_FIRST       (0x0200)
 
@@ -437,7 +437,6 @@ typedef struct _MPI25_TARGET_ASSIST_REQUEST
 #define MPI25_TA_EEDPFLAGS_INSERT_OP                    (0x0004)
 #define MPI25_TA_EEDPFLAGS_REPLACE_OP                   (0x0006)
 #define MPI25_TA_EEDPFLAGS_CHECK_REGEN_OP               (0x0007)
-
 
 /****************************************************************************
 *  Target Status Send Request
@@ -488,8 +487,6 @@ typedef struct _MPI2_TARGET_STATUS_SEND_REQUEST
 #define MPI2_TSS_SGLFLAGS_IEEE32_TYPE               (0x01)
 #define MPI2_TSS_SGLFLAGS_IEEE64_TYPE               (0x02)
 
-
-
 /*
  * NOTE: The SSP status IU is big-endian. When used on a little-endian system,
  * this structure properly orders the bytes.
@@ -512,7 +509,6 @@ typedef struct _MPI2_TARGET_SSP_RSP_IU
     U8      ResponseSenseData[4];                       /* 0x30 */
 } MPI2_TARGET_SSP_RSP_IU, MPI2_POINTER PTR_MPI2_TARGET_SSP_RSP_IU,
   Mpi2TargetSspRspIu_t, MPI2_POINTER pMpi2TargetSspRspIu_t;
-
 
 /****************************************************************************
 *  Target Standard Reply - used with Target Assist or Target Status Send
@@ -538,7 +534,6 @@ typedef struct _MPI2_TARGET_STANDARD_REPLY
     U32                     BidirectionalTransferCount; /* 0x1C */
 } MPI2_TARGET_STANDARD_REPLY, MPI2_POINTER PTR_MPI2_TARGET_STANDARD_REPLY,
   Mpi2TargetErrorReply_t, MPI2_POINTER pMpi2TargetErrorReply_t;
-
 
 /****************************************************************************
 *  Target Mode Abort Request
@@ -572,7 +567,6 @@ typedef struct _MPI2_TARGET_MODE_ABORT_REQUEST
 #define MPI2_TARGET_MODE_ABORT_DEVHANDLE            (0x05)
 #define MPI2_TARGET_MODE_ABORT_ALL_COMMANDS         (0x06)
 
-
 /****************************************************************************
 *  Target Mode Abort Reply
 ****************************************************************************/
@@ -595,6 +589,4 @@ typedef struct _MPI2_TARGET_MODE_ABORT_REPLY
 } MPI2_TARGET_MODE_ABORT_REPLY, MPI2_POINTER PTR_MPI2_TARGET_MODE_ABORT_REPLY,
   Mpi2TargetModeAbortReply_t, MPI2_POINTER pMpi2TargetModeAbortReply_t;
 
-
 #endif
-

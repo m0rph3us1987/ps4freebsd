@@ -20,8 +20,6 @@
  * accept no liability for this software.
  *
  * From: Header: /local/src/local.lib/SRC/ipfwpcap/RCS/ipfwpcap.c,v 1.4 2004/01/15 16:19:07 pkern Exp
- *
- * $FreeBSD$
  */
 
 #include <stdio.h>
@@ -41,11 +39,9 @@
 #include <netinet/in_systm.h>	/* for IP_MAXPACKET */
 #include <netinet/ip.h>		/* for IP_MAXPACKET */
 
-/* XXX normally defined in config.h */
-#define HAVE_STRLCPY 1
-#define HAVE_SNPRINTF 1
-#define HAVE_VSNPRINTF 1
-#include <pcap-int.h>	/* see pcap(3) and /usr/src/contrib/libpcap/. */
+#include <net/bpf.h>
+
+#include <pcap.h>
 
 #ifdef IP_MAXPACKET
 #define BUFMAX	IP_MAXPACKET
@@ -87,7 +83,7 @@ okay(int pn)
 	char *p, numbuf[80];
 
 	if (pidfile[0] == '\0') {
-		p = rindex(prog, '/');
+		p = strrchr(prog, '/');
 		p = (p == NULL) ? prog : p + 1;
 
 		snprintf(pidfile, sizeof pidfile,
@@ -200,7 +196,7 @@ main(int ac, char *av[])
 
 if (debug) fprintf(stderr, "bind to %d.\ndump to '%s'.\n", portnum, dumpf);
 
-	if ((r = socket(PF_INET, SOCK_RAW, IPPROTO_DIVERT)) == -1) {
+	if ((r = socket(PF_DIVERT, SOCK_RAW, 0)) == -1) {
 		perror("socket(DIVERT)");
 		exit(2);
 	}
@@ -295,8 +291,7 @@ if (debug) fprintf(stderr, "  sendto(%d) = %d\n", sd, r);
 		(void) gettimeofday(&(phd.ts), NULL);
 		phd.caplen = phd.len = nr;
 		pcap_dump((u_char *)dp, &phd, buf);
-		if (ferror((FILE *)dp)) { perror(dumpf); quit(14); }
-		(void) fflush((FILE *)dp);
+		if (pcap_dump_flush(dp) == -1) { pcap_perror(p, dumpf); quit(14); }
 	}
 
 	quit(0);

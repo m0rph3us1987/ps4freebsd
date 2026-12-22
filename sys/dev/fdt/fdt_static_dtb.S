@@ -1,6 +1,5 @@
 /*-
  * Copyright (c) 2010 The FreeBSD Foundation
- * All rights reserved.
  *
  * This software was developed by Semihalf under sponsorship from
  * the FreeBSD Foundation.
@@ -25,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include "fdt_static_dtb.h"
@@ -38,7 +35,7 @@
 /*
  * The device tree blob must be aligned at 8-bytes boundary. Use
  * gas-specific 'balign' extension to ensure the same alignment behaviour on
- * all archs (the .align directive meaning can vary accross gas arch
+ * all archs (the .align directive meaning can vary across gas arch
  * variations).
  */
 .balign 8

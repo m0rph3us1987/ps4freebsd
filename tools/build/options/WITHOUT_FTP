@@ -1,5 +1,2 @@
-.\" $FreeBSD$
-Set to not build or install
-.Xr ftp 1
-and
-.Xr ftpd 8 .
+Do not build or install
+.Xr ftp 1 .

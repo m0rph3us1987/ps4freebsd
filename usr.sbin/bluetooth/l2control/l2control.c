@@ -1,5 +1,7 @@
-/*
+/*-
  * l2control.c
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
  *
  * Copyright (c) 2001-2002 Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
@@ -26,10 +28,10 @@
  * SUCH DAMAGE.
  *
  * $Id: l2control.c,v 1.6 2003/09/05 00:38:25 max Exp $
- * $FreeBSD$
  */
 
 #include <assert.h>
+#define L2CAP_SOCKET_CHECKED
 #include <bluetooth.h>
 #include <err.h>
 #include <errno.h>
@@ -144,7 +146,7 @@ do_l2cap_command(bdaddr_p bdaddr, int argc, char **argv)
 
 		e = 0x0ffff;
 		if (setsockopt(s, SOL_SOCKET, SO_RCVBUF, &e, sizeof(e)) < 0)
-			err(3, "Coult not setsockopt(RCVBUF, %d)", e);
+			err(3, "Could not setsockopt(RCVBUF, %d)", e);
 
 		e = (c->handler)(s, -- argc, ++ argv);
 

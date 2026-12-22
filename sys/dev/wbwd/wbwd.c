@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2011 Sandvine Incorporated ULC.
  * Copyright (c) 2012 iXsystems, Inc.
  * All rights reserved.
@@ -37,22 +39,17 @@
  * time.  For that at least possibly interfering sysctls are hidden by default.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/kernel.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
 #include <sys/eventhandler.h>
-#include <sys/lock.h>
 #include <sys/module.h>
-#include <sys/rman.h>
 #include <sys/sbuf.h>
 #include <sys/sysctl.h>
 #include <sys/watchdog.h>
 
-#include <isa/isavar.h>
+#include <dev/superio/superio.h>
 
 #include <machine/bus.h>
 #include <machine/resource.h>
@@ -91,18 +88,19 @@ __FBSDID("$FreeBSD$");
 #define	WB_LDN8_CRF7_FORCE	0x20	/* 1: force timeout (self-clear) */
 #define	WB_LDN8_CRF7_TS		0x10	/* 0: counting, 1: fired */
 #define	WB_LDN8_CRF7_IRQS	0x0f	/* irq source for watchdog, 2 == SMI */
-#define	WB_LDN8_CRF7_CLEAR_MASK	\
-    (WB_LDN8_CRF7_MOUSE|WB_LDN8_CRF7_KEYB|WB_LDN8_CRF7_TS|WB_LDN8_CRF7_IRQS)
+
+enum chips { w83627hf, w83627s, w83697hf, w83697ug, w83637hf, w83627thf,
+	     w83687thf, w83627ehf, w83627dhg, w83627uhg, w83667hg,
+	     w83627dhg_p, w83667hg_b, nct6775, nct6776, nct6779, nct6791,
+	     nct6792, nct6793, nct6795, nct6102 };
 
 struct wb_softc {
 	device_t		dev;
-	struct resource		*portres;
-	bus_space_tag_t		bst;
-	bus_space_handle_t	bsh;
-	int			rid;
 	eventhandler_tag	ev_tag;
-	int			(*ext_cfg_enter_f)(struct wb_softc *, u_short);
-	void			(*ext_cfg_exit_f)(struct wb_softc *, u_short);
+	enum chips		chip;
+	uint8_t			ctl_reg;
+	uint8_t			time_reg;
+	uint8_t			csr_reg;
 	int			debug_verbose;
 
 	/*
@@ -123,113 +121,117 @@ struct wb_softc {
 	uint8_t			reg_2;
 };
 
-static int	ext_cfg_enter_0x87_0x87(struct wb_softc *, u_short);
-static void	ext_cfg_exit_0xaa(struct wb_softc *, u_short);
-
-struct winbond_superio_cfg {
-	uint8_t			efer;	/* and efir */
-	int			(*ext_cfg_enter_f)(struct wb_softc *, u_short);
-	void			(*ext_cfg_exit_f)(struct wb_softc *, u_short);
-} probe_addrs[] = {
-	{
-		.efer			= 0x2e,
-		.ext_cfg_enter_f	= ext_cfg_enter_0x87_0x87,
-		.ext_cfg_exit_f		= ext_cfg_exit_0xaa,
-	},
-	{
-		.efer			= 0x4e,
-		.ext_cfg_enter_f	= ext_cfg_enter_0x87_0x87,
-		.ext_cfg_exit_f		= ext_cfg_exit_0xaa,
-	},
-};
-
 struct winbond_vendor_device_id {
-	uint16_t		vendor_id;
 	uint8_t			device_id;
-	uint8_t			device_rev;
+	enum chips		chip;
 	const char *		descr;
 } wb_devs[] = {
 	{
-		.vendor_id	= 0x5ca3,
 		.device_id	= 0x52,
-		.device_rev	= 0x17,
-		.descr		= "Winbond 83627HF/F/HG/G Rev. G",
+		.chip		= w83627hf,
+		.descr		= "Winbond 83627HF/F/HG/G",
 	},
 	{
-		.vendor_id	= 0x5ca3,
-		.device_id	= 0x52,
-		.device_rev	= 0x3a,
-		.descr		= "Winbond 83627HF/F/HG/G Rev. J",
+		.device_id	= 0x59,
+		.chip		= w83627s,
+		.descr		= "Winbond 83627S",
 	},
 	{
-		.vendor_id	= 0x5ca3,
-		.device_id	= 0x52,
-		.device_rev	= 0x41,
-		.descr		= "Winbond 83627HF/F/HG/G Rev. UD-A",
+		.device_id	= 0x60,
+		.chip		= w83697hf,
+		.descr		= "Winbond 83697HF",
 	},
 	{
-		.vendor_id	= 0x5ca3,
+		.device_id	= 0x68,
+		.chip		= w83697ug,
+		.descr		= "Winbond 83697UG",
+	},
+	{
+		.device_id	= 0x70,
+		.chip		= w83637hf,
+		.descr		= "Winbond 83637HF",
+	},
+	{
+		.device_id	= 0x82,
+		.chip		= w83627thf,
+		.descr		= "Winbond 83627THF",
+	},
+	{
+		.device_id	= 0x85,
+		.chip		= w83687thf,
+		.descr		= "Winbond 83687THF",
+	},
+	{
+		.device_id	= 0x88,
+		.chip		= w83627ehf,
+		.descr		= "Winbond 83627EHF",
+	},
+	{
 		.device_id	= 0xa0,
-		.device_rev	= 0x25,
-		.descr		= "Winbond 83627DHG IC ver. 5",   
+		.chip		= w83627dhg,
+		.descr		= "Winbond 83627DHG",
 	},
 	{
-		.vendor_id	= 0x5ca3,
+		.device_id	= 0xa2,
+		.chip		= w83627uhg,
+		.descr		= "Winbond 83627UHG",
+	},
+	{
+		.device_id	= 0xa5,
+		.chip		= w83667hg,
+		.descr		= "Winbond 83667HG",
+	},
+	{
 		.device_id	= 0xb0,
-		.device_rev	= 0x73,
-		.descr		= "Winbond 83627DHG-P",   
+		.chip		= w83627dhg_p,
+		.descr		= "Winbond 83627DHG-P",
 	},
 	{
-		.vendor_id	= 0x5ca3,
+		.device_id	= 0xb3,
+		.chip		= w83667hg_b,
+		.descr		= "Winbond 83667HG-B",
+	},
+	{
+		.device_id	= 0xb4,
+		.chip		= nct6775,
+		.descr		= "Nuvoton NCT6775",
+	},
+	{
 		.device_id	= 0xc3,
-		.device_rev	= 0x33,
-		.descr		= "Nuvoton WPCM450RA0BX",   
+		.chip		= nct6776,
+		.descr		= "Nuvoton NCT6776",
+	},
+	{
+		.device_id	= 0xc4,
+		.chip		= nct6102,
+		.descr		= "Nuvoton NCT6102",
+	},
+	{
+		.device_id	= 0xc5,
+		.chip		= nct6779,
+		.descr		= "Nuvoton NCT6779",
+	},
+	{
+		.device_id	= 0xc8,
+		.chip		= nct6791,
+		.descr		= "Nuvoton NCT6791",
+	},
+	{
+		.device_id	= 0xc9,
+		.chip		= nct6792,
+		.descr		= "Nuvoton NCT6792",
+	},
+	{
+		.device_id	= 0xd1,
+		.chip		= nct6793,
+		.descr		= "Nuvoton NCT6793",
+	},
+	{
+		.device_id	= 0xd3,
+		.chip		= nct6795,
+		.descr		= "Nuvoton NCT6795",
 	},
 };
-
-static void
-write_efir_1(struct wb_softc *sc, u_short baseport, uint8_t value)
-{
-
-	MPASS(sc != NULL || baseport != 0);
-	if (sc != NULL)
-		bus_space_write_1((sc)->bst, (sc)->bsh, 0, (value));
-	else
-		outb(baseport, value);
-}
-
-static uint8_t __unused
-read_efir_1(struct wb_softc *sc, u_short baseport)
-{
-
-	MPASS(sc != NULL || baseport != 0);
-	if (sc != NULL)
-		return (bus_space_read_1((sc)->bst, (sc)->bsh, 0));
-	else
-		return (inb(baseport));
-}
-
-static void
-write_efdr_1(struct wb_softc *sc, u_short baseport, uint8_t value)
-{
-
-	MPASS(sc != NULL || baseport != 0);
-	if (sc != NULL)
-		bus_space_write_1((sc)->bst, (sc)->bsh, 1, (value));
-	else
-		outb(baseport + 1, value);
-}
-
-static uint8_t
-read_efdr_1(struct wb_softc *sc, u_short baseport)
-{
-
-	MPASS(sc != NULL || baseport != 0);
-	if (sc != NULL)
-		return (bus_space_read_1((sc)->bst, (sc)->bsh, 1));
-	else
-		return (inb(baseport + 1));
-}
 
 /*
  * Return the watchdog related registers as we last read them.  This will
@@ -248,9 +250,9 @@ sysctl_wb_debug(SYSCTL_HANDLER_ARGS)
 	sbuf_new_for_sysctl(&sb, NULL, 64, req);
 
 	sbuf_printf(&sb, "LDN8 (GPIO2, Watchdog): ");
-	sbuf_printf(&sb, "CRF5 0x%02x ", sc->reg_1);
-	sbuf_printf(&sb, "CRF6 0x%02x ", sc->reg_timeout);
-	sbuf_printf(&sb, "CRF7 0x%02x", sc->reg_2);
+	sbuf_printf(&sb, "CR%02X 0x%02x ", sc->ctl_reg, sc->reg_1);
+	sbuf_printf(&sb, "CR%02X 0x%02x ", sc->time_reg, sc->reg_timeout);
+	sbuf_printf(&sb, "CR%02X 0x%02x", sc->csr_reg, sc->reg_2);
 
 	error = sbuf_finish(&sb);
 	sbuf_delete(&sb);
@@ -269,23 +271,9 @@ sysctl_wb_debug_current(SYSCTL_HANDLER_ARGS)
 
 	sc = arg1;
 
-	/*
-	 * Enter extended function mode in case someone else has been
-	 * poking on the registers.  We will not leave it though.
-	 */
-	if ((*sc->ext_cfg_enter_f)(sc, 0) != 0)
-		return (ENXIO);
-
-	/* Watchdog is configured as part of LDN 8 (GPIO Port2, Watchdog). */
-	write_efir_1(sc, 0, WB_LDN_REG);
-	write_efdr_1(sc, 0, WB_LDN_REG_LDN8);
-
-	write_efir_1(sc, 0, WB_LDN8_CRF5);
-	sc->reg_1 = read_efdr_1(sc, 0);
-	write_efir_1(sc, 0, WB_LDN8_CRF6);
-	sc->reg_timeout = read_efdr_1(sc, 0);
-	write_efir_1(sc, 0, WB_LDN8_CRF7);
-	sc->reg_2 = read_efdr_1(sc, 0);
+	sc->reg_1 = superio_read(sc->dev, sc->ctl_reg);
+	sc->reg_timeout = superio_read(sc->dev, sc->time_reg);
+	sc->reg_2 = superio_read(sc->dev, sc->csr_reg);
 
 	return (sysctl_wb_debug(oidp, arg1, arg2, req));
 }
@@ -304,10 +292,9 @@ static int
 sysctl_wb_force_test_nmi(SYSCTL_HANDLER_ARGS)
 {
 	struct wb_softc *sc;
-	int error, test, val;
+	int error, val;
 
 	sc = arg1;
-	test = arg2;
 
 #ifdef notyet
 	val = sc->test_nmi;
@@ -319,21 +306,14 @@ sysctl_wb_force_test_nmi(SYSCTL_HANDLER_ARGS)
                 return (error);
 
 #ifdef notyet
+	int test = arg2;
+
 	/* Manually clear the test for a value of 0 and do nothing else. */
 	if (test && val == 0) {
 		sc->test_nmi = 0;
 		return (0);
 	}
-#endif
 
-	/*
-	 * Enter extended function mode in case someone else has been
-	 * poking on the registers.  We will not leave it though.
-	 */
-	if ((*sc->ext_cfg_enter_f)(sc, 0) != 0)
-		return (ENXIO);
-
-#ifdef notyet
 	/*
 	 * If we are testing the NMI functionality, set the flag before
 	 * forcing the timeout.
@@ -342,17 +322,10 @@ sysctl_wb_force_test_nmi(SYSCTL_HANDLER_ARGS)
 		sc->test_nmi = 1;
 #endif
 
-	/* Watchdog is configured as part of LDN 8 (GPIO Port2, Watchdog). */
-	write_efir_1(sc, 0, WB_LDN_REG);
-	write_efdr_1(sc, 0, WB_LDN_REG_LDN8);
-
 	/* Force watchdog to fire. */
-	write_efir_1(sc, 0, WB_LDN8_CRF7);
-	sc->reg_2 = read_efdr_1(sc, 0);
+	sc->reg_2 = superio_read(sc->dev, sc->csr_reg);
 	sc->reg_2 |= WB_LDN8_CRF7_FORCE;
-
-	write_efir_1(sc, 0, WB_LDN8_CRF7);
-	write_efdr_1(sc, 0, sc->reg_2);
+	superio_write(sc->dev, sc->csr_reg, sc->reg_2);
 
 	return (0);
 }
@@ -369,7 +342,7 @@ wb_print_state(struct wb_softc *sc, const char *msg)
 
 	device_printf(sc->dev, "%s%sWatchdog %sabled. %s"
 	    "Scaling by %ds, timer at %d (%s=%ds%s). "
-	    "CRF5 0x%02x CRF7 0x%02x\n",
+	    "CR%02X 0x%02x CR%02X 0x%02x\n",
 	    (msg != NULL) ? msg : "", (msg != NULL) ? ": " : "",
 	    (sc->reg_timeout > 0x00) ? "en" : "dis",
 	    (sc->reg_2 & WB_LDN8_CRF7_TS) ? "Watchdog fired. " : "",
@@ -378,32 +351,7 @@ wb_print_state(struct wb_softc *sc, const char *msg)
 	    (sc->reg_timeout > 0x00) ? "<" : "",
 	    sc->reg_timeout * ((sc->reg_1 & WB_LDN8_CRF5_SCALE) ? 60 : 1),
 	    (sc->reg_timeout > 0x00) ? " left" : "",
-	    sc->reg_1, sc->reg_2);
-}
-
-/*
- * Functions to enter and exit extended function mode.  Possibly shared
- * between different chips.
- */
-static int
-ext_cfg_enter_0x87_0x87(struct wb_softc *sc, u_short baseport)
-{
-
-	/*
-	 * Enable extended function mode.
-	 * Winbond does not allow us to validate so always return success.
-	 */
-	write_efir_1(sc, baseport, 0x87);
-	write_efir_1(sc, baseport, 0x87);
-
-	return (0);
-}
-
-static void
-ext_cfg_exit_0xaa(struct wb_softc *sc, u_short baseport)
-{
-
-	write_efir_1(sc, baseport, 0xaa);
+	    sc->ctl_reg, sc->reg_1, sc->csr_reg, sc->reg_2);
 }
 
 /*
@@ -414,37 +362,7 @@ static int
 wb_set_watchdog(struct wb_softc *sc, unsigned int timeout)
 {
 
-	if (sc->debug_verbose)
-		wb_print_state(sc, "Before watchdog counter (re)load");
-
-	/*
-	 * Enter extended function mode in case someone else has been
-	 * poking on the registers.  We will not leave it though.
-	 */
-	if ((*sc->ext_cfg_enter_f)(sc, 0) != 0)
-		return (ENXIO);
-
-	/* Watchdog is configured as part of LDN 8 (GPIO Port2, Watchdog) */
-	write_efir_1(sc, 0, WB_LDN_REG);
-	write_efdr_1(sc, 0, WB_LDN_REG_LDN8);
-
-	/* Disable and validate or arm/reset watchdog. */
-	if (timeout == 0) {
-		/* Disable watchdog. */
-		write_efir_1(sc, 0, WB_LDN8_CRF6);
-		write_efdr_1(sc, 0, 0x00);
-
-		/* Re-check. */
-		write_efir_1(sc, 0, WB_LDN8_CRF6);
-		sc->reg_timeout = read_efdr_1(sc, 0);
-		
-		if (sc->reg_timeout != 0x00) {
-			device_printf(sc->dev, "Failed to disable watchdog: "
-			    "0x%02x.\n", sc->reg_timeout);
-			return (EIO);
-		}
-
-	} else {
+	if (timeout != 0) {
 		/*
 		 * In case an override is set, let it override.  It may lead
 		 * to strange results as we do not check the input of the sysctl.
@@ -455,10 +373,19 @@ wb_set_watchdog(struct wb_softc *sc, unsigned int timeout)
 		/* Make sure we support the requested timeout. */
 		if (timeout > 255 * 60)
 			return (EINVAL);
+	}
 
+	if (sc->debug_verbose)
+		wb_print_state(sc, "Before watchdog counter (re)load");
+
+	if (timeout == 0) {
+		/* Disable watchdog. */
+		sc->reg_timeout = 0;
+		superio_write(sc->dev, sc->time_reg, sc->reg_timeout);
+
+	} else {
 		/* Read current scaling factor. */
-		write_efir_1(sc, 0, WB_LDN8_CRF5);
-		sc->reg_1 = read_efdr_1(sc, 0);
+		sc->reg_1 = superio_read(sc->dev, sc->ctl_reg);
 
 		if (timeout > 255) {
 			/* Set scaling factor to 60s. */
@@ -473,26 +400,21 @@ wb_set_watchdog(struct wb_softc *sc, unsigned int timeout)
 		}
 
 		/* In case we fired before we need to clear to fire again. */
-		write_efir_1(sc, 0, WB_LDN8_CRF7);
-		sc->reg_2 = read_efdr_1(sc, 0);
+		sc->reg_2 = superio_read(sc->dev, sc->csr_reg);
 		if (sc->reg_2 & WB_LDN8_CRF7_TS) {
 			sc->reg_2 &= ~WB_LDN8_CRF7_TS;
-			write_efir_1(sc, 0, WB_LDN8_CRF7);
-			write_efdr_1(sc, 0, sc->reg_2);
+			superio_write(sc->dev, sc->csr_reg, sc->reg_2);
 		}
 
 		/* Write back scaling factor. */
-		write_efir_1(sc, 0, WB_LDN8_CRF5);
-		write_efdr_1(sc, 0, sc->reg_1);
+		superio_write(sc->dev, sc->ctl_reg, sc->reg_1);
 
 		/* Set timer and arm/reset the watchdog. */
-		write_efir_1(sc, 0, WB_LDN8_CRF6);
-		write_efdr_1(sc, 0, sc->reg_timeout);
+		superio_write(sc->dev, sc->time_reg, sc->reg_timeout);
 	}
 
 	if (sc->debug_verbose)
 		wb_print_state(sc, "After watchdog counter (re)load");
-
 	return (0);
 }
 
@@ -536,150 +458,37 @@ wb_watchdog_fn(void *private, u_int cmd, int *error)
 	}
 }
 
-/*
- * Probe/attach the Winbond Super I/O chip.
- *
- * Initial abstraction to possibly support more chips:
- * - Iterate over the well known base ports, try to enable extended function
- *   mode and read and match the device ID and device revision.  Unfortunately
- *   the Vendor ID is in the hardware monitoring section accessible by different
- *   base ports only.
- * - Also HEFRAS, which would tell use the base port, is only accessible after
- *   entering extended function mode, for which the base port is needed.
- *   At least check HEFRAS to match the current base port we are probing.
- * - On match set the description, remember functions to enter/exit extended
- *   function mode as well as the base port.
- */
-static int
-wb_probe_enable(device_t dev, int probe)
-{
-	struct wb_softc *sc;
-	int error, found, i, j;
-	uint8_t dev_id, dev_rev, cr26;
-
-	if (dev == NULL)
-		sc = NULL;
-	else {
-		sc = device_get_softc(dev);
-		bzero(sc, sizeof(*sc));
-		sc->dev = dev;
-	}
-
-	error = ENXIO;
-	for (i = 0; i < sizeof(probe_addrs) / sizeof(*probe_addrs); i++) {
-
-		if (sc != NULL) {
-			/* Allocate bus resources for IO index/data register access. */
-			sc->portres = bus_alloc_resource(dev, SYS_RES_IOPORT, &sc->rid,
-			    probe_addrs[i].efer, probe_addrs[i].efer + 1, 2, RF_ACTIVE);
-			if (sc->portres == NULL)
-				continue;
-			sc->bst = rman_get_bustag(sc->portres);
-			sc->bsh = rman_get_bushandle(sc->portres);
-		}
-
-		found = 0;
-		error = (*probe_addrs[i].ext_cfg_enter_f)(sc, probe_addrs[i].efer);
-		if (error != 0)
-			goto cleanup;
-
-		/* Identify the SuperIO chip. */
-		write_efir_1(sc, probe_addrs[i].efer, WB_DEVICE_ID_REG);
-		dev_id = read_efdr_1(sc, probe_addrs[i].efer);
-		write_efir_1(sc, probe_addrs[i].efer, WB_DEVICE_REV_REG);
-		dev_rev = read_efdr_1(sc, probe_addrs[i].efer);
-		write_efir_1(sc, probe_addrs[i].efer, WB_CR26);
-		cr26 = read_efdr_1(sc, probe_addrs[i].efer);
-
-		/* HEFRAS of 0 means EFER at 0x2e, 1 means EFER at 0x4e. */
-		if (((cr26 & 0x40) == 0x00 && probe_addrs[i].efer != 0x2e) ||
-		    ((cr26 & 0x40) == 0x40 && probe_addrs[i].efer != 0x4e)) {
-			if (dev != NULL)
-				device_printf(dev, "HEFRAS and EFER do not "
-				    "align: EFER 0x%02x DevID 0x%02x DevRev "
-				    "0x%02x CR26 0x%02x\n",
-				    probe_addrs[i].efer, dev_id, dev_rev, cr26);
-			goto cleanup;
-		}
-
-		if (dev_id == 0xff && dev_rev == 0xff)
-			goto cleanup;
-
-		for (j = 0; j < sizeof(wb_devs) / sizeof(*wb_devs); j++) {
-			if (wb_devs[j].device_id == dev_id &&
-			    wb_devs[j].device_rev == dev_rev) {
-				if (probe && dev != NULL)
-					device_set_desc(dev, wb_devs[j].descr);
-				found++;
-				break;
-			}
-		}
-
-		if (!found) {
-			if (probe && dev != NULL) {
-				device_set_desc(dev, "Unknown Winbond/Nuvoton model");
-				device_printf(dev, "DevID 0x%02x DevRev 0x%02x, "
-				    "please report this.\n", dev_id, dev_rev);
-			}
-			found++;
-		}
-
-		if (probe && found && bootverbose && dev != NULL)
-			device_printf(dev, "%s EFER 0x%02x ID 0x%02x Rev 0x%02x"
-			     " CR26 0x%02x (probing)\n", device_get_desc(dev),
-			     probe_addrs[i].efer, dev_id, dev_rev, cr26);
-cleanup:
-		if (probe || !found) {
-			(*probe_addrs[i].ext_cfg_exit_f)(sc, probe_addrs[i].efer);
-
-			if (sc != NULL)
-				(void) bus_release_resource(dev, SYS_RES_IOPORT,
-				    sc->rid, sc->portres);
-		}
-
-		/*
-		 * Stop probing if have successfully identified the SuperIO.
-		 * Remember the extended function mode enter/exit functions
-		 * for operations.
-		 */
-		if (found) {
-			if (sc != NULL) {
-				sc->ext_cfg_enter_f = probe_addrs[i].ext_cfg_enter_f;
-				sc->ext_cfg_exit_f = probe_addrs[i].ext_cfg_exit_f;
-			}
-			error = BUS_PROBE_DEFAULT;
-			break;
-		} else
-			error = ENXIO;
-	}
-
-	return (error);
-}
-
-static void
-wb_identify(driver_t *driver, device_t parent)
-{
-	device_t dev;
-
-	if ((dev = device_find_child(parent, driver->name, 0)) == NULL) {
-		if (wb_probe_enable(dev, 1) != BUS_PROBE_DEFAULT) {
-			if (bootverbose)
-				device_printf(dev, "can not find compatible Winbond chip.\n");
-		} else
-			dev = BUS_ADD_CHILD(parent, 0, driver->name, 0);
-		return;
-	}
-}
-
 static int
 wb_probe(device_t dev)
 {
+	struct wb_softc *sc;
+	int j;
+	uint8_t devid;
+	uint8_t revid;
 
-	/* Make sure we do not claim some ISA PNP device. */
-	if (isa_get_logicalid(dev) != 0)
+	if (superio_vendor(dev) != SUPERIO_VENDOR_NUVOTON)
+		return (ENXIO);
+	if (superio_get_type(dev) != SUPERIO_DEV_WDT)
 		return (ENXIO);
 
-	return (wb_probe_enable(dev, 1));
+	sc = device_get_softc(dev);
+	devid = superio_devid(dev) >> 8;
+	revid = superio_revid(dev);
+	for (j = 0; j < nitems(wb_devs); j++) {
+		if (wb_devs[j].device_id == devid) {
+			sc->chip = wb_devs[j].chip;
+			device_set_descf(dev,
+			    "%s (0x%02x/0x%02x) Watchdog Timer",
+			    wb_devs[j].descr, devid, revid);
+			return (BUS_PROBE_SPECIFIC);
+		}
+	}
+	if (bootverbose) {
+		device_printf(dev,
+		    "unrecognized chip: devid 0x%02x, revid 0x%02x\n",
+		    devid, revid);
+	}
+	return (ENXIO);
 }
 
 static int
@@ -689,48 +498,116 @@ wb_attach(device_t dev)
 	struct sysctl_ctx_list *sctx;
 	struct sysctl_oid *soid;
 	unsigned long timeout;
-	int error;
-
-	error = wb_probe_enable(dev, 0);
-	if (error > 0)
-		return (ENXIO);
+	uint8_t t;
 
 	sc = device_get_softc(dev);
-	KASSERT(sc->ext_cfg_enter_f != NULL && sc->ext_cfg_exit_f != NULL,
-	    ("%s: successfull probe result but not setup correctly", __func__));
+	sc->dev = dev;
 
-	/* Watchdog is configured as part of LDN 8 (GPIO Port2, Watchdog). */
-	write_efir_1(sc, 0, WB_LDN_REG);
-	write_efdr_1(sc, 0, WB_LDN_REG_LDN8);
+	/* Make sure WDT is enabled. */
+	superio_dev_enable(dev, WB_LDN8_CR30_ACTIVE);
 
-	/* Make sure LDN8 is enabled (Do we need to? Also affects GPIO). */
-	write_efir_1(sc, 0, WB_LDN8_CR30);
-	write_efdr_1(sc, 0, WB_LDN8_CR30_ACTIVE);
+	switch (sc->chip) {
+	case w83697hf:
+	case w83697ug:
+		sc->ctl_reg = 0xf3;
+		sc->time_reg = 0xf4;
+		sc->csr_reg = 0xf7;
+		break;
+	case nct6102:
+		sc->ctl_reg = 0xf0;
+		sc->time_reg = 0xf1;
+		sc->csr_reg = 0xf2;
+		break;
+	default:
+		sc->ctl_reg = 0xf5;
+		sc->time_reg = 0xf6;
+		sc->csr_reg = 0xf7;
+		break;
+	}
+
+	switch (sc->chip) {
+	case w83627hf:
+	case w83627s:
+		t = superio_read(dev, 0x2B) & ~0x10;
+		superio_write(dev, 0x2B, t); /* set GPIO24 to WDT0 */
+		break;
+	case w83697hf:
+		/* Set pin 119 to WDTO# mode (= CR29, WDT0) */
+		t = superio_read(dev, 0x29) & ~0x60;
+		t |= 0x20;
+		superio_write(dev, 0x29, t);
+		break;
+	case w83697ug:
+		/* Set pin 118 to WDTO# mode */
+		t = superio_read(dev, 0x2b) & ~0x04;
+		superio_write(dev, 0x2b, t);
+		break;
+	case w83627thf:
+		t = (superio_read(dev, 0x2B) & ~0x08) | 0x04;
+		superio_write(dev, 0x2B, t); /* set GPIO3 to WDT0 */
+		break;
+	case w83627dhg:
+	case w83627dhg_p:
+		t = superio_read(dev, 0x2D) & ~0x01; /* PIN77 -> WDT0# */
+		superio_write(dev, 0x2D, t); /* set GPIO5 to WDT0 */
+		t = superio_read(dev, sc->ctl_reg);
+		t |= 0x02;	/* enable the WDTO# output low pulse
+				 * to the KBRST# pin */
+		superio_write(dev, sc->ctl_reg, t);
+		break;
+	case w83637hf:
+		break;
+	case w83687thf:
+		t = superio_read(dev, 0x2C) & ~0x80; /* PIN47 -> WDT0# */
+		superio_write(dev, 0x2C, t);
+		break;
+	case w83627ehf:
+	case w83627uhg:
+	case w83667hg:
+	case w83667hg_b:
+	case nct6775:
+	case nct6776:
+	case nct6779:
+	case nct6791:
+	case nct6792:
+	case nct6793:
+	case nct6795:
+	case nct6102:
+		/*
+		 * These chips have a fixed WDTO# output pin (W83627UHG),
+		 * or support more than one WDTO# output pin.
+		 * Don't touch its configuration, and hope the BIOS
+		 * does the right thing.
+		 */
+		t = superio_read(dev, sc->ctl_reg);
+		t |= 0x02;	/* enable the WDTO# output low pulse
+				 * to the KBRST# pin */
+		superio_write(dev, sc->ctl_reg, t);
+		break;
+	default:
+		break;
+	}
 
 	/* Read the current watchdog configuration. */
-	write_efir_1(sc, 0, WB_LDN8_CRF5);
-	sc->reg_1 = read_efdr_1(sc, 0);
-	write_efir_1(sc, 0, WB_LDN8_CRF6);
-	sc->reg_timeout = read_efdr_1(sc, 0);
-	write_efir_1(sc, 0, WB_LDN8_CRF7);
-	sc->reg_2 = read_efdr_1(sc, 0);
+	sc->reg_1 = superio_read(dev, sc->ctl_reg);
+	sc->reg_timeout = superio_read(dev, sc->time_reg);
+	sc->reg_2 = superio_read(dev, sc->csr_reg);
 
 	/* Print current state if bootverbose or watchdog already enabled. */
 	if (bootverbose || (sc->reg_timeout > 0x00))
 		wb_print_state(sc, "Before watchdog attach");
 
-	/*
-	 * Clear a previous watchdog timeout event (if (still) set).
-	 * Disable all all interrupt reset sources (defaults).
-	 */
-	sc->reg_1 &= ~(WB_LDN8_CRF5_KEYB_P20);
+	sc->reg_1 &= ~WB_LDN8_CRF5_KEYB_P20;
 	sc->reg_1 |= WB_LDN8_CRF5_KBRST;
-	write_efir_1(sc, 0, WB_LDN8_CRF5);
-	write_efdr_1(sc, 0, sc->reg_1);
+	superio_write(dev, sc->ctl_reg, sc->reg_1);
 
-	sc->reg_2 &= ~WB_LDN8_CRF7_CLEAR_MASK;
-	write_efir_1(sc, 0, WB_LDN8_CRF7);
-	write_efdr_1(sc, 0, sc->reg_2);
+	/*
+	 * Clear a previous watchdog timeout event (if still set).
+	 * Disable timer reset on mouse interrupts.  Leave reset on keyboard,
+	 * since one of my boards is getting stuck in reboot without it.
+	 */
+	sc->reg_2 &= ~(WB_LDN8_CRF7_MOUSE|WB_LDN8_CRF7_TS);
+	superio_write(dev, sc->csr_reg, sc->reg_2);
 
 	/* Read global timeout override tunable, Add per device sysctls. */
 	if (TUNABLE_ULONG_FETCH("hw.wbwd.timeout_override", &timeout)) {
@@ -746,14 +623,15 @@ wb_attach(device_t dev)
 	    "debug_verbose", CTLFLAG_RW, &sc->debug_verbose, 0,
             "Enables extra debugging information");
         SYSCTL_ADD_PROC(sctx, SYSCTL_CHILDREN(soid), OID_AUTO, "debug",
-	    CTLTYPE_STRING|CTLFLAG_RD, sc, 0, sysctl_wb_debug, "A",
+	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, 0,
+	    sysctl_wb_debug, "A",
             "Selected register information from last change by driver");
         SYSCTL_ADD_PROC(sctx, SYSCTL_CHILDREN(soid), OID_AUTO, "debug_current",
-	    CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_SKIP, sc, 0,
-	     sysctl_wb_debug_current, "A",
+	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_SKIP | CTLFLAG_MPSAFE,
+	    sc, 0, sysctl_wb_debug_current, "A",
 	     "Selected register information (may interfere)");
 	SYSCTL_ADD_PROC(sctx, SYSCTL_CHILDREN(soid), OID_AUTO, "force_timeout",
-	    CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_SKIP, sc, 0,
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_SKIP | CTLFLAG_MPSAFE, sc, 0,
 	    sysctl_wb_force_test_nmi, "I", "Enable to force watchdog to fire.");
 
 	/* Register watchdog. */
@@ -778,12 +656,6 @@ wb_detach(device_t dev)
 		EVENTHANDLER_DEREGISTER(watchdog_list, sc->ev_tag);
 	wb_set_watchdog(sc, 0);
 
-	/* Disable extended function mode. */
-	(*sc->ext_cfg_exit_f)(sc, 0);
-
-	/* Cleanup resources. */
-	(void) bus_release_resource(dev, SYS_RES_IOPORT, sc->rid, sc->portres);
-
 	/* Bus subroutines take care of sysctls already. */
 
 	return (0);
@@ -791,7 +663,6 @@ wb_detach(device_t dev)
 
 static device_method_t wb_methods[] = {
 	/* Device interface */
-	DEVMETHOD(device_identify,	wb_identify),
 	DEVMETHOD(device_probe,		wb_probe),
 	DEVMETHOD(device_attach,	wb_attach),
 	DEVMETHOD(device_detach,	wb_detach),
@@ -799,12 +670,12 @@ static device_method_t wb_methods[] = {
 	DEVMETHOD_END
 };
 
-static driver_t wb_isa_driver = {
+static driver_t wb_driver = {
 	"wbwd",
 	wb_methods,
 	sizeof(struct wb_softc)
 };
 
-static devclass_t wb_devclass;
-
-DRIVER_MODULE(wb, isa, wb_isa_driver, wb_devclass, NULL, NULL);
+DRIVER_MODULE(wb, superio, wb_driver, NULL, NULL);
+MODULE_DEPEND(wb, superio, 1, 1, 1);
+MODULE_VERSION(wb, 1);

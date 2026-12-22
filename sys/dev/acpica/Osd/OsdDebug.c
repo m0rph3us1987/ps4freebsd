@@ -30,8 +30,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_ddb.h"
 #include <sys/param.h>
 #include <sys/kdb.h>
@@ -99,16 +97,15 @@ AcpiOsSignal(UINT32 Function, void *Info)
 void
 acpi_EnterDebugger(void)
 {
-    ACPI_PARSE_OBJECT	obj;
     static int		initted = 0;
 
     if (!initted) {
 	printf("Initialising ACPICA debugger...\n");
-	AcpiDbInitialize();
+	AcpiInitializeDebugger();
 	initted = 1;
     }
 
     printf("Entering ACPICA debugger...\n");
-    AcpiDbUserCommands('A', &obj);
+    AcpiDbUserCommands();
 }
 #endif /* ACPI_DEBUGGER */

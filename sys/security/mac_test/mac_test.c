@@ -38,8 +38,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -69,6 +67,8 @@
 #include <sys/sx.h>
 #include <sys/sysctl.h>
 
+#include <ddb/ddb.h>
+
 #include <fs/devfs/devfs.h>
 
 #include <net/bpfdesc.h>
@@ -78,9 +78,8 @@
 
 #include <security/mac/mac_policy.h>
 
-SYSCTL_DECL(_security_mac);
-
-static SYSCTL_NODE(_security_mac, OID_AUTO, test, CTLFLAG_RW, 0,
+static SYSCTL_NODE(_security_mac, OID_AUTO, test,
+    CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
     "TrustedBSD mac_test policy controls");
 
 #define	MAGIC_BPF	0xfe1ad1b6
@@ -112,7 +111,8 @@ static int	test_slot;
 SYSCTL_INT(_security_mac_test, OID_AUTO, slot, CTLFLAG_RD,
     &test_slot, 0, "Slot allocated by framework");
 
-static SYSCTL_NODE(_security_mac_test, OID_AUTO, counter, CTLFLAG_RW, 0,
+static SYSCTL_NODE(_security_mac_test, OID_AUTO, counter,
+    CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
     "TrustedBSD mac_test counters controls");
 
 #define	COUNTER_DECL(variable)						\
@@ -255,6 +255,32 @@ test_cred_check_setauid(struct ucred *cred, uid_t auid)
 	COUNTER_INC(cred_check_setauid);
 
 	return (0);
+}
+
+COUNTER_DECL(cred_setcred_enter);
+static void
+test_cred_setcred_enter(void)
+{
+	COUNTER_INC(cred_setcred_enter);
+}
+
+COUNTER_DECL(cred_check_setcred);
+static int
+test_cred_check_setcred(u_int flags, const struct ucred *old_cred,
+    struct ucred *new_cred)
+{
+	LABEL_CHECK(old_cred->cr_label, MAGIC_CRED);
+	LABEL_CHECK(new_cred->cr_label, MAGIC_CRED);
+	COUNTER_INC(cred_check_setcred);
+
+	return (0);
+}
+
+COUNTER_DECL(cred_setcred_exit);
+static void
+test_cred_setcred_exit(void)
+{
+	COUNTER_INC(cred_setcred_exit);
 }
 
 COUNTER_DECL(cred_check_setegid);
@@ -449,6 +475,28 @@ test_cred_relabel(struct ucred *cred, struct label *newlabel)
 	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
 	LABEL_CHECK(newlabel, MAGIC_CRED);
 	COUNTER_INC(cred_relabel);
+}
+
+COUNTER_DECL(ddb_command_exec);
+static int
+test_ddb_command_exec(struct db_command *cmd, db_expr_t addr, bool have_addr,
+    db_expr_t count, char *modif)
+{
+
+	COUNTER_INC(ddb_command_exec);
+
+	return (0);
+}
+
+COUNTER_DECL(ddb_command_register);
+static int
+test_ddb_command_register(struct db_command_table *table,
+    struct db_command *cmd)
+{
+
+	COUNTER_INC(ddb_command_register);
+
+	return (0);
 }
 
 COUNTER_DECL(devfs_create_device);
@@ -866,6 +914,16 @@ test_ipq_update(struct mbuf *m, struct label *mlabel, struct ipq *q,
 	COUNTER_INC(ipq_update);
 }
 
+COUNTER_DECL(kdb_backend_check);
+static int
+test_kdb_check_backend(struct kdb_dbbe *be)
+{
+
+	COUNTER_INC(kdb_backend_check);
+
+	return (0);
+}
+
 COUNTER_DECL(kenv_check_dump);
 static int
 test_kenv_check_dump(struct ucred *cred)
@@ -1016,17 +1074,6 @@ test_mount_init_label(struct label *label)
 
 	LABEL_INIT(label, MAGIC_MOUNT);
 	COUNTER_INC(mount_init_label);
-}
-
-COUNTER_DECL(netatalk_aarp_send);
-static void
-test_netatalk_aarp_send(struct ifnet *ifp, struct label *ifplabel,
-    struct mbuf *m, struct label *mlabel)
-{
-
-	LABEL_CHECK(ifplabel, MAGIC_IFNET);
-	LABEL_CHECK(mlabel, MAGIC_MBUF);
-	COUNTER_INC(netatalk_aarp_send);
 }
 
 COUNTER_DECL(netinet_arp_send);
@@ -1423,6 +1470,21 @@ test_posixshm_check_open(struct ucred *cred, struct shmfd *shmfd,
 	return (0);
 }
 
+COUNTER_DECL(posixshm_check_read);
+static int
+test_posixshm_check_read(struct ucred *active_cred,
+    struct ucred *file_cred, struct shmfd *shm, struct label *shmlabel)
+{
+
+	LABEL_CHECK(active_cred->cr_label, MAGIC_CRED);
+	if (file_cred != NULL)
+		LABEL_CHECK(file_cred->cr_label, MAGIC_CRED);
+	LABEL_CHECK(shmlabel, MAGIC_POSIX_SHM);
+	COUNTER_INC(posixshm_check_read);
+
+	return (0);
+}
+
 COUNTER_DECL(posixshm_check_setmode);
 static int
 test_posixshm_check_setmode(struct ucred *cred, struct shmfd *shmfd,
@@ -1482,6 +1544,21 @@ test_posixshm_check_unlink(struct ucred *cred, struct shmfd *shmfd,
 	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
 	LABEL_CHECK(shmfdlabel, MAGIC_POSIX_SHM);
 	COUNTER_INC(posixshm_check_unlink);
+	return (0);
+}
+
+COUNTER_DECL(posixshm_check_write);
+static int
+test_posixshm_check_write(struct ucred *active_cred,
+    struct ucred *file_cred, struct shmfd *shm, struct label *shmlabel)
+{
+
+	LABEL_CHECK(active_cred->cr_label, MAGIC_CRED);
+	if (file_cred != NULL)
+		LABEL_CHECK(file_cred->cr_label, MAGIC_CRED);
+	LABEL_CHECK(shmlabel, MAGIC_POSIX_SHM);
+	COUNTER_INC(posixshm_check_write);
+
 	return (0);
 }
 
@@ -2462,6 +2539,20 @@ test_vnode_check_chroot(struct ucred *cred, struct vnode *dvp,
 	return (0);
 }
 
+COUNTER_DECL(vnode_check_chaltroot);
+static int
+test_vnode_check_chaltroot(struct ucred *cred, struct vnode *dvp,
+    struct label *dvplabel)
+{
+
+	LABEL_CHECK(cred->cr_label, MAGIC_CRED);
+	if (dvplabel != NULL)
+		LABEL_CHECK(dvplabel, MAGIC_VNODE);
+	COUNTER_INC(vnode_check_chaltroot);
+
+	return (0);
+}
+
 COUNTER_DECL(vnode_check_create);
 static int
 test_vnode_check_create(struct ucred *cred, struct vnode *dvp,
@@ -2982,6 +3073,9 @@ static struct mac_policy_ops test_ops =
 	.mpo_cred_check_setaudit = test_cred_check_setaudit,
 	.mpo_cred_check_setaudit_addr = test_cred_check_setaudit_addr,
 	.mpo_cred_check_setauid = test_cred_check_setauid,
+	.mpo_cred_setcred_enter = test_cred_setcred_enter,
+	.mpo_cred_check_setcred = test_cred_check_setcred,
+	.mpo_cred_setcred_exit = test_cred_setcred_exit,
 	.mpo_cred_check_seteuid = test_cred_check_seteuid,
 	.mpo_cred_check_setegid = test_cred_check_setegid,
 	.mpo_cred_check_setgid = test_cred_check_setgid,
@@ -3000,6 +3094,9 @@ static struct mac_policy_ops test_ops =
 	.mpo_cred_init_label = test_cred_init_label,
 	.mpo_cred_internalize_label = test_cred_internalize_label,
 	.mpo_cred_relabel = test_cred_relabel,
+
+	.mpo_ddb_command_exec = test_ddb_command_exec,
+	.mpo_ddb_command_register = test_ddb_command_register,
 
 	.mpo_devfs_create_device = test_devfs_create_device,
 	.mpo_devfs_create_directory = test_devfs_create_directory,
@@ -3057,6 +3154,8 @@ static struct mac_policy_ops test_ops =
 	.mpo_ipq_reassemble = test_ipq_reassemble,
 	.mpo_ipq_update = test_ipq_update,
 
+	.mpo_kdb_check_backend = test_kdb_check_backend,
+
 	.mpo_kenv_check_dump = test_kenv_check_dump,
 	.mpo_kenv_check_get = test_kenv_check_get,
 	.mpo_kenv_check_set = test_kenv_check_set,
@@ -3073,8 +3172,6 @@ static struct mac_policy_ops test_ops =
 	.mpo_mount_create = test_mount_create,
 	.mpo_mount_destroy_label = test_mount_destroy_label,
 	.mpo_mount_init_label = test_mount_init_label,
-
-	.mpo_netatalk_aarp_send = test_netatalk_aarp_send,
 
 	.mpo_netinet_arp_send = test_netinet_arp_send,
 	.mpo_netinet_fragment = test_netinet_fragment,
@@ -3114,11 +3211,13 @@ static struct mac_policy_ops test_ops =
 	.mpo_posixshm_check_create = test_posixshm_check_create,
 	.mpo_posixshm_check_mmap = test_posixshm_check_mmap,
 	.mpo_posixshm_check_open = test_posixshm_check_open,
+	.mpo_posixshm_check_read = test_posixshm_check_read,
 	.mpo_posixshm_check_setmode = test_posixshm_check_setmode,
 	.mpo_posixshm_check_setowner = test_posixshm_check_setowner,
 	.mpo_posixshm_check_stat = test_posixshm_check_stat,
 	.mpo_posixshm_check_truncate = test_posixshm_check_truncate,
 	.mpo_posixshm_check_unlink = test_posixshm_check_unlink,
+	.mpo_posixshm_check_write = test_posixshm_check_write,
 	.mpo_posixshm_create = test_posixshm_create,
 	.mpo_posixshm_destroy_label = test_posixshm_destroy_label,
 	.mpo_posixshm_init_label = test_posixshm_init_label,
@@ -3202,6 +3301,7 @@ static struct mac_policy_ops test_ops =
 	.mpo_vnode_associate_singlelabel = test_vnode_associate_singlelabel,
 	.mpo_vnode_check_chdir = test_vnode_check_chdir,
 	.mpo_vnode_check_chroot = test_vnode_check_chroot,
+	.mpo_vnode_check_chaltroot = test_vnode_check_chaltroot,
 	.mpo_vnode_check_create = test_vnode_check_create,
 	.mpo_vnode_check_deleteacl = test_vnode_check_deleteacl,
 	.mpo_vnode_check_deleteextattr = test_vnode_check_deleteextattr,

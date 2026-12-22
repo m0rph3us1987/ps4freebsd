@@ -1,13 +1,17 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.PATH: ${.CURDIR}/../../contrib/netcat
+.PATH: ${SRCTOP}/contrib/netcat
 
 PROG=	nc
 SRCS=	netcat.c atomicio.c socks.c
 
 CFLAGS+=-DIPSEC
-LDADD=	-lipsec
-DPADD=	${LIBIPSEC}
+LIBADD=	ipsec
+
+.if ${MK_STATS} != "no" && !defined(RESCUE)
+LIBADD+=	sbuf stats
+CFLAGS+=	-DWITH_STATS
+.endif
 
 WARNS?=	2
 

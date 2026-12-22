@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Alexander Motin <mav@alkar.net>
  * All rights reserved.
  *
@@ -23,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _NETGRAPH_NG_PRED1_H_
@@ -80,4 +80,3 @@ enum {
 };
 
 #endif /* _NETGRAPH_NG_PRED1_H_ */
-

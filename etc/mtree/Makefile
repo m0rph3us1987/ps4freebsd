@@ -1,30 +1,30 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+.include <bsd.compat.pre.mk>
 
-FILES=	${_BIND.chroot.dist} \
-	${_BIND.include.dist} \
-	${_BSD.debug.dist} \
+PACKAGE=	mtree
+
+# NOTE: BSD.debug.dist is unconditionally installed for developer ease-of-use.
+FILES=	\
+	BSD.debug.dist \
 	BSD.include.dist \
 	BSD.root.dist \
+	${_BSD.libcompats.dist} \
 	${_BSD.sendmail.dist} \
+	${_BSD.tests.dist} \
 	BSD.usr.dist \
 	BSD.var.dist
 
-.if ${MK_BIND} != "no"
-_BIND.chroot.dist=	BIND.chroot.dist
-.if ${MK_BIND_LIBS} != "no"
-_BIND.include.dist=	BIND.include.dist
+.for LIBCOMPAT libcompat in ${_ALL_LIBCOMPATS_libcompats}
+.if ${MK_LIB${LIBCOMPAT}} != "no"
+_BSD.libcompats.dist+=	BSD.lib${libcompat}.dist
 .endif
-.endif
-.if ${MK_DEBUG_FILES} != "no"
-_BSD.debug.dist=	BSD.debug.dist
-.endif
-.if ${MK_GROFF} != "no"
-_BSD.groff.dist=	BSD.groff.dist
-.endif
+.endfor
 .if ${MK_SENDMAIL} != "no"
 _BSD.sendmail.dist=	BSD.sendmail.dist
+.endif
+.if ${MK_TESTS} != "no"
+_BSD.tests.dist=	BSD.tests.dist
 .endif
 
 NO_OBJ=

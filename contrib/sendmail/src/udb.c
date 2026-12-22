@@ -16,9 +16,9 @@
 
 #if USERDB
 SM_RCSID("@(#)$Id: udb.c,v 8.166 2013-11-22 20:51:57 ca Exp $ (with USERDB)")
-#else /* USERDB */
+#else
 SM_RCSID("@(#)$Id: udb.c,v 8.166 2013-11-22 20:51:57 ca Exp $ (without USERDB)")
-#endif /* USERDB */
+#endif
 
 #if USERDB
 
@@ -39,7 +39,6 @@ DBT
 **
 **	This depends on the 4.4BSD db package.
 */
-
 
 struct udbent
 {
@@ -68,7 +67,7 @@ struct udbent
 # define udb_fwdhost	udb_u.udb_forward._udb_fwdhost
 
 # if NEWDB
-		/* type UE_FETCH -- lookup in local database */
+		/* type UE_FETCH -- look up in local database */
 		struct
 		{
 			char	*_udb_dbname;	/* pathname of database */
@@ -89,7 +88,6 @@ struct udbent
 
 # define MAXUDBENT	10	/* maximum number of UDB entries */
 
-
 struct udb_option
 {
 	char	*udbo_name;
@@ -98,7 +96,7 @@ struct udb_option
 
 # if HESIOD
 static int	hes_udb_get __P((DBT *, DBT *));
-# endif /* HESIOD */
+# endif
 static char	*udbmatch __P((char *, char *, SM_RPOOL_T *));
 static int	_udbx_init __P((ENVELOPE *));
 static int	_udb_parsespec __P((char *, struct udb_option [], int));
@@ -160,7 +158,7 @@ udbexpand(a, sendq, aliaslevel, e)
 	}
 
 	/* short circuit the process if no chance of a match */
-	if (UdbSpec == NULL || UdbSpec[0] == '\0')
+	if (SM_IS_EMPTY(UdbSpec))
 		return EX_OK;
 
 	/* extract user to do userdb matching on */
@@ -187,19 +185,23 @@ udbexpand(a, sendq, aliaslevel, e)
 	for (up = UdbEnts; !breakout; up++)
 	{
 		int usersize;
+# if NEWDB
 		int userleft;
+# endif
 		char userbuf[MEMCHUNKSIZE];
 # if HESIOD && HES_GETMAILHOST
-		char pobuf[MAXNAME];
-# endif /* HESIOD && HES_GETMAILHOST */
+		char pobuf[MAXNAME];	/* EAI:should be ok, no UTF8? */
+# endif
 # if defined(NEWDB) && DB_VERSION_MAJOR > 1
 		DBC *dbc = NULL;
-# endif /* defined(NEWDB) && DB_VERSION_MAJOR > 1 */
+# endif
 
 		user = userbuf;
 		userbuf[0] = '\0';
 		usersize = sizeof(userbuf);
+# if NEWDB
 		userleft = sizeof(userbuf) - 1;
+# endif
 
 		/*
 		**  Select action based on entry type.
@@ -362,10 +364,10 @@ udbexpand(a, sendq, aliaslevel, e)
 
 #  if DB_VERSION_MAJOR < 2
 			i = (*up->udb_dbp->get)(up->udb_dbp, &key, &info, 0);
-#  else /* DB_VERSION_MAJOR < 2 */
+#  else
 			i = errno = (*up->udb_dbp->get)(up->udb_dbp, NULL,
 							&key, &info, 0);
-#  endif /* DB_VERSION_MAJOR < 2 */
+#  endif
 			if (i != 0 || info.size <= 0)
 				break;
 			a->q_owner = sm_rpool_malloc_x(e->e_rpool,
@@ -404,7 +406,7 @@ udbexpand(a, sendq, aliaslevel, e)
 			{
 #  if HES_GETMAILHOST
 				struct hes_postoffice *hp;
-#  endif /* HES_GETMAILHOST */
+#  endif
 
 				if (tTd(28, 2))
 					sm_dprintf("udbexpand: no match on %s (%d)\n",
@@ -576,7 +578,7 @@ udbsender(sender, rpool)
 **
 **	Parameters:
 **		user -- the name of the user.
-**		field -- the field to lookup.
+**		field -- the field to look up.
 **		rpool -- resource pool from which to allocate result
 **
 **	Returns:
@@ -594,11 +596,13 @@ udbmatch(user, field, rpool)
 	char *field;
 	SM_RPOOL_T *rpool;
 {
-	register char *p;
 	register struct udbent *up;
-	int i;
+# if NEWDB || HESIOD
+	register char *p;
 	int keylen;
 	DBT key, info;
+# endif
+	int i;
 	char keybuf[MAXUDBKEY];
 
 	if (tTd(28, 1))
@@ -611,7 +615,7 @@ udbmatch(user, field, rpool)
 	}
 
 	/* short circuit if no spec */
-	if (UdbSpec == NULL || UdbSpec[0] == '\0')
+	if (SM_IS_EMPTY(UdbSpec))
 		return NULL;
 
 	/* short circuit name begins with '\\' since it can't possibly match */
@@ -631,7 +635,9 @@ udbmatch(user, field, rpool)
 
 	/* build database key */
 	(void) sm_strlcpyn(keybuf, sizeof(keybuf), 3, user, ":", field);
+# if NEWDB || HESIOD
 	keylen = strlen(keybuf);
+# endif
 
 	for (up = UdbEnts; up->udb_type != UDB_EOLIST; up++)
 	{
@@ -649,10 +655,10 @@ udbmatch(user, field, rpool)
 			key.size = keylen;
 #  if DB_VERSION_MAJOR < 2
 			i = (*up->udb_dbp->get)(up->udb_dbp, &key, &info, 0);
-#  else /* DB_VERSION_MAJOR < 2 */
+#  else
 			i = errno = (*up->udb_dbp->get)(up->udb_dbp, NULL,
 							&key, &info, 0);
-#  endif /* DB_VERSION_MAJOR < 2 */
+#  endif
 			if (i != 0 || info.size <= 0)
 			{
 				if (tTd(28, 2))
@@ -703,7 +709,9 @@ udbmatch(user, field, rpool)
 
 	/* build database key */
 	(void) sm_strlcpyn(keybuf, sizeof(keybuf), 2, user, ":maildrop");
+# if NEWDB || HESIOD
 	keylen = strlen(keybuf);
+# endif
 
 	for (up = UdbEnts; up->udb_type != UDB_EOLIST; up++)
 	{
@@ -748,10 +756,10 @@ udbmatch(user, field, rpool)
 			key.size = keylen;
 #  if DB_VERSION_MAJOR < 2
 			i = (*up->udb_dbp->get)(up->udb_dbp, &key, &info, 0);
-#  else /* DB_VERSION_MAJOR < 2 */
+#  else
 			i = errno = (*up->udb_dbp->get)(up->udb_dbp, NULL,
 							&key, &info, 0);
-#  endif /* DB_VERSION_MAJOR < 2 */
+#  endif
 			if (i != 0 || info.size <= 0)
 			{
 				/* nope -- no aliasing for this user */
@@ -841,15 +849,13 @@ udb_map_lookup(map, name, av, statp)
 	char *val;
 	char *key;
 	char *SM_NONVOLATILE result = NULL;
-	char keybuf[MAXNAME + 1];
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
 
 	if (tTd(28, 20) || tTd(38, 20))
 		sm_dprintf("udb_map_lookup(%s, %s)\n", map->map_mname, name);
 
 	if (bitset(MF_NOFOLDCASE, map->map_mflags))
-	{
 		key = name;
-	}
 	else
 	{
 		int keysize = strlen(name);
@@ -858,7 +864,7 @@ udb_map_lookup(map, name, av, statp)
 			keysize = sizeof(keybuf) - 1;
 		memmove(keybuf, name, keysize);
 		keybuf[keysize] = '\0';
-		makelower(keybuf);
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
 		key = keybuf;
 	}
 	val = udbmatch(key, map->map_file, NULL);
@@ -872,6 +878,8 @@ udb_map_lookup(map, name, av, statp)
 	SM_FINALLY
 		sm_free(val);
 	SM_END_TRY
+	if (key != name && key != keybuf)
+		SM_FREE(key);
 	return result;
 }
 /*
@@ -906,14 +914,16 @@ _udbx_init(e)
 # ifdef UDB_DEFAULT_SPEC
 	if (UdbSpec == NULL)
 		UdbSpec = UDB_DEFAULT_SPEC;
-# endif /* UDB_DEFAULT_SPEC */
+# endif
 
 	p = UdbSpec;
 	up = UdbEnts;
 	while (p != NULL)
 	{
 		char *spec;
+# if NEWDB
 		int l;
+# endif
 		struct udb_option opts[MAXUDBOPTS + 1];
 
 		while (*p == ' ' || *p == '\t' || *p == ',')
@@ -962,7 +972,7 @@ _udbx_init(e)
 # if HESIOD
 		  case 'h':	/* use hesiod */
 		  case 'H':
-			if (sm_strcasecmp(spec, "hesiod") != 0)
+			if (!SM_STRCASEEQ(spec, "hesiod"))
 				goto badspec;
 			up->udb_type = UDB_HESIOD;
 			up->udb_pid = CurrentPid;
@@ -991,13 +1001,13 @@ _udbx_init(e)
 #  else /* DB_VERSION_MAJOR < 2 */
 			{
 				int flags = DB_RDONLY;
-#  if DB_VERSION_MAJOR > 2
+#   if DB_VERSION_MAJOR > 2
 				int ret;
-#  endif /* DB_VERSION_MAJOR > 2 */
+#   endif /* DB_VERSION_MAJOR > 2 */
 
 				SM_DB_FLAG_ADD(flags);
 				up->udb_dbp = NULL;
-#  if DB_VERSION_MAJOR > 2
+#   if DB_VERSION_MAJOR > 2
 				ret = db_create(&up->udb_dbp, NULL, 0);
 				if (ret != 0)
 				{
@@ -1016,20 +1026,20 @@ _udbx_init(e)
 								0644);
 					if (ret != 0)
 					{
-#ifdef DB_OLD_VERSION
+#    ifdef DB_OLD_VERSION
 						if (ret == DB_OLD_VERSION)
 							ret = EINVAL;
-#endif /* DB_OLD_VERSION */
+#    endif
 						(void) up->udb_dbp->close(up->udb_dbp, 0);
 						up->udb_dbp = NULL;
 					}
 				}
 				errno = ret;
-#  else /* DB_VERSION_MAJOR > 2 */
+#   else /* DB_VERSION_MAJOR > 2 */
 				errno = db_open(up->udb_dbname, DB_BTREE,
 						flags, 0644, NULL,
 						NULL, &up->udb_dbp);
-#  endif /* DB_VERSION_MAJOR > 2 */
+#   endif /* DB_VERSION_MAJOR > 2 */
 			}
 #  endif /* DB_VERSION_MAJOR < 2 */
 			if (up->udb_dbp == NULL)
@@ -1086,7 +1096,7 @@ _udbx_init(e)
 		  default:
 # if HESIOD
 badspec:
-# endif /* HESIOD */
+# endif
 			syserr("Unknown UDB spec %s", spec);
 			break;
 		}
@@ -1107,11 +1117,10 @@ badspec:
 
 			  case UDB_DBFETCH:
 # if NEWDB
-				sm_dprintf("FETCH: file %s\n",
-					up->udb_dbname);
-# else /* NEWDB */
+				sm_dprintf("FETCH: file %s\n", up->udb_dbname);
+# else
 				sm_dprintf("FETCH\n");
-# endif /* NEWDB */
+# endif
 				break;
 
 			  case UDB_FORWARD:
@@ -1138,17 +1147,17 @@ badspec:
 	**  On temporary failure, back out anything we've already done
 	*/
 
-  tempfail:
 # if NEWDB
+  tempfail:
 	for (up = UdbEnts; up->udb_type != UDB_EOLIST; up++)
 	{
 		if (up->udb_type == UDB_DBFETCH)
 		{
 #  if DB_VERSION_MAJOR < 2
 			(*up->udb_dbp->close)(up->udb_dbp);
-#  else /* DB_VERSION_MAJOR < 2 */
+#  else
 			errno = (*up->udb_dbp->close)(up->udb_dbp, 0);
-#  endif /* DB_VERSION_MAJOR < 2 */
+#  endif
 			if (tTd(28, 1))
 				sm_dprintf("_udbx_init: db->close(%s)\n",
 					up->udb_dbname);
@@ -1173,7 +1182,7 @@ _udb_parsespec(udbspec, opt, maxopts)
 	{
 		register char *p;
 
-		while (isascii(*spec) && isspace(*spec))
+		while (SM_ISSPACE(*spec))
 			spec++;
 		spec_end = strchr(spec, ':');
 		if (spec_end != NULL)
@@ -1214,9 +1223,9 @@ _udbx_close()
 		{
 #  if DB_VERSION_MAJOR < 2
 			(*up->udb_dbp->close)(up->udb_dbp);
-#  else /* DB_VERSION_MAJOR < 2 */
+#  else
 			errno = (*up->udb_dbp->close)(up->udb_dbp, 0);
-#  endif /* DB_VERSION_MAJOR < 2 */
+#  endif
 		}
 		if (tTd(28, 1))
 			sm_dprintf("_udbx_close: db->close(%s)\n",
@@ -1254,9 +1263,9 @@ hes_udb_get(key, info)
 	if (HesiodContext == NULL && hesiod_init(&HesiodContext) != 0)
 		return -1;
 	hp = hesiod_resolve(HesiodContext, name, type);
-#  else /* HESIOD_INIT */
+#  else
 	hp = hes_resolve(name, type);
-#  endif /* HESIOD_INIT */
+#  endif
 	*--type = ':';
 #  ifdef HESIOD_INIT
 	if (hp == NULL)
@@ -1269,7 +1278,7 @@ hes_udb_get(key, info)
 		return 1;
 	}
 #  else /* HESIOD_INIT */
-	if (hp == NULL || hp[0] == NULL)
+	if (SM_IS_EMPTY(hp))
 	{
 		/* network problem or timeout */
 		if (hes_error() == HES_ER_NET)

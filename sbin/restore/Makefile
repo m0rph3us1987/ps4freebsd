@@ -1,8 +1,6 @@
-#	@(#)Makefile	8.1 (Berkeley) 6/5/93
-# $FreeBSD$
+.PATH: ${.CURDIR:H}/dump
 
-.PATH: ${.CURDIR}/../dump
-
+PACKAGE=ufs
 PROG=	restore
 LINKS=	${BINDIR}/restore ${BINDIR}/rrestore
 MAN=	restore.8

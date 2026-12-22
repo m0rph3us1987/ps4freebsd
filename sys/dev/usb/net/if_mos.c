@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: ISC AND BSD-4-Clause */
+
 /*-
  * Copyright (c) 2011 Rick van der Zwet <info@rickvanderzwet.nl>
  *
@@ -78,9 +80,6 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Moschip MCS7730/MCS7830/MCS7832 USB to Ethernet controller
  * The datasheet is available at the following URL:
@@ -102,6 +101,7 @@ __FBSDID("$FreeBSD$");
 #include <sys/queue.h>
 #include <sys/types.h>
 #include <sys/systm.h>
+#include <sys/socket.h>
 #include <sys/kernel.h>
 #include <sys/bus.h>
 #include <sys/module.h>
@@ -115,6 +115,13 @@ __FBSDID("$FreeBSD$");
 #include <sys/malloc.h>
 #include <sys/priv.h>
 
+#include <net/if.h>
+#include <net/if_var.h>
+#include <net/if_media.h>
+
+#include <dev/mii/mii.h>
+#include <dev/mii/miivar.h>
+
 #include <dev/usb/usb.h>
 #include <dev/usb/usbdi.h>
 #include <dev/usb/usbdi_util.h>
@@ -126,14 +133,17 @@ __FBSDID("$FreeBSD$");
 
 #include <dev/usb/net/usb_ethernet.h>
 
+#include "miibus_if.h"
+
 //#include <dev/usb/net/if_mosreg.h>
 #include "if_mosreg.h"
 
 #ifdef USB_DEBUG
 static int mos_debug = 0;
 
-static SYSCTL_NODE(_hw_usb, OID_AUTO, mos, CTLFLAG_RW, 0, "USB mos");
-SYSCTL_INT(_hw_usb_mos, OID_AUTO, debug, CTLFLAG_RW, &mos_debug, 0,
+static SYSCTL_NODE(_hw_usb, OID_AUTO, mos, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "USB mos");
+SYSCTL_INT(_hw_usb_mos, OID_AUTO, debug, CTLFLAG_RWTUN, &mos_debug, 0,
     "Debug level");
 #endif
 
@@ -142,8 +152,6 @@ SYSCTL_INT(_hw_usb_mos, OID_AUTO, debug, CTLFLAG_RW, &mos_debug, 0,
 
 #define	USB_PRODUCT_MOSCHIP_MCS7730	0x7730
 #define	USB_PRODUCT_SITECOMEU_LN030	0x0021
-
-
 
 /* Various supported device vendors/products. */
 static const STRUCT_USB_HOST_ID mos_devs[] = {
@@ -169,8 +177,8 @@ static void mos_stop(struct usb_ether *);
 static int mos_miibus_readreg(device_t, int, int);
 static int mos_miibus_writereg(device_t, int, int, int);
 static void mos_miibus_statchg(device_t);
-static int mos_ifmedia_upd(struct ifnet *);
-static void mos_ifmedia_sts(struct ifnet *, struct ifmediareq *);
+static int mos_ifmedia_upd(if_t);
+static void mos_ifmedia_sts(if_t, struct ifmediareq *);
 static void mos_reset(struct mos_softc *sc);
 
 static int mos_reg_read_1(struct mos_softc *, int);
@@ -185,7 +193,6 @@ static void mos_setmulti(struct usb_ether *);
 static void mos_setpromisc(struct usb_ether *);
 
 static const struct usb_config mos_config[MOS_ENDPT_MAX] = {
-
 	[MOS_ENDPT_TX] = {
 		.type = UE_BULK,
 		.endpoint = UE_ADDR_ANY,
@@ -235,14 +242,13 @@ static driver_t mos_driver = {
 	.size = sizeof(struct mos_softc)
 };
 
-static devclass_t mos_devclass;
-
-DRIVER_MODULE(mos, uhub, mos_driver, mos_devclass, NULL, 0);
-DRIVER_MODULE(miibus, mos, miibus_driver, miibus_devclass, 0, 0);
+DRIVER_MODULE(mos, uhub, mos_driver, NULL, NULL);
+DRIVER_MODULE(miibus, mos, miibus_driver, 0, 0);
 MODULE_DEPEND(mos, uether, 1, 1, 1);
 MODULE_DEPEND(mos, usb, 1, 1, 1);
 MODULE_DEPEND(mos, ether, 1, 1, 1);
 MODULE_DEPEND(mos, miibus, 1, 1, 1);
+USB_PNP_HOST_INFO(mos_devs);
 
 static const struct usb_ether_methods mos_ue_methods = {
 	.ue_attach_post = mos_attach_post,
@@ -255,7 +261,6 @@ static const struct usb_ether_methods mos_ue_methods = {
 	.ue_mii_upd = mos_ifmedia_upd,
 	.ue_mii_sts = mos_ifmedia_sts,
 };
-
 
 static int
 mos_reg_read_1(struct mos_softc *sc, int reg)
@@ -413,13 +418,10 @@ mos_write_mcast(struct mos_softc *sc, u_char *hashtbl)
 }
 
 static int
-mos_miibus_readreg(struct device *dev, int phy, int reg)
+mos_miibus_readreg(device_t dev, int phy, int reg)
 {
 	struct mos_softc *sc = device_get_softc(dev);
-	uWord val;
 	int i, res, locked;
-
-	USETW(val, 0);
 
 	locked = mtx_owned(&sc->sc_mtx);
 	if (!locked)
@@ -521,30 +523,29 @@ mos_miibus_statchg(device_t dev)
  * Set media options.
  */
 static int
-mos_ifmedia_upd(struct ifnet *ifp)
+mos_ifmedia_upd(if_t ifp)
 {
-	struct mos_softc *sc = ifp->if_softc;
+	struct mos_softc *sc = if_getsoftc(ifp);
 	struct mii_data *mii = GET_MII(sc);
 	struct mii_softc *miisc;
+	int error;
 
 	MOS_LOCK_ASSERT(sc, MA_OWNED);
 
 	sc->mos_link = 0;
-	if (mii->mii_instance) {
-		LIST_FOREACH(miisc, &mii->mii_phys, mii_list)
-		    mii_phy_reset(miisc);
-	}
-	mii_mediachg(mii);
-	return (0);
+	LIST_FOREACH(miisc, &mii->mii_phys, mii_list)
+		PHY_RESET(miisc);
+	error = mii_mediachg(mii);
+	return (error);
 }
 
 /*
  * Report current media status.
  */
 static void
-mos_ifmedia_sts(struct ifnet *ifp, struct ifmediareq *ifmr)
+mos_ifmedia_sts(if_t ifp, struct ifmediareq *ifmr)
 {
-	struct mos_softc *sc = ifp->if_softc;
+	struct mos_softc *sc = if_getsoftc(ifp);
 	struct mii_data *mii = GET_MII(sc);
 
 	MOS_LOCK(sc);
@@ -559,7 +560,7 @@ static void
 mos_setpromisc(struct usb_ether *ue)
 {
 	struct mos_softc *sc = uether_getsc(ue);
-	struct ifnet *ifp = uether_getifp(ue);
+	if_t ifp = uether_getifp(ue);
 
 	uint8_t rxmode;
 
@@ -568,7 +569,7 @@ mos_setpromisc(struct usb_ether *ue)
 	rxmode = mos_reg_read_1(sc, MOS_CTL);
 
 	/* If we want promiscuous mode, set the allframes bit. */
-	if (ifp->if_flags & IFF_PROMISC) {
+	if (if_getflags(ifp) & IFF_PROMISC) {
 		rxmode |= MOS_CTL_RX_PROMISC;
 	} else {
 		rxmode &= ~MOS_CTL_RX_PROMISC;
@@ -577,16 +578,23 @@ mos_setpromisc(struct usb_ether *ue)
 	mos_reg_write_1(sc, MOS_CTL, rxmode);
 }
 
+static u_int
+mos_hash_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
+{
+	uint8_t *hashtbl = arg;
+	uint32_t h;
 
+	h = ether_crc32_be(LLADDR(sdl), ETHER_ADDR_LEN) >> 26;
+	hashtbl[h / 8] |= 1 << (h % 8);
+
+	return (1);
+}
 
 static void
 mos_setmulti(struct usb_ether *ue)
 {
 	struct mos_softc *sc = uether_getsc(ue);
-	struct ifnet *ifp = uether_getifp(ue);
-	struct ifmultiaddr *ifma;
-
-	uint32_t h = 0;
+	if_t ifp = uether_getifp(ue);
 	uint8_t rxmode;
 	uint8_t hashtbl[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 	int allmulti = 0;
@@ -595,21 +603,11 @@ mos_setmulti(struct usb_ether *ue)
 
 	rxmode = mos_reg_read_1(sc, MOS_CTL);
 
-	if (ifp->if_flags & IFF_ALLMULTI || ifp->if_flags & IFF_PROMISC)
+	if (if_getflags(ifp) & IFF_ALLMULTI || if_getflags(ifp) & IFF_PROMISC)
 		allmulti = 1;
 
 	/* get all new ones */
-	if_maddr_rlock(ifp);
-	TAILQ_FOREACH(ifma, &ifp->if_multiaddrs, ifma_link) {
-		if (ifma->ifma_addr->sa_family != AF_LINK) {
-			allmulti = 1;
-			continue;
-		};
-		h = ether_crc32_be(LLADDR((struct sockaddr_dl *)
-		    ifma->ifma_addr), ETHER_ADDR_LEN) >> 26;
-		hashtbl[h / 8] |= 1 << (h % 8);
-	}
-	if_maddr_runlock(ifp);
+	if_foreach_llmaddr(ifp, mos_hash_maddr, &hashtbl);
 
 	/* now program new ones */
 	if (allmulti == 1) {
@@ -711,7 +709,6 @@ mos_attach(device_t dev)
 	ue->ue_mtx = &sc->sc_mtx;
 	ue->ue_methods = &mos_ue_methods;
 
-
 	if (sc->mos_flags & MCS7730) {
 		MOS_DPRINTFN("model: MCS7730");
 	} else if (sc->mos_flags & MCS7830) {
@@ -726,12 +723,10 @@ mos_attach(device_t dev)
 	}
 	return (0);
 
-
 detach:
 	mos_detach(dev);
 	return (ENXIO);
 }
-
 
 static void
 mos_attach_post(struct usb_ether *ue)
@@ -763,9 +758,6 @@ mos_detach(device_t dev)
 	return (0);
 }
 
-
-
-
 /*
  * A frame has been uploaded: pass the resulting mbuf chain up to
  * the higher level protocols.
@@ -775,7 +767,7 @@ mos_bulk_read_callback(struct usb_xfer *xfer, usb_error_t error)
 {
 	struct mos_softc *sc = usbd_xfer_softc(xfer);
 	struct usb_ether *ue = &sc->sc_ue;
-	struct ifnet *ifp = uether_getifp(ue);
+	if_t ifp = uether_getifp(ue);
 
 	uint8_t rxstat = 0;
 	uint32_t actlen;
@@ -789,7 +781,7 @@ mos_bulk_read_callback(struct usb_xfer *xfer, usb_error_t error)
 	case USB_ST_TRANSFERRED:
 		MOS_DPRINTFN("actlen : %d", actlen);
 		if (actlen <= 1) {
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 			goto tr_setup;
 		}
 		/* evaluate status byte at the end */
@@ -808,7 +800,7 @@ mos_bulk_read_callback(struct usb_xfer *xfer, usb_error_t error)
 				MOS_DPRINTFN("CRC error");
 			if (rxstat & MOS_RXSTS_ALIGN_ERROR)
 				MOS_DPRINTFN("alignment error");
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 			goto tr_setup;
 		}
 		/* Remember the last byte was used for the status fields */
@@ -817,7 +809,7 @@ mos_bulk_read_callback(struct usb_xfer *xfer, usb_error_t error)
 			MOS_DPRINTFN("error: pktlen %d is smaller "
 			    "than ether_header %zd", pktlen,
 			    sizeof(struct ether_header));
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 			goto tr_setup;
 		}
 		uether_rxbuf(ue, pc, 0, actlen);
@@ -847,23 +839,21 @@ static void
 mos_bulk_write_callback(struct usb_xfer *xfer, usb_error_t error)
 {
 	struct mos_softc *sc = usbd_xfer_softc(xfer);
-	struct ifnet *ifp = uether_getifp(&sc->sc_ue);
+	if_t ifp = uether_getifp(&sc->sc_ue);
 	struct usb_page_cache *pc;
 	struct mbuf *m;
-
-
 
 	switch (USB_GET_STATE(xfer)) {
 	case USB_ST_TRANSFERRED:
 		MOS_DPRINTFN("transfer of complete");
-		ifp->if_opackets++;
+		if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
 		/* FALLTHROUGH */
 	case USB_ST_SETUP:
 tr_setup:
 		/*
 		 * XXX: don't send anything if there is no link?
 		 */
-		IFQ_DRV_DEQUEUE(&ifp->if_snd, m);
+		m = if_dequeue(ifp);
 		if (m == NULL)
 			return;
 
@@ -871,7 +861,6 @@ tr_setup:
 		usbd_m_copy_in(pc, 0, m, 0, m->m_pkthdr.len);
 
 		usbd_xfer_set_frame_len(xfer, 0, m->m_pkthdr.len);
-
 
 		/*
 		 * if there's a BPF listener, bounce a copy
@@ -883,11 +872,11 @@ tr_setup:
 
 		usbd_transfer_submit(xfer);
 
-		ifp->if_opackets++;
+		if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
 		return;
 	default:
 		MOS_DPRINTFN("usb error on tx: %s\n", usbd_errstr(error));
-		ifp->if_oerrors++;
+		if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 		if (error != USB_ERR_CANCELLED) {
 			usbd_xfer_set_stall(xfer);
 			goto tr_setup;
@@ -913,7 +902,6 @@ mos_tick(struct usb_ether *ue)
 	}
 }
 
-
 static void
 mos_start(struct usb_ether *ue)
 {
@@ -931,7 +919,7 @@ static void
 mos_init(struct usb_ether *ue)
 {
 	struct mos_softc *sc = uether_getsc(ue);
-	struct ifnet *ifp = uether_getifp(ue);
+	if_t ifp = uether_getifp(ue);
 	uint8_t rxmode;
 
 	MOS_LOCK_ASSERT(sc, MA_OWNED);
@@ -940,7 +928,7 @@ mos_init(struct usb_ether *ue)
 	mos_reset(sc);
 
 	/* Write MAC address */
-	mos_writemac(sc, IF_LLADDR(ifp));
+	mos_writemac(sc, if_getlladdr(ifp));
 
 	/* Read and set transmitter IPG values */
 	sc->mos_ipgs[0] = mos_reg_read_1(sc, MOS_IPG0);
@@ -964,21 +952,20 @@ mos_init(struct usb_ether *ue)
 	/* Load the multicast filter. */
 	mos_setmulti(ue);
 
-	ifp->if_drv_flags |= IFF_DRV_RUNNING;
+	if_setdrvflagbits(ifp, IFF_DRV_RUNNING, 0);
 	mos_start(ue);
 }
-
 
 static void
 mos_intr_callback(struct usb_xfer *xfer, usb_error_t error)
 {
 	struct mos_softc *sc = usbd_xfer_softc(xfer);
-	struct ifnet *ifp = uether_getifp(&sc->sc_ue);
+	if_t ifp = uether_getifp(&sc->sc_ue);
 	struct usb_page_cache *pc;
 	uint32_t pkt;
 	int actlen;
 
-	ifp->if_oerrors++;
+	if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 
 	usbd_xfer_status(xfer, &actlen, NULL, NULL, NULL);
 	MOS_DPRINTFN("actlen %i", actlen);
@@ -1001,7 +988,6 @@ tr_setup:
 	}
 }
 
-
 /*
  * Stop the adapter and free any mbufs allocated to the
  * RX and TX lists.
@@ -1010,12 +996,12 @@ static void
 mos_stop(struct usb_ether *ue)
 {
 	struct mos_softc *sc = uether_getsc(ue);
-	struct ifnet *ifp = uether_getifp(ue);
+	if_t ifp = uether_getifp(ue);
 
 	mos_reset(sc);
 
 	MOS_LOCK_ASSERT(sc, MA_OWNED);
-	ifp->if_drv_flags &= ~IFF_DRV_RUNNING;
+	if_setdrvflagbits(ifp, 0, IFF_DRV_RUNNING);
 
 	/* stop all the transfers, if not already stopped */
 	usbd_transfer_stop(sc->sc_xfer[MOS_ENDPT_TX]);

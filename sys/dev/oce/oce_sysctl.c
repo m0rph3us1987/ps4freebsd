@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (C) 2013 Emulex
  * All rights reserved.
  *
@@ -36,13 +38,13 @@
  * Costa Mesa, CA 92626
  */
 
-/* $FreeBSD$ */
 
 #include "oce_if.h"
 
 static void copy_stats_to_sc_xe201(POCE_SOFTC sc);
 static void copy_stats_to_sc_be3(POCE_SOFTC sc);
 static void copy_stats_to_sc_be2(POCE_SOFTC sc);
+static void copy_stats_to_sc_sh(POCE_SOFTC sc);
 static int  oce_sysctl_loopback(SYSCTL_HANDLER_ARGS);
 static int  oce_sys_aic_enable(SYSCTL_HANDLER_ARGS);
 static int  oce_be3_fwupgrade(POCE_SOFTC sc, const struct firmware *fw);
@@ -61,9 +63,8 @@ static void oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 				struct sysctl_ctx_list *ctx,
 				struct sysctl_oid *stats_node);
 
-
 extern char component_revision[32];
-uint32_t sfp_vpd_dump_buffer[TRANSCEIVER_DATA_NUM_ELE];
+uint8_t sfp_vpd_dump_buffer[TRANSCEIVER_DATA_SIZE];
 
 struct flash_img_attri {
 	int img_offset;
@@ -101,7 +102,7 @@ oce_add_sysctls(POCE_SOFTC sc)
 			CTLFLAG_RW,
 			&oce_max_rsp_handled,
 			sizeof(oce_max_rsp_handled),
-			"Maximum receive frames handled per interupt");
+			"Maximum receive frames handled per interrupt");
 
 	if ((sc->function_mode & FNM_FLEX10_MODE) || 
 	    (sc->function_mode & FNM_UMC_MODE))
@@ -125,16 +126,16 @@ oce_add_sysctls(POCE_SOFTC sc)
 				0,"PVID");
 
 	SYSCTL_ADD_PROC(ctx, child, OID_AUTO, "loop_back",
-		CTLTYPE_INT | CTLFLAG_RW, (void *)sc, 0,
-		oce_sysctl_loopback, "I", "Loop Back Tests");
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, (void *)sc, 0,
+	    oce_sysctl_loopback, "I", "Loop Back Tests");
 
 	SYSCTL_ADD_PROC(ctx, child, OID_AUTO, "fw_upgrade",
-		CTLTYPE_STRING | CTLFLAG_RW, (void *)sc, 0,
-		oce_sys_fwupgrade, "A", "Firmware ufi file");
+	    CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_NEEDGIANT, (void *)sc, 0,
+	    oce_sys_fwupgrade, "A", "Firmware ufi file");
 
 	SYSCTL_ADD_PROC(ctx, child, OID_AUTO, "aic_enable",
-		CTLTYPE_INT | CTLFLAG_RW, (void *)sc, 1,
-		oce_sys_aic_enable, "I", "aic flags");
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, (void *)sc, 1,
+	    oce_sys_aic_enable, "I", "aic flags");
 
         /*
          *  Dumps Transceiver data
@@ -143,23 +144,21 @@ oce_add_sysctls(POCE_SOFTC sc)
          *  "sysctl -b dev.oce.0.sfp_vpd_dump_buffer > sfp.bin" for binary dump
          */
 	SYSCTL_ADD_PROC(ctx, child, OID_AUTO, "sfp_vpd_dump",
-			CTLTYPE_INT | CTLFLAG_RW, (void *)sc, 0, oce_sysctl_sfp_vpd_dump,
-			"I", "Initiate a sfp_vpd_dump operation");
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, (void *)sc, 0,
+	    oce_sysctl_sfp_vpd_dump, "I", "Initiate a sfp_vpd_dump operation");
 	SYSCTL_ADD_OPAQUE(ctx, child, OID_AUTO, "sfp_vpd_dump_buffer",
 			CTLFLAG_RD, sfp_vpd_dump_buffer,
 			TRANSCEIVER_DATA_SIZE, "IU", "Access sfp_vpd_dump buffer");
 
 	stats_node = SYSCTL_ADD_NODE(ctx, child, OID_AUTO, "stats",
-				CTLFLAG_RD, NULL, "Ethernet Statistics");
+	    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "Ethernet Statistics");
 
 	if (IS_BE(sc) || IS_SH(sc))
 		oce_add_stats_sysctls_be3(sc, ctx, stats_node);
 	else
 		oce_add_stats_sysctls_xe201(sc, ctx, stats_node);
 
-
 }
-
 
 static uint32_t
 oce_loopback_test(struct oce_softc *sc, uint8_t loopback_type)
@@ -182,6 +181,8 @@ oce_sys_aic_enable(SYSCTL_HANDLER_ARGS)
 	POCE_SOFTC sc = (struct oce_softc *)arg1;
 	struct oce_aic_obj *aic;
 
+	/* set current value for proper sysctl logging */
+	value = sc->aic_obj[0].enable;
 	status = sysctl_handle_int(oidp, &value, 0, req);
 	if (status || !req->newptr)
 		return status; 
@@ -243,7 +244,6 @@ oce_sysctl_loopback(SYSCTL_HANDLER_ARGS)
 
 	return 0;
 }
-
 
 static int
 oce_sys_fwupgrade(SYSCTL_HANDLER_ARGS)
@@ -331,7 +331,7 @@ static void oce_fill_flash_img_data(POCE_SOFTC sc, const struct flash_sec_info *
 		case IMG_PXEBIOS:
 			pimg->optype = 3;
 			if (IS_BE3(sc)) {
-				pimg->img_offset =  13107200;;
+				pimg->img_offset =  13107200;
 				pimg->img_size   = 524288;
 			}
 			break;
@@ -430,7 +430,6 @@ oce_sh_be3_flashdata(POCE_SOFTC sc, const struct firmware *fw, int32_t num_imgs)
 		num_imgs = MAX_FLASH_COMP;
 
 	for (i = 0; i < num_imgs; i++) {
-
 		bzero(&imgatt, sizeof(struct flash_img_attri));
 
 		oce_fill_flash_img_data(sc, fsec, &imgatt, i, fw, bin_offset);
@@ -447,7 +446,6 @@ oce_sh_be3_flashdata(POCE_SOFTC sc, const struct firmware *fw, int32_t num_imgs)
 		}
 
 		while (imgatt.img_size) {
-
 			if (imgatt.img_size > 32*1024)
 				num_bytes = 32*1024;
 			else
@@ -472,9 +470,7 @@ oce_sh_be3_flashdata(POCE_SOFTC sc, const struct firmware *fw, int32_t num_imgs)
 			}
 			/* Leave the CPU for others for some time */
 			pause("yield", 10);
-
 		}
-
 	}
 
 ret:
@@ -482,36 +478,35 @@ ret:
 	return rc;
 }
 
-#define UFI_TYPE2		2
-#define UFI_TYPE3		3
-#define UFI_TYPE3R		10
-#define UFI_TYPE4		4
-#define UFI_TYPE4R		11
+#define UFI_TYPE2               2
+#define UFI_TYPE3               3
+#define UFI_TYPE3R              10
+#define UFI_TYPE4               4
+#define UFI_TYPE4R              11
 static int oce_get_ufi_type(POCE_SOFTC sc,
-			    const struct flash_file_hdr *fhdr)
+                           const struct flash_file_hdr *fhdr)
 {
-	if (fhdr == NULL)
-		goto be_get_ufi_exit;
+        if (fhdr == NULL)
+                goto be_get_ufi_exit;
 
-	if (IS_SH(sc) && fhdr->build[0] == '4') {
-		if (fhdr->asic_type_rev >= 0x10)
-			return UFI_TYPE4R;
-		else
-			return UFI_TYPE4;
-	} else if (IS_BE3(sc) && fhdr->build[0] == '3') {
-		if (fhdr->asic_type_rev == 0x10)
-			return UFI_TYPE3R;
-		else
-			return UFI_TYPE3;
-	} else if (IS_BE2(sc) && fhdr->build[0] == '2')
-		return UFI_TYPE2;
+        if (IS_SH(sc) && fhdr->build[0] == '4') {
+                if (fhdr->asic_type_rev >= 0x10)
+                        return UFI_TYPE4R;
+                else
+                        return UFI_TYPE4;
+        } else if (IS_BE3(sc) && fhdr->build[0] == '3') {
+                if (fhdr->asic_type_rev == 0x10)
+                        return UFI_TYPE3R;
+                else
+                        return UFI_TYPE3;
+        } else if (IS_BE2(sc) && fhdr->build[0] == '2')
+                return UFI_TYPE2;
 
 be_get_ufi_exit:
-	device_printf(sc->dev,
-		"UFI and Interface are not compatible for flashing\n");
-	return -1;
+        device_printf(sc->dev,
+                "UFI and Interface are not compatible for flashing\n");
+        return -1;
 }
-
 
 static int
 oce_skyhawk_fwupgrade(POCE_SOFTC sc, const struct firmware *fw)
@@ -554,7 +549,6 @@ oce_skyhawk_fwupgrade(POCE_SOFTC sc, const struct firmware *fw)
 			default:
 				rc = -1;
 				break;
-
 		}
 	}
 
@@ -591,7 +585,6 @@ oce_be3_fwupgrade(POCE_SOFTC sc, const struct firmware *fw)
 	return rc;
 }
 
-
 static boolean_t
 oce_phy_flashing_required(POCE_SOFTC sc)
 {
@@ -609,7 +602,6 @@ oce_phy_flashing_required(POCE_SOFTC sc)
 
 	return FALSE;
 }
-
 
 static boolean_t
 oce_img_flashing_required(POCE_SOFTC sc, const char *p,
@@ -635,7 +627,6 @@ oce_img_flashing_required(POCE_SOFTC sc, const char *p,
 	else
 		return FALSE;
 }
-
 
 static int
 oce_lancer_fwupgrade(POCE_SOFTC sc, const struct firmware *fw)
@@ -681,7 +672,6 @@ oce_lancer_fwupgrade(POCE_SOFTC sc, const struct firmware *fw)
 		data	+= data_written;
 		offset	+= data_written;
 		pause("yield", 10);
-
 	}
 
 	if (!rc)
@@ -697,7 +687,6 @@ oce_lancer_fwupgrade(POCE_SOFTC sc, const struct firmware *fw)
 	return rc;
 
 }
-
 
 static void
 oce_add_stats_sysctls_be3(POCE_SOFTC sc,
@@ -715,12 +704,10 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 	stats = &sc->oce_stats_info;
 
 	rx_stats_node = SYSCTL_ADD_NODE(ctx,
-					SYSCTL_CHILDREN(stats_node), 
-					OID_AUTO,"rx", CTLFLAG_RD, 
-					NULL, "RX Ethernet Statistics");
+	    SYSCTL_CHILDREN(stats_node), OID_AUTO,"rx",
+	    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "RX Ethernet Statistics");
 	rx_stat_list = SYSCTL_CHILDREN(rx_stats_node);
 
-	
 	SYSCTL_ADD_QUAD(ctx, rx_stat_list, OID_AUTO, "total_pkts",
 			CTLFLAG_RD, &stats->rx.t_rx_pkts,
 			"Total Received Packets");
@@ -729,7 +716,7 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 			"Total Received Bytes");
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "total_frags",
 			CTLFLAG_RD, &stats->rx.t_rx_frags, 0,
-			"Total Received Fragements");
+			"Total Received Fragments");
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "total_mcast_pkts",
 			CTLFLAG_RD, &stats->rx.t_rx_mcast_pkts, 0,
 			"Total Received Multicast Packets");
@@ -748,13 +735,12 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "control_frames",
 			CTLFLAG_RD, &stats->u0.be.rx_control_frames, 0,
 			"Control Frames");
-	
+
 	for (i = 0; i < sc->nrqs; i++) {
 		sprintf(prefix, "queue%d",i);
 		queue_stats_node = SYSCTL_ADD_NODE(ctx, 
-						SYSCTL_CHILDREN(rx_stats_node),
-						OID_AUTO, prefix, CTLFLAG_RD,
-						NULL, "Queue name");
+		    SYSCTL_CHILDREN(rx_stats_node), OID_AUTO, prefix,
+		    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "Queue name");
 		queue_stats_list = SYSCTL_CHILDREN(queue_stats_node);
 		
 		SYSCTL_ADD_QUAD(ctx, queue_stats_list, OID_AUTO, "rx_pkts",
@@ -762,7 +748,7 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 			"Receive Packets");
 		SYSCTL_ADD_QUAD(ctx, queue_stats_list, OID_AUTO, "rx_bytes",
 			CTLFLAG_RD, &sc->rq[i]->rx_stats.rx_bytes,
-			"Recived Bytes");
+			"Received Bytes");
 		SYSCTL_ADD_UINT(ctx, queue_stats_list, OID_AUTO, "rx_frags",
 			CTLFLAG_RD, &sc->rq[i]->rx_stats.rx_frags, 0,
 			"Received Fragments");
@@ -777,15 +763,18 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 		SYSCTL_ADD_UINT(ctx, queue_stats_list, OID_AUTO, "rxcp_err",
 			CTLFLAG_RD, &sc->rq[i]->rx_stats.rxcp_err, 0,
 			"Received Completion Errors");
-		
+		if(IS_SH(sc)) {
+			SYSCTL_ADD_UINT(ctx, queue_stats_list, OID_AUTO, "rx_drops_no_frags",
+                        	CTLFLAG_RD, &sc->rq[i]->rx_stats.rx_drops_no_frags, 0,
+                        	"num of packet drops due to no fragments");
+		}
 	}
-	
+
 	rx_stats_node = SYSCTL_ADD_NODE(ctx,
-					SYSCTL_CHILDREN(rx_stats_node),
-					OID_AUTO, "err", CTLFLAG_RD,
-					NULL, "Receive Error Stats");
+	    SYSCTL_CHILDREN(rx_stats_node), OID_AUTO, "err",
+	        CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "Receive Error Stats");
 	rx_stat_list = SYSCTL_CHILDREN(rx_stats_node);
-	
+
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "crc_errs",
 			CTLFLAG_RD, &stats->u0.be.rx_crc_errors, 0,
 			"CRC Errors");
@@ -797,7 +786,7 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 			"ERX Errors");
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "alignment_errors",
 			CTLFLAG_RD, &stats->u0.be.rx_drops_too_many_frags, 0,
-			"RX Alignmnet Errors");
+			"RX Alignment Errors");
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "in_range_errors",
 			CTLFLAG_RD, &stats->u0.be.rx_in_range_errors, 0,
 			"In Range Errors");
@@ -844,9 +833,9 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 			"Input FIFO Overflow Drop");
 
 	tx_stats_node = SYSCTL_ADD_NODE(ctx,
-					SYSCTL_CHILDREN(stats_node), OID_AUTO,
-					"tx",CTLFLAG_RD, NULL,
-					"TX Ethernet Statistics");
+	    SYSCTL_CHILDREN(stats_node), OID_AUTO,
+	        "tx", CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+		"TX Ethernet Statistics");
 	tx_stat_list = SYSCTL_CHILDREN(tx_stats_node);
 
 	SYSCTL_ADD_QUAD(ctx, tx_stat_list, OID_AUTO, "total_tx_pkts",
@@ -884,9 +873,8 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 	for (i = 0; i < sc->nwqs; i++) {
 		sprintf(prefix, "queue%d",i);
 		queue_stats_node = SYSCTL_ADD_NODE(ctx, 
-						SYSCTL_CHILDREN(tx_stats_node),
-						OID_AUTO, prefix, CTLFLAG_RD,
-						NULL, "Queue name");
+		    SYSCTL_CHILDREN(tx_stats_node), OID_AUTO, prefix,
+		        CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "Queue name");
 		queue_stats_list = SYSCTL_CHILDREN(queue_stats_node);
 
 		SYSCTL_ADD_QUAD(ctx, queue_stats_list, OID_AUTO, "tx_pkts",
@@ -911,11 +899,9 @@ oce_add_stats_sysctls_be3(POCE_SOFTC sc,
 			"ipv6_ext_hdr_tx_drop",CTLFLAG_RD,
 			&sc->wq[i]->tx_stats.ipv6_ext_hdr_tx_drop, 0,
 			"Transmit IPV6 Ext Header Drop");
-
 	}
 	return;
 }
-
 
 static void
 oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
@@ -933,12 +919,11 @@ oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 	stats = &sc->oce_stats_info;
 
 	rx_stats_node = SYSCTL_ADD_NODE(ctx,
-					SYSCTL_CHILDREN(stats_node),
-					OID_AUTO, "rx", CTLFLAG_RD,
-					NULL, "RX Ethernet Statistics");
+	    SYSCTL_CHILDREN(stats_node), OID_AUTO, "rx",
+	    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+	    "RX Ethernet Statistics");
 	rx_stat_list = SYSCTL_CHILDREN(rx_stats_node);
 
-	
 	SYSCTL_ADD_QUAD(ctx, rx_stat_list, OID_AUTO, "total_pkts",
 			CTLFLAG_RD, &stats->rx.t_rx_pkts,
 			"Total Received Packets");
@@ -947,7 +932,7 @@ oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 			"Total Received Bytes");
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "total_frags",
 			CTLFLAG_RD, &stats->rx.t_rx_frags, 0,
-			"Total Received Fragements");
+			"Total Received Fragments");
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "total_mcast_pkts",
 			CTLFLAG_RD, &stats->rx.t_rx_mcast_pkts, 0,
 			"Total Received Multicast Packets");
@@ -963,13 +948,12 @@ oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 	SYSCTL_ADD_UQUAD(ctx, rx_stat_list, OID_AUTO, "control_frames",
 			CTLFLAG_RD, &stats->u0.xe201.rx_control_frames,
 			"Control Frames");
-	
+
 	for (i = 0; i < sc->nrqs; i++) {
 		sprintf(prefix, "queue%d",i);
 		queue_stats_node = SYSCTL_ADD_NODE(ctx, 
-						SYSCTL_CHILDREN(rx_stats_node),
-						OID_AUTO, prefix, CTLFLAG_RD,
-						NULL, "Queue name");
+		    SYSCTL_CHILDREN(rx_stats_node), OID_AUTO, prefix,
+		    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "Queue name");
 		queue_stats_list = SYSCTL_CHILDREN(queue_stats_node);
 		
 		SYSCTL_ADD_QUAD(ctx, queue_stats_list, OID_AUTO, "rx_pkts",
@@ -977,7 +961,7 @@ oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 			"Receive Packets");
 		SYSCTL_ADD_QUAD(ctx, queue_stats_list, OID_AUTO, "rx_bytes",
 			CTLFLAG_RD, &sc->rq[i]->rx_stats.rx_bytes,
-			"Recived Bytes");
+			"Received Bytes");
 		SYSCTL_ADD_UINT(ctx, queue_stats_list, OID_AUTO, "rx_frags",
 			CTLFLAG_RD, &sc->rq[i]->rx_stats.rx_frags, 0,
 			"Received Fragments");
@@ -996,17 +980,16 @@ oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 	}
 
 	rx_stats_node = SYSCTL_ADD_NODE(ctx,
-					SYSCTL_CHILDREN(rx_stats_node),
-					OID_AUTO, "err", CTLFLAG_RD,
-					NULL, "Receive Error Stats");
+	    SYSCTL_CHILDREN(rx_stats_node), OID_AUTO, "err",
+	        CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "Receive Error Stats");
 	rx_stat_list = SYSCTL_CHILDREN(rx_stats_node);
-	
+
 	SYSCTL_ADD_UQUAD(ctx, rx_stat_list, OID_AUTO, "crc_errs",
 			CTLFLAG_RD, &stats->u0.xe201.rx_crc_errors,
 			"CRC Errors");
 	SYSCTL_ADD_UQUAD(ctx, rx_stat_list, OID_AUTO, "alignment_errors",
 			CTLFLAG_RD, &stats->u0.xe201.rx_alignment_errors,
-			"RX Alignmnet Errors");
+			"RX Alignment Errors");
 	SYSCTL_ADD_UINT(ctx, rx_stat_list, OID_AUTO, "in_range_errors",
 			CTLFLAG_RD, &stats->u0.xe201.rx_in_range_errors, 0,
 			"In Range Errors");
@@ -1050,9 +1033,8 @@ oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 			"Input FIFO Overflow Drop");
 
 	tx_stats_node = SYSCTL_ADD_NODE(ctx,
-					SYSCTL_CHILDREN(stats_node),
-					OID_AUTO, "tx", CTLFLAG_RD,
-					NULL, "TX Ethernet Statistics");
+	    SYSCTL_CHILDREN(stats_node), OID_AUTO, "tx",
+	        CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "TX Ethernet Statistics");
 	tx_stat_list = SYSCTL_CHILDREN(tx_stats_node);
 
 	SYSCTL_ADD_QUAD(ctx, tx_stat_list, OID_AUTO, "total_tx_pkts",
@@ -1087,9 +1069,8 @@ oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 	for (i = 0; i < sc->nwqs; i++) {
 		sprintf(prefix, "queue%d",i);
 		queue_stats_node = SYSCTL_ADD_NODE(ctx, 
-						SYSCTL_CHILDREN(tx_stats_node),
-						OID_AUTO, prefix, CTLFLAG_RD,
-						NULL, "Queue name");
+		    SYSCTL_CHILDREN(tx_stats_node), OID_AUTO, prefix,
+		        CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "Queue name");
 		queue_stats_list = SYSCTL_CHILDREN(queue_stats_node);
 
 		SYSCTL_ADD_QUAD(ctx, queue_stats_list, OID_AUTO, "tx_pkts",
@@ -1114,11 +1095,9 @@ oce_add_stats_sysctls_xe201(POCE_SOFTC sc,
 			"ipv6_ext_hdr_tx_drop", CTLFLAG_RD,
 			&sc->wq[i]->tx_stats.ipv6_ext_hdr_tx_drop, 0,
 			"Transmit IPV6 Ext Header Drop");
-
 	}
 	return;
 }
-
 
 void 
 oce_refresh_queue_stats(POCE_SOFTC sc)
@@ -1127,9 +1106,9 @@ oce_refresh_queue_stats(POCE_SOFTC sc)
 	int i;
 
 	adapter_stats = &sc->oce_stats_info;
-	
+
 	/* Caluculate total TX and TXstats from all queues */
-	
+
 	bzero(&adapter_stats->rx, sizeof(struct oce_rx_stats));
 	for (i = 0; i < sc->nrqs; i++) {
 		
@@ -1156,8 +1135,6 @@ oce_refresh_queue_stats(POCE_SOFTC sc)
 	}
 
 }
-
-
 
 static void
 copy_stats_to_sc_xe201(POCE_SOFTC sc)
@@ -1298,8 +1275,6 @@ copy_stats_to_sc_xe201(POCE_SOFTC sc)
 		port_stats->rx_pkts_8192_to_9216_bytes;
 }
 
-
-
 static void
 copy_stats_to_sc_be2(POCE_SOFTC sc)
 {
@@ -1314,10 +1289,9 @@ copy_stats_to_sc_be2(POCE_SOFTC sc)
 	pmem = &nic_mbx->params.rsp.stats.pmem;
 	rxf_stats = &nic_mbx->params.rsp.stats.rxf;
 	port_stats = &nic_mbx->params.rsp.stats.rxf.port[port];
-	
+
 	adapter_stats = &sc->oce_stats_info.u0.be;
 
-	
 	/* Update stats */
 	adapter_stats->rx_pause_frames = port_stats->rx_pause_frames;
 	adapter_stats->rx_crc_errors = port_stats->rx_crc_errors;
@@ -1345,7 +1319,7 @@ copy_stats_to_sc_be2(POCE_SOFTC sc)
 		port_stats->rx_alignment_symbol_errors;
 	adapter_stats->tx_pauseframes = port_stats->tx_pauseframes;
 	adapter_stats->tx_controlframes = port_stats->tx_controlframes;
-	
+
 	if (sc->if_id)
 		adapter_stats->jabber_events = rxf_stats->port1_jabber_events;
 	else
@@ -1364,7 +1338,6 @@ copy_stats_to_sc_be2(POCE_SOFTC sc)
 	adapter_stats->eth_red_drops = pmem->eth_red_drops;
 }
 
-
 static void
 copy_stats_to_sc_be3(POCE_SOFTC sc)
 {
@@ -1372,10 +1345,10 @@ copy_stats_to_sc_be3(POCE_SOFTC sc)
 	struct oce_pmem_stats *pmem;
 	struct oce_rxf_stats_v1 *rxf_stats;
 	struct oce_port_rxf_stats_v1 *port_stats;
-	struct mbx_get_nic_stats *nic_mbx;
+	struct mbx_get_nic_stats_v1 *nic_mbx;
 	uint32_t port = sc->port_id;
 
-	nic_mbx = OCE_DMAPTR(&sc->stats_mem, struct mbx_get_nic_stats);
+	nic_mbx = OCE_DMAPTR(&sc->stats_mem, struct mbx_get_nic_stats_v1);
 	pmem = &nic_mbx->params.rsp.stats.pmem;
 	rxf_stats = &nic_mbx->params.rsp.stats.rxf;
 	port_stats = &nic_mbx->params.rsp.stats.rxf.port[port];
@@ -1429,25 +1402,94 @@ copy_stats_to_sc_be3(POCE_SOFTC sc)
 	adapter_stats->eth_red_drops = pmem->eth_red_drops;
 }
 
+static void
+copy_stats_to_sc_sh(POCE_SOFTC sc)
+{
+        struct oce_be_stats *adapter_stats;
+        struct oce_pmem_stats *pmem;
+        struct oce_rxf_stats_v2 *rxf_stats;
+        struct oce_port_rxf_stats_v2 *port_stats;
+        struct mbx_get_nic_stats_v2 *nic_mbx;
+	struct oce_erx_stats_v2 *erx_stats;
+        uint32_t port = sc->port_id;
+
+        nic_mbx = OCE_DMAPTR(&sc->stats_mem, struct mbx_get_nic_stats_v2);
+        pmem = &nic_mbx->params.rsp.stats.pmem;
+        rxf_stats = &nic_mbx->params.rsp.stats.rxf;
+	erx_stats = &nic_mbx->params.rsp.stats.erx;
+        port_stats = &nic_mbx->params.rsp.stats.rxf.port[port];
+
+        adapter_stats = &sc->oce_stats_info.u0.be;
+
+        /* Update stats */
+        adapter_stats->pmem_fifo_overflow_drop =
+                port_stats->pmem_fifo_overflow_drop;
+        adapter_stats->rx_priority_pause_frames =
+                port_stats->rx_priority_pause_frames;
+        adapter_stats->rx_pause_frames = port_stats->rx_pause_frames;
+        adapter_stats->rx_crc_errors = port_stats->rx_crc_errors;
+        adapter_stats->rx_control_frames = port_stats->rx_control_frames;
+        adapter_stats->rx_in_range_errors = port_stats->rx_in_range_errors;
+        adapter_stats->rx_frame_too_long = port_stats->rx_frame_too_long;
+        adapter_stats->rx_dropped_runt = port_stats->rx_dropped_runt;
+        adapter_stats->rx_ip_checksum_errs = port_stats->rx_ip_checksum_errs;
+        adapter_stats->rx_tcp_checksum_errs = port_stats->rx_tcp_checksum_errs;
+        adapter_stats->rx_udp_checksum_errs = port_stats->rx_udp_checksum_errs;
+        adapter_stats->rx_dropped_tcp_length =
+                port_stats->rx_dropped_tcp_length;
+        adapter_stats->rx_dropped_too_small = port_stats->rx_dropped_too_small;
+        adapter_stats->rx_dropped_too_short = port_stats->rx_dropped_too_short;
+        adapter_stats->rx_out_range_errors = port_stats->rx_out_range_errors;
+        adapter_stats->rx_dropped_header_too_small =
+                port_stats->rx_dropped_header_too_small;
+        adapter_stats->rx_input_fifo_overflow_drop =
+                port_stats->rx_input_fifo_overflow_drop;
+        adapter_stats->rx_address_match_errors =
+                port_stats->rx_address_match_errors;
+        adapter_stats->rx_alignment_symbol_errors =
+                port_stats->rx_alignment_symbol_errors;
+        adapter_stats->rxpp_fifo_overflow_drop =
+                port_stats->rxpp_fifo_overflow_drop;
+        adapter_stats->tx_pauseframes = port_stats->tx_pauseframes;
+        adapter_stats->tx_controlframes = port_stats->tx_controlframes;
+        adapter_stats->jabber_events = port_stats->jabber_events;
+
+        adapter_stats->rx_drops_no_pbuf = rxf_stats->rx_drops_no_pbuf;
+        adapter_stats->rx_drops_no_txpb = rxf_stats->rx_drops_no_txpb;
+        adapter_stats->rx_drops_no_erx_descr = rxf_stats->rx_drops_no_erx_descr;
+        adapter_stats->rx_drops_invalid_ring = rxf_stats->rx_drops_invalid_ring;
+        adapter_stats->forwarded_packets = rxf_stats->forwarded_packets;
+        adapter_stats->rx_drops_mtu = rxf_stats->rx_drops_mtu;
+        adapter_stats->rx_drops_no_tpre_descr =
+                rxf_stats->rx_drops_no_tpre_descr;
+        adapter_stats->rx_drops_too_many_frags =
+                rxf_stats->rx_drops_too_many_frags;
+
+        adapter_stats->eth_red_drops = pmem->eth_red_drops;
+
+	/* populate erx stats */
+	for (int i = 0; i < sc->nrqs; i++) 
+		sc->rq[i]->rx_stats.rx_drops_no_frags = erx_stats->rx_drops_no_fragments[sc->rq[i]->rq_id];
+}
 
 int
 oce_stats_init(POCE_SOFTC sc)
 {
-	int rc = 0, sz;
-	
-	if (IS_BE(sc) || IS_SH(sc)) {
-		if (sc->flags & OCE_FLAGS_BE2)
-			sz = sizeof(struct mbx_get_nic_stats_v0);
-		else 
-			sz = sizeof(struct mbx_get_nic_stats);
-	} else 
+	int rc = 0, sz = 0;
+
+        if( IS_BE2(sc) ) 
+		sz = sizeof(struct mbx_get_nic_stats_v0);
+        else if( IS_BE3(sc) ) 
+		sz = sizeof(struct mbx_get_nic_stats_v1);
+        else if( IS_SH(sc)) 
+		sz = sizeof(struct mbx_get_nic_stats_v2);
+        else if( IS_XE201(sc) )
 		sz = sizeof(struct mbx_get_pport_stats);
 
 	rc = oce_dma_alloc(sc, sz, &sc->stats_mem, 0);
 
 	return rc;
 }
-
 
 void
 oce_stats_free(POCE_SOFTC sc)
@@ -1457,29 +1499,29 @@ oce_stats_free(POCE_SOFTC sc)
 
 }
 
-
 int
 oce_refresh_nic_stats(POCE_SOFTC sc)
 {
 	int rc = 0, reset = 0;
 
-	if (IS_BE(sc) || IS_SH(sc)) {
-		if (sc->flags & OCE_FLAGS_BE2) {
-			rc = oce_mbox_get_nic_stats_v0(sc, &sc->stats_mem);
-			if (!rc)
-				copy_stats_to_sc_be2(sc);
-		} else {
-			rc = oce_mbox_get_nic_stats(sc, &sc->stats_mem);
-			if (!rc)
-				copy_stats_to_sc_be3(sc);
-		}
-
-	} else {
+	if( IS_BE2(sc) ) {
+		rc = oce_mbox_get_nic_stats_v0(sc, &sc->stats_mem);
+		if (!rc)
+			copy_stats_to_sc_be2(sc);
+	}else if( IS_BE3(sc) ) {
+		rc = oce_mbox_get_nic_stats_v1(sc, &sc->stats_mem);
+		if (!rc)
+			copy_stats_to_sc_be3(sc);
+	}else if( IS_SH(sc)) {
+		rc = oce_mbox_get_nic_stats_v2(sc, &sc->stats_mem);
+		if (!rc)
+			copy_stats_to_sc_sh(sc);
+	}else if( IS_XE201(sc) ){
 		rc = oce_mbox_get_pport_stats(sc, &sc->stats_mem, reset);
 		if (!rc)
 			copy_stats_to_sc_xe201(sc);
 	}
-	
+
 	return rc;
 }
 

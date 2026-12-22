@@ -3,6 +3,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2001 Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
  *
@@ -28,7 +30,6 @@
  * SUCH DAMAGE.
  *
  * $Id: ng_hci.h,v 1.2 2003/03/18 00:09:37 max Exp $
- * $FreeBSD$
  */
 
 /*
@@ -75,10 +76,12 @@
 #define NG_HCI_KEY_SIZE				16  /* link key */
 #define NG_HCI_PIN_SIZE				16  /* link PIN */
 #define NG_HCI_EVENT_MASK_SIZE			8   /* event mask */
+#define NG_HCI_LE_EVENT_MASK_SIZE		8   /* event mask */
 #define NG_HCI_CLASS_SIZE			3   /* unit class */
 #define NG_HCI_FEATURES_SIZE			8   /* LMP features */
 #define NG_HCI_UNIT_NAME_SIZE			248 /* unit name size */
-
+#define NG_HCI_COMMANDS_SIZE			64  /*Command list BMP size*/
+#define NG_HCI_EXTINQ_MAX			240 /**/
 /* HCI specification */
 #define NG_HCI_SPEC_V10				0x00 /* v1.0 */
 #define NG_HCI_SPEC_V11				0x01 /* v1.1 */
@@ -111,10 +114,14 @@
 #define NG_HCI_LMP_FLOW_CONTROL_LAG0		0x10
 #define NG_HCI_LMP_FLOW_CONTROL_LAG1		0x20
 #define NG_HCI_LMP_FLOW_CONTROL_LAG2		0x40
+/* ------------------- byte 6 --------------------*/
+#define	NG_HCI_LMP_SECURE_SIMPLE_PAIRING	0x08
 
 /* Link types */
 #define NG_HCI_LINK_SCO				0x00 /* Voice */
 #define NG_HCI_LINK_ACL				0x01 /* Data */
+#define NG_HCI_LINK_LE_PUBLIC			0x02 /* LE Public*/
+#define NG_HCI_LINK_LE_RANDOM			0x03 /* LE Random*/
 /* 0x02 - 0xFF - reserved for future use */
 
 /* Packet types */
@@ -219,7 +226,8 @@
 /* 0x0010 - 0x8000 - reserved for future use */
 
 /* Event masks */
-#define NG_HCI_EVMSK_ALL			0x00000000ffffffff
+#define NG_HCI_EVMSK_DEFAULT			0x00001fffffffffff
+#define NG_HCI_EVMSK_ALL		 	0x1fffffffffffffff	
 #define NG_HCI_EVMSK_NONE			0x0000000000000000
 #define NG_HCI_EVMSK_INQUIRY_COMPL		0x0000000000000001
 #define NG_HCI_EVMSK_INQUIRY_RESULT		0x0000000000000002
@@ -253,7 +261,70 @@
 #define NG_HCI_EVMSK_QOS_VIOLATION		0x0000000020000000
 #define NG_HCI_EVMSK_PAGE_SCAN_MODE_CHANGE	0x0000000040000000
 #define NG_HCI_EVMSK_PAGE_SCAN_REP_MODE_CHANGE	0x0000000080000000
-/* 0x0000000100000000 - 0x8000000000000000 - reserved for future use */
+#define NG_HCI_EVMSK_FLOW_SPEC_COMPL		0x0000000100000000
+#define NG_HCI_EVMSK_INQUIRY_RESULT_W_RSSI	0x0000000200000000
+#define NG_HCI_EVMSK_READ_REM_EXT_FEAT_COMPL	0x0000000400000000
+
+/* 0x0000000800000000 -	0x0000080000000000 - not in use */ 
+
+#define NG_HCI_EVMSK_SYNC_CONN_COMPL		0x0000100000000000
+#define NG_HCI_EVMSK_SYNC_CONN_CHANGED		0x0000200000000000
+#define NG_HCI_EVMSK_SNIFF_SUBRATING		0x0000400000000000
+#define NG_HCI_EVMSK_EXT_INQUIRY_RESULT		0x0000800000000000
+#define NG_HCI_EVMSK_ENC_KEY_REFRESH_COMPL	0x0001000000000000
+#define NG_HCI_EVMSK_IO_CAPABILITY_REQ		0x0002000000000000
+#define NG_HCI_EVMSK_IO_CAPABILITY_RESP		0x0004000000000000
+#define NG_HCI_EVMSK_USER_CONFIRMATION_REQ	0x0008000000000000
+#define NG_HCI_EVMSK_USER_PASSKEY_REQ		0x0010000000000000
+#define NG_HCI_EVMSK_REM_OOB_DATA_REQ		0x0020000000000000
+#define NG_HCI_EVMSK_SIMPLE_PAIRING_COMPL	0x0040000000000000
+#define NG_HCI_EVMSK_LINK_SUPERV_TO_CHANGED	0x0080000000000000
+#define NG_HCI_EVMSK_ENH_FLUSH_COMPL		0x0100000000000000
+#define NG_HCI_EVMSK_USER_PASSKEY_NOTIFICATION	0x0200000000000000
+#define NG_HCI_EVMSK_KEYPRESS_NOTIFICATION	0x0400000000000000
+#define NG_HCI_EVMSK_REM_HOST_SUPP_FEAT_NOTIFI	0x0800000000000000
+#define NG_HCI_EVMSK_LE_META			0x1000000000000000
+/* 0x1000000100000000 - 0x8000000000000000 - reserved for future use */
+
+/* LE events masks*/
+#define NG_HCI_LEEVMSK_ALL			0x000000003fffffff
+#define NG_HCI_LEEVMSK_NONE			0x0000000000000000
+#define NG_HCI_LEEVMSK_DEFAULT			0x000000000000001f
+#define NG_HCI_LEEVMSK_CONN_COMPLETE		0x0000000000000001
+#define NG_HCI_LEEVMSK_ADV_REP			0x0000000000000002
+#define NG_HCI_LEEVMSK_CONN_UPDATE		0x0000000000000004
+#define NG_HCI_LEEVMSK_READ_REM_FEAT_REQ	0x0000000000000008
+#define NG_HCI_LEEVMSK_LONG_TERM_KEY_REQ	0x0000000000000010
+#define NG_HCI_LEEVMSK_REM_CONN_PARAM_REQ	0x0000000000000020
+#define NG_HCI_LEEVMSK_DATA_LENGTH_CHG		0x0000000000000040
+#define NG_HCI_LEEVMSK_RD_LOC_P256_PK_COMPL	0x0000000000000080
+#define NG_HCI_LEEVMSK_GEN_DHKEY_COMPL		0x0000000000000100
+#define NG_HCI_LEEVMSK_ENH_CONN_COMPL		0x0000000000000200
+#define NG_HCI_LEEVMSK_DIR_ADV_REP		0x0000000000000400
+#define NG_HCI_LEEVMSK_PHY_UPD_COMPL		0x0000000000000800
+#define NG_HCI_LEEVMSK_EXT_ADV_REP		0x0000000000001000
+#define NG_HCI_LEEVMSK_PER_ADV_SYNC_EST		0x0000000000002000
+#define NG_HCI_LEEVMSK_PER_ADV_REP		0x0000000000004000
+#define NG_HCI_LEEVMSK_PER_ADV_SYNC_LOST	0x0000000000008000
+#define NG_HCI_LEEVMSK_SCAN_TIMEOUT		0x0000000000010000
+#define NG_HCI_LEEVMSK_ADV_SET_TERM		0x0000000000020000
+#define NG_HCI_LEEVMSK_SCAN_REQ_RCVD		0x0000000000040000
+#define NG_HCI_LEEVMSK_CHAN_SEL_ALGO		0x0000000000080000
+#define NG_HCI_LEEVMSK_CONNLESS_IQ_REP		0x0000000000010000
+#define NG_HCI_LEEVMSK_CONN_IQ_REP		0x0000000000020000
+#define NG_HCI_LEEVMSK_CTE_REQ_FAILED		0x0000000000040000
+#define NG_HCI_LEEVMSK_PER_ADV_SYN_TRF_RCVD	0x0000000000080000
+#define NG_HCI_LEEVMSK_CIS_EST			0x0000000000100000
+#define NG_HCI_LEEVMSK_CIS_REQ			0x0000000000200000
+#define NG_HCI_LEEVMSK_CREATE_BIG_COMPL		0x0000000000400000
+#define NG_HCI_LEEVMSK_TERM_BIG_COMPL		0x0000000000800000
+#define NG_HCI_LEEVMSK_BIG_SYNC_EST		0x0000000001000000
+#define NG_HCI_LEEVMSK_BIG_SYNC_LOST		0x0000000002000000
+#define NG_HCI_LEEVMSK_REQ_PEER_SCA_COMPL	0x0000000004000000
+#define NG_HCI_LEEVMSK_PATH_LOSS_THRESHOLD	0x0000000008000000
+#define NG_HCI_LEEVMSK_TX_PWR_REP		0x0000000010000000
+#define NG_HCI_LEEVMSK_BIGINFO_ADV_REP		0x0000000020000000
+/* 0x0000000040000000 - 0x8000000000000000 - reserved for future use */
 
 /* Filter types */
 #define NG_HCI_FILTER_TYPE_NONE			0x00
@@ -323,10 +394,10 @@
 	(((h) & 0x0fff) | (((pb) & 3) << 12) | (((bc) & 3) << 14))
 
 /* PB flag values */
-					/* 00 - reserved for future use */
+#define	NG_HCI_LE_PACKET_START		0x0
 #define	NG_HCI_PACKET_FRAGMENT		0x1 
 #define	NG_HCI_PACKET_START		0x2
-					/* 11 - reserved for future use */
+					/* 11 for AMP packet, not supported */
 
 /* BC flag values */
 #define NG_HCI_POINT2POINT		0x0 /* only Host controller to Host */
@@ -376,8 +447,8 @@ typedef struct {
 } __attribute__ ((packed)) bdaddr_t;
 typedef bdaddr_t *	bdaddr_p;
 
-/* Any BD_ADDR. Note: This is actually 7 bytes (count '\0' terminator) */
-#define NG_HCI_BDADDR_ANY	((bdaddr_p) "\000\000\000\000\000\000")
+/* Any BD_ADDR. */
+#define NG_HCI_BDADDR_ANY	(&(const bdaddr_t){ { 0, 0, 0, 0, 0, 0 } })
 
 /* HCI status return parameter */
 typedef struct {
@@ -466,7 +537,13 @@ typedef struct {
 typedef struct {
 	u_int16_t	con_handle; /* connection handle */
 } ng_hci_lp_qos_ind_ep;
-
+/*Encryption Change event*/
+#define NGM_HCI_LP_ENC_CHG 			10 /* HCI->Upper*/
+typedef struct {
+	uint16_t con_handle;
+	uint8_t status;
+	uint8_t link_type; 
+}ng_hci_lp_enc_change_ep;
 /**************************************************************************
  **************************************************************************
  **                    HCI node command/event parameters
@@ -552,6 +629,9 @@ typedef struct {
 	u_int16_t	clock_offset;                   /* clock offset */
 	bdaddr_t	bdaddr;                         /* bdaddr */
 	u_int8_t	features[NG_HCI_FEATURES_SIZE]; /* features */
+	uint8_t 	addrtype;
+	uint8_t		extinq_size; /* MAX 240*/
+	uint8_t		extinq_data[NG_HCI_EXTINQ_MAX];
 } ng_hci_node_neighbor_cache_entry_ep;
 
 #define NG_HCI_MAX_NEIGHBOR_NUM \
@@ -636,7 +716,7 @@ typedef struct {
 } __attribute__ ((packed)) ng_hci_periodic_inquiry_cp;
 
 typedef ng_hci_status_rp	ng_hci_periodic_inquiry_rp;
-	
+
 #define NG_HCI_OCF_EXIT_PERIODIC_INQUIRY	0x0004
 /* No command parameter(s) */
 typedef ng_hci_status_rp	ng_hci_exit_periodic_inquiry_rp;
@@ -782,6 +862,50 @@ typedef struct {
 } __attribute__ ((packed)) ng_hci_read_clock_offset_cp;
 /* No return parameter(s) */
 
+#define	NG_HCI_IO_CAPABILITY_REQUEST_REPLY		0x002b
+typedef struct {
+	bdaddr_t	bdaddr;
+	u_int8_t	io_capability;
+	u_int8_t	oob_data_present;
+	u_int8_t	authentication_requirements;
+} __attribute__ ((packed)) ng_hci_io_capability_request_reply_cp;
+
+typedef struct {
+	u_int8_t	status;
+	bdaddr_t	bdaddr;
+} __attribute__ ((packed)) ng_hci_io_capability_request_reply_rp;
+
+#define	NG_HCI_USER_CONFIRMATION_REQUEST_REPLY		0x002c
+typedef struct {
+	bdaddr_t	bdaddr;
+} __attribute__ ((packed)) ng_hci_user_confirmation_request_reply_cp;
+
+typedef struct {
+	u_int8_t	status;
+	bdaddr_t	bdaddr;
+} __attribute__ ((packed)) ng_hci_user_confirmation_request_reply_rp;
+
+#define	NG_HCI_USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY	0x002d
+typedef struct {
+	bdaddr_t	bdaddr;
+} __attribute__((packed)) ng_hci_user_confirmation_request_negative_reply_cp;
+
+typedef struct {
+	u_int8_t	status;
+	bdaddr_t	bdaddr;
+} __attribute__ ((packed)) ng_hci_user_confirmation_request_negative_reply_rp;
+
+#define	NG_HCI_IO_CAPABILITY_REQUEST_NEGATIVE_REPLY	0x0034
+typedef struct {
+	bdaddr_t	bdaddr;
+	u_int8_t	reason;
+} __attribute__ ((packed)) ng_hci_io_capability_request_negative_reply_cp;
+
+typedef struct {
+	u_int8_t	status;
+	bdaddr_t	bdaddr;
+} __attribute__ ((packed)) ng_hci_io_capability_request_negative_reply_rp;
+
 /**************************************************************************
  **************************************************************************
  **        Link policy commands and return parameters
@@ -862,7 +986,7 @@ typedef struct {
 typedef struct {
 	u_int16_t	con_handle; /* connection handle */
 } __attribute__ ((packed)) ng_hci_read_link_policy_settings_cp;
-	
+
 typedef struct {
 	u_int8_t	status;     /* 0x00 - success */
 	u_int16_t	con_handle; /* connection handle */
@@ -894,6 +1018,8 @@ typedef struct {
 } __attribute__ ((packed)) ng_hci_set_event_mask_cp;
 
 typedef ng_hci_status_rp	ng_hci_set_event_mask_rp;
+#define NG_HCI_EVENT_MASK_DEFAULT 0x1fffffffffff
+#define NG_HCI_EVENT_MASK_LE  0x2000000000000000
 
 #define NG_HCI_OCF_RESET			0x0003
 /* No command parameter(s) */
@@ -1126,7 +1252,7 @@ typedef struct {
 	u_int16_t	con_handle; /* connection handle */
 	u_int16_t	timeout;    /* 0x00 - no flush, timeout * 0.625 msec */
 } __attribute__ ((packed)) ng_hci_read_auto_flush_timo_rp;
-	
+
 #define NG_HCI_OCF_WRITE_AUTO_FLUSH_TIMO	0x0028
 typedef struct {
 	u_int16_t	con_handle; /* connection handle */
@@ -1265,6 +1391,7 @@ typedef struct {
 
 typedef ng_hci_status_rp	ng_hci_write_iac_lap_rp;
 
+/*0x003b-0x003e commands are deprecated v2.0 or later*/
 #define NG_HCI_OCF_READ_PAGE_SCAN_PERIOD	0x003b
 /* No command parameter(s) */
 typedef struct {
@@ -1293,6 +1420,35 @@ typedef struct {
 
 typedef ng_hci_status_rp	ng_hci_write_page_scan_rp;
 
+#define	NG_HCI_OCF_WRITE_SIMPLE_PAIRING		0x0056
+typedef struct {
+	u_int8_t simple_pairing; /* 1 -> enabled, 0 -> disabled */
+} __attribute__ ((packed)) ng_hci_write_simple_pairing_cp;
+
+typedef ng_hci_status_rp	ng_hci_write_simple_pairing_rp;
+
+#define NG_HCI_OCF_READ_LE_HOST_SUPPORTED  0x6c
+typedef struct {
+	u_int8_t	status;         /* 0x00 - success */
+	u_int8_t	le_supported_host ;/* LE host supported?*/
+	u_int8_t	simultaneous_le_host; /* BR/LE simulateneous? */
+} __attribute__ ((packed)) ng_hci_read_le_host_supported_rp;
+
+#define NG_HCI_OCF_WRITE_LE_HOST_SUPPORTED  0x6d
+typedef struct {
+	u_int8_t	le_supported_host; /* LE host supported?*/
+	u_int8_t	simultaneous_le_host; /* LE host supported?*/
+} __attribute__ ((packed)) ng_hci_write_le_host_supported_cp;
+
+typedef ng_hci_status_rp	ng_hci_write_le_host_supported_rp;
+
+#define	NG_HCI_OCF_WRITE_SECURE_CONNECTIONS_HOST_SUPPORT	0x007a
+typedef struct {
+	u_int8_t support; /* 0 - disabled, 1 - enabled */
+} __attribute__ ((packed)) ng_hci_write_secure_connections_host_support_cp;
+
+typedef ng_hci_status_rp ng_hci_write_secure_connections_host_support_rp;
+
 /**************************************************************************
  **************************************************************************
  **           Informational commands and return parameters 
@@ -1311,6 +1467,12 @@ typedef struct {
 	u_int16_t	manufacturer;   /* Hardware manufacturer name */
 	u_int16_t	lmp_subversion; /* LMP sub-version */
 } __attribute__ ((packed)) ng_hci_read_local_ver_rp;
+
+#define NG_HCI_OCF_READ_LOCAL_COMMANDS		0x0002
+typedef struct {
+	u_int8_t	status;                         /* 0x00 - success */
+	u_int8_t	features[NG_HCI_COMMANDS_SIZE]; /* command bitmsk*/
+} __attribute__ ((packed)) ng_hci_read_local_commands_rp;
 
 #define NG_HCI_OCF_READ_LOCAL_FEATURES		0x0003
 typedef struct {
@@ -1415,6 +1577,275 @@ typedef ng_hci_status_rp	ng_hci_write_loopback_mode_rp;
 #define NG_HCI_OCF_ENABLE_UNIT_UNDER_TEST	0x0003
 /* No command parameter(s) */
 typedef ng_hci_status_rp	ng_hci_enable_unit_under_test_rp;
+
+/**************************************************************************
+ **************************************************************************
+ **                LE OpCode group field
+ **************************************************************************
+ **************************************************************************/
+
+#define NG_HCI_OGF_LE			0x08 /* OpCode Group Field */
+#define NG_HCI_OCF_LE_SET_EVENT_MASK			0x0001
+typedef struct {
+	u_int8_t	event_mask[NG_HCI_LE_EVENT_MASK_SIZE]; /* event_mask*/
+
+} __attribute__ ((packed)) ng_hci_le_set_event_mask_cp;
+typedef ng_hci_status_rp	ng_hci_le_set_event_mask_rp;
+#define NG_HCI_LE_EVENT_MASK_ALL 0x1f
+
+#define NG_HCI_OCF_LE_READ_BUFFER_SIZE			0x0002
+/*No command parameter */
+typedef struct {
+	u_int8_t	status; /*status*/
+	u_int16_t 	hc_le_data_packet_length;
+	u_int8_t	hc_total_num_le_data_packets; 
+} __attribute__ ((packed)) ng_hci_le_read_buffer_size_rp;
+
+#define NG_HCI_OCF_LE_READ_LOCAL_SUPPORTED_FEATURES	0x0003
+/*No command parameter */
+typedef struct {
+	u_int8_t       	status; /*status*/
+	u_int64_t 	le_features;
+} __attribute__ ((packed)) ng_hci_le_read_local_supported_features_rp;
+
+#define NG_HCI_OCF_LE_SET_RANDOM_ADDRESS		0x0005
+typedef struct {
+	bdaddr_t 	random_address;
+} __attribute__ ((packed)) ng_hci_le_set_random_address_cp_;
+typedef ng_hci_status_rp	ng_hci_le_set_random_address_rp;
+
+#define NG_HCI_OCF_LE_SET_ADVERTISING_PARAMETERS	0x0006
+typedef struct {
+	u_int16_t	advertising_interval_min;
+	u_int16_t 	advertising_interval_max;
+	u_int8_t	advertising_type;
+	u_int8_t 	own_address_type;
+	u_int8_t 	direct_address_type;
+	bdaddr_t	direct_address;
+	u_int8_t	advertising_channel_map;
+	u_int8_t	advertising_filter_policy;
+} __attribute__ ((packed)) ng_hci_le_set_advertising_parameters_cp;
+typedef ng_hci_status_rp	ng_hci_le_set_advertising_parameters_rp;
+
+#define NG_HCI_OCF_LE_READ_ADVERTISING_CHANNEL_TX_POWER	0x0007
+/*No command parameter*/
+typedef struct {
+	u_int8_t status;
+	u_int8_t transmit_power_level;
+} __attribute__ ((packed)) ng_hci_le_read_advertising_channel_tx_power_rp;
+
+#define NG_HCI_OCF_LE_SET_ADVERTISING_DATA		0x0008
+#define NG_HCI_ADVERTISING_DATA_SIZE 31
+typedef struct {
+	u_int8_t advertising_data_length;
+	char advertising_data[NG_HCI_ADVERTISING_DATA_SIZE];
+} __attribute__ ((packed)) ng_hci_le_set_advertising_data_cp;
+typedef ng_hci_status_rp	ng_hci_le_set_advertising_data_rp;
+
+#define NG_HCI_OCF_LE_SET_SCAN_RESPONSE_DATA		0x0009
+
+typedef struct {
+	u_int8_t scan_response_data_length;
+	char scan_response_data[NG_HCI_ADVERTISING_DATA_SIZE];
+} __attribute__ ((packed)) ng_hci_le_set_scan_response_data_cp;
+typedef ng_hci_status_rp	ng_hci_le_set_scan_response_data_rp;
+
+#define NG_HCI_OCF_LE_SET_ADVERTISE_ENABLE		0x000a
+typedef struct {
+	u_int8_t advertising_enable;
+}__attribute__ ((packed)) ng_hci_le_set_advertise_enable_cp;
+typedef ng_hci_status_rp	ng_hci_le_set_advertise_enable_rp;
+
+#define NG_HCI_OCF_LE_SET_SCAN_PARAMETERS		0x000b
+typedef struct {
+	u_int8_t le_scan_type;
+	u_int16_t le_scan_interval;
+	u_int16_t le_scan_window;
+	u_int8_t own_address_type;
+	u_int8_t scanning_filter_policy;
+}__attribute__ ((packed)) ng_hci_le_set_scan_parameters_cp;
+typedef ng_hci_status_rp	ng_hci_le_set_scan_parameters_rp;
+
+#define NG_HCI_OCF_LE_SET_SCAN_ENABLE			0x000c
+typedef struct {
+	u_int8_t le_scan_enable;
+	u_int8_t filter_duplicates;
+}__attribute__ ((packed)) ng_hci_le_set_scan_enable_cp;
+typedef ng_hci_status_rp	ng_hci_le_set_scan_enable_rp;
+
+#define NG_HCI_OCF_LE_CREATE_CONNECTION			0x000d
+typedef struct {
+	u_int16_t scan_interval;
+	u_int16_t scan_window;
+	u_int8_t filter_policy;
+	u_int8_t peer_addr_type;
+	bdaddr_t peer_addr;
+	u_int8_t own_address_type;
+	u_int16_t conn_interval_min;
+	u_int16_t conn_interval_max;
+	u_int16_t conn_latency;
+	u_int16_t supervision_timeout;
+	u_int16_t min_ce_length;
+	u_int16_t max_ce_length;
+}__attribute__((packed)) ng_hci_le_create_connection_cp;
+/* No return parameters. */
+#define NG_HCI_OCF_LE_CREATE_CONNECTION_CANCEL		0x000e
+/*No command parameter*/	
+typedef ng_hci_status_rp	ng_hci_le_create_connection_cancel_rp;	
+#define NG_HCI_OCF_LE_READ_WHITE_LIST_SIZE		0x000f
+/*No command parameter*/	
+typedef struct {
+	u_int8_t status;
+	u_int8_t white_list_size;
+} __attribute__ ((packed)) ng_hci_le_read_white_list_size_rp;
+
+#define NG_HCI_OCF_LE_CLEAR_WHITE_LIST			0x0010
+/* No command parameters. */
+typedef ng_hci_status_rp	ng_hci_le_clear_white_list_rp;	
+#define NG_HCI_OCF_LE_ADD_DEVICE_TO_WHITE_LIST		0x0011
+typedef struct {
+	u_int8_t address_type;
+	bdaddr_t address;
+} __attribute__ ((packed)) ng_hci_le_add_device_to_white_list_cp;
+typedef ng_hci_status_rp	ng_hci_le_add_device_to_white_list_rp;	
+
+#define NG_HCI_OCF_LE_REMOVE_DEVICE_FROM_WHITE_LIST	0x0012
+typedef struct {
+	u_int8_t address_type;
+	bdaddr_t address;
+} __attribute__ ((packed)) ng_hci_le_remove_device_from_white_list_cp;
+typedef ng_hci_status_rp	ng_hci_le_remove_device_from_white_list_rp;
+
+#define NG_HCI_OCF_LE_CONNECTION_UPDATE			0x0013
+typedef struct {
+	u_int16_t connection_handle;
+	u_int16_t conn_interval_min;
+	u_int16_t conn_interval_max;
+	u_int16_t conn_latency;
+	u_int16_t supervision_timeout;
+	u_int16_t minimum_ce_length;
+	u_int16_t maximum_ce_length;
+}__attribute__ ((packed)) ng_hci_le_connection_update_cp;
+/*no return parameter*/
+
+#define NG_HCI_OCF_LE_SET_HOST_CHANNEL_CLASSIFICATION	0x0014
+typedef struct{
+	u_int8_t le_channel_map[5];
+}__attribute__ ((packed)) ng_hci_le_set_host_channel_classification_cp;
+typedef ng_hci_status_rp	ng_hci_le_set_host_channel_classification_rp;
+
+#define NG_HCI_OCF_LE_READ_CHANNEL_MAP			0x0015
+typedef struct {
+	u_int16_t connection_handle;
+}__attribute__ ((packed)) ng_hci_le_read_channel_map_cp;
+typedef struct {
+	u_int8_t status;
+	u_int16_t connection_handle;
+	u_int8_t le_channel_map[5];
+} __attribute__ ((packed)) ng_hci_le_read_channel_map_rp;
+
+#define NG_HCI_OCF_LE_READ_REMOTE_USED_FEATURES		0x0016
+typedef struct {
+	u_int16_t connection_handle;
+}__attribute__ ((packed)) ng_hci_le_read_remote_used_features_cp;
+/*No return parameter*/
+#define NG_HCI_128BIT 16
+#define NG_HCI_OCF_LE_ENCRYPT				0x0017
+typedef struct {
+	u_int8_t key[NG_HCI_128BIT];
+	u_int8_t plaintext_data[NG_HCI_128BIT];
+}__attribute__ ((packed)) ng_hci_le_encrypt_cp;	
+typedef struct {
+	u_int8_t status;
+	u_int8_t plaintext_data[NG_HCI_128BIT];
+}__attribute__ ((packed)) ng_hci_le_encrypt_rp;	
+
+#define NG_HCI_OCF_LE_RAND				0x0018
+/*No command parameter*/
+typedef struct {
+	u_int8_t status;
+	u_int64_t random_number;
+}__attribute__ ((packed)) ng_hci_le_rand_rp;	
+
+#define NG_HCI_OCF_LE_START_ENCRYPTION			0x0019
+typedef struct {
+	u_int16_t connection_handle;
+	u_int64_t random_number;
+	u_int16_t encrypted_diversifier;
+	u_int8_t long_term_key[NG_HCI_128BIT];
+}__attribute__ ((packed)) ng_hci_le_start_encryption_cp;	
+/*No return parameter*/
+#define NG_HCI_OCF_LE_LONG_TERM_KEY_REQUEST_REPLY	0x001a
+typedef struct {
+	u_int16_t connection_handle;
+	u_int8_t long_term_key[NG_HCI_128BIT];
+}__attribute__ ((packed)) ng_hci_le_long_term_key_request_reply_cp;	
+typedef struct {
+	u_int8_t status;
+	u_int16_t connection_handle;
+}__attribute__ ((packed)) ng_hci_le_long_term_key_request_reply_rp;	
+
+#define NG_HCI_OCF_LE_LONG_TERM_KEY_REQUEST_NEGATIVE_REPLY 0x001b
+typedef struct{
+	u_int16_t connection_handle;
+}__attribute__((packed)) ng_hci_le_long_term_key_request_negative_reply_cp;
+typedef struct {
+	u_int8_t status;
+	u_int16_t connection_handle;
+}__attribute__ ((packed)) ng_hci_le_long_term_key_request_negative_reply_rp;
+
+#define NG_HCI_OCF_LE_READ_SUGGESTED_DATA_LENGTH 	0x0023
+/*No command parameter*/
+typedef struct {
+	u_int8_t status;
+	u_int16_t suggested_max_tx_octets;
+	u_int16_t suggested_max_tx_time;
+}__attribute__ ((packed)) ng_hci_le_read_suggested_data_length_rp;
+
+#define NG_HCI_OCF_LE_WRITE_SUGGESTED_DATA_LENGTH 	0x0024
+typedef struct {
+	u_int16_t suggested_max_tx_octets;
+	u_int16_t suggested_max_tx_time;
+}__attribute__ ((packed)) ng_hci_le_write_suggested_data_length_cp;
+typedef ng_hci_status_rp	ng_hci_le_write_suggested_data_length_rp;
+
+#define NG_HCI_OCF_LE_READ_BUFFER_SIZE_V2		0x0060
+/*No command parameter */
+typedef struct {
+	u_int8_t	status;
+	u_int16_t 	hc_le_data_packet_length;
+	u_int8_t	hc_total_num_le_data_packets; 
+	u_int16_t 	hc_iso_data_packet_length;
+	u_int8_t	hc_total_num_iso_data_packets; 
+} __attribute__ ((packed)) ng_hci_le_read_buffer_size_rp_v2;
+
+#define NG_HCI_OCF_LE_READ_SUPPORTED_STATES		0x001c
+/*No command parameter*/
+typedef struct {
+	u_int8_t status;
+	u_int64_t le_states;
+}__attribute__ ((packed)) ng_hci_le_read_supported_states_rp;
+
+#define NG_HCI_OCF_LE_RECEIVER_TEST			0x001d
+typedef struct{
+	u_int8_t rx_frequency;
+} __attribute__((packed)) ng_le_receiver_test_cp;
+typedef ng_hci_status_rp	ng_hci_le_receiver_test_rp;
+
+#define NG_HCI_OCF_LE_TRANSMITTER_TEST			0x001e
+typedef struct{
+	u_int8_t tx_frequency;
+	u_int8_t length_of_test_data;
+	u_int8_t packet_payload;
+} __attribute__((packed)) ng_le_transmitter_test_cp;
+typedef ng_hci_status_rp	ng_hci_le_transmitter_test_rp;
+
+#define NG_HCI_OCF_LE_TEST_END				0x001f
+/* No command parameter. */
+typedef struct {
+	u_int8_t status;
+	u_int16_t number_of_packets;
+}__attribute__ ((packed)) ng_hci_le_test_end_rp;
 
 /**************************************************************************
  **************************************************************************
@@ -1654,6 +2085,127 @@ typedef struct {
 	bdaddr_t	bdaddr;             /* destination address */
 	u_int8_t	page_scan_rep_mode; /* page scan repetition mode */
 } __attribute__ ((packed)) ng_hci_page_scan_rep_mode_change_ep;
+
+#define	NG_HCI_EVENT_IO_CAPABILITY_REQUEST	0x31
+typedef struct {
+	bdaddr_t	bdaddr;
+} __attribute__ ((packed)) ng_hci_io_capability_request_ep;
+
+#define	NG_HCI_EVENT_USER_CONFIRMATION_REQUEST	0x33
+typedef struct {
+	bdaddr_t	bdaddr;
+	u_int32_t	numeric_value;
+} __attribute__ ((packed)) ng_hci_user_confirmation_request_ep;
+
+#define	NG_HCI_EVENT_SIMPLE_PAIRING_COMPLETE	0x36
+typedef struct {
+	u_int8_t	status;
+	bdaddr_t	bdaddr;
+} __attribute__ ((packed)) ng_hci_simple_pairing_complete_ep;
+
+#define NG_HCI_EVENT_LE				0x3e
+typedef struct {
+	u_int8_t	subevent_code;	
+}__attribute__ ((packed)) ng_hci_le_ep;
+
+#define NG_HCI_LEEV_CON_COMPL		0x01
+
+typedef struct {
+	u_int8_t	status;
+	u_int16_t	handle;
+	u_int8_t 	role;
+	u_int8_t 	address_type;
+	bdaddr_t	address;
+	u_int16_t 	interval;
+	u_int8_t	latency;
+	u_int16_t	supervision_timeout;
+	u_int8_t	master_clock_accuracy;
+
+} __attribute__ ((packed)) ng_hci_le_connection_complete_ep;
+
+#define NG_HCI_LEEV_ADVREP 0x02
+typedef struct {
+	u_int8_t num_reports;
+
+}__attribute__ ((packed)) ng_hci_le_advertising_report_ep;
+#define NG_HCI_SCAN_RESPONSE_DATA_MAX 0x1f
+
+typedef struct {
+	u_int8_t event_type;
+	u_int8_t addr_type;
+	bdaddr_t bdaddr;
+	u_int8_t length_data;
+	/* The last octet is for RSSI */
+	u_int8_t data[NG_HCI_SCAN_RESPONSE_DATA_MAX+1];
+}__attribute__((packed)) ng_hci_le_advreport;
+
+#define NG_HCI_LEEV_CON_UPDATE_COMPL 0x03
+typedef struct {
+	u_int8_t status;
+	u_int16_t connection_handle;
+	u_int16_t conn_interval;
+	u_int16_t conn_latency;
+	u_int16_t supervision_timeout;
+}__attribute__((packed)) ng_hci_connection_update_complete_ep;
+
+#define NG_HCI_LEEV_READ_REMOTE_FEATURES_COMPL 0x04
+typedef struct {
+	u_int8_t 	status;
+	u_int16_t 	connection_handle;
+	u_int8_t	features[NG_HCI_FEATURES_SIZE];
+}__attribute__((packed)) ng_hci_le_read_remote_features_ep;
+
+#define NG_HCI_LEEV_LONG_TERM_KEY_REQUEST 0x05
+typedef struct {
+	u_int16_t 	connection_handle;
+	u_int64_t 	random_number;
+	u_int16_t 	encrypted_diversifier;
+}__attribute__((packed)) ng_hci_le_long_term_key_request_ep;
+
+#define NG_HCI_LEEV_REMOTE_CONN_PARAM_REQUEST 0x06
+typedef struct {
+	u_int16_t 	connection_handle;
+	u_int16_t 	interval_min;
+	u_int16_t 	interval_max;
+	u_int16_t 	latency;
+	u_int16_t 	timeout;
+}__attribute__((packed)) ng_hci_le_remote_conn_param_ep;
+
+#define NG_HCI_LEEV_DATA_LENGTH_CHANGE 0x07
+typedef struct {
+	u_int16_t 	connection_handle;
+	u_int16_t 	min_tx_octets;
+	u_int16_t 	max_tx_time;
+	u_int16_t 	max_rx_octets;
+	u_int16_t 	max_rx_time;
+}__attribute__((packed)) ng_hci_le_data_length_change_ep;
+
+#define NG_HCI_LEEV_READ_LOCAL_P256_PK_COMPL 0x08
+typedef struct {
+	u_int8_t 	status;
+	u_int8_t 	local_p256_pk[64];
+}__attribute__((packed)) ng_hci_le_read_local_p256_pk_compl_ep;
+
+#define NG_HCI_LEEV_GEN_DHKEY_COMPL 0x09
+typedef struct {
+	u_int8_t 	status;
+	u_int8_t 	dh_key[32];
+}__attribute__((packed)) ng_hci_le_gen_dhkey_compl_ep;
+
+#define NG_HCI_LEEV_ENH_CONN_COMPL 0x0a
+typedef struct {
+	u_int8_t 	status;
+	u_int16_t 	connection_handle;
+	u_int8_t	role;
+	u_int8_t 	peer_addr_type;
+	bdaddr_t 	peer_addr;
+	bdaddr_t 	local_res_private_addr;
+	bdaddr_t 	peer_res_private_addr;
+	u_int16_t 	conn_interval;
+	u_int16_t 	conn_latency;
+	u_int16_t 	supervision_timeout;
+	u_int8_t	master_clock_accuracy;
+}__attribute__((packed)) ng_hci_le_enh_conn_compl_ep;
 
 #define NG_HCI_EVENT_BT_LOGO			0xfe
 

@@ -22,10 +22,10 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- *	$FreeBSD$
  */
 /*
+  SPDX-License-Identifier: BSD-3-Clause
+
   auth_gss.c
 
   RPCSEC_GSS client routines.
@@ -100,7 +100,7 @@ struct rpc_gss_data {
 	rpc_gss_options_req_t	gd_options;	/* GSS context options */
 	enum rpcsec_gss_state	gd_state;	/* connection state */
 	gss_buffer_desc		gd_verf;	/* save GSS_S_COMPLETE
-						 * NULL RPC verfier to
+						 * NULL RPC verifier to
 						 * process at end of
 						 * context negotiation */
 	CLIENT			*gd_clnt;	/* client handle */

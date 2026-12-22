@@ -39,8 +39,6 @@
  * CAVEAT: The ARP timer will flush the queue after 1 second so it is
  * important not to run this code in a fast loop or the test will
  * fail.
- *
- * $FreeBSD$
  */
 
 #include <unistd.h>
@@ -63,7 +61,6 @@ main(int argc, char **argv)
 
 	int sock;
 	int maxhold;
-	int wait;
 	size_t size = sizeof(maxhold);
 	struct sockaddr_in dest;
 	char message[MSG_SIZE];

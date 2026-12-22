@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2002 Jonathan Belson <jon@witchspace.com>
  * All rights reserved.
  *
@@ -24,13 +26,12 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/types.h>
 #include <sys/queue.h>
+#include <sys/sysctl.h>
 
 #include <assert.h>
+#include <bsddialog.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <limits.h>
@@ -47,15 +48,17 @@ static const char *lang_default = DEFAULT_LANG;
 static const char *font;
 static const char *lang;
 static const char *program;
-static const char *keymapdir = DEFAULT_KEYMAP_DIR;
-static const char *fontdir = DEFAULT_FONT_DIR;
+static const char *keymapdir = DEFAULT_VT_KEYMAP_DIR;
+static const char *fontdir = DEFAULT_VT_FONT_DIR;
+static const char *font_default = DEFAULT_VT_FONT;
 static const char *sysconfig = DEFAULT_SYSCONFIG;
-static const char *font_default = DEFAULT_FONT;
 static const char *font_current;
 static const char *dir;
 static const char *menu = "";
+static const char *title = "Keyboard Menu";
 
 static int x11;
+static int using_vt;
 static int show;
 static int verbose;
 static int print;
@@ -146,6 +149,22 @@ add_keymap(const char *desc, int mark, const char *keym)
 }
 
 /*
+ * Return 0 if syscons is in use (to select legacy defaults).
+ */
+static int
+check_vt(void)
+{
+	size_t len;
+	char term[3];
+
+	len = 3;
+	if (sysctlbyname("kern.vty", &term, &len, NULL, 0) != 0 ||
+	    strcmp(term, "vt") != 0)
+		return 0;
+	return 1;
+}
+
+/*
  * Figure out the default language to use.
  */
 static const char *
@@ -203,7 +222,7 @@ get_extension(const char *name)
 static char *
 get_font(void)
 {
-	char line[256], buf[20];
+	char line[256], buf[21];
 	char *fnt = NULL;
 
 	FILE *fp = fopen(sysconfig, "r");
@@ -221,8 +240,7 @@ get_font(void)
 				if (strcmp(buf, "NO")) {
 					if (fnt)
 						free(fnt);
-					fnt = (char *) malloc(strlen(buf) + 1);
-					strcpy(fnt, buf);
+					fnt = strdup(buf);
 				}
 			}
 		}
@@ -239,13 +257,20 @@ get_font(void)
 static void
 vidcontrol(const char *fnt)
 {
-	char *tmp, *p, *q;
+	char *tmp, *p, *q, *cmd;
 	char ch;
 	int i;
 
 	/* syscons test failed */
 	if (x11)
 		return;
+
+	if (using_vt) {
+		asprintf(&cmd, "vidcontrol -f %s", fnt);
+		system(cmd);
+		free(cmd);
+		return;
+	}
 
 	tmp = strdup(fnt);
 
@@ -264,7 +289,6 @@ vidcontrol(const char *fnt)
 		if (sscanf(p, "%dx%d%c", &i, &i, &ch) != 2)
 			fprintf(stderr, "Which font size? %s\n", fnt);
 		else {
-			char *cmd;
 			asprintf(&cmd, "vidcontrol -f %s %s", p, fnt);
 			if (verbose)
 				fprintf(stderr, "%s\n", cmd);
@@ -324,19 +348,22 @@ do_vidfont(struct keymap *km)
 static void
 show_dialog(struct keymap **km_sorted, int num_keymaps)
 {
-	FILE *fp;
-	char *cmd, *dialog;
-	char tmp_name[] = "/tmp/_kbd_lang.XXXX";
-	int fd, i, size;
+	struct bsddialog_conf conf;
+	struct bsddialog_menuitem *listitems;
+	int i, result;
 
-	fd = mkstemp(tmp_name);
-	if (fd == -1) {
-		fprintf(stderr, "Could not open temporary file \"%s\"\n",
-		    tmp_name);
+	if (bsddialog_init() == BSDDIALOG_ERROR) {
+		fprintf(stderr, "Error bsddialog: %s\n", bsddialog_geterror());
 		exit(1);
 	}
-	asprintf(&dialog, "/usr/bin/dialog --clear --title \"Keyboard Menu\" "
-			  "--menu \"%s\" 0 0 0", menu);
+	conf.title = __DECONST(char *, title);
+
+	listitems = calloc(num_keymaps + 1, sizeof(struct bsddialog_menuitem));
+	if (listitems == NULL) {
+		fprintf(stderr, "Failed to allocate memory in show_dialog");
+		bsddialog_end();
+		exit(1);
+	}
 
 	/* start right font, assume that current font is equal
 	 * to default font in /etc/rc.conf
@@ -348,63 +375,43 @@ show_dialog(struct keymap **km_sorted, int num_keymaps)
 	if (font && strcmp(font, font_current))
 		vidcontrol(font);
 
-	/* Build up the command */
-	size = 0;
+	/* Build up the menu */
 	for (i=0; i<num_keymaps; i++) {
-		/*
-		 * Each 'font' is passed as ' "font" ""', so allow the
-		 * extra space
-		 */
-		size += strlen(km_sorted[i]->desc) + 6;
+		listitems[i].prefix = "";
+		listitems[i].depth = 0;
+		listitems[i].bottomdesc = "";
+		listitems[i].on = false;
+		listitems[i].name = km_sorted[i]->desc;
+		listitems[i].desc = "";
 	}
+	bsddialog_initconf(&conf);
+	conf.title = title;
+	conf.clear = true;
+	conf.key.enable_esc = true;
+	result = bsddialog_menu(&conf, menu, 0, 0, 0, num_keymaps, listitems,
+	    NULL);
+	if (result == BSDDIALOG_ERROR)
+		fprintf(stderr, "Error bsddialog: %s\n", bsddialog_geterror());
+	bsddialog_end();
 
-	/* Allow the space for '2> tmpfilename' redirection */
-	size += strlen(tmp_name) + 3;
-
-	cmd = (char *) malloc(strlen(dialog) + size + 1);
-	strcpy(cmd, dialog);
-
-	for (i=0; i<num_keymaps; i++) {
-		strcat(cmd, " \"");
-		strcat(cmd, km_sorted[i]->desc);
-		strcat(cmd, "\"");
-		strcat(cmd, " \"\"");
-	}
-
-	strcat(cmd, " 2>");
-	strcat(cmd, tmp_name);
-
-	/* Show the dialog.. */
-	system(cmd);
-
-	fp = fopen(tmp_name, "r");
-	if (fp) {
-		char choice[64];
-		if (fgets(choice, sizeof(choice), fp) != NULL) {
-			/* Find key for desc */
-			for (i=0; i<num_keymaps; i++) {
-				if (!strcmp(choice, km_sorted[i]->desc)) {
-					if (!strcmp(program, "kbdmap"))
-						do_kbdcontrol(km_sorted[i]);
-					else
-						do_vidfont(km_sorted[i]);
-					break;
-				}
+	switch (result) {
+	case BSDDIALOG_OK:
+		for (i = 0; i < num_keymaps; i++) {
+			if (listitems[i].on) {
+				if (!strcmp(program, "kbdmap"))
+					do_kbdcontrol(km_sorted[i]);
+				else
+					do_vidfont(km_sorted[i]);
+				break;
 			}
-		} else {
-			if (font != NULL && strcmp(font, font_current))
-				/* Cancelled, restore old font */
-				vidcontrol(font_current);
 		}
-		fclose(fp);
-	} else
-		fprintf(stderr, "Failed to open temporary file");
-
-	/* Tidy up */
-	remove(tmp_name);
-	free(cmd);
-	free(dialog);
-	close(fd);
+		break;
+	default:
+		if (font != NULL && strcmp(font, font_current))
+			/* Cancelled, restore old font */
+			vidcontrol(font_current);
+		break;
+	}
 }
 
 /*
@@ -544,7 +551,7 @@ check_file(const char *keym)
 }
 
 /*
- * Read options from the relevent configuration file, then
+ * Read options from the relevant configuration file, then
  *  present to user.
  */
 static void
@@ -554,7 +561,7 @@ menu_read(void)
 	char *p;
 	int mark, num_keymaps, items, i;
 	char buffer[256], filename[PATH_MAX];
-	char keym[64], lng[64], desc[64];
+	char keym[65], lng[65], desc[257];
 	char dialect[64], lang_abk[64];
 	struct keymap *km;
 	struct keymap **km_sorted;
@@ -599,11 +606,12 @@ menu_read(void)
 				continue;
 
 			/* Parse input, removing newline */
-			matches = sscanf(p, "%64[^:]:%64[^:]:%64[^:\n]", 
+			matches = sscanf(p, "%64[^:]:%64[^:]:%256[^:\n]", 
 			    keym, lng, desc);
 			if (matches == 3) {
-				if (strcmp(keym, "FONT")
-				    && strcmp(keym, "MENU")) {
+				if (strcmp(keym, "FONT") != 0 &&
+				    strcmp(keym, "MENU") != 0 &&
+				    strcmp(keym, "TITLE") != 0) {
 					/* Check file exists & is readable */
 					if (check_file(keym) == -1)
 						continue;
@@ -668,7 +676,7 @@ menu_read(void)
 		fclose(fp);
 
 	} else
-		printf("Could not open file\n");
+		fprintf(stderr, "Could not open %s for reading\n", filename);
 
 	if (show) {
 		qsort(lang_list->sl_str, lang_list->sl_cur, sizeof(char*),
@@ -680,6 +688,10 @@ menu_read(void)
 		exit(0);
 	}
 
+	km = get_keymap("TITLE");
+	if (km)
+		/* Take note of dialog title */
+		title = strdup(km->desc);
 	km = get_keymap("MENU");
 	if (km)
 		/* Take note of menu title */
@@ -690,8 +702,9 @@ menu_read(void)
 		font = strdup(km->desc);
 
 	/* Remove unwanted items from list */
-	remove_keymap("MENU");
 	remove_keymap("FONT");
+	remove_keymap("MENU");
+	remove_keymap("TITLE");
 
 	/* Look for keymaps not in database */
 	dirp = opendir(dir);
@@ -813,6 +826,13 @@ main(int argc, char **argv)
 		fprintf(stderr, "You are not on a virtual console - "
 				"expect certain strange side-effects\n");
 		sleep(2);
+	}
+
+	using_vt = check_vt();
+	if (using_vt == 0) {
+		keymapdir = DEFAULT_SC_KEYMAP_DIR;
+		fontdir = DEFAULT_SC_FONT_DIR;
+		font_default = DEFAULT_SC_FONT;
 	}
 
 	SLIST_INIT(&head);

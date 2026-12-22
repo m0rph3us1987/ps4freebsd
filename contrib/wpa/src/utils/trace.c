@@ -2,16 +2,14 @@
  * Backtrace debugging
  * Copyright (c) 2009, Jouni Malinen <j@w1.fi>
  *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License version 2 as
- * published by the Free Software Foundation.
- *
- * Alternatively, this software may be distributed under the terms of BSD
- * license.
- *
- * See README and COPYING for more details.
+ * This software may be distributed under the terms of the BSD license.
+ * See README for more details.
  */
 
+#ifdef WPA_TRACE_BFD
+#define _GNU_SOURCE
+#include <link.h>
+#endif /* WPA_TRACE_BCD */
 #include "includes.h"
 
 #include "common.h"
@@ -19,20 +17,42 @@
 
 #ifdef WPA_TRACE
 
+const char *current_btrace_ctx;
+
 static struct dl_list active_references =
 { &active_references, &active_references };
 
 #ifdef WPA_TRACE_BFD
 #include <bfd.h>
-#ifdef __linux__
-#include <demangle.h>
-#else /* __linux__ */
-#include <libiberty/demangle.h>
-#endif /* __linux__ */
+
+#define DMGL_PARAMS      (1 << 0)
+#define DMGL_ANSI        (1 << 1)
 
 static char *prg_fname = NULL;
 static bfd *cached_abfd = NULL;
 static asymbol **syms = NULL;
+static unsigned long start_offset;
+static int start_offset_looked_up;
+
+
+static int callback(struct dl_phdr_info *info, size_t size, void *data)
+{
+	/*
+	 * dl_iterate_phdr(3):
+	 * "The first object visited by callback is the main program."
+	 */
+	start_offset = info->dlpi_addr;
+
+	/*
+	 * dl_iterate_phdr(3):
+	 * "The dl_iterate_phdr() function walks through the list of an
+	 *  application's shared objects and calls the function callback
+	 *  once for each object, until either all shared objects have
+	 *  been processed or callback returns a nonzero value."
+	 */
+	return 1;
+}
+
 
 static void get_prg_fname(void)
 {
@@ -41,7 +61,7 @@ static void get_prg_fname(void)
 	os_snprintf(exe, sizeof(exe) - 1, "/proc/%u/exe", getpid());
 	len = readlink(exe, fname, sizeof(fname) - 1);
 	if (len < 0 || len >= (int) sizeof(fname)) {
-		perror("readlink");
+		wpa_printf(MSG_ERROR, "readlink: %s", strerror(errno));
 		return;
 	}
 	fname[len] = '\0';
@@ -128,6 +148,17 @@ struct bfd_data {
 	unsigned int line;
 };
 
+/*
+ * binutils removed the bfd parameter and renamed things but
+ * those were macros so we can detect their absence.
+ * Cf. https://sourceware.org/git/gitweb.cgi?p=binutils-gdb.git;a=commitdiff;h=fd3619828e94a24a92cddec42cbc0ab33352eeb4;hp=5dfda3562a69686c43aad4fb0269cc9d5ec010d5
+ */
+#ifndef bfd_get_section_vma
+#define bfd_get_section_vma(bfd, section) bfd_section_vma(section)
+#endif
+#ifndef bfd_get_section_size
+#define bfd_get_section_size bfd_section_size
+#endif
 
 static void find_addr_sect(bfd *abfd, asection *section, void *obj)
 {
@@ -168,7 +199,9 @@ static void wpa_trace_bfd_addr(void *pc)
 	if (abfd == NULL)
 		return;
 
-	data.pc = (bfd_vma) pc;
+	if (start_offset > (uintptr_t) pc)
+		return;
+	data.pc = (uintptr_t) ((u8 *) pc - start_offset);
 	data.found = FALSE;
 	bfd_map_over_sections(abfd, find_addr_sect, &data);
 
@@ -193,6 +226,7 @@ static void wpa_trace_bfd_addr(void *pc)
 		wpa_printf(MSG_INFO, "     %s() %s:%u",
 			   name, filename, data.line);
 		free(aname);
+		aname = NULL;
 
 		data.found = bfd_find_inliner_info(abfd, &data.filename,
 						   &data.function, &data.line);
@@ -208,7 +242,9 @@ static const char * wpa_trace_bfd_addr2func(void *pc)
 	if (abfd == NULL)
 		return NULL;
 
-	data.pc = (bfd_vma) pc;
+	if (start_offset > (uintptr_t) pc)
+		return NULL;
+	data.pc = (uintptr_t) ((u8 *) pc - start_offset);
 	data.found = FALSE;
 	bfd_map_over_sections(abfd, find_addr_sect, &data);
 
@@ -240,6 +276,11 @@ static void wpa_trace_bfd_init(void)
 		wpa_printf(MSG_INFO, "Failed to read symbols");
 		return;
 	}
+
+	if (!start_offset_looked_up) {
+		dl_iterate_phdr(callback, NULL);
+		start_offset_looked_up = 1;
+	}
 }
 
 
@@ -250,6 +291,55 @@ void wpa_trace_dump_funcname(const char *title, void *pc)
 	wpa_trace_bfd_addr(pc);
 }
 
+
+size_t wpa_trace_calling_func(const char *buf[], size_t len)
+{
+	bfd *abfd;
+	void *btrace_res[WPA_TRACE_LEN];
+	int i, btrace_num;
+	size_t pos = 0;
+
+	if (len == 0)
+		return 0;
+	if (len > WPA_TRACE_LEN)
+		len = WPA_TRACE_LEN;
+
+	wpa_trace_bfd_init();
+	abfd = cached_abfd;
+	if (!abfd)
+		return 0;
+
+	btrace_num = backtrace(btrace_res, len);
+	if (btrace_num < 1)
+		return 0;
+
+	for (i = 0; i < btrace_num; i++) {
+		struct bfd_data data;
+
+		if (start_offset > (uintptr_t) btrace_res[i])
+			continue;
+		data.pc = (uintptr_t) ((u8 *) btrace_res[i] - start_offset);
+		data.found = FALSE;
+		bfd_map_over_sections(abfd, find_addr_sect, &data);
+
+		while (data.found) {
+			if (data.function &&
+			    (pos > 0 ||
+			     os_strcmp(data.function, __func__) != 0)) {
+				buf[pos++] = data.function;
+				if (pos == len)
+					return pos;
+			}
+
+			data.found = bfd_find_inliner_info(abfd, &data.filename,
+							   &data.function,
+							   &data.line);
+		}
+	}
+
+	return pos;
+}
+
 #else /* WPA_TRACE_BFD */
 
 #define wpa_trace_bfd_init() do { } while (0)
@@ -258,7 +348,8 @@ void wpa_trace_dump_funcname(const char *title, void *pc)
 
 #endif /* WPA_TRACE_BFD */
 
-void wpa_trace_dump_func(const char *title, void **btrace, int btrace_num)
+void wpa_trace_dump_func(const char *title, void **btrace, int btrace_num,
+			 const char *btrace_ctx)
 {
 	char **sym;
 	int i;
@@ -290,6 +381,9 @@ void wpa_trace_dump_func(const char *title, void **btrace, int btrace_num)
 			state = TRACE_TAIL;
 	}
 	free(sym);
+	if (btrace_ctx)
+		wpa_printf(MSG_INFO, "WPA_TRACE: External context: %s",
+			   btrace_ctx);
 	wpa_printf(MSG_INFO, "WPA_TRACE: %s - END", title);
 }
 
@@ -324,6 +418,48 @@ void wpa_trace_check_ref(const void *addr)
 		wpa_trace_dump("Reference registration", ref);
 		abort();
 	}
+}
+
+
+void wpa_trace_deinit(void)
+{
+#ifdef WPA_TRACE_BFD
+	free(prg_fname);
+	prg_fname = NULL;
+
+	free(syms);
+	syms = NULL;
+	if (cached_abfd) {
+		bfd_close(cached_abfd);
+		cached_abfd = NULL;
+	}
+#endif /* WPA_TRACE_BFD */
+}
+
+struct btrace_ctx_entry {
+	struct dl_list list;
+	char ctx[];
+};
+static struct dl_list old_btrace_ctxs = DL_LIST_HEAD_INIT(old_btrace_ctxs);
+
+void wpa_trace_set_context(const char *ctx)
+{
+#ifdef WPA_TRACE_BFD
+	/*
+	 * Old values might still be referenced, keep them in a list so that
+	 * they are not freed and so that a reference exists for the sanitizer.
+	 */
+	if (ctx) {
+		struct btrace_ctx_entry *entry;
+
+		entry = malloc(sizeof(*entry) + os_strlen(ctx) + 1);
+		strcpy(entry->ctx, ctx);
+		dl_list_add(&old_btrace_ctxs, &entry->list);
+
+		current_btrace_ctx = entry->ctx;
+	} else
+		current_btrace_ctx = NULL;
+#endif /* WPA_TRACE_BFD */
 }
 
 #endif /* WPA_TRACE */

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1990, 1993, 1994
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,13 +29,7 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
 
-__FBSDID("$FreeBSD$");
-
-#ifndef lint
-static const char sccsid[] = "@(#)pr_time.c	8.2 (Berkeley) 4/4/94";
-#endif
 
 #include <sys/types.h>
 #include <sys/time.h>
@@ -41,6 +37,7 @@ static const char sccsid[] = "@(#)pr_time.c	8.2 (Berkeley) 4/4/94";
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include <libxo/xo.h>
 
 #include "extern.h"
 
@@ -82,12 +79,19 @@ pr_attime(time_t *started, time_t *now)
 	(void)wcsftime(buf, sizeof(buf), fmt, &tp);
 	len = wcslen(buf);
 	width = wcswidth(buf, len);
+	if (xo_get_style(NULL) == XO_STYLE_XML) {
+		xo_attr("since", "%lu", (unsigned long)*started);
+		xo_attr("delta", "%lu", (unsigned long)diff);
+	} else {
+		xo_emit("{e:login-time-since/%lu}{e:login-time-delta/%lu}",
+		    (unsigned long)*started, (unsigned long)diff);
+	}
 	if (len == width)
-		(void)wprintf(L"%-7.7ls", buf);
+		xo_emit("{:login-time/%-7.7ls/%ls}", buf);
 	else if (width < 7)
-		(void)wprintf(L"%ls%.*s", buf, 7 - width, "      ");
+		xo_emit("{:login-time/%ls}%.*s", buf, 7 - width, "      ");
 	else {
-		(void)wprintf(L"%ls", buf);
+		xo_emit("{:login-time/%ls}", buf);
 		offset = width - 7;
 	}
 	return (offset);
@@ -101,10 +105,16 @@ pr_attime(time_t *started, time_t *now)
 int
 pr_idle(time_t idle)
 {
+	/* In encoded formats, emit the raw data as well */
+	if (xo_get_style(NULL) == XO_STYLE_XML)
+		xo_attr("seconds", "%lu", (unsigned long) idle);
+	else
+		xo_emit("{e:idle-seconds/%lu}", (unsigned long) idle);
+
 	/* If idle more than 36 hours, print as a number of days. */
 	if (idle >= 36 * 3600) {
 		int days = idle / 86400;
-		(void)printf(" %dday%s ", days, days > 1 ? "s" : " " );
+		xo_emit(" {q:idle/%dday%s} ", days, days > 1 ? "s" : " " );
 		if (days >= 100)
 			return (2);
 		if (days >= 10)
@@ -112,16 +122,17 @@ pr_idle(time_t idle)
 	}
 
 	/* If idle more than an hour, print as HH:MM. */
-	else if (idle >= 3600)
-		(void)printf(" %2d:%02d ",
+	else if (idle >= 3600) {
+		xo_emit(" {q:idle/%2d:%02d} ",
 		    (int)(idle / 3600), (int)((idle % 3600) / 60));
+	}
 
 	else if (idle / 60 == 0)
-		(void)printf("     - ");
+		xo_emit("     - {q:idle//0}");
 
 	/* Else print the minutes idle. */
 	else
-		(void)printf("    %2d ", (int)(idle / 60));
+		xo_emit("    {q:idle/%2d} ", (int)(idle / 60));
 
 	return (0); /* not idle longer than 9 days */
 }

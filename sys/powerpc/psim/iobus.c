@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2002 by Peter Grehan. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -50,7 +50,6 @@
 #include <machine/vmparam.h>
 #include <vm/vm.h>
 #include <vm/pmap.h>
-#include <machine/pmap.h>
 
 #include <machine/resource.h>
 
@@ -71,14 +70,20 @@ static int  iobus_print_child(device_t dev, device_t child);
 static void iobus_probe_nomatch(device_t, device_t);
 static int  iobus_read_ivar(device_t, device_t, int, uintptr_t *);
 static int  iobus_write_ivar(device_t, device_t, int, uintptr_t);
+static struct rman *iobus_get_rman(device_t, int, u_int);
 static struct   resource *iobus_alloc_resource(device_t, device_t, int, int *,
-					       u_long, u_long, u_long, u_int);
-static int  iobus_activate_resource(device_t, device_t, int, int,
-				    struct resource *);
-static int  iobus_deactivate_resource(device_t, device_t, int, int,
-				      struct resource *);
-static int  iobus_release_resource(device_t, device_t, int, int,
-				   struct resource *);
+					       rman_res_t, rman_res_t, rman_res_t,
+					       u_int);
+static int  iobus_adjust_resource(device_t, device_t, struct resource *,
+				  rman_res_t, rman_res_t);
+static int  iobus_activate_resource(device_t, device_t, struct resource *);
+static int  iobus_deactivate_resource(device_t, device_t, struct resource *);
+static int  iobus_map_resource(device_t, device_t, struct resource *,
+			       struct resource_map_request *,
+			       struct resource_map *);
+static int  iobus_unmap_resource(device_t, device_t, struct resource *,
+				 struct resource_map *);
+static int  iobus_release_resource(device_t, device_t, struct resource *);
 
 /*
  * Bus interface definition
@@ -100,11 +105,14 @@ static device_method_t iobus_methods[] = {
         DEVMETHOD(bus_setup_intr,       bus_generic_setup_intr),
         DEVMETHOD(bus_teardown_intr,    bus_generic_teardown_intr),
 
+	DEVMETHOD(bus_get_rman,		iobus_get_rman),
         DEVMETHOD(bus_alloc_resource,   iobus_alloc_resource),
+	DEVMETHOD(bus_adjust_resource,	iobus_adjust_resource),
         DEVMETHOD(bus_release_resource, iobus_release_resource),
         DEVMETHOD(bus_activate_resource, iobus_activate_resource),
         DEVMETHOD(bus_deactivate_resource, iobus_deactivate_resource),
-
+	DEVMETHOD(bus_map_resource,	iobus_map_resource),
+	DEVMETHOD(bus_unmap_resource,	iobus_unmap_resource),
         { 0, 0 }
 };
 
@@ -114,9 +122,7 @@ static driver_t iobus_driver = {
         sizeof(struct iobus_softc)
 };
 
-devclass_t iobus_devclass;
-
-DRIVER_MODULE(iobus, nexus, iobus_driver, iobus_devclass, 0, 0);
+DRIVER_MODULE(iobus, ofwbus, iobus_driver, 0, 0);
 
 static int
 iobus_probe(device_t dev)
@@ -144,7 +150,6 @@ iobus_add_intr(phandle_t devnode, struct iobus_devinfo *dinfo)
 	}
 	dinfo->id_interrupt = intr;
 }
-
 
 static void
 iobus_add_reg(phandle_t devnode, struct iobus_devinfo *dinfo,
@@ -175,7 +180,6 @@ iobus_add_reg(phandle_t devnode, struct iobus_devinfo *dinfo,
 		}
 	}
 }
-
 
 static int
 iobus_attach(device_t dev)
@@ -219,9 +223,9 @@ iobus_attach(device_t dev)
         root = sc->sc_node;
 
         for (child = OF_child(root); child != 0; child = OF_peer(child)) {
-                OF_getprop_alloc(child, "name", 1, (void **)&name);
+                OF_getprop_alloc(child, "name", (void **)&name);
 
-                cdev = device_add_child(dev, NULL, -1);
+                cdev = device_add_child(dev, NULL, DEVICE_UNIT_ANY);
                 if (cdev != NULL) {
                         dinfo = malloc(sizeof(*dinfo), M_IOBUS, M_WAITOK);
 			memset(dinfo, 0, sizeof(*dinfo));
@@ -232,13 +236,13 @@ iobus_attach(device_t dev)
 			iobus_add_reg(child, dinfo, sc->sc_addr);
                         device_set_ivars(cdev, dinfo);
                 } else {
-                        free(name, M_OFWPROP);
+                        OF_prop_free(name);
                 }
         }
 
-        return (bus_generic_attach(dev));
+	bus_attach_children(dev);
+	return (0);
 }
-
 
 static int
 iobus_print_child(device_t dev, device_t child)
@@ -246,33 +250,31 @@ iobus_print_child(device_t dev, device_t child)
         struct iobus_devinfo *dinfo;
         struct resource_list *rl;
         int retval = 0;
-	
+
 	dinfo = device_get_ivars(child);
         rl = &dinfo->id_resources;
 
 	retval += bus_print_child_header(dev, child);
-	
+
         retval += printf(" offset 0x%x", dinfo->id_reg[1]);
-        retval += resource_list_print_type(rl, "irq", SYS_RES_IRQ, "%ld");
-	
+        retval += resource_list_print_type(rl, "irq", SYS_RES_IRQ, "%jd");
+
         retval += bus_print_child_footer(dev, child);
 
         return (retval);	
 }
-
 
 static void
 iobus_probe_nomatch(device_t dev, device_t child)
 {
 }
 
-
 static int
 iobus_read_ivar(device_t dev, device_t child, int which, uintptr_t *result)
 {
         struct iobus_devinfo *dinfo;
 
-        if ((dinfo = device_get_ivars(child)) == 0)
+        if ((dinfo = device_get_ivars(child)) == NULL)
                 return (ENOENT);
 
         switch (which) {
@@ -295,33 +297,38 @@ iobus_read_ivar(device_t dev, device_t child, int which, uintptr_t *result)
         return (0);
 }
 
-
 static int
 iobus_write_ivar(device_t dev, device_t child, int which, uintptr_t value)
 {
         return (EINVAL);
 }
 
+static struct rman *
+iobus_get_rman(device_t bus, int type, u_int flags)
+{
+	struct iobus_softc *sc;
+
+	sc = device_get_softc(bus);
+	switch (type) {
+	case SYS_RES_MEMORY:
+	case SYS_RES_IOPORT:
+		return (&sc->sc_mem_rman);
+	default:
+		return (NULL);
+	}
+}
 
 static struct resource *
 iobus_alloc_resource(device_t bus, device_t child, int type, int *rid,
-		     u_long start, u_long end, u_long count, u_int flags)
+		     rman_res_t start, rman_res_t end, rman_res_t count,
+		     u_int flags)
 {
-	struct iobus_softc *sc;
-	int  needactivate;
-	struct  resource *rv;
-	struct  rman *rm;
-
-	sc = device_get_softc(bus);
-
-	needactivate = flags & RF_ACTIVE;
-	flags &= ~RF_ACTIVE;
 
 	switch (type) {
 	case SYS_RES_MEMORY:
 	case SYS_RES_IOPORT:
-		rm = &sc->sc_mem_rman;
-		break;
+		return (bus_generic_rman_alloc_resource(bus, child, type, rid,
+		    start, end, count, flags));
 	case SYS_RES_IRQ:
 		return (bus_alloc_resource(bus, type, rid, start, end, count,
 		    flags));
@@ -330,83 +337,119 @@ iobus_alloc_resource(device_t bus, device_t child, int type, int *rid,
 		    device_get_nameunit(child));
 		return (NULL);
 	}
-
-	rv = rman_reserve_resource(rm, start, end, count, flags, child);
-	if (rv == NULL) {
-		device_printf(bus, "failed to reserve resource for %s\n",
-			      device_get_nameunit(child));
-		return (NULL);
-	}
-
-	rman_set_rid(rv, *rid);
-
-	if (needactivate) {
-		if (bus_activate_resource(child, type, *rid, rv) != 0) {
-                        device_printf(bus,
-				      "failed to activate resource for %s\n",
-				      device_get_nameunit(child));
-			rman_release_resource(rv);
-			return (NULL);
-                }
-        }
-
-	return (rv);	
 }
 
-
 static int
-iobus_release_resource(device_t bus, device_t child, int type, int rid,
-		       struct resource *res)
+iobus_adjust_resource(device_t bus, device_t child, struct resource *r,
+    rman_res_t start, rman_res_t end)
 {
-	if (rman_get_flags(res) & RF_ACTIVE) {
-		int error = bus_deactivate_resource(child, type, rid, res);
-		if (error)
-			return error;
-	}
 
-	return (rman_release_resource(res));
+	switch (rman_get_type(r)) {
+	case SYS_RES_MEMORY:
+	case SYS_RES_IOPORT:
+		return (bus_generic_rman_adjust_resource(bus, child, r, start,
+		    end));
+	case SYS_RES_IRQ:
+		return (bus_generic_adjust_resource(bus, child, r, start, end));
+	default:
+		return (EINVAL);
+	}
 }
 
+static int
+iobus_release_resource(device_t bus, device_t child, struct resource *res)
+{
+
+	switch (rman_get_type(res)) {
+	case SYS_RES_MEMORY:
+	case SYS_RES_IOPORT:
+		return (bus_generic_rman_release_resource(bus, child, res));
+	case SYS_RES_IRQ:
+		return (bus_generic_release_resource(bus, child, res));
+	default:
+		return (EINVAL);
+	}
+}
 
 static int
-iobus_activate_resource(device_t bus, device_t child, int type, int rid,
-			   struct resource *res)
+iobus_activate_resource(device_t bus, device_t child, struct resource *res)
 {
+
+	switch (rman_get_type(res)) {
+	case SYS_RES_IRQ:
+                return (bus_generic_activate_resource(bus, child, res));
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		return (bus_generic_rman_activate_resource(bus, child, res));
+	default:
+		return (EINVAL);
+	}
+}
+
+static int
+iobus_deactivate_resource(device_t bus, device_t child, struct resource *res)
+{
+
+	switch (rman_get_type(res)) {
+	case SYS_RES_IRQ:
+                return (bus_generic_deactivate_resource(bus, child, res));
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		return (bus_generic_rman_deactivate_resource(bus, child, res));
+	default:
+		return (EINVAL);
+	}
+}
+
+static int
+iobus_map_resource(device_t bus, device_t child, struct resource *r,
+    struct resource_map_request *argsp, struct resource_map *map)
+{
+	struct resource_map_request args;
 	struct iobus_softc *sc;
-	void    *p;
+	rman_res_t length, start;
+	int error;
+
+	/* Resources must be active to be mapped. */
+	if (!(rman_get_flags(r) & RF_ACTIVE))
+		return (ENXIO);
+
+	/* Mappings are only supported on I/O and memory resources. */
+	switch (rman_get_type(r)) {
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		break;
+	default:
+		return (EINVAL);
+	}
+
+	resource_init_map_request(&args);
+	error = resource_validate_map_request(r, argsp, &args, &start, &length);
+	if (error)
+		return (error);
 
 	sc = device_get_softc(bus);
-
-	if (type == SYS_RES_IRQ)
-                return (bus_activate_resource(bus, type, rid, res));
-
-	if ((type == SYS_RES_MEMORY) || (type == SYS_RES_IOPORT)) {
-		p = pmap_mapdev((vm_offset_t)rman_get_start(res) + sc->sc_addr,
-				(vm_size_t)rman_get_size(res));
-		if (p == NULL)
-			return (ENOMEM);
-		rman_set_virtual(res, p);
-		rman_set_bustag(res, &bs_le_tag);
-		rman_set_bushandle(res, (u_long)p);
-	}
-
-	return (rman_activate_resource(res));
+	map->r_vaddr = pmap_mapdev_attr((vm_paddr_t)start + sc->sc_addr,
+	    (vm_size_t)length, args.memattr);
+	if (map->r_vaddr == NULL)
+		return (ENOMEM);
+	map->r_bustag = &bs_le_tag;
+	map->r_bushandle = (vm_offset_t)map->r_vaddr;
+	map->r_size = length;
+	return (0);
 }
 
-
 static int
-iobus_deactivate_resource(device_t bus, device_t child, int type, int rid,
-			  struct resource *res)
+iobus_unmap_resource(device_t bus, device_t child, struct resource *r,
+    struct resource_map *map)
 {
-        /*
-         * If this is a memory resource, unmap it.
-         */
-        if ((type == SYS_RES_MEMORY) || (type == SYS_RES_IOPORT)) {
-		u_int32_t psize;
 
-		psize = rman_get_size(res);
-		pmap_unmapdev((vm_offset_t)rman_get_virtual(res), psize);
+	switch (rman_get_type(r)) {
+	case SYS_RES_IOPORT:
+	case SYS_RES_MEMORY:
+		pmap_unmapdev(map->r_vaddr, map->r_size);
+		return (0);
+	default:
+		return (EINVAL);
 	}
-
-	return (rman_deactivate_resource(res));
 }

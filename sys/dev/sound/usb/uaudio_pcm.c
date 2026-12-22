@@ -1,6 +1,7 @@
-/* $FreeBSD$ */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000-2002 Hiroyuki Aizu <aizu@navi.org>
  * Copyright (c) 2006 Hans Petter Selasky
  *
@@ -26,13 +27,11 @@
  * SUCH DAMAGE.
  */
 
-
 #ifdef HAVE_KERNEL_OPTION_HEADERS
 #include "opt_snd.h"
 #endif
 
 #include <dev/sound/pcm/sound.h>
-#include <dev/sound/chip.h>
 #include <dev/sound/usb/uaudio.h>
 
 #include "mixer_if.h"
@@ -73,12 +72,6 @@ ua_chan_setblocksize(kobj_t obj, void *data, uint32_t blocksize)
 }
 
 static int
-ua_chan_setfragments(kobj_t obj, void *data, uint32_t blocksize, uint32_t blockcount)
-{
-	return (uaudio_chan_set_param_fragments(data, blocksize, blockcount));
-}
-
-static int
 ua_chan_trigger(kobj_t obj, void *data, int go)
 {
 	if (PCMTRIG_COMMON(go)) {
@@ -115,7 +108,6 @@ static kobj_method_t ua_chan_methods[] = {
 	KOBJMETHOD(channel_setformat, ua_chan_setformat),
 	KOBJMETHOD(channel_setspeed, ua_chan_setspeed),
 	KOBJMETHOD(channel_setblocksize, ua_chan_setblocksize),
-	KOBJMETHOD(channel_setfragments, ua_chan_setfragments),
 	KOBJMETHOD(channel_trigger, ua_chan_trigger),
 	KOBJMETHOD(channel_getptr, ua_chan_getptr),
 	KOBJMETHOD(channel_getcaps, ua_chan_getcaps),
@@ -135,46 +127,25 @@ ua_mixer_init(struct snd_mixer *m)
 static int
 ua_mixer_set(struct snd_mixer *m, unsigned type, unsigned left, unsigned right)
 {
-	struct mtx *mtx = mixer_get_lock(m);
-	uint8_t do_unlock;
+	uaudio_mixer_set(mix_getdevinfo(m), m, type, left, right);
 
-	if (mtx_owned(mtx)) {
-		do_unlock = 0;
-	} else {
-		do_unlock = 1;
-		mtx_lock(mtx);
-	}
-	uaudio_mixer_set(mix_getdevinfo(m), type, left, right);
-	if (do_unlock) {
-		mtx_unlock(mtx);
-	}
 	return (left | (right << 8));
 }
 
 static uint32_t
 ua_mixer_setrecsrc(struct snd_mixer *m, uint32_t src)
 {
-	struct mtx *mtx = mixer_get_lock(m);
 	int retval;
-	uint8_t do_unlock;
 
-	if (mtx_owned(mtx)) {
-		do_unlock = 0;
-	} else {
-		do_unlock = 1;
-		mtx_lock(mtx);
-	}
-	retval = uaudio_mixer_setrecsrc(mix_getdevinfo(m), src);
-	if (do_unlock) {
-		mtx_unlock(mtx);
-	}
+	retval = uaudio_mixer_setrecsrc(mix_getdevinfo(m), m, src);
+
 	return (retval);
 }
 
 static int
 ua_mixer_uninit(struct snd_mixer *m)
 {
-	return (uaudio_mixer_uninit_sub(mix_getdevinfo(m)));
+	return (uaudio_mixer_uninit_sub(mix_getdevinfo(m), m));
 }
 
 static kobj_method_t ua_mixer_methods[] = {
@@ -188,23 +159,10 @@ static kobj_method_t ua_mixer_methods[] = {
 MIXER_DECLARE(ua_mixer);
 /************************************************************/
 
-
 static int
 ua_probe(device_t dev)
 {
-	struct sndcard_func *func;
-
-	/* the parent device has already been probed */
-
-	func = device_get_ivars(dev);
-
-	if ((func == NULL) ||
-	    (func->func != SCF_PCM)) {
-		return (ENXIO);
-	}
-	device_set_desc(dev, "USB audio");
-
-	return (BUS_PROBE_DEFAULT);
+	return (0);
 }
 
 static int
@@ -227,7 +185,7 @@ static device_method_t ua_pcm_methods[] = {
 	DEVMETHOD(device_attach, ua_attach),
 	DEVMETHOD(device_detach, ua_detach),
 
-	{0, 0}
+	DEVMETHOD_END
 };
 
 static driver_t ua_pcm_driver = {
@@ -236,7 +194,7 @@ static driver_t ua_pcm_driver = {
 	PCM_SOFTC_SIZE,
 };
 
-DRIVER_MODULE(ua_pcm, uaudio, ua_pcm_driver, pcm_devclass, 0, 0);
-MODULE_DEPEND(ua_pcm, uaudio, 1, 1, 1);
+DRIVER_MODULE(ua_pcm, uaudio, ua_pcm_driver, 0, 0);
+MODULE_DEPEND(ua_pcm, snd_uaudio, 1, 1, 1);
 MODULE_DEPEND(ua_pcm, sound, SOUND_MINVER, SOUND_PREFVER, SOUND_MAXVER);
 MODULE_VERSION(ua_pcm, 1);

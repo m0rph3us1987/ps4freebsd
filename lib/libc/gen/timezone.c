@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1987, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,12 +29,6 @@
  * SUCH DAMAGE.
  */
 
-#if defined(LIBC_SCCS) && !defined(lint)
-static char sccsid[] = "@(#)timezone.c	8.1 (Berkeley) 6/4/93";
-#endif /* LIBC_SCCS and not lint */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/types.h>
 #include <sys/time.h>
 #include <stdio.h>
@@ -40,7 +36,7 @@ __FBSDID("$FreeBSD$");
 #include <string.h>
 #define TZ_MAX_CHARS 255
 
-char *_tztab(int, int);
+static char *_tztab(int, int);
 
 /*
  * timezone --
@@ -53,13 +49,13 @@ char *_tztab(int, int);
 static char	czone[TZ_MAX_CHARS];		/* space for zone name */
 
 char *
-timezone(int zone, int dst)
+__timezone_compat(int zone, int dst)
 {
 	char	*beg,
 			*end;
 
 	if ( (beg = getenv("TZNAME")) ) {	/* set in environment */
-		if ( (end = index(beg, ',')) ) {/* "PST,PDT" */
+		if ((end = strchr(beg, ','))) {	/* "PST,PDT" */
 			if (dst)
 				return(++end);
 			*end = '\0';
@@ -72,6 +68,7 @@ timezone(int zone, int dst)
 	}
 	return(_tztab(zone,dst));	/* default: table or created zone */
 }
+__sym_compat(timezone, __timezone_compat, FBSD_1.0);
 
 static struct zone {
 	int	offset;
@@ -103,7 +100,7 @@ static struct zone {
  *	aren't in place in /etc.  DO NOT USE THIS ROUTINE OUTSIDE OF THE
  *	STANDARD LIBRARY.
  */
-char *
+static char *
 _tztab(int zone, int dst)
 {
 	struct zone	*zp;

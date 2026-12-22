@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Dmitry Dicky diwil@dataart.com
  * All rights reserved.
  *
@@ -33,8 +35,6 @@
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 
-SND_DECLARE_FILE("$FreeBSD$");
-
 #define PCI_VENDOR_FORTEMEDIA	0x1319
 #define PCI_DEVICE_FORTEMEDIA1	0x08011319	/* Audio controller */
 #define PCI_DEVICE_FORTEMEDIA2	0x08021319	/* Joystick controller */
@@ -58,7 +58,6 @@ SND_DECLARE_FILE("$FreeBSD$");
 #define FM_PLAY_DMABUF1         0x0c
 #define FM_PLAY_DMABUF2         0x10
 
-
 #define FM_REC_CTL              0x14
 #define  FM_REC_RATE_MASK               0x0f00
 #define  FM_REC_BUF1_LAST               0x0001
@@ -68,7 +67,6 @@ SND_DECLARE_FILE("$FreeBSD$");
 #define  FM_REC_STOPNOW                 0x0080
 #define  FM_REC_16BIT                   0x4000
 #define  FM_REC_STEREO                  0x8000
-
 
 #define FM_REC_DMALEN           0x16
 #define FM_REC_DMABUF1          0x18
@@ -109,7 +107,7 @@ SND_DECLARE_FILE("$FreeBSD$");
 static int fm801ch_setup(struct pcm_channel *c);
 */
 
-static u_int32_t fmts[] = {
+static uint32_t fmts[] = {
 	SND_FORMAT(AFMT_U8, 1, 0),
 	SND_FORMAT(AFMT_U8, 2, 0),
 	SND_FORMAT(AFMT_S16_LE, 1, 0),
@@ -128,8 +126,8 @@ struct fm801_chinfo {
 	struct fm801_info	*parent;
 	struct pcm_channel	*channel;
 	struct snd_dbuf		*buffer;
-	u_int32_t		spd, dir, fmt;  /* speed, direction, format */
-	u_int32_t		shift;
+	uint32_t		spd, dir, fmt;  /* speed, direction, format */
+	uint32_t		shift;
 };
 
 struct fm801_info {
@@ -140,13 +138,13 @@ struct fm801_info {
 
 	device_t		dev;
 	int			num;
-	u_int32_t		unit;
+	uint32_t		unit;
 
 	struct resource		*reg, *irq;
 	int			regtype, regid, irqid;
 	void			*ih;
 
-	u_int32_t		play_flip,
+	uint32_t		play_flip,
 				play_nextblk,
 				play_start,
 				play_blksize,
@@ -154,7 +152,7 @@ struct fm801_info {
 				play_shift,
 				play_size;
 
-	u_int32_t		rec_flip,
+	uint32_t		rec_flip,
 				rec_nextblk,
 				rec_start,
 				rec_blksize,
@@ -170,7 +168,7 @@ struct fm801_info {
 };
 
 /* Bus Read / Write routines */
-static u_int32_t
+static uint32_t
 fm801_rd(struct fm801_info *fm801, int regno, int size)
 {
 	switch(size) {
@@ -186,7 +184,7 @@ fm801_rd(struct fm801_info *fm801, int regno, int size)
 }
 
 static void
-fm801_wr(struct fm801_info *fm801, int regno, u_int32_t data, int size)
+fm801_wr(struct fm801_info *fm801, int regno, uint32_t data, int size)
 {
 
 	switch(size) {
@@ -238,7 +236,7 @@ fm801_rdcd(kobj_t obj, void *devinfo, int regno)
 }
 
 static int
-fm801_wrcd(kobj_t obj, void *devinfo, int regno, u_int32_t data)
+fm801_wrcd(kobj_t obj, void *devinfo, int regno, uint32_t data)
 {
 	struct fm801_info *fm801 = (struct fm801_info *)devinfo;
 	int i;
@@ -289,7 +287,7 @@ static void
 fm801_intr(void *p)
 {
 	struct fm801_info 	*fm801 = (struct fm801_info *)p;
-	u_int32_t       	intsrc = fm801_rd(fm801, FM_INTSTATUS, 2);
+	uint32_t       	intsrc = fm801_rd(fm801, FM_INTSTATUS, 2);
 
 	DPRINT("\nfm801_intr intsrc 0x%x ", intsrc);
 
@@ -344,7 +342,7 @@ fm801ch_init(kobj_t obj, void *devinfo, struct snd_dbuf *b, struct pcm_channel *
 }
 
 static int
-fm801ch_setformat(kobj_t obj, void *data, u_int32_t format)
+fm801ch_setformat(kobj_t obj, void *data, uint32_t format)
 {
 	struct fm801_chinfo *ch = data;
 	struct fm801_info *fm801 = ch->parent;
@@ -372,8 +370,8 @@ fm801ch_setformat(kobj_t obj, void *data, u_int32_t format)
 }
 
 struct {
-	u_int32_t limit;
-	u_int32_t rate;
+	uint32_t limit;
+	uint32_t rate;
 } fm801_rates[11] = {
 	{  6600,  5500 },
 	{  8750,  8000 },
@@ -389,13 +387,12 @@ struct {
 /* anything above -> 48000 */
 };
 
-static u_int32_t
-fm801ch_setspeed(kobj_t obj, void *data, u_int32_t speed)
+static uint32_t
+fm801ch_setspeed(kobj_t obj, void *data, uint32_t speed)
 {
 	struct fm801_chinfo *ch = data;
 	struct fm801_info *fm801 = ch->parent;
-	register int i;
-
+	int i;
 
 	for (i = 0; i < 10 && fm801_rates[i].limit <= speed; i++) ;
 
@@ -416,8 +413,8 @@ fm801ch_setspeed(kobj_t obj, void *data, u_int32_t speed)
 	return fm801_rates[i].rate;
 }
 
-static u_int32_t
-fm801ch_setblocksize(kobj_t obj, void *data, u_int32_t blocksize)
+static uint32_t
+fm801ch_setblocksize(kobj_t obj, void *data, uint32_t blocksize)
 {
 	struct fm801_chinfo *ch = data;
 	struct fm801_info *fm801 = ch->parent;
@@ -443,8 +440,8 @@ fm801ch_trigger(kobj_t obj, void *data, int go)
 {
 	struct fm801_chinfo *ch = data;
 	struct fm801_info *fm801 = ch->parent;
-	u_int32_t baseaddr = sndbuf_getbufaddr(ch->buffer);
-	u_int32_t k1;
+	uint32_t baseaddr = ch->buffer->buf_addr;
+	uint32_t k1;
 
 	DPRINT("fm801ch_trigger go %d , ", go);
 
@@ -453,7 +450,6 @@ fm801ch_trigger(kobj_t obj, void *data, int go)
 
 	if (ch->dir == PCMDIR_PLAY) {
 		if (go == PCMTRIG_START) {
-
 			fm801->play_start = baseaddr;
 			fm801->play_nextblk = fm801->play_start + fm801->play_blksize;
 			fm801->play_flip = 0;
@@ -494,12 +490,12 @@ fm801ch_trigger(kobj_t obj, void *data, int go)
 }
 
 /* Almost ALSA copy */
-static u_int32_t
+static uint32_t
 fm801ch_getptr(kobj_t obj, void *data)
 {
 	struct fm801_chinfo *ch = data;
 	struct fm801_info *fm801 = ch->parent;
-	u_int32_t result = 0;
+	uint32_t result = 0;
 
 	if (ch->dir == PCMDIR_PLAY) {
 		result = fm801_rd(fm801,
@@ -542,7 +538,7 @@ CHANNEL_DECLARE(fm801ch);
 static int
 fm801_init(struct fm801_info *fm801)
 {
-	u_int32_t k1;
+	uint32_t k1;
 
 	/* reset codec */
 	fm801_wr(fm801, FM_CODEC_CTL, 0x0020,2);
@@ -573,7 +569,7 @@ fm801_init(struct fm801_info *fm801)
 static int
 fm801_pci_attach(device_t dev)
 {
-	struct ac97_info 	*codec = 0;
+	struct ac97_info 	*codec = NULL;
 	struct fm801_info 	*fm801;
 	int 			i;
 	int 			mapped = 0;
@@ -617,12 +613,14 @@ fm801_pci_attach(device_t dev)
 	codec = AC97_CREATE(dev, fm801, fm801_ac97);
 	if (codec == NULL) goto oops;
 
+	pcm_init(dev, fm801);
 	if (mixer_init(dev, ac97_getmixerclass(), codec) == -1) goto oops;
 
 	fm801->irqid = 0;
 	fm801->irq = bus_alloc_resource_any(dev, SYS_RES_IRQ, &fm801->irqid,
 					    RF_ACTIVE | RF_SHAREABLE);
-	if (!fm801->irq || snd_setup_intr(dev, fm801->irq, 0, fm801_intr, fm801, &fm801->ih)) {
+	if (!fm801->irq ||
+	    snd_setup_intr(dev, fm801->irq, 0, fm801_intr, fm801, &fm801->ih)) {
 		device_printf(dev, "unable to map interrupt\n");
 		goto oops;
 	}
@@ -633,24 +631,25 @@ fm801_pci_attach(device_t dev)
 		/*highaddr*/BUS_SPACE_MAXADDR,
 		/*filter*/NULL, /*filterarg*/NULL,
 		/*maxsize*/fm801->bufsz, /*nsegments*/1, /*maxsegz*/0x3ffff,
-		/*flags*/0, /*lockfunc*/busdma_lock_mutex,
-		/*lockarg*/&Giant, &fm801->parent_dmat) != 0) {
+		/*flags*/0, /*lockfunc*/NULL, /*lockarg*/NULL,
+		&fm801->parent_dmat) != 0) {
 		device_printf(dev, "unable to create dma tag\n");
 		goto oops;
 	}
 
-	snprintf(status, 64, "at %s 0x%lx irq %ld %s",
-		(fm801->regtype == SYS_RES_IOPORT)? "io" : "memory",
-		rman_get_start(fm801->reg), rman_get_start(fm801->irq),PCM_KLDSTRING(snd_fm801));
+	snprintf(status, SND_STATUSLEN, "%s 0x%jx irq %jd on %s",
+		(fm801->regtype == SYS_RES_IOPORT)? "port" : "mem",
+		rman_get_start(fm801->reg), rman_get_start(fm801->irq),
+		device_get_nameunit(device_get_parent(dev)));
 
 #define FM801_MAXPLAYCH	1
-	if (pcm_register(dev, fm801, FM801_MAXPLAYCH, 1)) goto oops;
 	pcm_addchan(dev, PCMDIR_PLAY, &fm801ch_class, fm801);
 	pcm_addchan(dev, PCMDIR_REC, &fm801ch_class, fm801);
-	pcm_setstatus(dev, status);
+	if (pcm_register(dev, status))
+		goto oops;
 
-	fm801->radio = device_add_child(dev, "radio", -1);
-	bus_generic_attach(dev);
+	fm801->radio = device_add_child(dev, "radio", DEVICE_UNIT_ANY);
+	bus_attach_children(dev);
 
 	return 0;
 
@@ -677,12 +676,6 @@ fm801_pci_detach(device_t dev)
 	r = bus_generic_detach(dev);
 	if (r)
 		return r;
-	if (fm801->radio != NULL) {
-		r = device_delete_child(dev, fm801->radio);
-		if (r)
-			return r;
-		fm801->radio = NULL;
-	}
 
 	r = pcm_unregister(dev);
 	if (r)
@@ -716,7 +709,8 @@ fm801_pci_probe( device_t dev )
 
 static struct resource *
 fm801_alloc_resource(device_t bus, device_t child, int type, int *rid,
-		     u_long start, u_long end, u_long count, u_int flags)
+		     rman_res_t start, rman_res_t end, rman_res_t count,
+		     unsigned int flags)
 {
 	struct fm801_info *fm801;
 
@@ -729,8 +723,7 @@ fm801_alloc_resource(device_t bus, device_t child, int type, int *rid,
 }
 
 static int
-fm801_release_resource(device_t bus, device_t child, int type, int rid,
-		       struct resource *r)
+fm801_release_resource(device_t bus, device_t child, struct resource *r)
 {
 	return (0);
 }
@@ -759,6 +752,6 @@ static driver_t fm801_driver = {
 	PCM_SOFTC_SIZE,
 };
 
-DRIVER_MODULE(snd_fm801, pci, fm801_driver, pcm_devclass, 0, 0);
+DRIVER_MODULE(snd_fm801, pci, fm801_driver, 0, 0);
 MODULE_DEPEND(snd_fm801, sound, SOUND_MINVER, SOUND_PREFVER, SOUND_MAXVER);
 MODULE_VERSION(snd_fm801, 1);

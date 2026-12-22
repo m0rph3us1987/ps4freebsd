@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1988, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,71 +29,112 @@
  * SUCH DAMAGE.
  */
 
-#if defined(LIBC_SCCS) && !defined(lint)
-static char sccsid[] = "@(#)system.c	8.1 (Berkeley) 6/4/93";
-#endif /* LIBC_SCCS and not lint */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "namespace.h"
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <signal.h>
-#include <stdlib.h>
-#include <stddef.h>
-#include <unistd.h>
-#include <paths.h>
+
 #include <errno.h>
+#include <paths.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 #include "un-namespace.h"
 #include "libc_private.h"
+#include "spinlock.h"
 
+#pragma weak system
 int
-__system(const char *command)
+system(const char *command)
 {
-	pid_t pid, savedpid;
-	int pstat;
-	struct sigaction ign, intact, quitact;
-	sigset_t newsigblock, oldsigblock;
-
-	if (!command)		/* just checking... */
-		return(1);
-
-	/*
-	 * Ignore SIGINT and SIGQUIT, block SIGCHLD. Remember to save
-	 * existing signal dispositions.
-	 */
-	ign.sa_handler = SIG_IGN;
-	(void)sigemptyset(&ign.sa_mask);
-	ign.sa_flags = 0;
-	(void)_sigaction(SIGINT, &ign, &intact);
-	(void)_sigaction(SIGQUIT, &ign, &quitact);
-	(void)sigemptyset(&newsigblock);
-	(void)sigaddset(&newsigblock, SIGCHLD);
-	(void)_sigprocmask(SIG_BLOCK, &newsigblock, &oldsigblock);
-	switch(pid = fork()) {
-	case -1:			/* error */
-		break;
-	case 0:				/* child */
-		/*
-		 * Restore original signal dispositions and exec the command.
-		 */
-		(void)_sigaction(SIGINT, &intact, NULL);
-		(void)_sigaction(SIGQUIT,  &quitact, NULL);
-		(void)_sigprocmask(SIG_SETMASK, &oldsigblock, NULL);
-		execl(_PATH_BSHELL, "sh", "-c", command, (char *)NULL);
-		_exit(127);
-	default:			/* parent */
-		savedpid = pid;
-		do {
-			pid = _wait4(savedpid, &pstat, 0, (struct rusage *)0);
-		} while (pid == -1 && errno == EINTR);
-		break;
-	}
-	(void)_sigaction(SIGINT, &intact, NULL);
-	(void)_sigaction(SIGQUIT,  &quitact, NULL);
-	(void)_sigprocmask(SIG_SETMASK, &oldsigblock, NULL);
-	return(pid == -1 ? -1 : pstat);
+	return (((int (*)(const char *))
+	    __libc_interposing[INTERPOS_system])(command));
 }
 
-__weak_reference(__system, system);
-__weak_reference(__system, _system);
+int
+__libc_system(const char *command)
+{
+	static spinlock_t lock = _SPINLOCK_INITIALIZER;
+	static volatile unsigned long concurrent;
+	static struct sigaction ointact, oquitact;
+	struct sigaction ign;
+	sigset_t sigblock, osigblock;
+	char *argv[] = { "sh", "-c", __DECONST(char *, command), NULL };
+	extern char **environ;
+	int pstat = -1, serrno = 0;
+	pid_t pid;
+
+	if (command == NULL)			/* just checking... */
+		return (eaccess(_PATH_BSHELL, X_OK) == 0);
+
+	/*
+	 * If we are the first concurrent instance, ignore SIGINT and
+	 * SIGQUIT.  Block SIGCHLD regardless of concurrency, since on
+	 * FreeBSD, sigprocmask() is equivalent to pthread_sigmask().
+	 */
+	if (__isthreaded)
+		_SPINLOCK(&lock);
+	if (concurrent++ == 0) {
+		memset(&ign, 0, sizeof(ign));
+		ign.sa_handler = SIG_IGN;
+		sigemptyset(&ign.sa_mask);
+		(void)__libc_sigaction(SIGINT, &ign, &ointact);
+		(void)__libc_sigaction(SIGQUIT, &ign, &oquitact);
+	}
+	sigemptyset(&sigblock);
+	sigaddset(&sigblock, SIGCHLD);
+	(void)__libc_sigprocmask(SIG_BLOCK, &sigblock, &osigblock);
+	if (__isthreaded)
+		_SPINUNLOCK(&lock);
+
+	/*
+	 * Fork the child process.
+	 */
+	if ((pid = fork()) < 0) {		/* error */
+		serrno = errno;
+	} else if (pid == 0) {			/* child */
+		/*
+		 * Restore original signal dispositions.
+		 */
+		(void)__libc_sigaction(SIGINT, &ointact, NULL);
+		(void)__libc_sigaction(SIGQUIT,  &oquitact, NULL);
+		(void)__sys_sigprocmask(SIG_SETMASK, &osigblock, NULL);
+		/*
+		 * Exec the command.
+		 */
+		_execve(_PATH_BSHELL, argv, environ);
+		_exit(127);
+	} else {				/* parent */
+		/*
+		 * Wait for the child to terminate.
+		 */
+		while (_wait4(pid, &pstat, 0, NULL) < 0) {
+			if (errno != EINTR) {
+				serrno = errno;
+				break;
+			}
+		}
+	}
+
+	/*
+	 * If we are the last concurrent instance, restore original signal
+	 * dispositions.  Unblock SIGCHLD, unless it was already blocked.
+	 */
+	if (__isthreaded)
+		_SPINLOCK(&lock);
+	if (--concurrent == 0) {
+		(void)__libc_sigaction(SIGINT, &ointact, NULL);
+		(void)__libc_sigaction(SIGQUIT,  &oquitact, NULL);
+	}
+	if (!sigismember(&osigblock, SIGCHLD))
+		(void)__libc_sigprocmask(SIG_UNBLOCK, &sigblock, NULL);
+	if (__isthreaded)
+		_SPINUNLOCK(&lock);
+	if (serrno != 0)
+		errno = serrno;
+	return (pstat);
+}
+
+__weak_reference(__libc_system, __system);
+__weak_reference(__libc_system, _system);

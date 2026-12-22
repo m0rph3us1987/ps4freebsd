@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2009 Stanislav Sedov <stas@FreeBSD.org>
  * Copyright (c) 1988, 1993
  *	The Regents of the University of California.  All rights reserved.
@@ -11,7 +13,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -28,9 +30,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/user.h>
 #include <sys/stat.h>
@@ -38,8 +37,11 @@ __FBSDID("$FreeBSD$");
 #include <sys/socketvar.h>
 #include <sys/sysctl.h>
 #include <sys/queue.h>
+#include <sys/un.h>
 
 #include <netinet/in.h>
+
+#include <arpa/inet.h>
 
 #include <assert.h>
 #include <ctype.h>
@@ -57,23 +59,24 @@ __FBSDID("$FreeBSD$");
 
 #include "functions.h"
 
-int 	fsflg,	/* show files on same filesystem as file(s) argument */
-	pflg,	/* show files open by a particular pid */
-	uflg;	/* show files open by a particular (effective) user */
-int 	checkfile; /* true if restricting to particular files or filesystems */
-int	nflg;	/* (numerical) display f.s. and rdev as dev_t */
-int	mflg;	/* include memory-mapped files */
-int	vflg;	/* be verbose */
+static int 	fsflg,	/* show files on same filesystem as file(s) argument */
+		pflg,	/* show files open by a particular pid */
+		sflg,	/* show socket details */
+		uflg;	/* show files open by a particular (effective) user */
+static int 	checkfile; /* restrict to particular files or filesystems */
+static int	nflg;	/* (numerical) display f.s. and rdev as dev_t */
+static int	mflg;	/* include memory-mapped files */
+static int	vflg;	/* be verbose */
 
 typedef struct devs {
 	struct devs	*next;
-	uint32_t	fsid;
+	uint64_t	fsid;
 	uint64_t	ino;
 	const char	*name;
 } DEVS;
 
-DEVS *devs;
-char *memf, *nlistf;
+static DEVS *devs;
+static char *memf, *nlistf;
 
 static int	getfname(const char *filename);
 static void	dofiles(struct procstat *procstat, struct kinfo_proc *p);
@@ -106,7 +109,7 @@ do_fstat(int argc, char **argv)
 	arg = 0;
 	what = KERN_PROC_PROC;
 	nlistf = memf = NULL;
-	while ((ch = getopt(argc, argv, "fmnp:u:vN:M:")) != -1)
+	while ((ch = getopt(argc, argv, "fmnp:su:vN:M:")) != -1)
 		switch((char)ch) {
 		case 'f':
 			fsflg = 1;
@@ -133,6 +136,9 @@ do_fstat(int argc, char **argv)
 			what = KERN_PROC_PID;
 			arg = atoi(optarg);
 			break;
+		case 's':
+			sflg = 1;
+			break;
 		case 'u':
 			if (uflg++)
 				usage();
@@ -154,7 +160,7 @@ do_fstat(int argc, char **argv)
 			if (getfname(*argv))
 				checkfile = 1;
 		}
-		if (!checkfile)	/* file(s) specified, but none accessable */
+		if (!checkfile)	/* file(s) specified, but none accessible */
 			exit(1);
 	}
 
@@ -246,7 +252,7 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 		for (d = devs; d != NULL; d = d->next)
 			if (d->fsid == vn.vn_fsid) {
 				fsmatch = 1;
-				if ((unsigned)d->ino == vn.vn_fileid) {
+				if (d->ino == vn.vn_fileid) {
 					filename = d->name;
 					break;
 				}
@@ -265,6 +271,8 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 		printf("   wd");
 	else if (fst->fs_uflags & PS_FST_UFLAG_RDIR)
 		printf(" root");
+	else if (fst->fs_uflags & PS_FST_UFLAG_ADIR)
+		printf(" altr");
 	else if (fst->fs_uflags & PS_FST_UFLAG_TRACE)
 		printf("   tr");
 	else if (fst->fs_uflags & PS_FST_UFLAG_MMAP)
@@ -293,11 +301,25 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 	case PS_FST_TYPE_PTS:
 		print_pts_info(procstat, fst);
 		break;
+	case PS_FST_TYPE_KQUEUE:
+		printf(" [kqueue]");
+		break;
+	case PS_FST_TYPE_MQUEUE:
+		printf(" [mqueue]");
+		break;
 	case PS_FST_TYPE_SHM:
 		print_shm_info(procstat, fst);
 		break;
 	case PS_FST_TYPE_SEM:
 		print_sem_info(procstat, fst);
+		break;
+	case PS_FST_TYPE_PROCDESC:
+		printf(" [procdesc]");
+		break;
+	case PS_FST_TYPE_DEV:
+		break;
+	case PS_FST_TYPE_EVENTFD:
+		printf(" [eventfd]");
 		break;
 	default:	
 		if (vflg)
@@ -309,6 +331,55 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 		printf("  %s", filename);
 	putchar('\n');
 }
+
+static char *
+addr_to_string(struct sockaddr_storage *ss, char *buffer, int buflen)
+{
+	char buffer2[INET6_ADDRSTRLEN];
+	struct sockaddr_in6 *sin6;
+	struct sockaddr_in *sin;
+	struct sockaddr_un *sun;
+
+	switch (ss->ss_family) {
+	case AF_LOCAL:
+		sun = (struct sockaddr_un *)ss;
+		if (strlen(sun->sun_path) == 0)
+			strlcpy(buffer, "-", buflen);
+		else
+			strlcpy(buffer, sun->sun_path, buflen);
+		break;
+
+	case AF_INET:
+		sin = (struct sockaddr_in *)ss;
+		if (sin->sin_addr.s_addr == INADDR_ANY)
+			snprintf(buffer, buflen, "%s:%d", "*",
+			    ntohs(sin->sin_port));
+		else if (inet_ntop(AF_INET, &sin->sin_addr, buffer2,
+		    sizeof(buffer2)) != NULL)
+			snprintf(buffer, buflen, "%s:%d", buffer2,
+		            ntohs(sin->sin_port));
+		break;
+
+	case AF_INET6:
+		sin6 = (struct sockaddr_in6 *)ss;
+		if (IN6_IS_ADDR_UNSPECIFIED(&sin6->sin6_addr))
+			snprintf(buffer, buflen, "%s.%d", "*",
+			    ntohs(sin6->sin6_port));
+		else if (inet_ntop(AF_INET6, &sin6->sin6_addr, buffer2,
+		    sizeof(buffer2)) != NULL)
+			snprintf(buffer, buflen, "%s.%d", buffer2,
+			    ntohs(sin6->sin6_port));
+		else
+			strlcpy(buffer, "-", buflen);
+		break;
+
+	default:
+		strlcpy(buffer, "", buflen);
+		break;
+	}
+	return buffer;
+}
+
 
 static void
 print_socket_info(struct procstat *procstat, struct filestat *fst)
@@ -325,6 +396,8 @@ print_socket_info(struct procstat *procstat, struct filestat *fst)
 	struct sockstat sock;
 	struct protoent *pe;
 	char errbuf[_POSIX2_LINE_MAX];
+	char src_addr[PATH_MAX], dst_addr[PATH_MAX];
+	struct sockaddr_un *sun;
 	int error;
 	static int isopen;
 
@@ -341,11 +414,10 @@ print_socket_info(struct procstat *procstat, struct filestat *fst)
 	/*
 	 * protocol specific formatting
 	 *
-	 * Try to find interesting things to print.  For tcp, the interesting
-	 * thing is the address of the tcpcb, for udp and others, just the
-	 * inpcb (socket pcb).  For unix domain, its the address of the socket
-	 * pcb and the address of the connected pcb (if connected).  Otherwise
-	 * just print the protocol number and address of the socket itself.
+	 * Try to find interesting things to print.  For internet and unix
+	 * sockets, its the address of the socket pcb.  For unix it is also the
+	 * address of the connected pcb (if connected).  Otherwise just print
+	 * the protocol number and address of the socket itself.
 	 * The idea is not to duplicate netstat, but to make available enough
 	 * information for further analysis.
 	 */
@@ -358,12 +430,13 @@ print_socket_info(struct procstat *procstat, struct filestat *fst)
 			printf(" %s", pe->p_name);
 		else
 			printf(" %d", sock.proto);
-		if (sock.proto == IPPROTO_TCP ) {
-			if (sock.inp_ppcb != 0)
-				printf(" %lx", (u_long)sock.inp_ppcb);
-		}
-		else if (sock.so_pcb != 0)
+		if (sock.so_pcb != 0)
 			printf(" %lx", (u_long)sock.so_pcb);
+		if (!sflg)
+			break;
+		printf(" %s <-> %s",
+		    addr_to_string(&sock.sa_local, src_addr, sizeof(src_addr)),
+		    addr_to_string(&sock.sa_peer, dst_addr, sizeof(dst_addr)));
 		break;
 	case AF_UNIX:
 		/* print address of pcb and connected pcb */
@@ -381,8 +454,25 @@ print_socket_info(struct procstat *procstat, struct filestat *fst)
 				*cp = '\0';
 				printf(" %s %lx", shoconn,
 				    (u_long)sock.unp_conn);
-                        }
+			}
 		}
+		if (!sflg)
+			break;
+		sun = (struct sockaddr_un *)&sock.sa_local;
+		/*
+		 * While generally we like to print two addresses,
+		 * local and peer, for sockets, it turns out to be
+		 * more useful to print the first non-null address for
+		 * local sockets, as typically they aren't bound and
+		 *  connected, and the path strings can get long.
+		 */
+		if (sun->sun_path[0] != 0)
+			addr_to_string(&sock.sa_local,
+			    src_addr, sizeof(src_addr));
+		else
+			addr_to_string(&sock.sa_peer,
+			    src_addr, sizeof(src_addr));
+		printf(" %s", src_addr);
 		break;
 	default:
 		/* print protocol number and socket address */
@@ -421,7 +511,7 @@ print_pts_info(struct procstat *procstat, struct filestat *fst)
 	}
 	printf("* pseudo-terminal master ");
 	if (nflg || !*pts.devname) {
-		printf("%10d,%-2d", major(pts.dev), minor(pts.dev));
+		printf("%#10jx", (uintmax_t)pts.dev);
 	} else {
 		printf("%10s", pts.devname);
 	}
@@ -499,7 +589,7 @@ print_vnode_info(struct procstat *procstat, struct filestat *fst)
 	}
 
 	if (nflg)
-		printf(" %2d,%-2d", major(vn.vn_fsid), minor(vn.vn_fsid));
+		printf(" %#5jx", (uintmax_t)vn.vn_fsid);
 	else if (vn.vn_mntdir != NULL)
 		(void)printf(" %-8s", vn.vn_mntdir);
 
@@ -515,7 +605,7 @@ print_vnode_info(struct procstat *procstat, struct filestat *fst)
 
 	if (vn.vn_type == PS_FST_VTYPE_VBLK || vn.vn_type == PS_FST_VTYPE_VCHR) {
 		if (nflg || !*vn.vn_devname)
-			printf("  %2d,%-2d", major(vn.vn_dev), minor(vn.vn_dev));
+			printf(" %#6jx", (uintmax_t)vn.vn_dev);
 		else {
 			printf(" %6s", vn.vn_devname);
 		}

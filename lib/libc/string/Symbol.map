@@ -1,7 +1,3 @@
-/*
- * $FreeBSD$
- */
-
 FBSD_1.0 {
 	bcmp;
 	bcopy;
@@ -94,9 +90,34 @@ FBSD_1.1 {
 FBSD_1.3 {
 	strcasecmp_l;
 	strcasestr_l;
+	strchrnul;
 	strncasecmp_l;
 	wcswidth_l;
 	wcwidth_l;
+};
+
+FBSD_1.4 {
+	explicit_bzero;
+};
+
+FBSD_1.5 {
+	memset_s;
+	timingsafe_bcmp;
+	timingsafe_memcmp;
+};
+
+FBSD_1.6 {
+	strerror_l;
+};
+
+FBSD_1.7 {
+	mempcpy;
+	strverscmp;
+	wmempcpy;
+};
+
+FBSD_1.8 {
+	memset_explicit;
 };
 
 FBSDprivate_1.0 {

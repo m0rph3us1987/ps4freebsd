@@ -22,7 +22,7 @@ SM_RCSID("@(#)$Id: rpool.c,v 1.29 2013-11-22 20:51:43 ca Exp $")
 #include <sm/conf.h>
 #if _FFR_PERF_RPOOL
 # include <syslog.h>
-#endif /* _FFR_PERF_RPOOL */
+#endif
 
 const char SmRpoolMagic[] = "sm_rpool";
 
@@ -181,7 +181,7 @@ sm_rpool_malloc_x(rpool, size)
 	{
 #if _FFR_PERF_RPOOL
 		++rpool->sm_nbigblocks;
-#endif /* _FFR_PERF_RPOOL */
+#endif
 		return sm_rpool_allocblock_x(rpool, size);
 	}
 	SM_ASSERT(rpool->sm_bigobjectsize <= rpool->sm_poolsize);
@@ -190,7 +190,7 @@ sm_rpool_malloc_x(rpool, size)
 	rpool->sm_poolavail = rpool->sm_poolsize - size;
 #if _FFR_PERF_RPOOL
 	++rpool->sm_npools;
-#endif /* _FFR_PERF_RPOOL */
+#endif
 	return ptr;
 }
 
@@ -277,7 +277,7 @@ sm_rpool_malloc(rpool, size)
 	{
 #if _FFR_PERF_RPOOL
 		++rpool->sm_nbigblocks;
-#endif /* _FFR_PERF_RPOOL */
+#endif
 		return sm_rpool_allocblock(rpool, size);
 	}
 	SM_ASSERT(rpool->sm_bigobjectsize <= rpool->sm_poolsize);
@@ -288,7 +288,7 @@ sm_rpool_malloc(rpool, size)
 	rpool->sm_poolavail = rpool->sm_poolsize - size;
 #if _FFR_PERF_RPOOL
 	++rpool->sm_npools;
-#endif /* _FFR_PERF_RPOOL */
+#endif
 	return ptr;
 }
 
@@ -336,7 +336,7 @@ sm_rpool_new_x(parent)
 #if _FFR_PERF_RPOOL
 	rpool->sm_nbigblocks = 0;
 	rpool->sm_npools = 0;
-#endif /* _FFR_PERF_RPOOL */
+#endif
 
 	return rpool;
 }
@@ -508,17 +508,44 @@ sm_rpool_attach_x(rpool, rfree, rcontext)
 */
 
 char *
-sm_rpool_strdup_x(rpool, s)
+# if SM_HEAP_CHECK > 2
+sm_rpool_strdup_tagged_x
+# else
+sm_rpool_strdup_x
+# endif
+	(rpool, s
+# if SM_HEAP_CHECK > 2
+	, tag, line, group
+# endif
+	)
 	SM_RPOOL_T *rpool;
 	const char *s;
+# if SM_HEAP_CHECK > 2
+	char *tag;
+	int line;
+	int group;
+# else
+#  define tag  "sm_rpool_strdup_x"
+#  define line 1
+#  define group 1
+# endif
 {
 	size_t l;
 	char *n;
 
 	l = strlen(s);
 	SM_ASSERT(l + 1 > l);
+# if SM_HEAP_CHECK
+	n = sm_rpool_malloc_tagged_x(rpool, l + 1, tag, line, group);
+# else
 	n = sm_rpool_malloc_x(rpool, l + 1);
+# endif
 	sm_strlcpy(n, s, l + 1);
 	return n;
 }
+# if SM_HEAP_CHECK <= 2
+#  undef tag
+#  undef line
+#  undef group
+# endif
 #endif /* DO_NOT_USE_STRCPY */

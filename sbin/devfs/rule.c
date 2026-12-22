@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2002 Dima Dorfman.
  * All rights reserved.
  *
@@ -28,9 +30,6 @@
  * Rule subsystem manipulation.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/conf.h>
 #include <sys/ioctl.h>
@@ -47,7 +46,7 @@ __FBSDID("$FreeBSD$");
 
 #include "extern.h"
 
-static void rulespec_infp(FILE *fp, unsigned long reqest, devfs_rsnum rsnum);
+static void rulespec_infp(FILE *fp, unsigned long request, devfs_rsnum rsnum);
 static void rulespec_instr(struct devfs_rule *dr, const char *str,
     devfs_rsnum rsnum);
 static void rulespec_intok(struct devfs_rule *dr, int ac, char **av,
@@ -76,7 +75,7 @@ static struct intstr ist_type[] = {
 	{ NULL,			-1 }
 };
 
-devfs_rsnum in_rsnum;
+static devfs_rsnum in_rsnum;
 
 int
 rule_main(int ac, char **av)
@@ -265,7 +264,7 @@ ruleset_main(int ac, char **av)
  * differs from the other rulespec_in*() routines in that it also
  * calls ioctl() for the rules, since it is impractical (and not very
  * useful) to return a list (or array) of rules, just so the caller
- * can call call ioctl() for each of them.
+ * can call ioctl() for each of them.
  */
 static void
 rulespec_infp(FILE *fp, unsigned long request, devfs_rsnum rsnum)

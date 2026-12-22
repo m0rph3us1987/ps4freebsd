@@ -1,12 +1,9 @@
-# $FreeBSD$
-
 SUBDIR=	beyond4.3 \
 	bufbio \
 	contents \
 	devfs \
 	diskperf \
 	fsinterface \
-	hwpmc \
 	jail \
 	kernmalloc \
 	kerntune \
@@ -15,5 +12,7 @@ SUBDIR=	beyond4.3 \
 	relengr \
 	sysperf \
 	timecounter
+
+SUBDIR_PARALLEL=
 
 .include <bsd.subdir.mk>

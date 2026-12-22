@@ -1,8 +1,7 @@
-# $FreeBSD$
+PACKAGE=	nfs
 
 PROG=	clear_locks
 MAN=	clear_locks.8
-DPADD=	${LIBRPCSVC}
-LDADD=	-lrpcsvc
+LIBADD=	rpcsvc
 
 .include <bsd.prog.mk>

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009 Nathan Whitehorn
  * All rights reserved.
  *
@@ -25,15 +27,13 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/module.h>
 #include <sys/bus.h>
 #include <sys/conf.h>
 #include <sys/cpu.h>
+#include <sys/eventhandler.h>
 #include <sys/kernel.h>
 #include <sys/sysctl.h>
 
@@ -60,9 +60,7 @@ static driver_t vcoregpio_driver = {
 	0
 };
 
-static devclass_t vcoregpio_devclass;
-
-DRIVER_MODULE(vcoregpio, macgpio, vcoregpio_driver, vcoregpio_devclass, 0, 0);
+DRIVER_MODULE(vcoregpio, macgpio, vcoregpio_driver, 0, 0);
 
 static int
 vcoregpio_probe(device_t dev)
@@ -109,4 +107,3 @@ vcoregpio_post_change(device_t dev, const struct cf_level *level)
 		macgpio_write(dev, GPIO_DDR_OUTPUT | 0);
 	}
 }
-

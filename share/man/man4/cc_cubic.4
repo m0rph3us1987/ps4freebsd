@@ -28,9 +28,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd September 15, 2011
+.Dd February 4, 2023
 .Dt CC_CUBIC 4
 .Os
 .Sh NAME
@@ -39,6 +37,7 @@
 .Sh DESCRIPTION
 The CUBIC congestion control algorithm was designed to provide increased
 throughput in fast and long-distance networks.
+The CUBIC congestion control algorithm is the default for TCP.
 It attempts to maintain fairness when competing with legacy NewReno TCP in lower
 speed scenarios where NewReno is able to operate adequately.
 .Pp
@@ -62,7 +61,9 @@ section below.
 .Sh MIB Variables
 There are currently no tunable MIB variables.
 .Sh SEE ALSO
+.Xr cc_cdg 4 ,
 .Xr cc_chd 4 ,
+.Xr cc_dctcp 4 ,
 .Xr cc_hd 4 ,
 .Xr cc_htcp 4 ,
 .Xr cc_newreno 4 ,
@@ -75,7 +76,7 @@ There are currently no tunable MIB variables.
 .%A "Injong Rhee"
 .%A "Lisong Xu"
 .%T "CUBIC for Fast Long-Distance Networks"
-.%U "http://tools.ietf.org/id/draft-rhee-tcpm-cubic-02.txt"
+.%U "https://tools.ietf.org/id/draft-rhee-tcpm-cubic-02.txt"
 .Re
 .Rs
 .%A "Sangtae Ha"
@@ -98,6 +99,11 @@ The
 congestion control module first appeared in
 .Fx 9.0 .
 .Pp
+This became the default congestion algorithm for FreeBSD in version
+.Fx 14.0 ,
+replacing
+.Xr cc_newreno 4 .
+.Pp
 The module was first released in 2009 by Lawrence Stewart whilst studying at
 Swinburne University of Technology's Centre for Advanced Internet Architectures,
 Melbourne, Australia.
@@ -109,6 +115,6 @@ http://caia.swin.edu.au/urp/newtcp/
 The
 .Nm
 congestion control module and this manual page were written by
-.An Lawrence Stewart Aq lstewart@FreeBSD.org
+.An Lawrence Stewart Aq Mt lstewart@FreeBSD.org
 and
-.An David Hayes Aq david.hayes@ieee.org .
+.An David Hayes Aq Mt david.hayes@ieee.org .

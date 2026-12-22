@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -24,9 +24,6 @@
 .\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
-.\"
-.\"	@(#)moncontrol.3	8.1 (Berkeley) 6/4/93
-.\" $FreeBSD$
 .\"
 .Dd June 14, 2004
 .Dt MONCONTROL 3
@@ -104,6 +101,7 @@ The following environment variables affect the execution of
 .Bl -tag -width ".Ev PROFIL_USE_PID"
 .It PROFIL_USE_PID
 If set, the pid of the process is inserted into the filename.
+.El
 .Sh FILES
 .Bl -tag -width progname.gmon -compact
 .It Pa progname.gmon

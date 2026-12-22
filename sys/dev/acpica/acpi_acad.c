@@ -25,8 +25,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_acpi.h"
 #include <sys/param.h>
 #include <sys/kernel.h>
@@ -34,6 +32,7 @@ __FBSDID("$FreeBSD$");
 
 #include <machine/bus.h>
 #include <sys/rman.h>
+#include <sys/eventhandler.h>
 #include <sys/ioccom.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
@@ -46,7 +45,7 @@ __FBSDID("$FreeBSD$");
 #include <dev/acpica/acpiio.h>
 #include <isa/isavar.h>
 #include <isa/pnpvar.h>
- 
+
 /* Hooks for the ACPI CA debugging infrastructure */
 #define _COMPONENT	ACPI_AC_ADAPTER
 ACPI_MODULE_NAME("AC_ADAPTER")
@@ -74,7 +73,7 @@ static device_method_t acpi_acad_methods[] = {
     DEVMETHOD(device_probe,	acpi_acad_probe),
     DEVMETHOD(device_attach,	acpi_acad_attach),
 
-    {0, 0}
+    DEVMETHOD_END
 };
 
 static driver_t acpi_acad_driver = {
@@ -83,8 +82,7 @@ static driver_t acpi_acad_driver = {
     sizeof(struct acpi_acad_softc),
 };
 
-static devclass_t acpi_acad_devclass;
-DRIVER_MODULE(acpi_acad, acpi, acpi_acad_driver, acpi_acad_devclass, 0, 0);
+DRIVER_MODULE(acpi_acad, acpi, acpi_acad_driver, 0, 0);
 MODULE_DEPEND(acpi_acad, acpi, 1, 1, 1);
 
 ACPI_SERIAL_DECL(acad, "ACPI AC adapter");
@@ -115,6 +113,7 @@ acpi_acad_get_status(void *context)
 	ACPI_VPRINT(dev, acpi_device_get_parent_softc(dev),
 	    "%s Line\n", newstatus ? "On" : "Off");
 	acpi_UserNotify("ACAD", h, newstatus);
+	EVENTHANDLER_INVOKE(acpi_acad_event, newstatus);
     } else
 	ACPI_SERIAL_END(acad);
 }
@@ -142,13 +141,14 @@ static int
 acpi_acad_probe(device_t dev)
 {
     static char *acad_ids[] = { "ACPI0003", NULL };
+    int rv;
 
-    if (acpi_disabled("acad") ||
-	ACPI_ID_PROBE(device_get_parent(dev), dev, acad_ids) == NULL)
+    if (acpi_disabled("acad"))
 	return (ENXIO);
-
-    device_set_desc(dev, "AC Adapter");
-    return (0);
+    rv = ACPI_ID_PROBE(device_get_parent(dev), dev, acad_ids, NULL);
+    if (rv <= 0)
+	device_set_desc(dev, "AC Adapter");
+    return (rv);
 }
 
 static int
@@ -169,9 +169,9 @@ acpi_acad_attach(device_t dev)
     if (device_get_unit(dev) == 0) {
 	acpi_sc = acpi_device_get_parent_softc(dev);
 	SYSCTL_ADD_PROC(&acpi_sc->acpi_sysctl_ctx,
-			SYSCTL_CHILDREN(acpi_sc->acpi_sysctl_tree),
-			OID_AUTO, "acline", CTLTYPE_INT | CTLFLAG_RD,
-			&sc->status, 0, acpi_acad_sysctl, "I", "");
+	    SYSCTL_CHILDREN(acpi_sc->acpi_sysctl_tree), OID_AUTO, "acline",
+	    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, dev, 0,
+	    acpi_acad_sysctl, "I", "");
     }
 
     /* Get initial status after whole system is up. */
@@ -216,14 +216,13 @@ acpi_acad_ioctl(u_long cmd, caddr_t addr, void *arg)
 static int
 acpi_acad_sysctl(SYSCTL_HANDLER_ARGS)
 {
-    int val, error;
+    device_t dev = oidp->oid_arg1;
+    struct acpi_acad_softc *sc = device_get_softc(dev);
+    int val;
 
-    if (acpi_acad_get_acline(&val) != 0)
-	return (ENXIO);
-
-    val = *(u_int *)oidp->oid_arg1;
-    error = sysctl_handle_int(oidp, &val, 0, req);
-    return (error);
+    acpi_acad_get_status(dev);
+    val = sc->status;
+    return (sysctl_handle_int(oidp, &val, 0, req));
 }
 
 static void
@@ -258,7 +257,7 @@ static void
 acpi_acad_ac_only(void __unused *arg)
 {
 
-    if (devclass_get_count(acpi_acad_devclass) == 0)
+    if (devclass_get_count(devclass_find("acpi_acad")) == 0)
 	acpi_UserNotify("ACAD", ACPI_ROOT_OBJECT, 1);
 }
 
@@ -271,7 +270,7 @@ acpi_acad_get_acline(int *status)
     struct acpi_acad_softc *sc;
     device_t dev;
 
-    dev = devclass_get_device(acpi_acad_devclass, 0);
+    dev = devclass_get_device(devclass_find("acpi_acad"), 0);
     if (dev == NULL)
 	return (ENXIO);
     sc = device_get_softc(dev);

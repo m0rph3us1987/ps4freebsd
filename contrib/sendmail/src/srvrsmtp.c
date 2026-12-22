@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 1998-2010, 2012-2014 Proofpoint, Inc. and its suppliers.
+ * Copyright (c) 1998-2010, 2012-2014,2021-2024 Proofpoint, Inc. and its suppliers.
  *	All rights reserved.
  * Copyright (c) 1983, 1995-1997 Eric P. Allman.  All rights reserved.
  * Copyright (c) 1988, 1993
@@ -15,26 +15,31 @@
 #if MILTER
 # include <libmilter/mfapi.h>
 # include <libmilter/mfdef.h>
-#endif /* MILTER */
+#endif
 
 SM_RCSID("@(#)$Id: srvrsmtp.c,v 8.1016 2013-11-22 20:51:56 ca Exp $")
 
+#include <sm/sendmail.h>
+#if _FFR_8BITENVADDR
+# include <sm/ixlen.h>
+#endif
 #include <sm/time.h>
 #include <sm/fdset.h>
 
 #if SASL || STARTTLS
+# include <tls.h>
 # include "sfsasl.h"
-#endif /* SASL || STARTTLS */
+#endif
 #if SASL
 # define ENC64LEN(l)	(((l) + 2) * 4 / 3 + 1)
 static int saslmechs __P((sasl_conn_t *, char **));
-#endif /* SASL */
+#endif
 #if STARTTLS
 # include <openssl/err.h>
-# include <sysexits.h>
 
 static SSL_CTX	*srv_ctx = NULL;	/* TLS server context */
 static SSL	*srv_ssl = NULL;	/* per connection context */
+static tlsi_ctx_T tlsi_ctx;		/* TLS information context */
 
 static bool	tls_ok_srv = false;
 
@@ -44,29 +49,39 @@ static bool	tls_ok_srv = false;
 
 #if _FFR_DM_ONE
 static bool	NotFirstDelivery = false;
-#endif /* _FFR_DM_ONE */
+#endif
 
 /* server features */
-#define SRV_NONE	0x0000	/* none... */
-#define SRV_OFFER_TLS	0x0001	/* offer STARTTLS */
-#define SRV_VRFY_CLT	0x0002	/* request a cert */
-#define SRV_OFFER_AUTH	0x0004	/* offer AUTH */
-#define SRV_OFFER_ETRN	0x0008	/* offer ETRN */
-#define SRV_OFFER_VRFY	0x0010	/* offer VRFY (not yet used) */
-#define SRV_OFFER_EXPN	0x0020	/* offer EXPN */
-#define SRV_OFFER_VERB	0x0040	/* offer VERB */
-#define SRV_OFFER_DSN	0x0080	/* offer DSN */
+#define SRV_NONE	0x00000000	/* none... */
+#define SRV_OFFER_TLS	0x00000001	/* offer STARTTLS */
+#define SRV_VRFY_CLT	0x00000002	/* request a cert */
+#define SRV_OFFER_AUTH	0x00000004	/* offer AUTH */
+#define SRV_OFFER_ETRN	0x00000008	/* offer ETRN */
+#define SRV_OFFER_VRFY	0x00000010	/* offer VRFY (not yet used) */
+#define SRV_OFFER_EXPN	0x00000020	/* offer EXPN */
+#define SRV_OFFER_VERB	0x00000040	/* offer VERB */
+#define SRV_OFFER_DSN	0x00000080	/* offer DSN */
 #if PIPELINING
-# define SRV_OFFER_PIPE	0x0100	/* offer PIPELINING */
+# define SRV_OFFER_PIPE	0x00000100	/* offer PIPELINING */
 # if _FFR_NO_PIPE
-#  define SRV_NO_PIPE	0x0200	/* disable PIPELINING, sleep if used */
-# endif /* _FFR_NO_PIPE */
+#  define SRV_NO_PIPE	0x00000200	/* disable PIPELINING, sleep if used */
+# endif
 #endif /* PIPELINING */
-#define SRV_REQ_AUTH	0x0400	/* require AUTH */
-#define SRV_REQ_SEC	0x0800	/* require security - equiv to AuthOptions=p */
-#define SRV_TMP_FAIL	0x1000	/* ruleset caused a temporary failure */
+#define SRV_REQ_AUTH	0x00000400	/* require AUTH */
+#define SRV_REQ_SEC	0x00000800	/* require security - equiv to AuthOptions=p */
+#define SRV_TMP_FAIL	0x00001000	/* ruleset caused a temporary failure */
+#if USE_EAI
+# define SRV_OFFER_EAI	0x00002000	/* offer SMTPUTF8 */
+#endif
+#define SRV_NO_HTTP_CMD	0x00004000	/* always reject HTTP commands */
+#define SRV_BAD_PIPELINE	0x00008000	/* reject bad pipelining (see comment below) */
+#define SRV_REQ_CRLF	0x00010000	/* require CRLF as EOL */
+#define SRV_BARE_LF_421	0x00020000	/* bare LF - drop connection */
+#define SRV_BARE_CR_421	0x00040000	/* bare CR - drop connection */
+#define SRV_BARE_LF_SP	0x00080000
+#define SRV_BARE_CR_SP	0x00100000
 
-static unsigned int	srvfeatures __P((ENVELOPE *, char *, unsigned int));
+static unsigned long	srvfeatures __P((ENVELOPE *, char *, unsigned long));
 
 #define	STOP_ATTACK	((time_t) -1)
 static time_t	checksmtpattack __P((volatile unsigned int *, unsigned int,
@@ -74,8 +89,35 @@ static time_t	checksmtpattack __P((volatile unsigned int *, unsigned int,
 static void	printvrfyaddr __P((ADDRESS *, bool, bool));
 static char	*skipword __P((char *volatile, char *));
 static void	setup_smtpd_io __P((void));
+static struct timeval	*channel_readable __P((SM_FILE_T *, int));
 
 #if SASL
+# ifndef MAX_AUTH_USER_LEN
+#  define MAX_AUTH_USER_LEN 256
+# endif
+# ifndef MAX_AUTH_LOG_LEN
+#  define MAX_AUTH_LOG_LEN 64
+# endif
+static void get_sasl_user __P((char *, unsigned int, const char *, char *out, size_t));
+# define RESET_AUTH_FAIL_LOG_USER	\
+	do	\
+	{	\
+		(void) memset(auth_user, 0, sizeof(auth_user));	\
+		(void) memset(auth_user_tmp, 0, sizeof(auth_user_tmp));	\
+		auth_user_len = 0;	\
+	} while (0)
+# define SET_AUTH_USER_TMP(s, len)	\
+	do	\
+	{	\
+		auth_user_len = SM_MIN(len, MAX_AUTH_USER_LEN-1);	\
+		(void) memcpy(auth_user_tmp, s, auth_user_len);	\
+	} while (0)
+# define SET_AUTH_USER	\
+	get_sasl_user(auth_user_tmp, auth_user_len, auth_type, auth_user, sizeof(auth_user))
+# define SET_AUTH_USER_CONDITIONALLY	\
+		if ('\0' == auth_user[0])	\
+			SET_AUTH_USER;
+# define LOG_AUTH_FAIL_USER ", user=", (int)MAX_AUTH_LOG_LEN, auth_user
 # if SASL >= 20000
 static int reset_saslconn __P((sasl_conn_t **_conn, char *_hostname,
 				char *_remoteip, char *_localip,
@@ -84,6 +126,7 @@ static int reset_saslconn __P((sasl_conn_t **_conn, char *_hostname,
 # define RESET_SASLCONN	\
 	do							\
 	{							\
+		RESET_AUTH_FAIL_LOG_USER;			\
 		result = reset_saslconn(&conn, AuthRealm, remoteip, \
 					localip, auth_id, &ext_ssf); \
 		if (result != SASL_OK)				\
@@ -98,6 +141,7 @@ static int reset_saslconn __P((sasl_conn_t **_conn, char *_hostname,
 # define RESET_SASLCONN	\
 	do							\
 	{							\
+		RESET_AUTH_FAIL_LOG_USER;			\
 		result = reset_saslconn(&conn, AuthRealm, &saddr_r, \
 					&saddr_l, &ext_ssf);	\
 		if (result != SASL_OK)				\
@@ -106,6 +150,10 @@ static int reset_saslconn __P((sasl_conn_t **_conn, char *_hostname,
 
 # endif /* SASL >= 20000 */
 #endif /* SASL */
+
+#if !defined(RESET_AUTH_FAIL_LOG_USER)
+# define RESET_AUTH_FAIL_LOG_USER
+#endif
 
 extern ENVELOPE	BlankEnvelope;
 
@@ -119,11 +167,71 @@ extern ENVELOPE	BlankEnvelope;
 		macdefine(&e->e_macro, A_TEMP, macid("{nbadrcpts}"), buf); \
 	} while (0)
 
-#define SKIP_SPACE(s)	while (isascii(*s) && isspace(*s))	\
+#define SKIP_SPACE(s)	while (SM_ISSPACE(*s))	\
 				(s)++
 
+#if USE_EAI
 /*
-**  PARSE_ESMTP_ARGS -- parse EMSTP arguments (for MAIL, RCPT)
+**  ADDR_IS_ASCII -- check whether a string (address) is ASCII
+**
+**	Parameters:
+**		str -- a string
+**
+**	Returns:
+**		TRUE iff str is non-NULL and points to only ASCII
+*/
+
+bool
+addr_is_ascii(str)
+	const char *str;
+{
+	while (str != NULL && *str != '\0' && isascii((unsigned char)*str))
+		str++;
+	return (str != NULL && *str == '\0');
+}
+
+/*
+**  STR_IS_PRINT -- check whether a string is printable ASCII
+**
+**	Parameters:
+**		str -- a string
+**
+**	Returns:
+**		TRUE iff str is non-NULL and points to only printable ASCII
+*/
+
+bool
+str_is_print(str)
+	const char *str;
+{
+	while (str != NULL && *str != '\0' && *str >= ' ' && (unsigned char)*str < 127)
+		str++;
+	return (str != NULL && *str == '\0');
+}
+
+
+# define CHECK_UTF8_ADDR(a, q)	\
+	do	\
+	{	\
+		q = NULL;	\
+		if (addr_is_ascii(a))	\
+			break;	\
+		if (!SMTP_UTF8)	\
+			break;	\
+		if (!e->e_smtputf8)	\
+			q = "553 5.6.7 Address requires SMTPUTF8";	\
+		else	\
+		{	\
+			char str[MAXNAME];	\
+			dequote_internal_chars(a, str, sizeof(str));	\
+			if (!utf8_valid(str, strlen(str)) && SMTP_UTF8 <= 1) \
+				q = "553 5.6.7 Address not valid UTF8";	\
+		}	\
+	} while (0)
+#endif /* USE_EAI */
+
+/*
+**  PARSE_ESMTP_ARGS -- parse ESMTP arguments (for MAIL, RCPT)
 **
 **	Parameters:
 **		e -- the envelope
@@ -210,7 +318,7 @@ parse_esmtp_args(e, addr_st, p, delimptr, which, args, esmtp_args)
 **  ADDRCPT -- Add a rcpt to sendq list
 **
 **	Parameters:
-**		rcpt -- rcpt
+**		rcpt -- rcpt [i]
 **		sendq -- a pointer to the head of a queue to put
 **			these people into.
 **		e -- the envelope in which to add these recipients.
@@ -240,6 +348,7 @@ addrcpt(rcpt, sendq, e)
 	SM_TRY
 	{
 		macdefine(&e->e_macro, A_PERM, macid("{addr_type}"), "e b");
+/* XXX rcpt must be [i] */
 		a = parseaddr(rcpt, NULLADDR, RF_COPYALL, ' ', NULL, e, true);
 		if (a == NULL)
 			return 0;
@@ -330,7 +439,7 @@ rcptmods(rcpt, e)
 	SM_REQUIRE(e != NULL);
 
 	fl = macvalue(macid("{rcpt_flags}"), e);
-	if (fl == NULL || *fl == '\0')
+	if (SM_IS_EMPTY(fl))
 		return;
 	if (tTd(25, 1))
 		sm_dprintf("rcptmods: rcpt=%s, flags=%s\n", rcpt->q_paddr, fl);
@@ -371,6 +480,90 @@ rcptmods(rcpt, e)
 #else /* _FFR_RCPTFLAGS */
 # define rcptmods(a, e)
 #endif /* _FFR_RCPTFLAGS */
+
+#if _FFR_8BITENVADDR
+
+/*
+**  SEP_ARGS -- separate address and argument string for MAIL/RCPT command
+**
+**	Parameters:
+**		args -- arguments (converted to and from internal format)
+**		orig -- string after command (original data)
+**		id -- envelope id (for logging only)
+**		addr -- for logging only: address (original data)
+**
+**	Returns:
+**		nothing
+*/
+
+static void sep_args __P((char *, char *, const char *, const char *));
+
+static void
+sep_args(args, orig, id, addr)
+	char *args;
+	char *orig;
+	const char *id;
+	const char *addr;
+{
+	int lr, lo;
+	char *q;
+
+	lr = strlen(args);
+	lo = strlen(orig);
+	if (lr >= lo)
+	{
+		sm_syslog(LOG_ERR, id,
+			"ERROR=ARGS_NOT_FOUND, address='%s', rest='%s', orig='%s', strlen(rest)=%d, strlen(orig)=%d",
+			addr, args, orig, lr, lo);
+		return;
+	}
+
+	q = orig + (lo - lr);
+	if (!(q > orig && *--q == ' '))
+	{
+		sm_syslog(LOG_INFO, id,
+			"ERROR=ARGS_DO_NOT_MATCH, address='%s', rest='%s', orig='%s', q='%s', strlen(rest)=%d, strlen(orig)=%d, cmp=%d",
+			addr, args, orig, q, lr, lo, strcmp(args, q));
+		return;
+	}
+
+	for (; q > orig && *q == ' '; q--)
+		*q = '\0';
+}
+#endif /* _FFR_8BITENVADDR */
+
+/*
+**  CHANNEL_READBLE -- determine if data is readable from the SMTP channel
+**
+**	Parameters:
+**		channel -- connect channel for reading
+**		timeout -- how long to pause for data in milliseconds
+**
+**	Returns:
+**		timeval contained how long we waited if data detected,
+**			NULL otherwise
+*/
+
+static struct timeval *
+channel_readable(channel, timeout)
+	SM_FILE_T *channel;
+	int timeout;
+{
+	struct timeval bp, ep; /* {begin,end} pause */
+	static struct timeval tp; /* total pause */
+	int eoftest;
+
+	/* check if data is on the channel during the pause */
+	gettimeofday(&bp, NULL);
+	if ((eoftest = sm_io_getc(channel, timeout)) != SM_IO_EOF)
+	{
+		gettimeofday(&ep, NULL);
+		sm_io_ungetc(channel, SM_TIME_DEFAULT, eoftest);
+		timersub(&ep, &bp, &tp);
+		return &tp;
+	}
+	return NULL;
+}
 
 /*
 **  SMTP -- run the SMTP protocol.
@@ -417,10 +610,10 @@ struct cmd
 #define CMDETRN	12	/* etrn -- flush queue */
 #if SASL
 # define CMDAUTH	13	/* auth -- SASL authenticate */
-#endif /* SASL */
+#endif
 #if STARTTLS
 # define CMDSTLS	14	/* STARTTLS -- start TLS session */
-#endif /* STARTTLS */
+#endif
 /* non-standard commands */
 #define CMDVERB	17	/* verb -- go into verbose mode */
 /* unimplemented commands from RFC 821 */
@@ -456,10 +649,10 @@ static struct cmd	CmdTab[] =
 	{ "turn",	CMDUNIMPL	},
 #if SASL
 	{ "auth",	CMDAUTH,	},
-#endif /* SASL */
+#endif
 #if STARTTLS
 	{ "starttls",	CMDSTLS,	},
-#endif /* STARTTLS */
+#endif
     /* remaining commands are here only to trap and log attempts to use them */
 	{ "showq",	CMDDBGQSHOW	},
 	{ "debug",	CMDDBGDEBUG	},
@@ -472,19 +665,19 @@ static char	*CurSmtpClient;		/* who's at the other end of channel */
 
 #ifndef MAXBADCOMMANDS
 # define MAXBADCOMMANDS 25	/* maximum number of bad commands */
-#endif /* ! MAXBADCOMMANDS */
+#endif
 #ifndef MAXHELOCOMMANDS
 # define MAXHELOCOMMANDS 3	/* max HELO/EHLO commands before slowdown */
-#endif /* ! MAXHELOCOMMANDS */
+#endif
 #ifndef MAXVRFYCOMMANDS
 # define MAXVRFYCOMMANDS 6	/* max VRFY/EXPN commands before slowdown */
-#endif /* ! MAXVRFYCOMMANDS */
+#endif
 #ifndef MAXETRNCOMMANDS
 # define MAXETRNCOMMANDS 8	/* max ETRN commands before slowdown */
-#endif /* ! MAXETRNCOMMANDS */
+#endif
 #ifndef MAXTIMEOUT
 # define MAXTIMEOUT (4 * 60)	/* max timeout for bad commands */
-#endif /* ! MAXTIMEOUT */
+#endif
 
 /*
 **  Maximum shift value to compute timeout for bad commands.
@@ -493,10 +686,10 @@ static char	*CurSmtpClient;		/* who's at the other end of channel */
 
 #ifndef MAXSHIFT
 # define MAXSHIFT 8
-#endif /* ! MAXSHIFT */
+#endif
 #if MAXSHIFT > 31
- ERROR _MAXSHIFT > 31 is invalid
-#endif /* MAXSHIFT */
+# error "MAXSHIFT > 31 is invalid"
+#endif
 
 
 #if MAXBADCOMMANDS > 0
@@ -514,7 +707,7 @@ static char	*CurSmtpClient;		/* who's at the other end of channel */
 #if SM_HEAP_CHECK
 static SM_DEBUG_T DebugLeakSmtp = SM_DEBUG_INITIALIZER("leak_smtp",
 	"@(#)$Debug: leak_smtp - trace memory leaks during SMTP processing $");
-#endif /* SM_HEAP_CHECK */
+#endif
 
 typedef struct
 {
@@ -532,7 +725,7 @@ typedef struct
 	char		*sm_quarmsg;	/* carry quarantining across messages */
 } SMTP_T;
 
-static bool	smtp_data __P((SMTP_T *, ENVELOPE *));
+static bool	smtp_data __P((SMTP_T *, ENVELOPE *, bool));
 
 #define MSG_TEMPFAIL "451 4.3.2 Please try again later"
 
@@ -722,12 +915,31 @@ do								\
 #else
 # define auth_active	false
 #endif
+#if USE_EAI
+#define GET_PROTOCOL()					\
+	(e->e_smtputf8					\
+	    ? (auth_active				\
+		? (tls_active ? "UTF8SMTPSA" : "UTF8SMTPA") \
+		: (tls_active ? "UTF8SMTPS"  : "UTF8SMTP")) \
+	    : (auth_active				\
+		? (tls_active ? "ESMTPSA" : "ESMTPA")	\
+		: (tls_active ? "ESMTPS"  : "ESMTP")))
+#else /* USE_EAI */
 #define GET_PROTOCOL()					\
 	(auth_active					\
 	    ? (tls_active ? "ESMTPSA" : "ESMTPA")	\
 	    : (tls_active ? "ESMTPS"  : "ESMTP"))
+#endif /* USE_EAI */
 
-static bool SevenBitInput_Saved;	/* saved version of SevenBitInput */
+#if _FFR_NOREFLECT
+# define SHOWCMDINREPLY(inp) (bitset(PRIV_NOREFLECTION, PrivacyFlags) ? \
+		"(suppressed)" : inp)
+# define SHOWSHRTCMDINREPLY(inp) (bitset(PRIV_NOREFLECTION, PrivacyFlags) ? \
+		"(suppressed)" : shortenstring(inp, MAXSHORTSTR))
+#else
+# define SHOWCMDINREPLY(inp) inp
+# define SHOWSHRTCMDINREPLY(inp) shortenstring(inp, MAXSHORTSTR)
+#endif
 
 void
 smtp(nullserver, d_flags, e)
@@ -769,8 +981,8 @@ smtp(nullserver, d_flags, e)
 	char *args[MAXSMTPARGS];
 	char inp[MAXINPLINE];
 #if MAXINPLINE < MAXLINE
- ERROR _MAXINPLINE must NOT be less than _MAXLINE: MAXINPLINE < MAXLINE
-#endif /* MAXINPLINE < MAXLINE */
+# error "MAXINPLINE must NOT be less than MAXLINE"
+#endif
 	char cmdbuf[MAXLINE];
 #if SASL
 	sasl_conn_t *conn;
@@ -781,6 +993,8 @@ smtp(nullserver, d_flags, e)
 	volatile int authenticating;
 	char *user;
 	char *in, *out2;
+	char auth_user[MAX_AUTH_USER_LEN], auth_user_tmp[MAX_AUTH_USER_LEN];
+	unsigned int auth_user_len;
 # if SASL >= 20000
 	char *auth_id = NULL;
 	const char *out;
@@ -801,23 +1015,24 @@ smtp(nullserver, d_flags, e)
 	char *mechlist;
 	volatile unsigned int n_mechs;
 	unsigned int len;
-#else /* SASL */
 #endif /* SASL */
 	int r;
 #if STARTTLS
 	int rfd, wfd;
 	volatile bool tls_active = false;
 	volatile bool smtps = bitnset(D_SMTPS, d_flags);
+	bool gotostarttls = false;
 	bool saveQuickAbort;
 	bool saveSuprErrs;
 	time_t tlsstart;
+	int ssl_err, tlsret;
+	int save_errno;
+	extern int TLSsslidx;
 #endif /* STARTTLS */
-	volatile unsigned int features;
-#if PIPELINING
-# if _FFR_NO_PIPE
+	volatile unsigned long features;
+#if PIPELINING && _FFR_NO_PIPE
 	int np_log = 0;
-# endif /* _FFR_NO_PIPE */
-#endif /* PIPELINING */
+#endif
 	volatile time_t log_delay = (time_t) 0;
 #if MILTER
 	volatile bool milter_cmd_done, milter_cmd_safe;
@@ -830,15 +1045,16 @@ smtp(nullserver, d_flags, e)
 	size_t inplen;
 #if _FFR_BADRCPT_SHUTDOWN
 	int n_badrcpts_adj;
-#endif /* _FFR_BADRCPT_SHUTDOWN */
+#endif
+	bool gotodoquit = false;
 
-	SevenBitInput_Saved = SevenBitInput;
+	RESET_AUTH_FAIL_LOG_USER;
 	smtp.sm_nrcpts = 0;
 #if MILTER
 	smtp.sm_milterize = (nullserver == NULL);
 	smtp.sm_milterlist = false;
 	addr = NULL;
-#endif /* MILTER */
+#endif
 
 	/* setup I/O fd correctly for the SMTP server */
 	setup_smtpd_io();
@@ -871,11 +1087,19 @@ smtp(nullserver, d_flags, e)
 #if PIPELINING
 	/* auto-flush output when reading input */
 	(void) sm_io_autoflush(InChannel, OutChannel);
-#endif /* PIPELINING */
+#endif
 
 	sm_setproctitle(true, e, "server %s startup", CurSmtpClient);
 
-	/* Set default features for server. */
+	maps_reset_chged("server:smtp");
+
+	/*
+	**  Set default features for server.
+	**
+	**  Changing SRV_BARE_LF_421 | SRV_BARE_CR_421 below also
+	**  requires changing srvfeatures() variant code.
+	*/
+
 	features = ((bitset(PRIV_NOETRN, PrivacyFlags) ||
 		     bitnset(D_NOETRN, d_flags)) ? SRV_NONE : SRV_OFFER_ETRN)
 		| (bitnset(D_AUTHREQ, d_flags) ? SRV_REQ_AUTH : SRV_NONE)
@@ -892,12 +1116,17 @@ smtp(nullserver, d_flags, e)
 #endif /* SASL */
 #if PIPELINING
 		| SRV_OFFER_PIPE
-#endif /* PIPELINING */
+#endif
+		| SRV_BAD_PIPELINE
 #if STARTTLS
 		| (bitnset(D_NOTLS, d_flags) ? SRV_NONE : SRV_OFFER_TLS)
 		| (bitset(TLS_I_NO_VRFY, TLS_Srv_Opts) ? SRV_NONE
 						       : SRV_VRFY_CLT)
-#endif /* STARTTLS */
+#endif
+#if USE_EAI
+		| (SMTP_UTF8 ? SRV_OFFER_EAI : 0)
+#endif
+		| SRV_REQ_CRLF | SRV_BARE_LF_421 | SRV_BARE_CR_421
 		;
 	if (nullserver == NULL)
 	{
@@ -912,15 +1141,13 @@ smtp(nullserver, d_flags, e)
 		}
 		else
 		{
-#if PIPELINING
-# if _FFR_NO_PIPE
+#if PIPELINING && _FFR_NO_PIPE
 			if (bitset(SRV_NO_PIPE, features))
 			{
 				/* for consistency */
 				features &= ~SRV_OFFER_PIPE;
 			}
-# endif /* _FFR_NO_PIPE */
-#endif /* PIPELINING */
+#endif /* PIPELINING && _FFR_NO_PIPE */
 #if SASL
 			if (bitset(SRV_REQ_SEC, features))
 				SASLOpts |= SASL_SEC_NOPLAINTEXT;
@@ -931,8 +1158,10 @@ smtp(nullserver, d_flags, e)
 	}
 	else if (strncmp(nullserver, "421 ", 4) == 0)
 	{
+		/* Can't use ("%s", ...) due to message() requirements */
 		message(nullserver);
-		goto doquit;
+		gotodoquit = true;
+		goto cmdloop;
 	}
 
 	e->e_features = features;
@@ -985,7 +1214,7 @@ smtp(nullserver, d_flags, e)
 		if (in != NULL && (
 #   if NETINET6
 		    strcmp(in, "inet6") == 0 ||
-#   endif /* NETINET6 */
+#   endif
 		    strcmp(in, "inet") == 0))
 		{
 			SOCKADDR_LEN_T addrsize;
@@ -1056,7 +1285,7 @@ smtp(nullserver, d_flags, e)
 # if 0
 		macdefine(&BlankEnvelope.e_macro, A_PERM,
 			macid("{auth_author}"), NULL);
-# endif /* 0 */
+# endif
 
 		/* set properties */
 		(void) memset(&ssp, '\0', sizeof(ssp));
@@ -1134,7 +1363,8 @@ smtp(nullserver, d_flags, e)
 			/* arrange to ignore send list */
 			e->e_sendqueue = NULL;
 			lognullconnection = false;
-			goto doquit;
+			gotodoquit = true;
+			goto cmdloop;
 		}
 	}
 
@@ -1151,7 +1381,7 @@ smtp(nullserver, d_flags, e)
 		response = milter_connect(q, RealHostAddr, e, &state);
 		switch (state)
 		{
-#if _FFR_MILTER_CONNECT_REPLYCODE
+# if _FFR_MILTER_CONNECT_REPLYCODE
 		  case SMFIR_REPLYCODE:
 			if (*response == '5')
 			{
@@ -1199,7 +1429,8 @@ smtp(nullserver, d_flags, e)
 
 				/* arrange to ignore send list */
 				e->e_sendqueue = NULL;
-				goto doquit;
+				gotodoquit = true;
+				goto cmdloop;
 			}
 			else
 			{
@@ -1215,9 +1446,9 @@ smtp(nullserver, d_flags, e)
 				break;
 			}
 
-#else /* _FFR_MILTER_CONNECT_REPLYCODE */
+# else /* _FFR_MILTER_CONNECT_REPLYCODE */
 		  case SMFIR_REPLYCODE:	/* REPLYCODE shouldn't happen */
-#endif /* _FFR_MILTER_CONNECT_REPLYCODE */
+# endif /* _FFR_MILTER_CONNECT_REPLYCODE */
 		  case SMFIR_REJECT:
 			if (MilterLogLevel > 3)
 				sm_syslog(LOG_INFO, e->e_id,
@@ -1252,7 +1483,8 @@ smtp(nullserver, d_flags, e)
 
 			/* arrange to ignore send list */
 			e->e_sendqueue = NULL;
-			goto doquit;
+			gotodoquit = true;
+			goto cmdloop;
 		}
 		if (response != NULL)
 			sm_free(response);
@@ -1267,7 +1499,7 @@ smtp(nullserver, d_flags, e)
 	if (
 #if STARTTLS
 	    !smtps &&
-#endif /* STARTTLS */
+#endif
 	    *greetcode == '2' && nullserver == NULL)
 	{
 		time_t msecs = 0;
@@ -1287,46 +1519,23 @@ smtp(nullserver, d_flags, e)
 
 		if (msecs > 0)
 		{
-			int fd;
-			fd_set readfds;
-			struct timeval timeout;
-			struct timeval bp, ep, tp; /* {begin,end,total}pause */
-			int eoftest;
+			struct timeval *tp; /* total pause */
 
-			/* pause for a moment */
-			timeout.tv_sec = msecs / 1000;
-			timeout.tv_usec = (msecs % 1000) * 1000;
-
-			/* Obey RFC 2821: 4.3.5.2: 220 timeout of 5 minutes */
-			if (timeout.tv_sec >= 300)
-			{
-				timeout.tv_sec = 300;
-				timeout.tv_usec = 0;
-			}
+			/* Obey RFC 2821: 4.5.3.2: 220 timeout of 5 minutes (300 seconds) */
+			if (msecs >= 300000)
+				msecs = 300000;
 
 			/* check if data is on the socket during the pause */
-			fd = sm_io_getinfo(InChannel, SM_IO_WHAT_FD, NULL);
-			FD_ZERO(&readfds);
-			SM_FD_SET(fd, &readfds);
-			gettimeofday(&bp, NULL);
-			if (select(fd + 1, FDSET_CAST &readfds,
-			    NULL, NULL, &timeout) > 0 &&
-			    FD_ISSET(fd, &readfds) &&
-			    (eoftest = sm_io_getc(InChannel, SM_TIME_DEFAULT))
-			    != SM_IO_EOF)
+			if ((tp = channel_readable(InChannel, msecs)) != NULL)
 			{
-				sm_io_ungetc(InChannel, SM_TIME_DEFAULT,
-					     eoftest);
-				gettimeofday(&ep, NULL);
-				timersub(&ep, &bp, &tp);
 				greetcode = "554";
 				nullserver = "Command rejected";
 				sm_syslog(LOG_INFO, e->e_id,
 					  "rejecting commands from %s [%s] due to pre-greeting traffic after %d seconds",
 					  peerhostname,
 					  anynet_ntoa(&RealHostAddr),
-					  (int) tp.tv_sec +
-						(tp.tv_usec >= 500000 ? 1 : 0)
+					  (int) tp->tv_sec +
+						(tp->tv_usec >= 500000 ? 1 : 0)
 					 );
 			}
 		}
@@ -1336,8 +1545,18 @@ smtp(nullserver, d_flags, e)
 	/* If this an smtps connection, start TLS now */
 	if (smtps)
 	{
+		if (!tls_ok_srv || srv_ctx == NULL)
+		{
+			sm_syslog(LOG_ERR, e->e_id,
+				"smtps: TLS not available, exiting");
+			exit(EX_CONFIG);
+		}
 		Errors = 0;
-		goto starttls;
+		first = true;
+		gothello = false;
+		smtp.sm_gotmail = false;
+		gotostarttls = true;
+		goto cmdloop;
 	}
 
   greeting:
@@ -1369,14 +1588,14 @@ smtp(nullserver, d_flags, e)
 	while ((id = p) != NULL && (p = strchr(id, '\n')) != NULL)
 	{
 		*p++ = '\0';
-		if (isascii(*id) && isspace(*id))
+		if (SM_ISSPACE(*id))
 			id++;
 		(void) sm_strlcpyn(cmdbuf, sizeof(cmdbuf), 2, greetcode, "-%s");
 		message(cmdbuf, id);
 	}
 	if (id != NULL)
 	{
-		if (isascii(*id) && isspace(*id))
+		if (SM_ISSPACE(*id))
 			id++;
 		(void) sm_strlcpyn(cmdbuf, sizeof(cmdbuf), 2, greetcode, " %s");
 		message(cmdbuf, id);
@@ -1399,6 +1618,8 @@ smtp(nullserver, d_flags, e)
 	smtp.sm_gotmail = false;
 	for (;;)
 	{
+
+  cmdloop:
 	    SM_TRY
 	    {
 		QuickAbort = false;
@@ -1409,13 +1630,26 @@ smtp(nullserver, d_flags, e)
 		e->e_flags &= ~(EF_VRFYONLY|EF_GLOBALERRS);
 #if MILTER
 		milter_cmd_fail = false;
-#endif /* MILTER */
+#endif
 
 		/* setup for the read */
 		e->e_to = NULL;
 		Errors = 0;
 		FileName = NULL;
 		(void) sm_io_flush(smioout, SM_TIME_DEFAULT);
+
+		if (gotodoquit)
+		{
+			gotodoquit = false;
+			goto doquit;
+		}
+#if STARTTLS
+		if (gotostarttls)
+		{
+			gotostarttls = false;
+			goto starttls;
+		}
+#endif
 
 		/* read the input line */
 		SmtpPhase = "server cmd read";
@@ -1437,7 +1671,7 @@ smtp(nullserver, d_flags, e)
 #if MILTER
 			/* close out milter filters */
 			milter_quit(e);
-#endif /* MILTER */
+#endif
 
 			message("421 4.4.1 %s Lost input channel from %s",
 				MyHostName, CurSmtpClient);
@@ -1478,7 +1712,7 @@ smtp(nullserver, d_flags, e)
 		}
 #endif /* SASL */
 
-		if (first)
+		if (first || bitset(SRV_NO_HTTP_CMD, features))
 		{
 			size_t cmdlen;
 			int idx;
@@ -1492,11 +1726,14 @@ smtp(nullserver, d_flags, e)
 				cmdlen = strlen(http_cmd);
 				if (cmdlen < inplen &&
 				    sm_strncasecmp(inp, http_cmd, cmdlen) == 0 &&
-				    isascii(inp[cmdlen]) && isspace(inp[cmdlen]))
+				    SM_ISSPACE(inp[cmdlen]))
 				{
 					/* Open proxy, drop it */
-					message("421 4.7.0 %s Rejecting open proxy %s",
-						MyHostName, CurSmtpClient);
+					message("421 4.7.0 %s %s %s",
+						MyHostName,
+						first ? "Rejecting open proxy"
+							: "HTTP command",
+						CurSmtpClient);
 					sm_syslog(LOG_INFO, e->e_id,
 						  "%s: probable open proxy: command=%.40s",
 						  CurSmtpClient, inp);
@@ -1509,14 +1746,10 @@ smtp(nullserver, d_flags, e)
 		/* clean up end of line */
 		fixcrlf(inp, true);
 
-#if PIPELINING
-# if _FFR_NO_PIPE
+#if PIPELINING && _FFR_NO_PIPE
 		/*
 		**  if there is more input and pipelining is disabled:
 		**	delay ... (and maybe discard the input?)
-		**  XXX this doesn't really work, at least in tests using
-		**  telnet SM_IO_IS_READABLE only returns 1 if there were
-		**  more than 2 input lines available.
 		*/
 
 		if (bitset(SRV_NO_PIPE, features) &&
@@ -1528,9 +1761,7 @@ smtp(nullserver, d_flags, e)
 					   CurSmtpClient);
 			sleep(1);
 		}
-
-# endif /* _FFR_NO_PIPE */
-#endif /* PIPELINING */
+#endif /* PIPELINING && _FFR_NO_PIPE */
 
 #if SASL
 		if (authenticating == SASL_PROC_AUTH)
@@ -1572,16 +1803,18 @@ smtp(nullserver, d_flags, e)
 					inp);
 # if SASL >= 20000
 				sm_free(in);
-# endif /* SASL >= 20000 */
+# endif
 				RESET_SASLCONN;
 				continue;
 			}
 
 # if SASL >= 20000
+			SET_AUTH_USER_TMP(in, inlen);
 			result = sasl_server_step(conn,	in, inlen,
 						  &out, &outlen);
 			sm_free(in);
 # else /* SASL >= 20000 */
+			SET_AUTH_USER_TMP(out, outlen);
 			result = sasl_server_step(conn,	out, outlen,
 						  &out, &outlen, &errstr);
 # endif /* SASL >= 20000 */
@@ -1619,10 +1852,10 @@ smtp(nullserver, d_flags, e)
 						  xtextify(user, "<>\")"));
 				}
 
-# if 0
+#  if 0
 				/* get realm? */
 				sasl_getprop(conn, SASL_REALM, (void **) &data);
-# endif /* 0 */
+#  endif
 
 				/* get security strength (features) */
 				result = sasl_getprop(conn, SASL_SSF,
@@ -1691,6 +1924,8 @@ smtp(nullserver, d_flags, e)
 			}
 			else if (result == SASL_CONTINUE)
 			{
+				SET_AUTH_USER;
+
 				len = ENC64LEN(outlen);
 				out2 = xalloc(len);
 				result = sasl_encode64(out, outlen, out2, len,
@@ -1717,26 +1952,35 @@ smtp(nullserver, d_flags, e)
 				}
 # if SASL >= 20000
 				sm_free(out2);
-# endif /* SASL >= 20000 */
+# endif
 			}
 			else
 			{
-				/* not SASL_OK or SASL_CONT */
-				message("535 5.7.0 authentication failed");
-				if (LogLevel > 9)
-					sm_syslog(LOG_WARNING, e->e_id,
-						  "AUTH failure (%s): %s (%d) %s, relay=%.100s",
-						  auth_type,
-						  sasl_errstring(result, NULL,
-								 NULL),
-						  result,
+
 # if SASL >= 20000
-						  sasl_errdetail(conn),
-# else /* SASL >= 20000 */
-						  errstr == NULL ? "" : errstr,
-# endif /* SASL >= 20000 */
-						  CurSmtpClient);
-				RESET_SASLCONN;
+#  define SASLERR sasl_errdetail(conn)
+# else
+#  define SASLERR errstr == NULL ? "" : errstr
+# endif
+#define LOGAUTHFAIL	\
+	do	\
+	{	\
+		SET_AUTH_USER_CONDITIONALLY	\
+		message("535 5.7.0 authentication failed");	\
+		if (LogLevel >= 9)	\
+			sm_syslog(LOG_WARNING, e->e_id,	\
+				  "AUTH failure (%s): %s (%d) %s%s%.*s, relay=%.100s",	\
+				  (auth_type != NULL) ? auth_type : "unknown", \
+				  sasl_errstring(result, NULL, NULL),	\
+				  result,	\
+				  SASLERR, \
+				  LOG_AUTH_FAIL_USER,	\
+				  CurSmtpClient);	\
+		RESET_SASLCONN;	\
+	} while (0)
+
+
+				LOGAUTHFAIL;
 				authenticating = SASL_NOT_AUTH;
 			}
 		}
@@ -1754,11 +1998,11 @@ smtp(nullserver, d_flags, e)
 			sm_syslog(LOG_INFO, e->e_id, "<-- %s", inp);
 
 		/* break off command */
-		for (p = inp; isascii(*p) && isspace(*p); p++)
+		for (p = inp; SM_ISSPACE(*p); p++)
 			continue;
 		cmd = cmdbuf;
 		while (*p != '\0' &&
-		       !(isascii(*p) && isspace(*p)) &&
+		       !(SM_ISSPACE(*p)) &&
 		       cmd < &cmdbuf[sizeof(cmdbuf) - 2])
 			*cmd++ = *p++;
 		*cmd = '\0';
@@ -1769,7 +2013,7 @@ smtp(nullserver, d_flags, e)
 		/* decode command */
 		for (c = CmdTab; c->cmd_name != NULL; c++)
 		{
-			if (sm_strcasecmp(c->cmd_name, cmdbuf) == 0)
+			if (SM_STRCASEEQ(c->cmd_name, cmdbuf))
 				break;
 		}
 
@@ -1849,10 +2093,15 @@ smtp(nullserver, d_flags, e)
 				if (nullserver != NULL)
 				{
 					if (ISSMTPREPLY(nullserver))
+					{
+						/* Can't use ("%s", ...) due to usrerr() requirements */
 						usrerr(nullserver);
+					}
 					else
+					{
 						usrerr("550 5.0.0 %s",
 						       nullserver);
+					}
 				}
 				else
 					usrerr("452 4.4.5 Insufficient disk space; try again later");
@@ -1870,7 +2119,7 @@ smtp(nullserver, d_flags, e)
 				message("503 5.3.3 AUTH not available");
 				break;
 			}
-			if (authenticating == SASL_IS_AUTH)
+			if (auth_active)
 			{
 				message("503 5.5.0 Already Authenticated");
 				break;
@@ -1902,8 +2151,7 @@ smtp(nullserver, d_flags, e)
 				if (isspace(*q))
 				{
 					*q = '\0';
-					while (*++q != '\0' &&
-					       isascii(*q) && isspace(*q))
+					while (*++q != '\0' && SM_ISSPACE(*q))
 						continue;
 					*(q - 1) = '\0';
 					ismore = (*q != '\0');
@@ -1951,6 +2199,7 @@ smtp(nullserver, d_flags, e)
 				result = sasl_decode64(q, strlen(q), in,
 						       &inlen);
 # endif /* SASL >= 20000 */
+
 				if (result != SASL_OK)
 				{
 					message("501 5.5.4 cannot BASE64 decode '%s'",
@@ -1964,11 +2213,12 @@ smtp(nullserver, d_flags, e)
 					authenticating = SASL_NOT_AUTH;
 # if SASL >= 20000
 					sm_free(in);
-# endif /* SASL >= 20000 */
+# endif
 					in = NULL;
 					inlen = 0;
 					break;
 				}
+				SET_AUTH_USER_TMP(in, inlen);
 			}
 			else
 			{
@@ -1980,33 +2230,19 @@ smtp(nullserver, d_flags, e)
 # if SASL >= 20000
 			result = sasl_server_start(conn, p, in, inlen,
 						   &out, &outlen);
-			if (in != NULL)
-				sm_free(in);
+			SM_FREE(in);
 # else /* SASL >= 20000 */
 			result = sasl_server_start(conn, p, in, inlen,
 						   &out, &outlen, &errstr);
 # endif /* SASL >= 20000 */
 
+			if (p != NULL)
+				auth_type = newstr(p);
 			if (result != SASL_OK && result != SASL_CONTINUE)
 			{
-				message("535 5.7.0 authentication failed");
-				if (LogLevel > 9)
-					sm_syslog(LOG_ERR, e->e_id,
-						  "AUTH failure (%s): %s (%d) %s, relay=%.100s",
-						  p,
-						  sasl_errstring(result, NULL,
-								 NULL),
-						  result,
-# if SASL >= 20000
-						  sasl_errdetail(conn),
-# else /* SASL >= 20000 */
-						  errstr,
-# endif /* SASL >= 20000 */
-						  CurSmtpClient);
-				RESET_SASLCONN;
+				LOGAUTHFAIL;
 				break;
 			}
-			auth_type = newstr(p);
 
 			if (result == SASL_OK)
 			{
@@ -2014,6 +2250,8 @@ smtp(nullserver, d_flags, e)
 				goto authenticated;
 				/* authenticated by the initial response */
 			}
+
+			SET_AUTH_USER;
 
 			/* len is at least 2 */
 			len = ENC64LEN(outlen);
@@ -2040,7 +2278,7 @@ smtp(nullserver, d_flags, e)
 			}
 # if SASL >= 20000
 			sm_free(out2);
-# endif /* SASL >= 20000 */
+# endif
 			break;
 #endif /* SASL */
 
@@ -2057,6 +2295,7 @@ smtp(nullserver, d_flags, e)
 				message("503 5.5.0 TLS not available");
 				break;
 			}
+  starttls:
 			if (!tls_ok_srv)
 			{
 				message("454 4.3.3 TLS not available after start");
@@ -2076,28 +2315,20 @@ smtp(nullserver, d_flags, e)
 				usrerr("454 4.7.0 Please try again later");
 				break;
 			}
-  starttls:
-# if USE_OPENSSL_ENGINE
-			if (!SSLEngineInitialized)
+			if (!TLS_set_engine(SSLEngine, false))
 			{
-				if (!SSL_set_engine(NULL))
-				{
-					sm_syslog(LOG_ERR, NOQID,
-						  "STARTTLS=server, SSL_set_engine=failed");
-					tls_ok_srv = false;
-					message("454 4.3.3 TLS not available right now");
-					break;
-				}
-				else
-					SSLEngineInitialized = true;
+				sm_syslog(LOG_ERR, NOQID,
+					  "STARTTLS=server, engine=%s, TLS_set_engine=failed",
+					  SSLEngine);
+				tls_ok_srv = false;
+				message("454 4.3.3 TLS not available right now");
+				break;
 			}
-# endif /* USE_OPENSSL_ENGINE */
 # if TLS_NO_RSA
 			/*
 			**  XXX do we need a temp key ?
 			*/
-# else /* TLS_NO_RSA */
-# endif /* TLS_NO_RSA */
+# endif
 
 # if TLS_VRFY_PER_CTX
 			/*
@@ -2109,22 +2340,42 @@ smtp(nullserver, d_flags, e)
 			TLS_VERIFY_CLIENT();
 # endif /* TLS_VRFY_PER_CTX */
 
+#define SMTLSFAILED				\
+	do {					\
+		SM_SSL_FREE(srv_ssl);		\
+		goto tls_done;			\
+	} while (0)
+
 			if (srv_ssl != NULL)
 				SSL_clear(srv_ssl);
 			else if ((srv_ssl = SSL_new(srv_ctx)) == NULL)
 			{
 				message("454 4.3.3 TLS not available: error generating SSL handle");
-				if (LogLevel > 8)
-					tlslogerr(LOG_WARNING, "server");
+				tlslogerr(LOG_WARNING, 8, "server");
 				goto tls_done;
 			}
-
-			if (get_tls_se_options(e, srv_ssl, true) != 0)
+# if DANE
+			tlsi_ctx.tlsi_dvc.dane_vrfy_dane_enabled = false;
+			tlsi_ctx.tlsi_dvc.dane_vrfy_chk = DANE_NEVER;
+# endif
+			if (get_tls_se_features(e, srv_ssl, &tlsi_ctx, true)
+			    != EX_OK)
 			{
-				message("454 4.3.3 TLS not available: error setting options");
-				SSL_free(srv_ssl);
-				srv_ssl = NULL;
-				goto tls_done;
+				/* do not offer too much info to client */
+				message("454 4.3.3 TLS currently not available");
+				SMTLSFAILED;
+			}
+			r = SSL_set_ex_data(srv_ssl, TLSsslidx, &tlsi_ctx);
+			if (0 == r)
+			{
+				if (LogLevel > 5)
+				{
+					sm_syslog(LOG_ERR, NOQID,
+						"STARTTLS=server, error: SSL_set_ex_data failed=%d, TLSsslidx=%d",
+						r, TLSsslidx);
+					tlslogerr(LOG_WARNING, 9, "server");
+				}
+				SMTLSFAILED;
 			}
 
 # if !TLS_VRFY_PER_CTX
@@ -2145,61 +2396,64 @@ smtp(nullserver, d_flags, e)
 			    SSL_set_wfd(srv_ssl, wfd) <= 0)
 			{
 				message("454 4.3.3 TLS not available: error set fd");
-				SSL_free(srv_ssl);
-				srv_ssl = NULL;
-				goto tls_done;
+				SMTLSFAILED;
 			}
 			if (!smtps)
 				message("220 2.0.0 Ready to start TLS");
 # if PIPELINING
 			(void) sm_io_flush(OutChannel, SM_TIME_DEFAULT);
-# endif /* PIPELINING */
+# endif
 
 			SSL_set_accept_state(srv_ssl);
 
 			tlsstart = curtime();
-  ssl_retry:
-			if ((r = SSL_accept(srv_ssl)) <= 0)
-			{
-				int i, ssl_err;
-				int save_errno = errno;
 
-				ssl_err = SSL_get_error(srv_ssl, r);
-				i = tls_retry(srv_ssl, rfd, wfd, tlsstart,
+			ssl_err = SSL_ERROR_WANT_READ;
+			save_errno = 0;
+			do
+			{
+				tlsret = tls_retry(srv_ssl, rfd, wfd, tlsstart,
 						TimeOuts.to_starttls, ssl_err,
 						"server");
-				if (i > 0)
-					goto ssl_retry;
-
-				if (LogLevel > 5)
+				if (tlsret <= 0)
 				{
-					unsigned long l;
-					const char *sr;
+					if (LogLevel > 5)
+					{
+						unsigned long l;
+						const char *sr;
 
-					l = ERR_peek_error();
-					sr = ERR_reason_error_string(l);
-					sm_syslog(LOG_WARNING, NOQID,
-						  "STARTTLS=server, error: accept failed=%d, reason=%s, SSL_error=%d, errno=%d, retry=%d, relay=%.100s",
-						  r, sr == NULL ? "unknown"
-								: sr,
-						  ssl_err, save_errno, i,
-						  CurSmtpClient);
-					if (LogLevel > 9)
-						tlslogerr(LOG_WARNING, "server");
+						l = ERR_peek_error();
+						sr = ERR_reason_error_string(l);
+
+						sm_syslog(LOG_WARNING, NOQID,
+							  "STARTTLS=server, error: accept failed=%d, reason=%s, SSL_error=%d, errno=%d, retry=%d, relay=%.100s",
+							  r, sr == NULL ? "unknown"
+									: sr,
+							  ssl_err, save_errno,
+							  tlsret, CurSmtpClient);
+						tlslogerr(LOG_WARNING, 9, "server");
+					}
+					tls_ok_srv = false;
+					SM_SSL_FREE(srv_ssl);
+
+					/*
+					**  according to the next draft of
+					**  RFC 2487 the connection should
+					**  be dropped
+					**
+					**  arrange to ignore any current
+					**  send list
+					*/
+
+					e->e_sendqueue = NULL;
+					goto doquit;
 				}
-				tls_ok_srv = false;
-				SSL_free(srv_ssl);
-				srv_ssl = NULL;
 
-				/*
-				**  according to the next draft of
-				**  RFC 2487 the connection should be dropped
-				*/
-
-				/* arrange to ignore any current send list */
-				e->e_sendqueue = NULL;
-				goto doquit;
-			}
+				r = SSL_accept(srv_ssl);
+				save_errno = 0;
+				if (r <= 0)
+					ssl_err = SSL_get_error(srv_ssl, r);
+			} while (r <= 0);
 
 			/* ignore return code for now, it's in {verify} */
 			(void) tls_get_info(srv_ssl, true,
@@ -2234,6 +2488,7 @@ smtp(nullserver, d_flags, e)
 			SuprErrs = saveSuprErrs;
 
 			tls_ok_srv = false;	/* don't offer STARTTLS again */
+			first = true;
 			n_helo = 0;
 # if SASL
 			if (sasl_ok)
@@ -2278,7 +2533,7 @@ smtp(nullserver, d_flags, e)
 				tls_active = true;
 # if PIPELINING
 				(void) sm_io_autoflush(InChannel, OutChannel);
-# endif /* PIPELINING */
+# endif
 			}
 			else
 			{
@@ -2323,6 +2578,30 @@ smtp(nullserver, d_flags, e)
 			STOP_IF_ATTACK(checksmtpattack(&n_helo, MAXHELOCOMMANDS,
 							true, "HELO/EHLO", e));
 
+			/*
+			**  Despite the fact that the name indicates this
+			**  a PIPELINE related feature, do not enclose
+			**  it in #if PIPELINING so we can protect SMTP
+			**  servers not compiled with PIPELINE support
+			**  from transaction stuffing.
+			*/
+
+			/* check if data is on the socket before the EHLO reply */
+			if (bitset(SRV_BAD_PIPELINE, features) &&
+			    sm_io_getinfo(InChannel, SM_IO_IS_READABLE, NULL) > 0)
+			{
+				sm_syslog(LOG_INFO, e->e_id,
+					"rejecting %s from %s [%s] due to traffic before response",
+					SmtpPhase, CurHostName,
+					anynet_ntoa(&RealHostAddr));
+				usrerr("554 5.5.0 SMTP protocol error");
+				nullserver = "Command rejected";
+#if MILTER
+				smtp.sm_milterize = false;
+#endif
+				break;
+			}
+
 #if 0
 			/* RFC2821 4.1.4 allows duplicate HELO/EHLO */
 			/* check for duplicate HELO/EHLO per RFC 1651 4.2 */
@@ -2343,7 +2622,7 @@ smtp(nullserver, d_flags, e)
 			}
 
 			/* check for long domain name (hides Received: info) */
-			if (strlen(p) > MAXNAME)
+			if (strlen(p) > MAXNAME) /* EAI:ok:EHLO name must be ASCII */
 			{
 				usrerr("501 Invalid domain name");
 				if (LogLevel > 9)
@@ -2452,10 +2731,15 @@ smtp(nullserver, d_flags, e)
 					tempfail = true;
 					smtp.sm_milterize = false;
 					if (response != NULL)
+					{
+						/* Can't use ("%s", ...) due to usrerr() requirements */
 						usrerr(response);
+					}
 					else
+					{
 						message("421 4.7.0 %s closing connection",
 							MyHostName);
+					}
 					/* arrange to ignore send list */
 					e->e_sendqueue = NULL;
 					lognullconnection = false;
@@ -2505,7 +2789,7 @@ smtp(nullserver, d_flags, e)
 #if PIPELINING
 			if (bitset(SRV_OFFER_PIPE, features))
 				message("250-PIPELINING");
-#endif /* PIPELINING */
+#endif
 			if (bitset(SRV_OFFER_EXPN, features))
 			{
 				message("250-EXPN");
@@ -2514,7 +2798,7 @@ smtp(nullserver, d_flags, e)
 			}
 #if MIME8TO7
 			message("250-8BITMIME");
-#endif /* MIME8TO7 */
+#endif
 			if (MaxMessageSize > 0)
 				message("250-SIZE %ld", MaxMessageSize);
 			else
@@ -2522,17 +2806,21 @@ smtp(nullserver, d_flags, e)
 #if DSN
 			if (SendMIMEErrors && bitset(SRV_OFFER_DSN, features))
 				message("250-DSN");
-#endif /* DSN */
+#endif
+#if USE_EAI
+			if (bitset(SRV_OFFER_EAI, features))
+				message("250-SMTPUTF8");
+#endif
 			if (bitset(SRV_OFFER_ETRN, features))
 				message("250-ETRN");
 #if SASL
 			if (sasl_ok && mechlist != NULL && *mechlist != '\0')
 				message("250-AUTH %s", mechlist);
-#endif /* SASL */
+#endif
 #if STARTTLS
 			if (tls_ok_srv && bitset(SRV_OFFER_TLS, features))
 				message("250-STARTTLS");
-#endif /* STARTTLS */
+#endif
 			if (DeliverByMin > 0)
 				message("250-DELIVERBY %ld",
 					(long) DeliverByMin);
@@ -2571,12 +2859,14 @@ smtp(nullserver, d_flags, e)
 			p = skipword(p, "from");
 			if (p == NULL)
 				break;
+			maps_reset_chged("server:MAIL");
 			if (tempfail)
 			{
 				if (LogLevel > 9)
 					sm_syslog(LOG_INFO, e->e_id,
 						  "SMTP MAIL command (%.100s) from %s tempfailed (due to previous checks)",
 						  p, CurSmtpClient);
+				/* Can't use ("%s", ...) due to usrerr() requirements */
 				usrerr(MSG_TEMPFAIL);
 				break;
 			}
@@ -2634,15 +2924,36 @@ smtp(nullserver, d_flags, e)
 		    SM_TRY
 		    {
 			extern char *FullName;
+#if _FFR_8BITENVADDR
+			char *origp;
+			char iaddr[MAXLINE * 2];
+			int len;
+#else
+# define origp	p
+#endif
 
 			QuickAbort = true;
-			SM_FREE_CLR(FullName);
+			SM_FREE(FullName);
+#if _FFR_8BITENVADDR
+			len = sizeof(iaddr);
+			origp = p;
+
+			/* HACK!!!! p is more than the address! */
+			p = quote_internal_chars(p, iaddr, &len, NULL);
+#endif
 
 			/* must parse sender first */
 			delimptr = NULL;
 			setsender(p, e, &delimptr, ' ', false);
 			if (delimptr != NULL && *delimptr != '\0')
+			{
 				*delimptr++ = '\0';
+#if _FFR_8BITENVADDR
+				len = sizeof(iaddr) - (delimptr - iaddr);
+				(void) dequote_internal_chars(delimptr, delimptr, len);
+				sep_args(delimptr, origp, e->e_id, p);
+#endif
+			}
 			if (Errors > 0)
 				sm_exc_raisenew_x(&EtypeQuickAbort, 1);
 
@@ -2686,15 +2997,32 @@ smtp(nullserver, d_flags, e)
 			}
 
 			/* reset to default value */
-			SevenBitInput = SevenBitInput_Saved;
+			e->e_flags &= ~EF_7BITBODY;
 
 			/* now parse ESMTP arguments */
 			e->e_msgsize = 0;
 			addr = p;
-			parse_esmtp_args(e, NULL, p, delimptr, "MAIL", args,
+			parse_esmtp_args(e, NULL, origp, delimptr, "MAIL", args,
 					mail_esmtp_args);
 			if (Errors > 0)
 				sm_exc_raisenew_x(&EtypeQuickAbort, 1);
+
+#if USE_EAI
+			if (e->e_smtputf8)
+			{
+				protocol = GET_PROTOCOL();
+				macdefine(&e->e_macro, A_PERM, 'r', protocol);
+			}
+
+			/* UTF8 addresses are only legal with SMTPUTF8 */
+/* XXX different error if SMTPUTF8 is not enabled? */
+			CHECK_UTF8_ADDR(e->e_from.q_paddr, q);
+			if (q != NULL)
+			{
+				usrerr(q);
+				sm_exc_raisenew_x(&EtypeQuickAbort, 1);
+			}
+#endif
 
 #if SASL
 # if _FFR_AUTH_PASSING
@@ -2723,7 +3051,7 @@ smtp(nullserver, d_flags, e)
 			/* make the "real" sender address available */
 			macdefine(&e->e_macro, A_TEMP, macid("{mail_from}"),
 				  e->e_from.q_paddr);
-#endif /* _FFR_MAIL_MACRO */
+#endif
 			if (rscheck("check_mail", addr,
 				    NULL, e, RSF_RMCOMM|RSF_COUNT, 3,
 				    NULL, e->e_id, NULL, NULL) != EX_OK ||
@@ -2753,7 +3081,7 @@ smtp(nullserver, d_flags, e)
 			    !enoughdiskspace(e->e_msgsize, e)
 #if _FFR_ANY_FREE_FS
 			    && !filesys_free(e->e_msgsize)
-#endif /* _FFR_ANY_FREE_FS */
+#endif
 			   )
 			{
 				/*
@@ -2879,6 +3207,12 @@ smtp(nullserver, d_flags, e)
 			SmtpPhase = "server RCPT";
 		    SM_TRY
 		    {
+#if _FFR_8BITENVADDR
+			char iaddr[MAXLINE * 2];
+			int len;
+			char *origp;
+#endif
+
 			QuickAbort = true;
 			LogUsrErrs = true;
 
@@ -2894,7 +3228,7 @@ smtp(nullserver, d_flags, e)
 			if (!SM_IS_INTERACTIVE(e->e_sendmode)
 #if _FFR_DM_ONE
 			    && (NotFirstDelivery || SM_DM_ONE != e->e_sendmode)
-#endif /* _FFR_DM_ONE */
+#endif
 			   )
 				e->e_flags |= EF_VRFYONLY;
 
@@ -2908,8 +3242,8 @@ smtp(nullserver, d_flags, e)
 			**  as QS_DONTSEND.
 			*/
 
-			if (!(smtp.sm_milterlist && smtp.sm_milterize &&
-			      !bitset(EF_DISCARD, e->e_flags)) &&
+			if (smtp.sm_milterlist && smtp.sm_milterize &&
+			      !bitset(EF_DISCARD, e->e_flags) &&
 			    (smtp.sm_milters.mis_flags &
 			     (MIS_FL_DEL_RCPT|MIS_FL_REJ_RCPT)) != 0)
 				e->e_flags |= EF_VRFYONLY;
@@ -2922,6 +3256,13 @@ smtp(nullserver, d_flags, e)
 				goto rcpt_done;
 			macdefine(&e->e_macro, A_PERM,
 				macid("{addr_type}"), "e r");
+#if _FFR_8BITENVADDR
+			len = sizeof(iaddr);
+			origp = p;
+
+			/* HACK!!!! p is more than the address! */
+			p = quote_internal_chars(p, iaddr, &len, NULL);
+#endif
 			a = parseaddr(p, NULLADDR, RF_COPYALL, ' ', &delimptr,
 				      e, true);
 			macdefine(&e->e_macro, A_PERM,
@@ -2933,9 +3274,24 @@ smtp(nullserver, d_flags, e)
 				usrerr("501 5.0.0 Missing recipient");
 				goto rcpt_done;
 			}
+#if USE_EAI
+			CHECK_UTF8_ADDR(a->q_paddr, q);
+			if (q != NULL)
+			{
+				usrerr(q);
+				goto rcpt_done;
+			}
+#endif
 
 			if (delimptr != NULL && *delimptr != '\0')
+			{
 				*delimptr++ = '\0';
+#if _FFR_8BITENVADDR
+				len = sizeof(iaddr) - (delimptr - iaddr);
+				(void) dequote_internal_chars(delimptr, delimptr, len);
+				sep_args(delimptr, origp, e->e_id, p);
+#endif
+			}
 
 			/* put resulting triple from parseaddr() into macros */
 			if (a->q_mailer != NULL)
@@ -2961,8 +3317,8 @@ smtp(nullserver, d_flags, e)
 				goto rcpt_done;
 
 			/* now parse ESMTP arguments */
-			addr = p;
-			parse_esmtp_args(e, a, p, delimptr, "RCPT", args,
+			addr = sm_rpool_strdup_x(e->e_rpool, p);
+			parse_esmtp_args(e, a, origp, delimptr, "RCPT", args,
 					rcpt_esmtp_args);
 			if (Errors > 0)
 				goto rcpt_done;
@@ -3081,8 +3437,8 @@ smtp(nullserver, d_flags, e)
 			/* Is this needed? */
 #if !MILTER
 		rcpt_done:
-#endif /* !MILTER */
-		
+#endif
+
 			macdefine(&e->e_macro, A_PERM,
 				macid("{rcpt_mailer}"), NULL);
 			macdefine(&e->e_macro, A_PERM,
@@ -3161,7 +3517,8 @@ smtp(nullserver, d_flags, e)
 
 		  case CMDDATA:		/* data -- text of mail */
 			DELAY_CONN("DATA");
-			if (!smtp_data(&smtp, e))
+			if (!smtp_data(&smtp, e,
+					bitset(SRV_BAD_PIPELINE, features)))
 				goto doquit;
 			break;
 
@@ -3226,7 +3583,7 @@ smtp(nullserver, d_flags, e)
 			vrfyqueue = NULL;
 			if (vrfy)
 				e->e_flags |= EF_VRFYONLY;
-			while (*p != '\0' && isascii(*p) && isspace(*p))
+			while (*p != '\0' && SM_ISSPACE(*p))
 				p++;
 			if (*p == '\0')
 			{
@@ -3308,6 +3665,7 @@ smtp(nullserver, d_flags, e)
 					sm_syslog(LOG_INFO, e->e_id,
 						  "SMTP ETRN command (%.100s) from %s tempfailed (due to previous checks)",
 						  p, CurSmtpClient);
+				/* Can't use ("%s", ...) due to usrerr() requirements */
 				usrerr(MSG_TEMPFAIL);
 				break;
 			}
@@ -3393,10 +3751,31 @@ smtp(nullserver, d_flags, e)
 			help(p, e);
 			break;
 
+#define CHECK_OTHER(type) do	\
+	{							\
+		bool saveQuickAbort = QuickAbort;		\
+		extern char MsgBuf[];				\
+		int rsc;					\
+		QuickAbort = false;				\
+		if ((rsc = rscheck("check_other", inp, type, e,	\
+			    RSF_UNSTRUCTURED, 3, NULL, NOQID, NULL, NULL)) \
+			!= EX_OK ||				\
+		    Errors > 0)					\
+		{						\
+			if (strncmp(MsgBuf, "421 ", 4) == 0)	\
+			{					\
+				e->e_sendqueue = NULL;		\
+				goto doquit;			\
+			}					\
+		}						\
+		QuickAbort = saveQuickAbort;			\
+	} while (0)
+
 		  case CMDNOOP:		/* noop -- do nothing */
 			DELAY_CONN("NOOP");
 			STOP_IF_ATTACK(checksmtpattack(&n_noop, MaxNOOPCommands,
 							true, "NOOP", e));
+			CHECK_OTHER("2");
 			message("250 2.0.0 OK");
 			break;
 
@@ -3404,7 +3783,7 @@ smtp(nullserver, d_flags, e)
 			message("221 2.0.0 %s closing connection", MyHostName);
 #if PIPELINING
 			(void) sm_io_flush(OutChannel, SM_TIME_DEFAULT);
-#endif /* PIPELINING */
+#endif
 
 			if (smtp.sm_nrcpts > 0)
 				logundelrcpts(e, "aborted by sender", 9, false);
@@ -3416,12 +3795,12 @@ smtp(nullserver, d_flags, e)
 			/* shutdown TLS connection */
 			if (tls_active)
 			{
-				(void) endtls(srv_ssl, "server");
+				(void) endtls(&srv_ssl, "server");
 				tls_active = false;
 			}
 #endif /* STARTTLS */
 #if SASL
-			if (authenticating == SASL_IS_AUTH)
+			if (auth_active)
 			{
 				sasl_dispose(&conn);
 				authenticating = SASL_NOT_AUTH;
@@ -3429,14 +3808,14 @@ smtp(nullserver, d_flags, e)
 			}
 #endif /* SASL */
 
-doquit:
+  doquit:
 			/* avoid future 050 messages */
 			disconnect(1, e);
 
 #if MILTER
 			/* close out milter filters */
 			milter_quit(e);
-#endif /* MILTER */
+#endif
 
 			if (tTd(92, 2))
 				sm_dprintf("QUIT: e_id=%s, EF_LOGSENDER=%d, LogLevel=%d\n",
@@ -3469,6 +3848,27 @@ doquit:
 			if (tTd(93, 100))
 			{
 				/* return to handle next connection */
+#if SM_HEAP_CHECK
+# define SM_HC_TRIGGER "heapdump"
+				if (sm_debug_active(&SmHeapCheck, 2)
+				    && access(SM_HC_TRIGGER, F_OK) == 0
+				   )
+				{
+					SM_FILE_T *out;
+
+					remove(SM_HC_TRIGGER);
+					out = sm_io_open(SmFtStdio,
+						SM_TIME_DEFAULT, SM_HC_TRIGGER ".heap",
+						SM_IO_APPEND, NULL);
+					if (out != NULL)
+					{
+						(void) sm_io_fprintf(out, SM_TIME_DEFAULT, "----------------------\n");
+						sm_heap_report(out,
+							sm_debug_level(&SmHeapCheck) - 1);
+						(void) sm_io_close(out, SM_TIME_DEFAULT);
+					}
+				}
+#endif /* SM_HEAP_CHECK */
 				return;
 			}
 			finis(true, true, ExitStat);
@@ -3488,6 +3888,7 @@ doquit:
 			}
 			STOP_IF_ATTACK(checksmtpattack(&n_noop, MaxNOOPCommands,
 							true, "VERB", e));
+			CHECK_OTHER("2");
 			Verbose = 1;
 			set_delivery_mode(SM_DELIVER, e);
 			message("250 2.0.0 Verbose mode");
@@ -3495,12 +3896,14 @@ doquit:
 
 #if SMTPDEBUG
 		  case CMDDBGQSHOW:	/* show queues */
+			CHECK_OTHER("2");
 			(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 					     "Send Queue=");
 			printaddr(smioout, e->e_sendqueue, true);
 			break;
 
 		  case CMDDBGDEBUG:	/* set debug mode */
+			CHECK_OTHER("2");
 			tTsetup(tTdvect, sizeof(tTdvect), "0-99.1");
 			tTflag(p);
 			message("200 2.0.0 Debug set");
@@ -3556,25 +3959,28 @@ doquit:
 			}
 #endif /* MILTER && SMFI_VERSION > 2 */
 
+			CHECK_OTHER("5");
 			usrerr("500 5.5.1 Command unrecognized: \"%s\"",
-			       shortenstring(inp, MAXSHORTSTR));
+			       SHOWSHRTCMDINREPLY(inp));
 			break;
 
 		  case CMDUNIMPL:
 			DELAY_CONN("Unimpl");
+			CHECK_OTHER("5");
 			usrerr("502 5.5.1 Command not implemented: \"%s\"",
-			       shortenstring(inp, MAXSHORTSTR));
+			       SHOWSHRTCMDINREPLY(inp));
 			break;
 
 		  default:
 			DELAY_CONN("default");
+			CHECK_OTHER("5");
 			errno = 0;
 			syserr("500 5.5.0 smtp: unknown code %d", c->cmd_code);
 			break;
 		}
 #if SASL
 		}
-#endif /* SASL */
+#endif
 	    }
 	    SM_EXCEPT(exc, "[!F]*")
 	    {
@@ -3592,6 +3998,7 @@ doquit:
 **	Parameters:
 **		smtp -- status of SMTP connection.
 **		e -- envelope.
+**		check_stuffing -- check for transaction stuffing.
 **
 **	Returns:
 **		true iff SMTP session can continue.
@@ -3601,13 +4008,14 @@ doquit:
 */
 
 static bool
-smtp_data(smtp, e)
+smtp_data(smtp, e, check_stuffing)
 	SMTP_T *smtp;
 	ENVELOPE *e;
+	bool check_stuffing;
 {
 #if MILTER
 	bool milteraccept;
-#endif /* MILTER */
+#endif
 	bool aborting;
 	bool doublequeue;
 	bool rv = true;
@@ -3615,7 +4023,7 @@ smtp_data(smtp, e)
 	ENVELOPE *ee;
 	char *id;
 	char *oldid;
-	unsigned int features;
+	unsigned long features;
 	char buf[32];
 
 	SmtpPhase = "server DATA";
@@ -3629,6 +4037,18 @@ smtp_data(smtp, e)
 		usrerr("503 5.0.0 Need RCPT (recipient)");
 		return true;
 	}
+
+	/* check if data is on the socket before the DATA reply */
+	if (check_stuffing &&
+	    sm_io_getinfo(InChannel, SM_IO_IS_READABLE, NULL) > 0)
+	{
+		sm_syslog(LOG_INFO, e->e_id,
+			"rejecting %s from %s [%s] due to traffic before response",
+			SmtpPhase, CurHostName, anynet_ntoa(&RealHostAddr));
+		usrerr("554 5.5.0 SMTP protocol error");
+		return false;
+	}
+
 	(void) sm_snprintf(buf, sizeof(buf), "%u", smtp->sm_nrcpts);
 	if (rscheck("check_data", buf, NULL, e,
 		    RSF_RMCOMM|RSF_UNSTRUCTURED|RSF_COUNT, 3, NULL,
@@ -3654,11 +4074,12 @@ smtp_data(smtp, e)
 					  response);
 				LogUsrErrs = false;
 			}
-#if _FFR_MILTER_ENHSC
+# if _FFR_MILTER_ENHSC
 			if (ISSMTPCODE(response))
 				(void) extenhsc(response + 4, ' ', e->e_enhsc);
-#endif /* _FFR_MILTER_ENHSC */
+# endif
 
+			/* Can't use ("%s", ...) due to usrerr() requirements */
 			usrerr(response);
 			if (strncmp(response, "421 ", 4) == 0
 			    || strncmp(response, "421-", 4) == 0)
@@ -3675,10 +4096,10 @@ smtp_data(smtp, e)
 					  "Milter: cmd=data, reject=550 5.7.1 Command rejected");
 				LogUsrErrs = false;
 			}
-#if _FFR_MILTER_ENHSC
+# if _FFR_MILTER_ENHSC
 			(void) sm_strlcpy(e->e_enhsc, "5.7.1",
 					 sizeof(e->e_enhsc));
-#endif /* _FFR_MILTER_ENHSC */
+# endif
 			usrerr("550 5.7.1 Command rejected");
 			return true;
 
@@ -3697,9 +4118,10 @@ smtp_data(smtp, e)
 					  MSG_TEMPFAIL);
 				LogUsrErrs = false;
 			}
-#if _FFR_MILTER_ENHSC
+# if _FFR_MILTER_ENHSC
 			(void) extenhsc(MSG_TEMPFAIL + 4, ' ', e->e_enhsc);
-#endif /* _FFR_MILTER_ENHSC */
+# endif
+			/* Can't use ("%s", ...) due to usrerr() requirements */
 			usrerr(MSG_TEMPFAIL);
 			return true;
 
@@ -3747,7 +4169,13 @@ smtp_data(smtp, e)
 	SmtpPhase = "collect";
 	buffer_errors();
 
-	collect(InChannel, true, NULL, e, true);
+	collect(InChannel, SMTPMODE_LAX
+		| (bitset(SRV_BARE_LF_421, e->e_features) ? SMTPMODE_LF_421 : 0)
+		| (bitset(SRV_BARE_CR_421, e->e_features) ? SMTPMODE_CR_421 : 0)
+		| (bitset(SRV_BARE_LF_SP, e->e_features) ? SMTPMODE_LF_SP : 0)
+		| (bitset(SRV_BARE_CR_SP, e->e_features) ? SMTPMODE_CR_SP : 0)
+		| (bitset(SRV_REQ_CRLF, e->e_features) ? SMTPMODE_CRLF : 0),
+		NULL, e, true);
 
 	/* redefine message size */
 	(void) sm_snprintf(buf, sizeof(buf), "%ld", PRT_NONNEGL(e->e_msgsize));
@@ -3775,10 +4203,11 @@ smtp_data(smtp, e)
 					  "Milter: data, reject=%s",
 					  response);
 			milteraccept = false;
-#if _FFR_MILTER_ENHSC
+# if _FFR_MILTER_ENHSC
 			if (ISSMTPCODE(response))
 				(void) extenhsc(response + 4, ' ', e->e_enhsc);
-#endif /* _FFR_MILTER_ENHSC */
+# endif
+			/* Can't use ("%s", ...) due to usrerr() requirements */
 			usrerr(response);
 			if (strncmp(response, "421 ", 4) == 0
 			    || strncmp(response, "421-", 4) == 0)
@@ -3807,9 +4236,10 @@ smtp_data(smtp, e)
 					  "Milter: data, reject=%s",
 					  MSG_TEMPFAIL);
 			milteraccept = false;
-#if _FFR_MILTER_ENHSC
+# if _FFR_MILTER_ENHSC
 			(void) extenhsc(MSG_TEMPFAIL + 4, ' ', e->e_enhsc);
-#endif /* _FFR_MILTER_ENHSC */
+# endif
+			/* Can't use ("%s", ...) due to usrerr() requirements */
 			usrerr(MSG_TEMPFAIL);
 			break;
 
@@ -3994,7 +4424,7 @@ smtp_data(smtp, e)
 #if NAMED_BIND
 	_res.retry = TimeOuts.res_retry[RES_TO_FIRST];
 	_res.retrans = TimeOuts.res_retrans[RES_TO_FIRST];
-#endif /* NAMED_BIND */
+#endif
 
 #if _FFR_PROXY
 	if (SM_PROXY_REQ == e->e_sendmode)
@@ -4029,6 +4459,10 @@ smtp_data(smtp, e)
 	}
 #endif /* _FFR_PROXY */
 
+#if _FFR_DMTRIGGER
+	if (SM_TRIGGER == e->e_sendmode)
+		doublequeue = true;
+#endif
 	for (ee = e; ee != NULL; ee = ee->e_sibling)
 	{
 		/* make sure we actually do delivery */
@@ -4039,8 +4473,15 @@ smtp_data(smtp, e)
 
 		if (doublequeue)
 		{
+			unsigned int qup_flags;
+
+			qup_flags = QUP_FL_MSYNC;
+#if _FFR_DMTRIGGER
+			if (IS_SM_TRIGGER(ee->e_sendmode))
+				qup_flags |= QUP_FL_UNLOCK;
+#endif
 			/* make sure it is in the queue */
-			queueup(ee, false, true);
+			queueup(ee, qup_flags);
 		}
 		else
 		{
@@ -4161,10 +4602,11 @@ smtp_data(smtp, e)
 		}
 		else
 #endif /* _FFR_MSG_ACCEPT */
+		/* "else" in #if code above */
 		message("250 2.0.0 %s Message accepted for delivery", id);
 #if _FFR_PROXY
 	}
-#endif /* _FFR_PROXY */
+#endif
 	CurEnv->e_id = oldid;
 
 	/* if we just queued, poke it */
@@ -4175,6 +4617,20 @@ smtp_data(smtp, e)
 		sm_getla();
 		for (ee = e; ee != NULL; ee = ee->e_sibling)
 		{
+#if _FFR_DMTRIGGER
+			if (SM_TRIGGER == ee->e_sendmode)
+			{
+				sm_syslog(LOG_DEBUG, ee->e_id,
+					"smtp: doublequeue, mode=%c", ee->e_sendmode);
+				ee->e_sendmode = SM_DELIVER;
+
+				/* close all the queue files */
+				/* almost the same as below */
+				closexscript(ee);
+				SM_CLOSE_FP(ee->e_dfp);
+				continue;
+			}
+#endif /* _FFR_DMTRIGGER */
 			if (WILL_BE_QUEUED(ee->e_sendmode))
 				continue;
 			if (shouldqueue(ee->e_msgpriority, ee->e_ctime))
@@ -4192,11 +4648,7 @@ smtp_data(smtp, e)
 
 			/* close all the queue files */
 			closexscript(ee);
-			if (ee->e_dfp != NULL)
-			{
-				(void) sm_io_close(ee->e_dfp, SM_TIME_DEFAULT);
-				ee->e_dfp = NULL;
-			}
+			SM_CLOSE_FP(ee->e_dfp);
 			unlockqueue(ee);
 		}
 		if (anything_to_send)
@@ -4209,6 +4661,9 @@ smtp_data(smtp, e)
 
 			(void) sm_io_flush(OutChannel, SM_TIME_DEFAULT);
 #endif /* PIPELINING */
+#if _FFR_DMTRIGGER
+			sm_syslog(LOG_DEBUG, e->e_id, "smtp: doublequeue=send");
+#endif
 			(void) doworklist(e, true, true);
 		}
 	}
@@ -4309,7 +4764,11 @@ logundelrcpts(e, msg, level, all)
 #if _FFR_MILTER_ENHSC
 			    (a->q_status == NULL && e->e_enhsc[0] != '\0')
 			    ? e->e_enhsc :
-#endif /* _FFR_MILTER_ENHSC */
+#endif
+/* not yet documented or tested */
+#if _FFR_USE_E_STATUS
+			    (NULL == a->q_status) ? e->e_status :
+#endif
 			    a->q_status,
 			    msg, NULL, (time_t) 0, e, a, EX_OK /* ??? */);
 	}
@@ -4483,15 +4942,15 @@ skipword(p, w)
 	q = p;
 
 	/* find end of word */
-	while (*p != '\0' && *p != ':' && !(isascii(*p) && isspace(*p)))
+	while (*p != '\0' && *p != ':' && !(SM_ISSPACE(*p)))
 		p++;
-	while (isascii(*p) && isspace(*p))
+	while (SM_ISSPACE(*p))
 		*p++ = '\0';
 	if (*p != ':')
 	{
 	  syntax:
 		usrerr("501 5.5.2 Syntax error in parameters scanning \"%s\"",
-			shortenstring(firstp, MAXSHORTSTR));
+			SHOWSHRTCMDINREPLY(firstp));
 		return NULL;
 	}
 	*p++ = '\0';
@@ -4508,7 +4967,7 @@ skipword(p, w)
 }
 
 /*
-**  RESET_MAIL_ESMTP_ARGS -- process ESMTP arguments from MAIL line
+**  RESET_MAIL_ESMTP_ARGS -- reset ESMTP arguments for MAIL
 **
 **	Parameters:
 **		e -- the envelope.
@@ -4524,7 +4983,7 @@ reset_mail_esmtp_args(e)
 	/* "size": no reset */
 
 	/* "body" */
-	SevenBitInput = SevenBitInput_Saved;
+	e->e_flags &= ~EF_7BITBODY;
 	e->e_bodytype = NULL;
 
 	/* "envid" */
@@ -4542,7 +5001,7 @@ reset_mail_esmtp_args(e)
 # if _FFR_AUTH_PASSING
 	macdefine(&BlankEnvelope.e_macro, A_PERM,
 				  macid("{auth_author}"), NULL);
-# endif /* _FFR_AUTH_PASSING */
+# endif
 #endif /* SASL */
 
 	/* "by" */
@@ -4570,7 +5029,7 @@ mail_esmtp_args(a, kp, vp, e)
 	char *vp;
 	ENVELOPE *e;
 {
-	if (sm_strcasecmp(kp, "size") == 0)
+	if (SM_STRCASEEQ(kp, "size"))
 	{
 		if (vp == NULL)
 		{
@@ -4591,29 +5050,26 @@ mail_esmtp_args(a, kp, vp, e)
 			/* NOTREACHED */
 		}
 	}
-	else if (sm_strcasecmp(kp, "body") == 0)
+	else if (SM_STRCASEEQ(kp, "body"))
 	{
 		if (vp == NULL)
 		{
 			usrerr("501 5.5.2 BODY requires a value");
 			/* NOTREACHED */
 		}
-		else if (sm_strcasecmp(vp, "8bitmime") == 0)
-		{
-			SevenBitInput = false;
-		}
-		else if (sm_strcasecmp(vp, "7bit") == 0)
-		{
-			SevenBitInput = true;
-		}
+		else if (SM_STRCASEEQ(vp, "8bitmime"))
+			;
+		else if (SM_STRCASEEQ(vp, "7bit"))
+			e->e_flags |= EF_7BITBODY;
 		else
 		{
-			usrerr("501 5.5.4 Unknown BODY type %s", vp);
+			usrerr("501 5.5.4 Unknown BODY type %s",
+				SHOWCMDINREPLY(vp));
 			/* NOTREACHED */
 		}
 		e->e_bodytype = sm_rpool_strdup_x(e->e_rpool, vp);
 	}
-	else if (sm_strcasecmp(kp, "envid") == 0)
+	else if (SM_STRCASEEQ(kp, "envid"))
 	{
 		if (!bitset(SRV_OFFER_DSN, e->e_features))
 		{
@@ -4639,7 +5095,7 @@ mail_esmtp_args(a, kp, vp, e)
 		macdefine(&e->e_macro, A_PERM,
 			macid("{dsn_envid}"), e->e_envid);
 	}
-	else if (sm_strcasecmp(kp, "ret") == 0)
+	else if (SM_STRCASEEQ(kp, "ret"))
 	{
 		if (!bitset(SRV_OFFER_DSN, e->e_features))
 		{
@@ -4657,17 +5113,18 @@ mail_esmtp_args(a, kp, vp, e)
 			/* NOTREACHED */
 		}
 		e->e_flags |= EF_RET_PARAM;
-		if (sm_strcasecmp(vp, "hdrs") == 0)
+		if (SM_STRCASEEQ(vp, "hdrs"))
 			e->e_flags |= EF_NO_BODY_RETN;
 		else if (sm_strcasecmp(vp, "full") != 0)
 		{
-			usrerr("501 5.5.2 Bad argument \"%s\" to RET", vp);
+			usrerr("501 5.5.2 Bad argument \"%s\" to RET",
+				SHOWCMDINREPLY(vp));
 			/* NOTREACHED */
 		}
 		macdefine(&e->e_macro, A_TEMP, macid("{dsn_ret}"), vp);
 	}
 #if SASL
-	else if (sm_strcasecmp(kp, "auth") == 0)
+	else if (SM_STRCASEEQ(kp, "auth"))
 	{
 		int len;
 		char *q;
@@ -4728,7 +5185,7 @@ mail_esmtp_args(a, kp, vp, e)
 # if _FFR_AUTH_PASSING
 			macdefine(&BlankEnvelope.e_macro, A_PERM,
 				  macid("{auth_author}"), NULL);
-# endif /* _FFR_AUTH_PASSING */
+# endif
 		}
 		else
 		{
@@ -4753,7 +5210,7 @@ mail_esmtp_args(a, kp, vp, e)
 	**  We maybe could add this to the list of server_features.
 	*/
 
-	else if (sm_strcasecmp(kp, "by") == 0 && DeliverByMin >= 0)
+	else if (SM_STRCASEEQ(kp, "by") && DeliverByMin >= 0)
 	{
 		char *s;
 
@@ -4769,7 +5226,8 @@ mail_esmtp_args(a, kp, vp, e)
 		    e->e_deliver_by > 999999999l ||
 		    e->e_deliver_by < -999999999l)
 		{
-			usrerr("501 5.5.2 BY=%s out of range", vp);
+			usrerr("501 5.5.2 BY=%s out of range",
+				SHOWCMDINREPLY(vp));
 			/* NOTREACHED */
 		}
 		if (s == NULL || *s != ';')
@@ -4820,9 +5278,21 @@ mail_esmtp_args(a, kp, vp, e)
 
 		/* XXX: check whether more characters follow? */
 	}
+#if USE_EAI
+	else if (SM_STRCASEEQ(kp, "smtputf8"))
+	{
+		if (!bitset(SRV_OFFER_EAI, e->e_features))
+		{
+			usrerr("504 5.7.0 Sorry, SMTPUTF8 not supported");
+			/* NOTREACHED */
+		}
+		e->e_smtputf8 = true;
+	}
+#endif
 	else
 	{
-		usrerr("555 5.5.4 %s parameter unrecognized", kp);
+		usrerr("555 5.5.4 %s parameter unrecognized",
+			SHOWCMDINREPLY(kp));
 		/* NOTREACHED */
 	}
 }
@@ -4847,7 +5317,7 @@ rcpt_esmtp_args(a, kp, vp, e)
 	char *vp;
 	ENVELOPE *e;
 {
-	if (sm_strcasecmp(kp, "notify") == 0)
+	if (SM_STRCASEEQ(kp, "notify"))
 	{
 		char *p;
 
@@ -4865,7 +5335,7 @@ rcpt_esmtp_args(a, kp, vp, e)
 		a->q_flags |= QHASNOTIFY;
 		macdefine(&e->e_macro, A_TEMP, macid("{dsn_notify}"), vp);
 
-		if (sm_strcasecmp(vp, "never") == 0)
+		if (SM_STRCASEEQ(vp, "never"))
 			return;
 		for (p = vp; p != NULL; vp = p)
 		{
@@ -4874,23 +5344,23 @@ rcpt_esmtp_args(a, kp, vp, e)
 			s = p = strchr(p, ',');
 			if (p != NULL)
 				*p++ = '\0';
-			if (sm_strcasecmp(vp, "success") == 0)
+			if (SM_STRCASEEQ(vp, "success"))
 				a->q_flags |= QPINGONSUCCESS;
-			else if (sm_strcasecmp(vp, "failure") == 0)
+			else if (SM_STRCASEEQ(vp, "failure"))
 				a->q_flags |= QPINGONFAILURE;
-			else if (sm_strcasecmp(vp, "delay") == 0)
+			else if (SM_STRCASEEQ(vp, "delay"))
 				a->q_flags |= QPINGONDELAY;
 			else
 			{
 				usrerr("501 5.5.4 Bad argument \"%s\"  to NOTIFY",
-					vp);
+					SHOWCMDINREPLY(vp));
 				/* NOTREACHED */
 			}
 			if (s != NULL)
 				*s = ',';
 		}
 	}
-	else if (sm_strcasecmp(kp, "orcpt") == 0)
+	else if (SM_STRCASEEQ(kp, "orcpt"))
 	{
 		char *p;
 
@@ -4916,6 +5386,26 @@ rcpt_esmtp_args(a, kp, vp, e)
 			/* NOTREACHED */
 		}
 		*p = '\0';
+#if USE_EAI
+		if (SM_STRCASEEQ(vp, "utf-8"))
+		{
+			/* XXX check syntax of p+1 ! */
+			if (!xtextok(p + 1) &&
+			    uxtext_unquote(p + 1, NULL, MAXNAME_I) <= 0)
+			{
+				*p = ';';
+				usrerr("501 5.5.4 Syntax error in UTF-8 ORCPT parameter value");
+				/* NOTREACHED */
+			}
+# if 0
+complicated... see grammar!
+RFC 6533 Internationalized Delivery Status and Disposition Notifications
+utf-8-enc-addr = utf-8-addr-xtext / utf-8-addr-unitext / utf-8-address
+# endif
+		}
+		else
+#endif /* USE_EAI */
+		/* "else" in #if code above */
 		if (!isatom(vp) || !xtextok(p + 1))
 		{
 			*p = ';';
@@ -4927,7 +5417,8 @@ rcpt_esmtp_args(a, kp, vp, e)
 	}
 	else
 	{
-		usrerr("555 5.5.4 %s parameter unrecognized", kp);
+		usrerr("555 5.5.4 %s parameter unrecognized",
+			SHOWCMDINREPLY(kp));
 		/* NOTREACHED */
 	}
 }
@@ -4966,7 +5457,7 @@ printvrfyaddr(a, last, vrfy)
 	{
 		if ((a->q_mailer == NULL ||
 		     a->q_mailer->m_addrtype == NULL ||
-		     sm_strcasecmp(a->q_mailer->m_addrtype, "rfc822") == 0) &&
+		     SM_STRCASEEQ(a->q_mailer->m_addrtype, "rfc822")) &&
 		    strchr(a->q_user, '@') == NULL)
 			(void) sm_strlcpy(&fmtbuf[OFFF], "<%s@%s>",
 				       sizeof(fmtbuf) - OFFF);
@@ -4979,7 +5470,7 @@ printvrfyaddr(a, last, vrfy)
 	{
 		if ((a->q_mailer == NULL ||
 		     a->q_mailer->m_addrtype == NULL ||
-		     sm_strcasecmp(a->q_mailer->m_addrtype, "rfc822") == 0) &&
+		     SM_STRCASEEQ(a->q_mailer->m_addrtype, "rfc822")) &&
 		    strchr(a->q_user, '@') == NULL)
 			(void) sm_strlcpy(&fmtbuf[OFFF], "%s <%s@%s>",
 				       sizeof(fmtbuf) - OFFF);
@@ -5166,35 +5657,50 @@ initsrvtls(tls_ok)
 static struct
 {
 	char		srvf_opt;
-	unsigned int	srvf_flag;
+	unsigned long	srvf_flag;
+	unsigned long	srvf_flag2;
 } srv_feat_table[] =
 {
-	{ 'A',	SRV_OFFER_AUTH	},
-	{ 'B',	SRV_OFFER_VERB	},
-	{ 'C',	SRV_REQ_SEC	},
-	{ 'D',	SRV_OFFER_DSN	},
-	{ 'E',	SRV_OFFER_ETRN	},
-	{ 'L',	SRV_REQ_AUTH	},
+	{ 'A',	SRV_OFFER_AUTH	, 0	},
+	{ 'B',	SRV_OFFER_VERB	, 0	},
+	{ 'C',	SRV_REQ_SEC	, 0	},
+	{ 'D',	SRV_OFFER_DSN	, 0	},
+	{ 'E',	SRV_OFFER_ETRN	, 0	},
+	{ 'F',	SRV_BAD_PIPELINE	, 0	},
+	{ 'G',	SRV_BARE_LF_421 , SRV_BARE_LF_SP	},
+	{ 'H',	SRV_NO_HTTP_CMD	, 0	},
+#if USE_EAI
+	{ 'I',	SRV_OFFER_EAI	, 0	},
+#endif
+/*	{ 'J',	0	, 0	},	*/
+/*	{ 'K',	0	, 0	},	*/
+	{ 'L',	SRV_REQ_AUTH	, 0	},
+/*	{ 'M',	0	, 0	},	*/
+#if PIPELINING && _FFR_NO_PIPE
+	{ 'N',	SRV_NO_PIPE	, 0	},
+#endif
+	{ 'O',	SRV_REQ_CRLF	, 0	},	/* eOl */
 #if PIPELINING
-# if _FFR_NO_PIPE
-	{ 'N',	SRV_NO_PIPE	},
-# endif /* _FFR_NO_PIPE */
-	{ 'P',	SRV_OFFER_PIPE	},
-#endif /* PIPELINING */
-	{ 'R',	SRV_VRFY_CLT	},	/* same as V; not documented */
-	{ 'S',	SRV_OFFER_TLS	},
-/*	{ 'T',	SRV_TMP_FAIL	},	*/
-	{ 'V',	SRV_VRFY_CLT	},
-	{ 'X',	SRV_OFFER_EXPN	},
-/*	{ 'Y',	SRV_OFFER_VRFY	},	*/
-	{ '\0',	SRV_NONE	}
+	{ 'P',	SRV_OFFER_PIPE	, 0	},
+#endif
+/*	{ 'Q',	0	, 0	},	*/
+	{ 'R',	SRV_VRFY_CLT	, 0	},	/* same as V; not documented */
+	{ 'S',	SRV_OFFER_TLS	, 0	},
+/*	{ 'T',	SRV_TMP_FAIL	, 0	},	*/
+	{ 'U',	SRV_BARE_CR_421 , SRV_BARE_CR_SP	},
+	{ 'V',	SRV_VRFY_CLT	, 0	},
+/*	{ 'W',	0	, 0	},	*/
+	{ 'X',	SRV_OFFER_EXPN	, 0	},
+/*	{ 'Y',	SRV_OFFER_VRFY	, 0	},	*/
+/*	{ 'Z',	0	, 0	},	*/
+	{ '\0',	SRV_NONE	, 0	}
 };
 
-static unsigned int
+static unsigned long
 srvfeatures(e, clientname, features)
 	ENVELOPE *e;
 	char *clientname;
-	unsigned int features;
+	unsigned long features;
 {
 	int r, i, j;
 	char **pvp, c, opt;
@@ -5228,7 +5734,7 @@ srvfeatures(e, clientname, features)
 			{
 				if (LogLevel > 9)
 					sm_syslog(LOG_WARNING, e->e_id,
-						  "srvfeatures: unknown feature %s",
+						  "srv_features: unknown feature %s",
 						  pvp[i]);
 				break;
 			}
@@ -5237,9 +5743,40 @@ srvfeatures(e, clientname, features)
 				features &= ~(srv_feat_table[j].srvf_flag);
 				break;
 			}
+
+			/*
+			**  Note: the "noflag" code below works ONLY for
+			**  the current situation:
+			**  - _flag itself is set by default
+			**    (drop session if bare CR or LF is found)
+			**  - _flag2 is only "effective" if _flag is not set,
+			**    hence using it turns off _flag.
+			**  If that situation changes, the code must be changed!
+			*/
+
 			if (c == tolower(opt))
 			{
-				features |= srv_feat_table[j].srvf_flag;
+				unsigned long flag, noflag;
+
+				c = pvp[i][1];
+				flag = noflag = 0;
+				if ('2' == c)
+				{
+					flag = srv_feat_table[j].srvf_flag2;
+					noflag = srv_feat_table[j].srvf_flag;
+				}
+				else if ('\0' == c)
+					flag = srv_feat_table[j].srvf_flag;
+				if (0 != flag)
+				{
+					features |= flag;
+					if (0 != noflag)
+						features &= ~noflag;
+				}
+				else if (LogLevel > 9)
+					sm_syslog(LOG_WARNING, e->e_id,
+						  "srv_features: unknown variant %s",
+						  pvp[i]);
 				break;
 			}
 			++j;
@@ -5271,6 +5808,7 @@ help(topic, e)
 {
 	register SM_FILE_T *hf;
 	register char *p;
+	char *lstr;
 	int len;
 	bool noinfo;
 	bool first = true;
@@ -5295,14 +5833,20 @@ help(topic, e)
 		return;
 	}
 
-	if (topic == NULL || *topic == '\0')
+	lstr = NULL;
+	if (SM_IS_EMPTY(topic))
 	{
 		topic = "smtp";
 		noinfo = false;
 	}
 	else
 	{
-		makelower(topic);
+
+		lstr = makelower_a(&topic, NULL);
+		if (lstr != topic)
+			topic = lstr;
+		else
+			lstr = NULL;
 		noinfo = true;
 	}
 
@@ -5372,6 +5916,7 @@ help(topic, e)
 	}
 
 	(void) sm_io_close(hf, SM_TIME_DEFAULT);
+	SM_FREE(lstr);
 }
 
 #if SASL
@@ -5387,6 +5932,7 @@ help(topic, e)
 **		SASL result
 */
 
+#ifdef __STDC__
 static int
 reset_saslconn(sasl_conn_t **conn, char *hostname,
 # if SASL >= 20000
@@ -5396,6 +5942,9 @@ reset_saslconn(sasl_conn_t **conn, char *hostname,
 	       struct sockaddr_in *saddr_r, struct sockaddr_in *saddr_l,
 	       sasl_external_properties_t * ext_ssf)
 # endif /* SASL >= 20000 */
+#else /* __STDC__ */
+# error "SASL requires __STDC__"
+#endif /* __STDC__ */
 {
 	int result;
 
@@ -5452,5 +6001,141 @@ reset_saslconn(sasl_conn_t **conn, char *hostname,
 		return result;
 # endif /* SASL >= 20000 */
 	return SASL_OK;
+}
+
+/*
+**  GET_SASL_USER -- extract user part from SASL reply
+**
+**	Parameters:
+**		val -- sasl reply (may contain NUL)
+**		len -- length of val
+**		auth_type -- auth_type (can be NULL)
+**		user -- output buffer for extract user
+**		user_len -- length of output buffer (user)
+**
+**	Returns:
+**		none.
+**
+**	Note: val is supplied by the client and hence may contain "bad"
+**		(non-printable) characters, but the returned value (user)
+**		is only used for logging which converts those characters.
+*/
+
+static void
+get_sasl_user(val, len, auth_type, user, user_len)
+	char *val;
+	unsigned int len;
+	const char *auth_type;
+	char *user;
+	size_t user_len;
+{
+	unsigned int u;
+
+	SM_ASSERT(val != NULL);
+	SM_ASSERT(user != NULL);
+	SM_ASSERT(user_len > 0);
+
+	*user = '\0';
+	if (SM_IS_EMPTY(auth_type))
+		return;
+	if (0 == len)
+		return;
+
+# define DIGMD5U	"username=\""
+# define DIGMD5U_L	(sizeof(DIGMD5U) - 1)
+	if (SM_STRCASEEQ(auth_type, "digest-md5") &&
+	    strncmp(val, DIGMD5U, DIGMD5U_L) == 0)
+	{
+		char *s;
+
+		val += DIGMD5U_L;
+		if (len <= DIGMD5U_L)
+			return;
+		len -= DIGMD5U_L;
+
+		/* format? could there be a quoted '"'? */
+		for (s = val, u = 0; *s != '\0' && u < len; s++)
+		{
+			if ('"' == *s)
+			{
+				*s = '\0';
+				break;
+			}
+			if ('\\' == *s)
+			{
+				++s;
+				if ('\0' == *s)
+					break;
+			}
+		}
+	}
+	else if (SM_STRCASEEQ(auth_type, "cram-md5"))
+	{
+		char *s;
+
+		for (s = val, u = 0; *s != '\0' && u < len; s++)
+		{
+			if (' ' == *s)
+			{
+				*s = '\0';
+				break;
+			}
+		}
+	}
+
+	else if (SM_STRCASEEQ(auth_type, "plain") ||
+		 SM_STRCASEEQ(auth_type, "login"))
+	{
+		/*
+		**  RFC 4616: The PLAIN Simple Authentication and
+		**	Security Layer (SASL) Mechanism
+		**    message   = [authzid] UTF8NUL authcid UTF8NUL passwd
+		**  each part: 1*SAFE ; MUST accept up to 255 octets
+		**  UTF8NUL   = %x00 ; UTF-8 encoded NUL character
+		**
+		**  draft-murchison-sasl-login: it's just username by its own
+		*/
+
+		for (u = 0; u < len; u++)
+		{
+			if (val[u] == '\0')
+			{
+				val[u] = '/';
+				(void) sm_strlcpy(user,
+						val + ((0 == u) ? 1 : 0),
+						user_len);
+				return;
+			}
+		}
+	}
+	else
+	{
+		/*
+		**  Extracting the "user" from other mechanisms
+		**  is currently not supported.
+		*/
+
+		return;
+	}
+
+	/*
+	**  Does the input buffer has an NUL in it so it can be treated
+	**  as a C string?
+	*/
+
+	/* SM_ASSERT(len > 0); see above */
+	u = len - 1;
+	if (val[u] != '\0')
+	{
+		for (u = 0; u < len; u++)
+		{
+			if (val[u] == '\0')
+				break;
+		}
+	}
+	if (val[u] != '\0')
+		user_len = SM_MIN(len, user_len);
+
+	(void) sm_strlcpy(user, val, user_len);
 }
 #endif /* SASL */

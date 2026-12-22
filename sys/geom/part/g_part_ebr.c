@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2007-2009 Marcel Moolenaar
  * All rights reserved.
  *
@@ -26,9 +28,6 @@
 
 #include "opt_geom.h"
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/bio.h>
 #include <sys/diskmbr.h>
@@ -50,40 +49,43 @@ __FBSDID("$FreeBSD$");
 
 FEATURE(geom_part_ebr,
     "GEOM partitioning class for extended boot records support");
-#if defined(GEOM_PART_EBR_COMPAT)
 FEATURE(geom_part_ebr_compat,
     "GEOM EBR partitioning class: backward-compatible partition names");
-#endif
 
+SYSCTL_DECL(_kern_geom_part);
+static SYSCTL_NODE(_kern_geom_part, OID_AUTO, ebr, CTLFLAG_RW | CTLFLAG_MPSAFE,
+    0, "GEOM_PART_EBR Extended Boot Record");
+
+#define	EBRNAMFMT	"+%08u"
 #define	EBRSIZE		512
 
 struct g_part_ebr_table {
 	struct g_part_table	base;
-#ifndef GEOM_PART_EBR_COMPAT
-	u_char		ebr[EBRSIZE];
-#endif
+	u_char			lba0_ebr[EBRSIZE];
 };
 
 struct g_part_ebr_entry {
 	struct g_part_entry	base;
 	struct dos_partition	ent;
+	u_char			ebr[EBRSIZE];
+	u_int			ebr_compat_idx;
 };
 
 static int g_part_ebr_add(struct g_part_table *, struct g_part_entry *,
     struct g_part_parms *);
+static void g_part_ebr_add_alias(struct g_part_table *, struct g_provider *,
+    struct g_part_entry *, const char *);
 static int g_part_ebr_create(struct g_part_table *, struct g_part_parms *);
 static int g_part_ebr_destroy(struct g_part_table *, struct g_part_parms *);
 static void g_part_ebr_dumpconf(struct g_part_table *, struct g_part_entry *,
     struct sbuf *, const char *);
 static int g_part_ebr_dumpto(struct g_part_table *, struct g_part_entry *);
-#if defined(GEOM_PART_EBR_COMPAT)
-static void g_part_ebr_fullname(struct g_part_table *, struct g_part_entry *,
-    struct sbuf *, const char *);
-#endif
-static int g_part_ebr_modify(struct g_part_table *, struct g_part_entry *,  
+static int g_part_ebr_modify(struct g_part_table *, struct g_part_entry *,
     struct g_part_parms *);
 static const char *g_part_ebr_name(struct g_part_table *, struct g_part_entry *,
     char *, size_t);
+static struct g_provider *g_part_ebr_new_provider(struct g_part_table *,
+    struct g_geom *, struct g_part_entry *, const char *);
 static int g_part_ebr_precheck(struct g_part_table *, enum g_part_ctl,
     struct g_part_parms *);
 static int g_part_ebr_probe(struct g_part_table *, struct g_consumer *);
@@ -93,21 +95,23 @@ static int g_part_ebr_setunset(struct g_part_table *, struct g_part_entry *,
 static const char *g_part_ebr_type(struct g_part_table *, struct g_part_entry *,
     char *, size_t);
 static int g_part_ebr_write(struct g_part_table *, struct g_consumer *);
+static int g_part_ebr_resize(struct g_part_table *, struct g_part_entry *,
+    struct g_part_parms *);
 
 static kobj_method_t g_part_ebr_methods[] = {
 	KOBJMETHOD(g_part_add,		g_part_ebr_add),
+	KOBJMETHOD(g_part_add_alias,	g_part_ebr_add_alias),
 	KOBJMETHOD(g_part_create,	g_part_ebr_create),
 	KOBJMETHOD(g_part_destroy,	g_part_ebr_destroy),
 	KOBJMETHOD(g_part_dumpconf,	g_part_ebr_dumpconf),
 	KOBJMETHOD(g_part_dumpto,	g_part_ebr_dumpto),
-#if defined(GEOM_PART_EBR_COMPAT)
-	KOBJMETHOD(g_part_fullname,	g_part_ebr_fullname),
-#endif
 	KOBJMETHOD(g_part_modify,	g_part_ebr_modify),
 	KOBJMETHOD(g_part_name,		g_part_ebr_name),
+	KOBJMETHOD(g_part_new_provider,	g_part_ebr_new_provider),
 	KOBJMETHOD(g_part_precheck,	g_part_ebr_precheck),
 	KOBJMETHOD(g_part_probe,	g_part_ebr_probe),
 	KOBJMETHOD(g_part_read,		g_part_ebr_read),
+	KOBJMETHOD(g_part_resize,	g_part_ebr_resize),
 	KOBJMETHOD(g_part_setunset,	g_part_ebr_setunset),
 	KOBJMETHOD(g_part_type,		g_part_ebr_type),
 	KOBJMETHOD(g_part_write,	g_part_ebr_write),
@@ -120,21 +124,25 @@ static struct g_part_scheme g_part_ebr_scheme = {
 	sizeof(struct g_part_ebr_table),
 	.gps_entrysz = sizeof(struct g_part_ebr_entry),
 	.gps_minent = 1,
+	.gps_defent = 1,
 	.gps_maxent = INT_MAX,
 };
 G_PART_SCHEME_DECLARE(g_part_ebr);
+MODULE_VERSION(geom_part_ebr, 0);
 
 static struct g_part_ebr_alias {
 	u_char		typ;
 	int		alias;
 } ebr_alias_match[] = {
 	{ DOSPTYP_386BSD,	G_PART_ALIAS_FREEBSD },
-	{ DOSPTYP_NTFS,		G_PART_ALIAS_MS_NTFS },
+	{ DOSPTYP_EFI,		G_PART_ALIAS_EFI },
 	{ DOSPTYP_FAT32,	G_PART_ALIAS_MS_FAT32 },
-	{ DOSPTYP_LINSWP,	G_PART_ALIAS_LINUX_SWAP },
-	{ DOSPTYP_LINUX,	G_PART_ALIAS_LINUX_DATA },
+	{ DOSPTYP_FAT32LBA,	G_PART_ALIAS_MS_FAT32LBA },
 	{ DOSPTYP_LINLVM,	G_PART_ALIAS_LINUX_LVM },
 	{ DOSPTYP_LINRAID,	G_PART_ALIAS_LINUX_RAID },
+	{ DOSPTYP_LINSWP,	G_PART_ALIAS_LINUX_SWAP },
+	{ DOSPTYP_LINUX,	G_PART_ALIAS_LINUX_DATA },
+	{ DOSPTYP_NTFS,		G_PART_ALIAS_MS_NTFS },
 };
 
 static void ebr_set_chs(struct g_part_table *, uint32_t, u_char *, u_char *,
@@ -163,7 +171,7 @@ ebr_entry_link(struct g_part_table *table, uint32_t start, uint32_t end,
 	buf[0] = 0 /* dp_flag */;
 	ebr_set_chs(table, start, &buf[3] /* dp_scyl */, &buf[1] /* dp_shd */,
 	    &buf[2] /* dp_ssect */);
-	buf[4] = 5 /* dp_typ */;
+	buf[4] = DOSPTYP_EXT /* dp_typ */;
 	ebr_set_chs(table, end, &buf[7] /* dp_ecyl */, &buf[5] /* dp_ehd */,
 	    &buf[6] /* dp_esect */);
 	le32enc(buf + 8, start);
@@ -185,8 +193,7 @@ ebr_parse_type(const char *type, u_char *dp_typ)
 		*dp_typ = (u_char)lt;
 		return (0);
 	}
-	for (i = 0;
-	    i < sizeof(ebr_alias_match) / sizeof(ebr_alias_match[0]); i++) {
+	for (i = 0; i < nitems(ebr_alias_match); i++) {
 		alias = g_part_alias_name(ebr_alias_match[i].alias);
 		if (strcasecmp(type, alias) == 0) {
 			*dp_typ = ebr_alias_match[i].typ;
@@ -195,7 +202,6 @@ ebr_parse_type(const char *type, u_char *dp_typ)
 	}
 	return (EINVAL);
 }
-
 
 static void
 ebr_set_chs(struct g_part_table *table, uint32_t lba, u_char *cylp, u_char *hdp,
@@ -235,14 +241,15 @@ ebr_align(struct g_part_table *basetable, uint32_t *start, uint32_t *size)
 	return (0);
 }
 
-
 static int
 g_part_ebr_add(struct g_part_table *basetable, struct g_part_entry *baseentry,
     struct g_part_parms *gpp)
 {
 	struct g_provider *pp;
 	struct g_part_ebr_entry *entry;
+	struct g_part_entry *iter;
 	uint32_t start, size;
+	u_int idx;
 
 	if (gpp->gpp_parms & G_PART_PARM_LABEL)
 		return (EINVAL);
@@ -269,7 +276,40 @@ g_part_ebr_add(struct g_part_table *basetable, struct g_part_entry *baseentry,
 	    &entry->ent.dp_shd, &entry->ent.dp_ssect);
 	ebr_set_chs(basetable, baseentry->gpe_end, &entry->ent.dp_ecyl,
 	    &entry->ent.dp_ehd, &entry->ent.dp_esect);
+
+	idx = 5;
+	LIST_FOREACH(iter, &basetable->gpt_entry, gpe_entry)
+		idx++;
+	entry->ebr_compat_idx = idx;
 	return (ebr_parse_type(gpp->gpp_type, &entry->ent.dp_typ));
+}
+
+static void
+g_part_ebr_add_alias(struct g_part_table *table, struct g_provider *pp,
+    struct g_part_entry *baseentry, const char *pfx)
+{
+	struct g_part_ebr_entry *entry;
+
+	g_provider_add_alias(pp, "%s%s" EBRNAMFMT, pfx, g_part_separator,
+	    baseentry->gpe_index);
+	entry = (struct g_part_ebr_entry *)baseentry;
+	g_provider_add_alias(pp, "%.*s%u", (int)strlen(pfx) - 1, pfx,
+	    entry->ebr_compat_idx);
+}
+
+static struct g_provider *
+g_part_ebr_new_provider(struct g_part_table *table, struct g_geom *gp,
+    struct g_part_entry *baseentry, const char *pfx)
+{
+	struct g_part_ebr_entry *entry;
+	struct g_provider *pp;
+
+	pp = g_new_providerf(gp, "%s%s" EBRNAMFMT, pfx, g_part_separator,
+	    baseentry->gpe_index);
+	entry = (struct g_part_ebr_entry *)baseentry;
+	g_provider_add_alias(pp, "%.*s%u", (int)strlen(pfx) - 1, pfx,
+	    entry->ebr_compat_idx);
+	return (pp);
 }
 
 static int
@@ -320,11 +360,11 @@ g_part_ebr_destroy(struct g_part_table *basetable, struct g_part_parms *gpp)
 }
 
 static void
-g_part_ebr_dumpconf(struct g_part_table *table, struct g_part_entry *baseentry, 
+g_part_ebr_dumpconf(struct g_part_table *table, struct g_part_entry *baseentry,
     struct sbuf *sb, const char *indent)
 {
 	struct g_part_ebr_entry *entry;
- 
+
 	entry = (struct g_part_ebr_entry *)baseentry;
 	if (indent == NULL) {
 		/* conftxt: libdisk compatibility */
@@ -341,7 +381,7 @@ g_part_ebr_dumpconf(struct g_part_table *table, struct g_part_entry *baseentry,
 }
 
 static int
-g_part_ebr_dumpto(struct g_part_table *table, struct g_part_entry *baseentry)  
+g_part_ebr_dumpto(struct g_part_table *table, struct g_part_entry *baseentry)
 {
 	struct g_part_ebr_entry *entry;
 
@@ -350,24 +390,6 @@ g_part_ebr_dumpto(struct g_part_table *table, struct g_part_entry *baseentry)
 	return ((entry->ent.dp_typ == DOSPTYP_386BSD ||
 	    entry->ent.dp_typ == DOSPTYP_LINSWP) ? 1 : 0);
 }
-
-#if defined(GEOM_PART_EBR_COMPAT)
-static void
-g_part_ebr_fullname(struct g_part_table *table, struct g_part_entry *entry,
-    struct sbuf *sb, const char *pfx)
-{
-	struct g_part_entry *iter;
-	u_int idx;
-
-	idx = 5;
-	LIST_FOREACH(iter, &table->gpt_entry, gpe_entry) {
-		if (iter == entry)
-			break;
-		idx++;
-	}
-	sbuf_printf(sb, "%.*s%u", (int)strlen(pfx) - 1, pfx, idx);
-}
-#endif
 
 static int
 g_part_ebr_modify(struct g_part_table *basetable,
@@ -384,12 +406,25 @@ g_part_ebr_modify(struct g_part_table *basetable,
 	return (0);
 }
 
+static int
+g_part_ebr_resize(struct g_part_table *basetable,
+    struct g_part_entry *baseentry, struct g_part_parms *gpp)
+{
+	struct g_provider *pp;
+
+	if (baseentry != NULL)
+		return (EOPNOTSUPP);
+	pp = LIST_FIRST(&basetable->gpt_gp->consumer)->provider;
+	basetable->gpt_last = MIN(pp->mediasize / pp->sectorsize,
+	    UINT32_MAX) - 1;
+	return (0);
+}
+
 static const char *
 g_part_ebr_name(struct g_part_table *table, struct g_part_entry *entry,
     char *buf, size_t bufsz)
 {
-
-	snprintf(buf, bufsz, "+%08u", entry->gpe_index);
+	snprintf(buf, bufsz, EBRNAMFMT, entry->gpe_index);
 	return (buf);
 }
 
@@ -397,11 +432,6 @@ static int
 g_part_ebr_precheck(struct g_part_table *table, enum g_part_ctl req,
     struct g_part_parms *gpp)
 {
-#if defined(GEOM_PART_EBR_COMPAT)
-	if (req == G_PART_CTL_DESTROY)
-		return (0);
-	return (ECANCELED);
-#else
 	/*
 	 * The index is a function of the start of the partition.
 	 * This is not something the user can override, nor is it
@@ -411,7 +441,6 @@ g_part_ebr_precheck(struct g_part_table *table, enum g_part_ctl req,
 	if (req == G_PART_CTL_ADD)
 		gpp->gpp_index = (gpp->gpp_start / table->gpt_sectors) + 1;
 	return (0);
-#endif
 }
 
 static int
@@ -480,9 +509,10 @@ g_part_ebr_read(struct g_part_table *basetable, struct g_consumer *cp)
 	struct g_part_ebr_entry *entry;
 	u_char *buf;
 	off_t ofs, msize;
-	u_int lba;
+	u_int lba, idx;
 	int error, index;
 
+	idx = 5;
 	pp = cp->provider;
 	table = (struct g_part_ebr_table *)basetable;
 	msize = MIN(pp->mediasize / pp->sectorsize, UINT32_MAX);
@@ -504,18 +534,21 @@ g_part_ebr_read(struct g_part_table *basetable, struct g_consumer *cp)
 			printf("GEOM: %s: invalid entries in the EBR ignored.\n",
 			    pp->name);
 		}
-#ifndef GEOM_PART_EBR_COMPAT
-		/* Save the first EBR, it can contain a boot code */
+		/*
+		 * Preserve EBR, it can contain boot code or other metadata we
+		 * are ignorant of.
+		 */
 		if (lba == 0)
-			bcopy(buf, table->ebr, sizeof(table->ebr));
-#endif
-		g_free(buf);
+			memcpy(table->lba0_ebr, buf, sizeof(table->lba0_ebr));
 
-		if (ent[0].dp_typ == 0)
+		if (ent[0].dp_typ == 0) {
+			g_free(buf);
 			break;
+		}
 
 		if (ent[0].dp_typ == 5 && ent[1].dp_typ == 0) {
 			lba = ent[0].dp_start;
+			g_free(buf);
 			continue;
 		}
 
@@ -526,6 +559,9 @@ g_part_ebr_read(struct g_part_table *basetable, struct g_consumer *cp)
 		    pp->sectorsize;
 		entry = (struct g_part_ebr_entry *)baseentry;
 		entry->ent = ent[0];
+		memcpy(entry->ebr, buf, sizeof(entry->ebr));
+		entry->ebr_compat_idx = idx++;
+		g_free(buf);
 
 		if (ent[1].dp_typ == 0)
 			break;
@@ -579,15 +615,14 @@ g_part_ebr_setunset(struct g_part_table *table, struct g_part_entry *baseentry,
 }
 
 static const char *
-g_part_ebr_type(struct g_part_table *basetable, struct g_part_entry *baseentry, 
+g_part_ebr_type(struct g_part_table *basetable, struct g_part_entry *baseentry,
     char *buf, size_t bufsz)
 {
 	struct g_part_ebr_entry *entry;
 	int i;
 
 	entry = (struct g_part_ebr_entry *)baseentry;
-	for (i = 0;
-	    i < sizeof(ebr_alias_match) / sizeof(ebr_alias_match[0]); i++) {
+	for (i = 0; i < nitems(ebr_alias_match); i++) {
 		if (ebr_alias_match[i].typ == entry->ent.dp_typ)
 			return (g_part_alias_name(ebr_alias_match[i].alias));
 	}
@@ -598,9 +633,7 @@ g_part_ebr_type(struct g_part_table *basetable, struct g_part_entry *baseentry,
 static int
 g_part_ebr_write(struct g_part_table *basetable, struct g_consumer *cp)
 {
-#ifndef GEOM_PART_EBR_COMPAT
 	struct g_part_ebr_table *table;
-#endif
 	struct g_provider *pp;
 	struct g_part_entry *baseentry, *next;
 	struct g_part_ebr_entry *entry;
@@ -610,10 +643,10 @@ g_part_ebr_write(struct g_part_table *basetable, struct g_consumer *cp)
 
 	pp = cp->provider;
 	buf = g_malloc(pp->sectorsize, M_WAITOK | M_ZERO);
-#ifndef GEOM_PART_EBR_COMPAT
 	table = (struct g_part_ebr_table *)basetable;
-	bcopy(table->ebr, buf, DOSPARTOFF);
-#endif
+
+	_Static_assert(DOSPARTOFF <= sizeof(table->lba0_ebr), "");
+	memcpy(buf, table->lba0_ebr, DOSPARTOFF);
 	le16enc(buf + DOSMAGICOFFSET, DOSMAGIC);
 
 	baseentry = LIST_FIRST(&basetable->gpt_entry);
@@ -641,6 +674,9 @@ g_part_ebr_write(struct g_part_table *basetable, struct g_consumer *cp)
 	do {
 		entry = (struct g_part_ebr_entry *)baseentry;
 
+		_Static_assert(DOSPARTOFF <= sizeof(entry->ebr), "");
+		memcpy(buf, entry->ebr, DOSPARTOFF);
+
 		p = buf + DOSPARTOFF;
 		p[0] = entry->ent.dp_flag;
 		p[1] = entry->ent.dp_shd;
@@ -652,7 +688,7 @@ g_part_ebr_write(struct g_part_table *basetable, struct g_consumer *cp)
 		p[7] = entry->ent.dp_ecyl;
 		le32enc(p + 8, entry->ent.dp_start);
 		le32enc(p + 12, entry->ent.dp_size);
- 
+
 		next = LIST_NEXT(baseentry, gpe_entry);
 		while (next != NULL && next->gpe_deleted)
 			next = LIST_NEXT(next, gpe_entry);
@@ -666,10 +702,6 @@ g_part_ebr_write(struct g_part_table *basetable, struct g_consumer *cp)
 
 		error = g_write_data(cp, baseentry->gpe_start * pp->sectorsize,
 		    buf, pp->sectorsize);
-#ifndef GEOM_PART_EBR_COMPAT
-		if (baseentry->gpe_start == 0)
-			bzero(buf, DOSPARTOFF);
-#endif
 		baseentry = next;
 	} while (!error && baseentry != NULL);
 

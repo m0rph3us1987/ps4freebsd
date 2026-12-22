@@ -6,7 +6,6 @@
 
 #include "ntp_fp.h"
 #include "ntp_unixtime.h"	/* includes <sys/time.h> */
-#include "lib_strbuf.h"
 #include "ntp_stdlib.h"
 #include "ntp_assert.h"
 #include "ntp_calendar.h"
@@ -169,6 +168,11 @@ common_prettydate(
 	vint64	     sec;
 
 	LIB_GETBUF(bp);
+
+	if (ts->l_ui == 0 && ts->l_uf == 0) {
+		strlcpy (bp, "(no time)", LIB_BUFLENGTH);
+		return (bp);
+	}
 
 	/* get & fix milliseconds */
 	ntps = ts->l_ui;

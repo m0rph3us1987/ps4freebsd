@@ -23,9 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd July 21, 2003
+.Dd February 15, 2018
 .Dt PMAP_QENTER 9
 .Os
 .Sh NAME
@@ -50,6 +48,8 @@ pointers to wired pages
 and enters each of these pages into the kernel virtual address (KVA) space,
 beginning at the address
 .Fa sva .
+The pages are mapped non-executable, if possible.
+(For example, non-PAE i386 has no capability to map pages non-executable.)
 .Pp
 The
 .Fn pmap_qremove
@@ -76,4 +76,4 @@ function is intended to remove such temporary mappings.
 .Xr pmap 9
 .Sh AUTHORS
 This manual page was written by
-.An Bruce M Simpson Aq bms@spc.org .
+.An Bruce M Simpson Aq Mt bms@spc.org .

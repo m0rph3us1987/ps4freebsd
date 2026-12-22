@@ -36,8 +36,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/drm2/ttm/ttm_lock.h>
 #include <dev/drm2/ttm/ttm_module.h>
 
@@ -106,13 +104,13 @@ ttm_read_lock(struct ttm_lock *lock, bool interruptible)
 	}
 	mtx_lock(&lock->lock);
 	while (!__ttm_read_lock(lock)) {
-		ret = msleep(lock, &lock->lock, flags, wmsg, 0);
-		if (ret == EINTR)
-			ret = ERESTARTSYS;
+		ret = -msleep(lock, &lock->lock, flags, wmsg, 0);
+		if (ret == -EINTR || ret == -ERESTART)
+			ret = -ERESTARTSYS;
 		if (ret != 0)
 			break;
 	}
-	return (-ret);
+	return (ret);
 }
 
 static bool __ttm_read_trylock(struct ttm_lock *lock, bool *locked)
@@ -152,9 +150,9 @@ int ttm_read_trylock(struct ttm_lock *lock, bool interruptible)
 	}
 	mtx_lock(&lock->lock);
 	while (!__ttm_read_trylock(lock, &locked)) {
-		ret = msleep(lock, &lock->lock, flags, wmsg, 0);
-		if (ret == EINTR)
-			ret = ERESTARTSYS;
+		ret = -msleep(lock, &lock->lock, flags, wmsg, 0);
+		if (ret == -EINTR || ret == -ERESTART)
+			ret = -ERESTARTSYS;
 		if (ret != 0)
 			break;
 	}
@@ -207,9 +205,9 @@ ttm_write_lock(struct ttm_lock *lock, bool interruptible)
 	mtx_lock(&lock->lock);
 	/* XXXKIB: linux uses __ttm_read_lock for uninterruptible sleeps */
 	while (!__ttm_write_lock(lock)) {
-		ret = msleep(lock, &lock->lock, flags, wmsg, 0);
-		if (ret == EINTR)
-			ret = ERESTARTSYS;
+		ret = -msleep(lock, &lock->lock, flags, wmsg, 0);
+		if (ret == -EINTR || ret == -ERESTART)
+			ret = -ERESTARTSYS;
 		if (interruptible && ret != 0) {
 			lock->flags &= ~TTM_WRITE_LOCK_PENDING;
 			wakeup(lock);
@@ -218,7 +216,7 @@ ttm_write_lock(struct ttm_lock *lock, bool interruptible)
 	}
 	mtx_unlock(&lock->lock);
 
-	return (-ret);
+	return (ret);
 }
 
 void ttm_write_lock_downgrade(struct ttm_lock *lock)
@@ -247,7 +245,7 @@ static void ttm_vt_lock_remove(struct ttm_base_object **p_base)
 {
 	struct ttm_base_object *base = *p_base;
 	struct ttm_lock *lock = container_of(base, struct ttm_lock, base);
-	int ret;
+	int ret __diagused;
 
 	*p_base = NULL;
 	ret = __ttm_vt_unlock(lock);
@@ -285,9 +283,9 @@ int ttm_vt_lock(struct ttm_lock *lock,
 	}
 	mtx_lock(&lock->lock);
 	while (!__ttm_vt_lock(lock)) {
-		ret = msleep(lock, &lock->lock, flags, wmsg, 0);
-		if (ret == EINTR)
-			ret = ERESTARTSYS;
+		ret = -msleep(lock, &lock->lock, flags, wmsg, 0);
+		if (ret == -EINTR || ret == -ERESTART)
+			ret = -ERESTARTSYS;
 		if (interruptible && ret != 0) {
 			lock->flags &= ~TTM_VT_LOCK_PENDING;
 			wakeup(lock);
@@ -308,7 +306,7 @@ int ttm_vt_lock(struct ttm_lock *lock,
 	else
 		lock->vt_holder = tfile;
 
-	return (-ret);
+	return (ret);
 }
 
 int ttm_vt_unlock(struct ttm_lock *lock)

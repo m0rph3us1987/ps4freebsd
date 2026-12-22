@@ -16,6 +16,9 @@ SM_RCSID("@(#)$Id: milter.c,v 8.281 2013-11-22 20:51:56 ca Exp $")
 # include <sm/sendmail.h>
 # include <libmilter/mfapi.h>
 # include <libmilter/mfdef.h>
+# if _FFR_8BITENVADDR
+#  include <sm/ixlen.h>
+# endif
 
 # include <errno.h>
 # include <sm/time.h>
@@ -25,7 +28,7 @@ SM_RCSID("@(#)$Id: milter.c,v 8.281 2013-11-22 20:51:56 ca Exp $")
 #  include <arpa/inet.h>
 #  if MILTER_NO_NAGLE
 #   include <netinet/tcp.h>
-#  endif /* MILTER_NO_NAGLE */
+#  endif
 # endif /* NETINET || NETINET6 */
 
 # include <sm/fdset.h>
@@ -61,13 +64,12 @@ static void	milter_insheader __P((struct milter *, char *, ssize_t,
 			ENVELOPE *));
 static void	milter_changeheader __P((struct milter *, char *, ssize_t,
 			ENVELOPE *));
-static void	milter_chgfrom __P((char *, ssize_t, ENVELOPE *));
-static void	milter_addrcpt __P((char *, ssize_t, ENVELOPE *));
-static void	milter_addrcpt_par __P((char *, ssize_t, ENVELOPE *));
-static void	milter_delrcpt __P((char *, ssize_t, ENVELOPE *));
-static int	milter_replbody __P((char *, ssize_t, bool, ENVELOPE *));
+static void	milter_chgfrom __P((char *, ssize_t, ENVELOPE *, const char *));
+static void	milter_addrcpt __P((char *, ssize_t, ENVELOPE *, const char *));
+static void	milter_addrcpt_par __P((char *, ssize_t, ENVELOPE *, const char *));
+static void	milter_delrcpt __P((char *, ssize_t, ENVELOPE *, const char *));
+static int	milter_replbody __P((char *, ssize_t, bool, ENVELOPE *, const char *));
 static int	milter_set_macros __P((char *, char **, char *, int));
-
 
 /* milter states */
 # define SMFS_CLOSED		'C'	/* closed for all further actions */
@@ -175,11 +177,7 @@ static size_t MilterMaxDataSize = MILTER_MAX_DATA_SIZE;
 		sm_syslog(LOG_ERR, e->e_id, msg, dfname, sm_errstring(save_errno)); \
 	if (SuperSafe == SAFE_REALLY) \
 	{ \
-		if (e->e_dfp != NULL) \
-		{ \
-			(void) sm_io_close(e->e_dfp, SM_TIME_DEFAULT); \
-			e->e_dfp = NULL; \
-		} \
+		SM_CLOSE_FP(e->e_dfp);	\
 		e->e_flags &= ~EF_HAS_DF; \
 	} \
 	errno = save_errno; \
@@ -397,7 +395,7 @@ milter_read(m, cmd, rlen, to, e, where)
 	mi_int32 i;
 # if MILTER_NO_NAGLE && defined(TCP_CORK)
 	int cork = 0;
-# endif /* MILTER_NO_NAGLE && defined(TCP_CORK) */
+# endif
 	char *buf;
 	char data[MILTER_LEN_BYTES + 1];
 
@@ -420,7 +418,7 @@ milter_read(m, cmd, rlen, to, e, where)
 # if MILTER_NO_NAGLE && defined(TCP_CORK)
 	setsockopt(m->mf_sock, IPPROTO_TCP, TCP_CORK, (char *)&cork,
 		   sizeof(cork));
-# endif /* MILTER_NO_NAGLE && defined(TCP_CORK) */
+# endif
 
 	if (milter_sysread(m, data, sizeof(data), to, e, where) == NULL)
 		return NULL;
@@ -429,7 +427,7 @@ milter_read(m, cmd, rlen, to, e, where)
 	cork = 1;
 	setsockopt(m->mf_sock, IPPROTO_TCP, TCP_CORK, (char *)&cork,
 		   sizeof(cork));
-# endif /* MILTER_NO_NAGLE && defined(TCP_CORK) */
+# endif
 
 	/* reset timeout */
 	if (to > 0)
@@ -537,8 +535,9 @@ milter_write(m, cmd, buf, len, to, e, where)
 	{
 		if (tTd(64, 5))
 		{
-			sm_dprintf("milter_write(%s): length %ld out of range, cmd=%c\n",
-				m->mf_name, (long) len, command);
+			sm_dprintf("milter_write(%s): length %ld out of range, mds=%ld, cmd=%c\n",
+				m->mf_name, (long) len,
+				(long) MilterMaxDataSize, command);
 			sm_dprintf("milter_write(%s): buf=%s\n",
 				m->mf_name, str2prt(buf));
 		}
@@ -661,7 +660,7 @@ milter_open(m, parseonly, e)
 	struct hostent *hp = NULL;
 	SOCKADDR addr;
 
-	if (m->mf_conn == NULL || m->mf_conn[0] == '\0')
+	if (SM_IS_EMPTY(m->mf_conn))
 	{
 		if (tTd(64, 5))
 			sm_dprintf("X%s: empty or missing socket information\n",
@@ -690,7 +689,7 @@ milter_open(m, parseonly, e)
 # if NETUNIX
 			/* default to AF_UNIX */
 			addr.sa.sa_family = AF_UNIX;
-# else /* NETUNIX */
+# else
 #  if NETINET
 			/* default to AF_INET */
 			addr.sa.sa_family = AF_INET;
@@ -711,25 +710,25 @@ milter_open(m, parseonly, e)
 # endif /* NETUNIX */
 		}
 # if NETUNIX
-		else if (sm_strcasecmp(p, "unix") == 0 ||
-			 sm_strcasecmp(p, "local") == 0)
+		else if (SM_STRCASEEQ(p, "unix") ||
+			 SM_STRCASEEQ(p, "local"))
 			addr.sa.sa_family = AF_UNIX;
-# endif /* NETUNIX */
+# endif
 # if NETINET
-		else if (sm_strcasecmp(p, "inet") == 0)
+		else if (SM_STRCASEEQ(p, "inet"))
 			addr.sa.sa_family = AF_INET;
-# endif /* NETINET */
+# endif
 # if NETINET6
-		else if (sm_strcasecmp(p, "inet6") == 0)
+		else if (SM_STRCASEEQ(p, "inet6"))
 			addr.sa.sa_family = AF_INET6;
-# endif /* NETINET6 */
+# endif
 		else
 		{
 # ifdef EPROTONOSUPPORT
 			errno = EPROTONOSUPPORT;
-# else /* EPROTONOSUPPORT */
+# else
 			errno = EINVAL;
-# endif /* EPROTONOSUPPORT */
+# endif
 			if (tTd(64, 5))
 				sm_dprintf("X%s: unknown socket type %s\n",
 					m->mf_name, p);
@@ -820,10 +819,10 @@ milter_open(m, parseonly, e)
 	if (false
 #  if NETINET
 		 || addr.sa.sa_family == AF_INET
-#  endif /* NETINET */
+#  endif
 #  if NETINET6
 		 || addr.sa.sa_family == AF_INET6
-#  endif /* NETINET6 */
+#  endif
 		 )
 	{
 		unsigned short port;
@@ -898,10 +897,10 @@ milter_open(m, parseonly, e)
 				bool found = false;
 #  if NETINET
 				unsigned long hid = INADDR_NONE;
-#  endif /* NETINET */
+#  endif
 #  if NETINET6
 				struct sockaddr_in6 hid6;
-#  endif /* NETINET6 */
+#  endif
 
 				*end = '\0';
 #  if NETINET
@@ -1016,7 +1015,7 @@ milter_open(m, parseonly, e)
 				milter_error(m, e);
 #  if NETINET6
 				freehostent(hp);
-#  endif /* NETINET6 */
+#  endif
 				return -1;
 			}
 		}
@@ -1044,7 +1043,7 @@ milter_open(m, parseonly, e)
 # if NETINET6
 		if (hp != NULL)
 			freehostent(hp);
-# endif /* NETINET6 */
+# endif
 		return 0;
 	}
 
@@ -1060,7 +1059,7 @@ milter_open(m, parseonly, e)
 # if NETINET6
 		if (hp != NULL)
 			freehostent(hp);
-# endif /* NETINET6 */
+# endif
 		return -1;
 	}
 
@@ -1083,7 +1082,7 @@ milter_open(m, parseonly, e)
 # if NETINET6
 			if (hp != NULL)
 				freehostent(hp);
-# endif /* NETINET6 */
+# endif
 			return -1;
 		}
 
@@ -1153,7 +1152,7 @@ milter_open(m, parseonly, e)
 				milter_error(m, e);
 # if NETINET6
 				freehostent(hp);
-# endif /* NETINET6 */
+# endif
 				return -1;
 			}
 			continue;
@@ -1172,7 +1171,7 @@ milter_open(m, parseonly, e)
 # if NETINET6
 		if (hp != NULL)
 			freehostent(hp);
-# endif /* NETINET6 */
+# endif
 		return -1;
 	}
 	m->mf_state = SMFS_OPEN;
@@ -1230,7 +1229,7 @@ milter_setup(line)
 
 	/* collect the filter name */
 	for (p = line;
-	     *p != '\0' && *p != ',' && !(isascii(*p) && isspace(*p));
+	     *p != '\0' && *p != ',' && !(SM_ISSPACE(*p));
 	     p++)
 		continue;
 	if (*p != '\0')
@@ -1249,11 +1248,11 @@ milter_setup(line)
 	m->mf_timeout[SMFTO_WRITE] = (time_t) 10;
 	m->mf_timeout[SMFTO_READ] = (time_t) 10;
 	m->mf_timeout[SMFTO_EOM] = (time_t) 300;
-#if _FFR_MILTER_CHECK
+# if _FFR_MILTER_CHECK
 	m->mf_mta_prot_version = SMFI_PROT_VERSION;
 	m->mf_mta_prot_flags = SMFI_CURR_PROT;
 	m->mf_mta_actions = SMFI_CURR_ACTS;
-#endif /* _FFR_MILTER_CHECK */
+# endif /* _FFR_MILTER_CHECK */
 
 	/* now scan through and assign info from the fields */
 	while (*p != '\0')
@@ -1261,7 +1260,7 @@ milter_setup(line)
 		char *delimptr;
 
 		while (*p != '\0' &&
-		       (*p == ',' || (isascii(*p) && isspace(*p))))
+		       (*p == ',' || (SM_ISSPACE(*p))))
 			p++;
 
 		/* p now points to field code */
@@ -1271,9 +1270,11 @@ milter_setup(line)
 		if (*p++ != '=')
 		{
 			syserr("X%s: `=' expected", m->mf_name);
+			/* this should not be reached, but just in case */
+			SM_FREE(m);
 			return;
 		}
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 
 		/* p now points to the field body */
@@ -1292,7 +1293,7 @@ milter_setup(line)
 		  case 'F':		/* Milter flags configured on MTA */
 			for (; *p != '\0'; p++)
 			{
-				if (!(isascii(*p) && isspace(*p)))
+				if (!(SM_ISSPACE(*p)))
 					setbitn(bitidx(*p), m->mf_flags);
 			}
 			break;
@@ -1301,7 +1302,7 @@ milter_setup(line)
 			milter_parse_timeouts(p, m);
 			break;
 
-#if _FFR_MILTER_CHECK
+# if _FFR_MILTER_CHECK
 		  case 'a':
 			m->mf_mta_actions = strtoul(p, NULL, 0);
 			break;
@@ -1311,7 +1312,7 @@ milter_setup(line)
 		  case 'v':
 			m->mf_mta_prot_version = strtoul(p, NULL, 0);
 			break;
-#endif /* _FFR_MILTER_CHECK */
+# endif /* _FFR_MILTER_CHECK */
 
 		  default:
 			syserr("X%s: unknown filter equate %c=",
@@ -1365,7 +1366,7 @@ milter_config(spec, list, max)
 	{
 		STAB *s;
 
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p == '\0')
 			break;
@@ -1427,8 +1428,7 @@ milter_parse_timeouts(spec, m)
 	{
 		char *delimptr;
 
-		while (*p != '\0' &&
-		       (*p == ';' || (isascii(*p) && isspace(*p))))
+		while (*p != '\0' && (*p == ';' || (SM_ISSPACE(*p))))
 			p++;
 
 		/* p now points to field code */
@@ -1440,7 +1440,7 @@ milter_parse_timeouts(spec, m)
 			syserr("X%s, T=: `:' expected", m->mf_name);
 			return;
 		}
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 
 		/* p now points to the field body */
@@ -1514,8 +1514,7 @@ milter_set_macros(name, macros, val, nummac)
 		char *macro;
 
 		/* Skip leading commas, spaces */
-		while (*p != '\0' &&
-		       (*p == ',' || (isascii(*p) && isspace(*p))))
+		while (*p != '\0' && (*p == ',' || (SM_ISSPACE(*p))))
 			p++;
 
 		if (*p == '\0')
@@ -1577,7 +1576,7 @@ static struct milteropt
 # if _FFR_MAXDATASIZE || _FFR_MDS_NEGOTIATE
 #  define MO_MAXDATASIZE		0x08
 	{ "maxdatasize",		MO_MAXDATASIZE			},
-# endif /* _FFR_MAXDATASIZE || _FFR_MDS_NEGOTIATE */
+# endif
 	{ NULL,				(unsigned char)-1		},
 };
 
@@ -1603,7 +1602,7 @@ milter_set_option(name, val, sticky)
 
 	for (mo = MilterOptTab; mo->mo_name != NULL; mo++)
 	{
-		if (sm_strcasecmp(mo->mo_name, name) == 0)
+		if (SM_STRCASEEQ(mo->mo_name, name))
 			break;
 	}
 
@@ -1686,7 +1685,7 @@ milter_set_option(name, val, sticky)
 **		e -- current envelope.
 **
 **	Returns:
-**		0 if succesful, -1 otherwise
+**		0 if successful, -1 otherwise
 */
 
 static int
@@ -1712,7 +1711,7 @@ milter_reopen_df(e)
 		/* close read-only data file */
 		if (bitset(EF_HAS_DF, e->e_flags) && e->e_dfp != NULL)
 		{
-			(void) sm_io_close(e->e_dfp, SM_TIME_DEFAULT);
+			SM_CLOSE_FP(e->e_dfp);
 			e->e_flags &= ~EF_HAS_DF;
 		}
 
@@ -1741,7 +1740,7 @@ milter_reopen_df(e)
 **		e -- current envelope.
 **
 **	Returns:
-**		0 if succesful, -1 otherwise
+**		0 if successful, -1 otherwise
 */
 
 static int
@@ -1877,6 +1876,24 @@ milter_abort_filter(m, e)
 **		none
 */
 
+#if _FFR_TESTS
+# define TST_EO	\
+	do	\
+	{	\
+		if (tTd(86, 100) &&	\
+		    (SMFIC_EOH == cmd || SMFIC_BODYEOB == cmd) &&	\
+		    strncmp(macros[i], "{EO", 3) == 0)	\
+		{	\
+			if (SMFIC_EOH == cmd)	\
+				v = "at_EOH";	\
+			else if (SMFIC_BODYEOB == cmd)	\
+				v = "at_EOM";	\
+		}	\
+	} while (0)
+#else
+# define TST_EO	((void) 0)
+#endif
+
 static void
 milter_send_macros(m, macros, cmd, e)
 	struct milter *m;
@@ -1893,7 +1910,7 @@ milter_send_macros(m, macros, cmd, e)
 	ssize_t s;
 
 	/* sanity check */
-	if (macros == NULL || macros[0] == NULL)
+	if (NULL == macros || NULL == macros[0])
 		return;
 
 	/* put together data */
@@ -1904,10 +1921,17 @@ milter_send_macros(m, macros, cmd, e)
 		if (mid == 0)
 			continue;
 		v = macvalue(mid, e);
+		TST_EO;
 		if (v == NULL)
 			continue;
 		expand(v, exp, sizeof(exp), e);
-		s += strlen(macros[i]) + 1 + strlen(exp) + 1;
+		s += strlen(macros[i]) + 1 +
+# if _FFR_8BITENVADDR
+			ilenx(exp)
+# else
+			strlen(exp)
+# endif
+			+ 1;
 	}
 
 	if (s < 0)
@@ -1922,9 +1946,13 @@ milter_send_macros(m, macros, cmd, e)
 		if (mid == 0)
 			continue;
 		v = macvalue(mid, e);
+		TST_EO;
 		if (v == NULL)
 			continue;
 		expand(v, exp, sizeof(exp), e);
+# if _FFR_8BITENVADDR
+		dequote_internal_chars(exp, exp, sizeof(exp));
+# endif
 
 		if (tTd(64, 10))
 			sm_dprintf("milter_send_macros(%s, %c): %s=%s\n",
@@ -2280,7 +2308,7 @@ milter_command(cmd, data, sz, stage, e, state, where, cmd_error)
 			/* log the time it took for the command per filter */
 			sm_syslog(LOG_INFO, e->e_id,
 				  "Milter (%s): time command (%c), %d",
-				  m->mf_name, command, (int) (tn - curtime()));
+				  m->mf_name, command, (int) (curtime() - tn));
 		}
 
 		if (*state != SMFIR_CONTINUE)
@@ -2332,18 +2360,14 @@ milter_getsymlist(m, buf, rlen, offset)
 			macros = MilterMacros[i][m->mf_idx];
 			m->mf_lflags |= MI_LFLAGS_SYM(i);
 			len = strlen(buf + offset);
-			if (len >= 0)
-			{
-				r = milter_set_macros(m->mf_name, macros,
-						buf + offset, nummac);
-				if (r >= 0)
-					nummac = r;
-				if (tTd(64, 5))
-					sm_dprintf("milter_getsymlist(%s, %s, \"%s\")=%d\n",
-						m->mf_name,
-						SM_M_MACRO_NAME(i),
-						buf + offset, r);
-			}
+			r = milter_set_macros(m->mf_name, macros, buf + offset,
+					nummac);
+			if (r >= 0)
+				nummac = r;
+			if (tTd(64, 5))
+				sm_dprintf("milter_getsymlist(%s, %s, \"%s\")=%d\n",
+					m->mf_name, SM_M_MACRO_NAME(i),
+					buf + offset, r);
 			break;
 
 		  default:
@@ -2391,21 +2415,21 @@ milter_negotiate(m, e, milters)
 		return -1;
 	}
 
-#if _FFR_MILTER_CHECK
+# if _FFR_MILTER_CHECK
 	mta_prot_vers = m->mf_mta_prot_version;
 	mta_prot_flags = m->mf_mta_prot_flags;
 	mta_actions = m->mf_mta_actions;
-#else /* _FFR_MILTER_CHECK */
+# else /* _FFR_MILTER_CHECK */
 	mta_prot_vers = SMFI_PROT_VERSION;
 	mta_prot_flags = SMFI_CURR_PROT;
 	mta_actions = SMFI_CURR_ACTS;
-#endif /* _FFR_MILTER_CHECK */
-#if _FFR_MDS_NEGOTIATE
+# endif /* _FFR_MILTER_CHECK */
+# if _FFR_MDS_NEGOTIATE
 	if (MilterMaxDataSize == MILTER_MDS_256K)
 		mta_prot_flags |= SMFIP_MDS_256K;
 	else if (MilterMaxDataSize == MILTER_MDS_1M)
 		mta_prot_flags |= SMFIP_MDS_1M;
-#endif /* _FFR_MDS_NEGOTIATE */
+# endif /* _FFR_MDS_NEGOTIATE */
 
 	fvers = htonl(mta_prot_vers);
 	pflags = htonl(mta_prot_flags);
@@ -2430,7 +2454,10 @@ milter_negotiate(m, e, milters)
 	response = milter_read(m, &rcmd, &rlen, m->mf_timeout[SMFTO_READ], e,
 				"negotiate");
 	if (m->mf_state == SMFS_ERROR)
+	{
+		SM_FREE(response);
 		return -1;
+	}
 
 	if (rcmd != SMFIC_OPTNEG)
 	{
@@ -2441,8 +2468,7 @@ milter_negotiate(m, e, milters)
 			sm_syslog(LOG_ERR, e->e_id,
 				  "Milter (%s): negotiate: returned %c instead of %c",
 				  m->mf_name, rcmd, SMFIC_OPTNEG);
-		if (response != NULL)
-			sm_free(response); /* XXX */
+		SM_FREE(response);
 		milter_error(m, e);
 		return -1;
 	}
@@ -2457,8 +2483,7 @@ milter_negotiate(m, e, milters)
 			sm_syslog(LOG_ERR, e->e_id,
 				  "Milter (%s): negotiate: did not return valid info",
 				  m->mf_name);
-		if (response != NULL)
-			sm_free(response); /* XXX */
+		SM_FREE(response);
 		milter_error(m, e);
 		return -1;
 	}
@@ -2476,8 +2501,7 @@ milter_negotiate(m, e, milters)
 			sm_syslog(LOG_ERR, e->e_id,
 				  "Milter (%s): negotiate: did not return enough info",
 				  m->mf_name);
-		if (response != NULL)
-			sm_free(response); /* XXX */
+		SM_FREE(response);
 		milter_error(m, e);
 		return -1;
 	}
@@ -2522,41 +2546,39 @@ milter_negotiate(m, e, milters)
 		goto error;
 	}
 
-#if _FFR_MDS_NEGOTIATE
+# if _FFR_MDS_NEGOTIATE
+#  define MDSWARNING(sz) \
+	do	\
+	{	\
+		sm_syslog(LOG_WARNING, NOQID,	\
+			  "WARNING: Milter.maxdatasize: configured=%lu, set by milter(%s)=%d",	\
+			  (unsigned long) MilterMaxDataSize, m->mf_name, sz); \
+		MilterMaxDataSize = sz;	\
+	} while (0)
+
 	/* use a table instead of sequence? */
 	if (bitset(SMFIP_MDS_1M, m->mf_pflags))
 	{
 		if (MilterMaxDataSize != MILTER_MDS_1M)
-		{
-			/* this should not happen... */
-			sm_syslog(LOG_WARNING, NOQID,
-				  "WARNING: Milter.maxdatasize: configured=%lu, set by libmilter=%d",
-				  (unsigned long) MilterMaxDataSize,
-				  MILTER_MDS_1M);
-			MilterMaxDataSize = MILTER_MDS_1M;
-		}
+			MDSWARNING(MILTER_MDS_1M);
 	}
 	else if (bitset(SMFIP_MDS_256K, m->mf_pflags))
 	{
 		if (MilterMaxDataSize != MILTER_MDS_256K)
-		{
-			sm_syslog(LOG_WARNING, NOQID,
-				  "WARNING: Milter.maxdatasize: configured=%lu, set by libmilter=%d",
-				  (unsigned long) MilterMaxDataSize,
-				  MILTER_MDS_256K);
-			MilterMaxDataSize = MILTER_MDS_256K;
-		}
+			MDSWARNING(MILTER_MDS_256K);
 	}
+
+	/*
+	**  Note: it is not possible to distinguish between
+	**  - milter requested 64K
+	**  - milter did not request anything
+	**  as there is no SMFIP_MDS_64K flag.
+	*/
+
 	else if (MilterMaxDataSize != MILTER_MDS_64K)
-	{
-		sm_syslog(LOG_WARNING, NOQID,
-			  "WARNING: Milter.maxdatasize: configured=%lu, set by libmilter=%d",
-			  (unsigned long) MilterMaxDataSize,
-			  MILTER_MDS_64K);
-		MilterMaxDataSize = MILTER_MDS_64K;
-	}
+		MDSWARNING(MILTER_MDS_64K);
 	m->mf_pflags &= ~SMFI_INTERNAL;
-#endif /* _FFR_MDS_NEGOTIATE */
+# endif /* _FFR_MDS_NEGOTIATE */
 
 	/* check for protocol feature mismatch */
 	if ((m->mf_pflags & mta_prot_flags) != m->mf_pflags)
@@ -2593,11 +2615,11 @@ milter_negotiate(m, e, milters)
 	if (tTd(64, 5))
 		sm_dprintf("milter_negotiate(%s): received: version %u, fflags 0x%x, pflags 0x%x\n",
 			m->mf_name, m->mf_fvers, m->mf_fflags, m->mf_pflags);
+	SM_FREE(response);
 	return 0;
 
   error:
-	if (response != NULL)
-		sm_free(response); /* XXX */
+	SM_FREE(response);
 	return -1;
 }
 
@@ -2796,10 +2818,10 @@ milter_body(m, e, state)
 		/*  Change LF to CRLF */
 		if (c == '\n')
 		{
-#if !_FFR_MILTER_CONVERT_ALL_LF_TO_CRLF
+# if !_FFR_MILTER_CONVERT_ALL_LF_TO_CRLF
 			/* Not a CRLF already? */
 			if (prevchar != '\r')
-#endif /* !_FFR_MILTER_CONVERT_ALL_LF_TO_CRLF */
+# endif
 			{
 				/* Room for CR now? */
 				if (bp + 2 > &buf[sizeof(buf)])
@@ -2984,14 +3006,14 @@ milter_addheader(m, response, rlen, e)
 
 	for (h = e->e_header; h != NULL; h = h->h_link)
 	{
-		if (sm_strcasecmp(h->h_field, response) == 0 &&
+		if (SM_STRCASEEQ(h->h_field, response) &&
 		    !bitset(H_USER, h->h_flags) &&
 		    !bitset(H_TRACE, h->h_flags))
 			break;
 	}
 
 	mh_v_len = 0;
-	mh_value = quote_internal_chars(val, NULL, &mh_v_len);
+	mh_value = quote_internal_chars(val, NULL, &mh_v_len, NULL);
 
 	/* add to e_msgsize */
 	e->e_msgsize += strlen(response) + 2 + strlen(val);
@@ -3003,10 +3025,10 @@ milter_addheader(m, response, rlen, e)
 				   h->h_field, mh_value);
 		if (MilterLogLevel > 8)
 			sm_syslog(LOG_INFO, e->e_id,
-				  "Milter change: default header %s value with %s",
-				  h->h_field, mh_value);
+				  "Milter (%s) change: default header %s value with %s",
+				  m->mf_name, h->h_field, mh_value);
 		if (bitset(SMFIP_HDR_LEADSPC, m->mf_pflags))
-			h->h_value = mh_value;
+			h->h_value = mh_value;	/* XXX must be allocated from rpool? */
 		else
 		{
 			h->h_value = addleadingspace(mh_value, e->e_rpool);
@@ -3020,8 +3042,8 @@ milter_addheader(m, response, rlen, e)
 			sm_dprintf("Add %s: %s\n", response, mh_value);
 		if (MilterLogLevel > 8)
 			sm_syslog(LOG_INFO, e->e_id,
-				  "Milter add: header: %s: %s",
-				  response, mh_value);
+				  "Milter (%s) add: header: %s: %s",
+				  m->mf_name, response, mh_value);
 		addheader(newstr(response), mh_value, H_USER, e,
 			!bitset(SMFIP_HDR_LEADSPC, m->mf_pflags));
 		SM_FREE(mh_value);
@@ -3104,10 +3126,10 @@ milter_insheader(m, response, rlen, e)
 		sm_dprintf("Insert (%d) %s: %s\n", idx, field, val);
 	if (MilterLogLevel > 8)
 		sm_syslog(LOG_INFO, e->e_id,
-			  "Milter insert (%d): header: %s: %s",
-			  idx, field, val);
+			  "Milter (%s) insert (%d): header: %s: %s",
+			   m->mf_name, idx, field, val);
 	mh_v_len = 0;
-	mh_value = quote_internal_chars(val, NULL, &mh_v_len);
+	mh_value = quote_internal_chars(val, NULL, &mh_v_len, NULL);
 	insheader(idx, newstr(field), mh_value, H_USER, e,
 		!bitset(SMFIP_HDR_LEADSPC, m->mf_pflags));
 	SM_FREE(mh_value);
@@ -3179,12 +3201,12 @@ milter_changeheader(m, response, rlen, e)
 	}
 
 	mh_v_len = 0;
-	mh_value = quote_internal_chars(val, NULL, &mh_v_len);
+	mh_value = quote_internal_chars(val, NULL, &mh_v_len, NULL);
 
 	sysheader = NULL;
 	for (h = e->e_header; h != NULL; h = h->h_link)
 	{
-		if (sm_strcasecmp(h->h_field, field) == 0)
+		if (SM_STRCASEEQ(h->h_field, field))
 		{
 			if (bitset(H_USER, h->h_flags) && --index <= 0)
 			{
@@ -3195,8 +3217,9 @@ milter_changeheader(m, response, rlen, e)
 				 !bitset(H_TRACE, h->h_flags))
 			{
 				/*
-				**  DRUMS msg-fmt draft says can only have
-				**  multiple occurences of trace fields,
+				**  RFC 2822:
+				**    27. No multiple occurrences of fields
+				**        (except resent and received).*
 				**  so make sure we replace any non-trace,
 				**  non-user field.
 				*/
@@ -3218,8 +3241,8 @@ milter_changeheader(m, response, rlen, e)
 				sm_dprintf("Delete (noop) %s\n", field);
 			if (MilterLogLevel > 8)
 				sm_syslog(LOG_INFO, e->e_id,
-					"Milter delete (noop): header: %s"
-					, field);
+					"Milter (%s) delete (noop): header: %s"
+					, m->mf_name, field);
 		}
 		else
 		{
@@ -3228,11 +3251,12 @@ milter_changeheader(m, response, rlen, e)
 				sm_dprintf("Add %s: %s\n", field, mh_value);
 			if (MilterLogLevel > 8)
 				sm_syslog(LOG_INFO, e->e_id,
-					"Milter change (add): header: %s: %s"
-					, field, mh_value);
+					"Milter (%s) change (add): header: %s: %s"
+					, m->mf_name, field, mh_value);
 			addheader(newstr(field), mh_value, H_USER, e,
 				!bitset(SMFIP_HDR_LEADSPC, m->mf_pflags));
 		}
+		SM_FREE(mh_value);
 		return;
 	}
 
@@ -3260,7 +3284,8 @@ milter_changeheader(m, response, rlen, e)
 		if (*val == '\0')
 		{
 			sm_syslog(LOG_INFO, e->e_id,
-				  "Milter delete: header%s %s:%s",
+				  "Milter (%s) delete: header%s %s:%s",
+				  m->mf_name,
 				  h == sysheader ? " (default header)" : "",
 				  field,
 				  h->h_value == NULL ? "<NULL>" : h->h_value);
@@ -3268,7 +3293,8 @@ milter_changeheader(m, response, rlen, e)
 		else
 		{
 			sm_syslog(LOG_INFO, e->e_id,
-				  "Milter change: header%s %s: from %s to %s",
+				  "Milter (%s) change: header%s %s: from %s to %s",
+				  m->mf_name,
 				  h == sysheader ? " (default header)" : "",
 				  field,
 				  h->h_value == NULL ? "<NULL>" : h->h_value,
@@ -3307,7 +3333,7 @@ milter_changeheader(m, response, rlen, e)
 	else
 	{
 		if (bitset(SMFIP_HDR_LEADSPC, m->mf_pflags))
-			h->h_value = mh_value;
+			h->h_value = mh_value;	/* XXX must be allocated from rpool? */
 		else
 		{
 			h->h_value = addleadingspace(mh_value, e->e_rpool);
@@ -3322,9 +3348,9 @@ milter_changeheader(m, response, rlen, e)
 **  MILTER_SPLIT_RESPONSE -- Split response into fields.
 **
 **	Parameters:
-**		response -- encoded repsonse.
+**		response -- encoded response.
 **		rlen -- length of response.
-**		pargc -- number of arguments (ouput)
+**		pargc -- number of arguments (output)
 **
 **	Returns:
 **		array of pointers to the individual strings
@@ -3398,16 +3424,18 @@ milter_split_response(response, rlen, pargc)
 **		response -- encoded form of recipient address.
 **		rlen -- length of response.
 **		e -- current envelope.
+**		mname -- name of milter.
 **
 **	Returns:
 **		none
 */
 
 static void
-milter_chgfrom(response, rlen, e)
+milter_chgfrom(response, rlen, e, mname)
 	char *response;
 	ssize_t rlen;
 	ENVELOPE *e;
+	const char *mname;
 {
 	int olderrors, argc;
 	char **argv;
@@ -3435,12 +3463,15 @@ milter_chgfrom(response, rlen, e)
 	if (tTd(64, 10))
 		sm_dprintf("%s\n", response);
 	if (MilterLogLevel > 8)
-		sm_syslog(LOG_INFO, e->e_id, "Milter chgfrom: %s", response);
+		sm_syslog(LOG_INFO, e->e_id, "Milter (%s) chgfrom: %s",
+			  mname, response);
 	argv = milter_split_response(response, rlen, &argc);
 	if (argc < 1 || argc > 2)
 	{
 		if (tTd(64, 10))
 			sm_dprintf("didn't follow protocol argc=%d\n", argc);
+		if (argv != NULL)
+			free(argv);
 		return;
 	}
 
@@ -3459,6 +3490,7 @@ milter_chgfrom(response, rlen, e)
 				mail_esmtp_args);
 	}
 	Errors = olderrors;
+	free(argv);
 	return;
 }
 
@@ -3469,16 +3501,18 @@ milter_chgfrom(response, rlen, e)
 **		response -- encoded form of recipient address.
 **		rlen -- length of response.
 **		e -- current envelope.
+**		mname -- name of milter.
 **
 **	Returns:
 **		none
 */
 
 static void
-milter_addrcpt_par(response, rlen, e)
+milter_addrcpt_par(response, rlen, e, mname)
 	char *response;
 	ssize_t rlen;
 	ENVELOPE *e;
+	const char *mname;
 {
 	int olderrors, argc;
 	char *delimptr;
@@ -3499,18 +3533,22 @@ milter_addrcpt_par(response, rlen, e)
 	if (tTd(64, 10))
 		sm_dprintf("%s\n", response);
 	if (MilterLogLevel > 8)
-		sm_syslog(LOG_INFO, e->e_id, "Milter add: rcpt: %s", response);
+		sm_syslog(LOG_INFO, e->e_id, "Milter (%s) add: rcpt: %s",
+			  mname, response);
 
 	argv = milter_split_response(response, rlen, &argc);
 	if (argc < 1 || argc > 2)
 	{
 		if (tTd(64, 10))
 			sm_dprintf("didn't follow protocol argc=%d\n", argc);
+		if (argv != NULL)
+			free(argv);
 		return;
 	}
 	olderrors = Errors;
 
 	/* how to set ESMTP arguments? */
+/* XXX argv[0] must be [i] */
 	a = parseaddr(argv[0], NULLADDR, RF_COPYALL, ' ', &delimptr, e, true);
 
 	if (a != NULL && olderrors == Errors)
@@ -3526,10 +3564,11 @@ milter_addrcpt_par(response, rlen, e)
 	else
 	{
 		sm_dprintf("a=%p, olderrors=%d, Errors=%d\n",
-			a, olderrors, Errors);
+			(void *)a, olderrors, Errors);
 	}
 
 	Errors = olderrors;
+	free(argv);
 	return;
 }
 
@@ -3540,16 +3579,18 @@ milter_addrcpt_par(response, rlen, e)
 **		response -- encoded form of recipient address.
 **		rlen -- length of response.
 **		e -- current envelope.
+**		mname -- name of milter.
 **
 **	Returns:
 **		none
 */
 
 static void
-milter_addrcpt(response, rlen, e)
+milter_addrcpt(response, rlen, e, mname)
 	char *response;
 	ssize_t rlen;
 	ENVELOPE *e;
+	const char *mname;
 {
 	int olderrors;
 
@@ -3576,7 +3617,8 @@ milter_addrcpt(response, rlen, e)
 	if (tTd(64, 10))
 		sm_dprintf("%s\n", response);
 	if (MilterLogLevel > 8)
-		sm_syslog(LOG_INFO, e->e_id, "Milter add: rcpt: %s", response);
+		sm_syslog(LOG_INFO, e->e_id, "Milter (%s) add: rcpt: %s",
+			  mname, response);
 	olderrors = Errors;
 	(void) sendtolist(response, NULLADDR, &e->e_sendqueue, 0, e);
 	Errors = olderrors;
@@ -3590,17 +3632,21 @@ milter_addrcpt(response, rlen, e)
 **		response -- encoded form of recipient address.
 **		rlen -- length of response.
 **		e -- current envelope.
+**		mname -- name of milter.
 **
 **	Returns:
 **		none
 */
 
 static void
-milter_delrcpt(response, rlen, e)
+milter_delrcpt(response, rlen, e, mname)
 	char *response;
 	ssize_t rlen;
 	ENVELOPE *e;
+	const char *mname;
 {
+	int r;
+
 	if (tTd(64, 10))
 		sm_dprintf("milter_delrcpt: ");
 
@@ -3623,10 +3669,10 @@ milter_delrcpt(response, rlen, e)
 
 	if (tTd(64, 10))
 		sm_dprintf("%s\n", response);
+	r = removefromlist(response, &e->e_sendqueue, e);
 	if (MilterLogLevel > 8)
-		sm_syslog(LOG_INFO, e->e_id, "Milter delete: rcpt %s",
-			  response);
-	(void) removefromlist(response, &e->e_sendqueue, e);
+		sm_syslog(LOG_INFO, e->e_id, "Milter (%s) delete: rcpt %s, naddrs=%d",
+			  mname, response, r);
 	return;
 }
 
@@ -3638,17 +3684,19 @@ milter_delrcpt(response, rlen, e)
 **		rlen -- length of response.
 **		newfilter -- if first time called by a new filter
 **		e -- current envelope.
+**		mname -- name of milter.
 **
 **	Returns:
 **		0 upon success, -1 upon failure
 */
 
 static int
-milter_replbody(response, rlen, newfilter, e)
+milter_replbody(response, rlen, newfilter, e, mname)
 	char *response;
 	ssize_t rlen;
 	bool newfilter;
 	ENVELOPE *e;
+	const char *mname;
 {
 	static char prevchar;
 	int i;
@@ -3730,7 +3778,8 @@ milter_replbody(response, rlen, newfilter, e)
 	}
 
 	if (newfilter && MilterLogLevel > 8)
-		sm_syslog(LOG_INFO, e->e_id, "Milter message: body replaced");
+		sm_syslog(LOG_INFO, e->e_id, "Milter (%s) message: body replaced",
+			  mname);
 
 	if (response == NULL)
 	{
@@ -3898,7 +3947,7 @@ milter_connect(hostname, addr, e, state)
 	ssize_t s;
 # if NETINET6
 	char buf6[INET6_ADDRSTRLEN];
-# endif /* NETINET6 */
+# endif
 
 	if (tTd(64, 10))
 		sm_dprintf("milter_connect(%s)\n", hostname);
@@ -3983,7 +4032,7 @@ milter_connect(hostname, addr, e, state)
 	else
 		milter_per_connection_check(e);
 
-#if !_FFR_MILTER_CONNECT_REPLYCODE
+# if !_FFR_MILTER_CONNECT_REPLYCODE
 	/*
 	**  SMFIR_REPLYCODE can't work with connect due to
 	**  the requirements of SMTP.  Therefore, ignore the
@@ -4008,7 +4057,7 @@ milter_connect(hostname, addr, e, state)
 			response = NULL;
 		}
 	}
-#endif /* !_FFR_MILTER_CONNECT_REPLYCODE */
+# endif /* !_FFR_MILTER_CONNECT_REPLYCODE */
 	return response;
 }
 
@@ -4164,7 +4213,7 @@ milter_envfrom(args, e, state)
 **  MILTER_ENVRCPT -- send SMTP RCPT command info to milter filters
 **
 **	Parameters:
-**		args -- SMTP MAIL command args (args[0] == recipient).
+**		args -- SMTP RCPT command args (args[0] == recipient).
 **		e -- current envelope.
 **		state -- return state from response.
 **		rcpt_error -- does RCPT have an error?
@@ -4553,7 +4602,7 @@ milter_data(e, state)
 							  "milter_data(%s) lied about changing sender, honoring request anyway",
 							  m->mf_name);
 				}
-				milter_chgfrom(response, rlen, e);
+				milter_chgfrom(response, rlen, e, m->mf_name);
 				break;
 
 			  case SMFIR_ADDRCPT:
@@ -4564,7 +4613,7 @@ milter_data(e, state)
 							  "milter_data(%s) lied about adding recipients, honoring request anyway",
 							  m->mf_name);
 				}
-				milter_addrcpt(response, rlen, e);
+				milter_addrcpt(response, rlen, e, m->mf_name);
 				break;
 
 			  case SMFIR_ADDRCPT_PAR:
@@ -4575,7 +4624,7 @@ milter_data(e, state)
 							  "milter_data(%s) lied about adding recipients with parameters, honoring request anyway",
 							  m->mf_name);
 				}
-				milter_addrcpt_par(response, rlen, e);
+				milter_addrcpt_par(response, rlen, e, m->mf_name);
 				break;
 
 			  case SMFIR_DELRCPT:
@@ -4586,7 +4635,7 @@ milter_data(e, state)
 							  "milter_data(%s): lied about removing recipients, honoring request anyway",
 							  m->mf_name);
 				}
-				milter_delrcpt(response, rlen, e);
+				milter_delrcpt(response, rlen, e, m->mf_name);
 				break;
 
 			  case SMFIR_REPLBODY:
@@ -4615,8 +4664,8 @@ milter_data(e, state)
 					rewind = true;
 				}
 
-				if (milter_replbody(response, rlen,
-						    newfilter, e) < 0)
+				if (milter_replbody(response, rlen, newfilter,
+						    e, m->mf_name) < 0)
 					replfailed = true;
 				newfilter = false;
 				replbody = true;
@@ -4644,7 +4693,7 @@ milter_data(e, state)
 		if (replbody && !replfailed)
 		{
 			/* flush possible buffered character */
-			milter_replbody(NULL, 0, !replbody, e);
+			milter_replbody(NULL, 0, !replbody, e, m->mf_name);
 			replbody = false;
 		}
 
@@ -4663,13 +4712,12 @@ finishup:
 		    *state == SMFIR_ACCEPT)
 		{
 			*state = SMFIR_TEMPFAIL;
-			SM_FREE_CLR(response);
+			SM_FREE(response);
 		}
 
 		if (dfopen)
 		{
-			(void) sm_io_close(e->e_dfp, SM_TIME_DEFAULT);
-			e->e_dfp = NULL;
+			SM_CLOSE_FP(e->e_dfp);
 			e->e_flags &= ~EF_HAS_DF;
 			dfopen = false;
 		}
@@ -4687,11 +4735,10 @@ finishup:
 		**  an error, we can't really keep it, tempfail it.
 		*/
 
-		if (*state == SMFIR_CONTINUE ||
-		    *state == SMFIR_ACCEPT)
+		if (*state == SMFIR_CONTINUE || *state == SMFIR_ACCEPT)
 		{
 			*state = SMFIR_TEMPFAIL;
-			SM_FREE_CLR(response);
+			SM_FREE(response);
 		}
 
 		errno = save_errno;

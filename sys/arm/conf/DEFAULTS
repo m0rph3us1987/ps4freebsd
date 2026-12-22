@@ -1,11 +1,10 @@
 #
 # DEFAULTS -- Default kernel configuration file for FreeBSD/arm
 #
-# $FreeBSD$
-
-machine 	arm
 
 device		mem
 
-options 	GEOM_PART_BSD
-options 	GEOM_PART_MBR
+# Default congestion control algorithm
+options 	CC_CUBIC		# include CUBIC congestion control
+
+options 	INTRNG			# All arm systems use INTRNG these days

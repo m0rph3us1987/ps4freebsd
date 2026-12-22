@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2003 Matthew N. Dodd <winter@jurai.net>
  * All rights reserved.
  *
@@ -24,12 +26,10 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/malloc.h>
 
 #include <sys/module.h>
 #include <sys/bus.h>
@@ -71,15 +71,13 @@ struct smapi_softc {
 extern u_long smapi32_offset;
 extern u_short smapi32_segment;
 
-devclass_t smapi_devclass;
-
 static d_ioctl_t smapi_ioctl;
 
 static struct cdevsw smapi_cdevsw = {
 	.d_version =	D_VERSION,
 	.d_ioctl =	smapi_ioctl,
 	.d_name =	"smapi",
-	.d_flags =	D_MEM | D_NEEDGIANT,
+	.d_flags =	D_NEEDGIANT,
 };
 
 static void	smapi_identify(driver_t *, device_t);
@@ -99,15 +97,8 @@ extern int	smapi32_new(u_long, u_short,
 static int
 smapi_ioctl (struct cdev *dev, u_long cmd, caddr_t data, int fflag, struct thread *td)
 {
-	struct smapi_softc *sc;
+	struct smapi_softc *sc = dev->si_drv1;
 	int error;
-
-	error = 0;
-	sc = devclass_get_softc(smapi_devclass, dev2unit(dev)); 
-        if (sc == NULL) {
-                error = ENXIO;
-                goto fail;
-        }
 
 	switch (cmd) {
 	case SMAPIOGHEADER:
@@ -124,7 +115,6 @@ smapi_ioctl (struct cdev *dev, u_long cmd, caddr_t data, int fflag, struct threa
 		error = ENOTTY;
 	}
 
-fail:
 	return (error);
 }
 
@@ -161,7 +151,7 @@ smapi_identify (driver_t *driver, device_t parent)
 		rid = 0;
 		length = ADDR2HDR(addr)->length;
 
-		child = BUS_ADD_CHILD(parent, 5, "smapi", -1);
+		child = BUS_ADD_CHILD(parent, 5, "smapi", DEVICE_UNIT_ANY);
 		device_set_driver(child, driver);
 		bus_set_resource(child, SYS_RES_MEMORY, rid, addr, length);
 		device_set_desc(child, "SMAPI BIOS");
@@ -201,6 +191,7 @@ bad:
 static int
 smapi_attach (device_t dev)
 {
+	struct make_dev_args args;
 	struct smapi_softc *sc;
 	int error;
 
@@ -221,12 +212,17 @@ smapi_attach (device_t dev)
 					sc->header->prot32_segment +
 					sc->header->prot32_offset);
 
-        sc->cdev = make_dev(&smapi_cdevsw,
-			device_get_unit(sc->dev),
-			UID_ROOT, GID_WHEEL, 0600,
-			"%s%d",
+	make_dev_args_init(&args);
+	args.mda_devsw = &smapi_cdevsw;
+	args.mda_uid = UID_ROOT;
+	args.mda_gid = GID_WHEEL;
+	args.mda_mode = 0600;
+	args.mda_si_drv1 = sc;
+        error = make_dev_s(&args, &sc->cdev, "%s%d",
 			smapi_cdevsw.d_name,
 			device_get_unit(sc->dev));
+	if (error != 0)
+		goto bad;
 
 	device_printf(dev, "Version: %d.%02d, Length: %d, Checksum: 0x%02x\n",
 		bcd2bin(sc->header->version_major),
@@ -277,29 +273,6 @@ smapi_detach (device_t dev)
 	return (0);
 }
 
-static int
-smapi_modevent (module_t mod, int what, void *arg)
-{
-	device_t *	devs;
-	int		count;
-	int		i;
-
-	switch (what) {
-	case MOD_LOAD:
-		break;
-	case MOD_UNLOAD:
-		devclass_get_devices(smapi_devclass, &devs, &count);
-		for (i = 0; i < count; i++) {
-			device_delete_child(device_get_parent(devs[i]), devs[i]);
-		}
-		break;
-	default:
-		break;
-	}
-
-	return (0);
-}
-
 static device_method_t smapi_methods[] = {
 	/* Device interface */
 	DEVMETHOD(device_identify,      smapi_identify),
@@ -315,5 +288,30 @@ static driver_t smapi_driver = {
 	sizeof(struct smapi_softc),
 };
 
-DRIVER_MODULE(smapi, nexus, smapi_driver, smapi_devclass, smapi_modevent, 0);
+static int
+smapi_modevent (module_t mod, int what, void *arg)
+{
+	device_t *	devs;
+	int		count;
+	int		i;
+
+	switch (what) {
+	case MOD_LOAD:
+		break;
+	case MOD_UNLOAD:
+		devclass_get_devices(devclass_find(smapi_driver.name), &devs,
+		    &count);
+		for (i = 0; i < count; i++) {
+			device_delete_child(device_get_parent(devs[i]), devs[i]);
+		}
+		free(devs, M_TEMP);
+		break;
+	default:
+		break;
+	}
+
+	return (0);
+}
+
+DRIVER_MODULE(smapi, nexus, smapi_driver, smapi_modevent, NULL);
 MODULE_VERSION(smapi, 1);

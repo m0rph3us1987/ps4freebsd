@@ -1,14 +1,12 @@
-# $FreeBSD$
+.PATH: ${.CURDIR:H}/common_source
 
-.PATH: ${.CURDIR}/../common_source
-
+PACKAGE=lp
 PROG=	chkprintcap
 MAN=	chkprintcap.8
 SRCS=	chkprintcap.c skimprintcap.c
 
-CFLAGS+= -I${.CURDIR}/../common_source
+CFLAGS+= -I${.CURDIR:H}/common_source
 
-DPADD=	${LIBLPR}
-LDADD=	${LIBLPR}
+LIBADD=	lpr
 
 .include <bsd.prog.mk>

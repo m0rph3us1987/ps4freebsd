@@ -23,9 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd July 9, 2011
+.Dd July 3, 2018
 .Dt VM_MAP 9
 .Os
 .Sh NAME
@@ -51,19 +49,18 @@ subordinate maps, created using the
 function.
 .Bd -literal -offset indent
 struct vm_map {
-        struct vm_map_entry header;
-        struct sx lock;
-        struct mtx system_mtx;
+	struct vm_map_entry header;
+	union {
+	        struct sx lock;
+		struct mtx system_mtx;
+	};
         int nentries;
         vm_size_t size;
         u_int timestamp;
-        u_char needs_wakeup;
-        u_char system_map;
-        vm_flags_t flags;
+        u_int flags;
         vm_map_entry_t root;
         pmap_t pmap;
-#define min_offset      header.start
-#define max_offset      header.end
+        int busy;
 };
 .Ed
 .Pp
@@ -86,12 +83,6 @@ A count of the members in use within the circular map entry list.
 Specifies the size of the virtual address space.
 .It Va timestamp
 Used to determine if the map has changed since its last access.
-.It Va needs_wakeup
-Indicates if a thread is waiting for an allocation within the map.
-Used only by system maps.
-.It Va system_map
-Set to TRUE to indicate that map is a system map; otherwise, it belongs
-to a user process.
 .It Va flags
 Map flags, described below.
 .It Va root
@@ -99,29 +90,22 @@ Root node of a binary search tree used for fast lookup of map entries.
 .It Va pmap
 Pointer to the underlying physical map with which this virtual map
 is associated.
-.It Va min_offset
-The minimum
-.Vt vm_offset_t
-in this map.
-Programs should never use
-.Va header.start
-or
-.Va header.end
-directly, use
-.Va min_offset
-and
-.Va max_offset
-instead.
-.It Va max_offset
-The maximum
-.Vt vm_offset_t
-in this map.
+.It Va busy
+Map busy counter, prevents forks.
 .El
 .Pp
-There is one possible map flag:
+Possible map flags:
 .Bl -tag -width ".Dv MAP_PREFAULT_MADVISE"
 .It Dv MAP_WIREFUTURE
 Wire all future pages in this map.
+.It Dv MAP_BUSY_WAKEUP
+There are waiters for the map busy status.
+.It Va MAP_NEEDS_WAKEUP
+Indicates if a thread is waiting for an allocation within the map.
+Used only by system maps.
+.It Va MAP_SYSTEM_MAP
+If set, indicates that the map is the system map; otherwise, it belongs
+to a user process.
 .El
 .Pp
 The following flags can be passed to
@@ -324,7 +308,6 @@ is backed by a
 .Sh SEE ALSO
 .Xr pmap 9 ,
 .Xr vm_map_check_protection 9 ,
-.Xr vm_map_create 9 ,
 .Xr vm_map_delete 9 ,
 .Xr vm_map_entry_resize_free 9 ,
 .Xr vm_map_find 9 ,
@@ -340,11 +323,10 @@ is backed by a
 .Xr vm_map_pmap 9 ,
 .Xr vm_map_protect 9 ,
 .Xr vm_map_remove 9 ,
-.Xr vm_map_simplify_entry 9 ,
 .Xr vm_map_stack 9 ,
 .Xr vm_map_submap 9 ,
 .Xr vm_map_sync 9 ,
 .Xr vm_map_wire 9
 .Sh AUTHORS
 This manual page was written by
-.An Bruce M Simpson Aq bms@spc.org .
+.An Bruce M Simpson Aq Mt bms@spc.org .

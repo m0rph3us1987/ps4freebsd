@@ -22,14 +22,12 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd May 5, 2010
+.Dd September 13, 2026
 .Dt NG_HUB 4
 .Os
 .Sh NAME
 .Nm ng_hub
-.Nd packet distribution netgraph node type
+.Nd packet distribution netgraph node
 .Sh SYNOPSIS
 .In netgraph/ng_hub.h
 .Sh DESCRIPTION
@@ -48,14 +46,14 @@ as long as the name is unique.
 This node type supports the generic control messages, plus the
 following:
 .Bl -tag -width foo
-.It Dv NGM_HUB_SET_PERSISTENT
+.It Dv NGM_HUB_SET_PERSISTENT Pq Ic setpersistent
 This command sets the persistent flag on the node, and takes no arguments.
 .El
 .Sh SHUTDOWN
 This node shuts down upon receipt of a
 .Dv NGM_SHUTDOWN
-control message, or when all hooks have been disconnected.  Setting the
-persistent flag via a
+control message, or when all hooks have been disconnected.
+Setting the persistent flag via a
 .Dv NGM_HUB_SET_PERSISTENT
 control message disables automatic node shutdown when the last hook gets
 disconnected.
@@ -72,4 +70,4 @@ The
 node type appeared in
 .Fx 5.3 .
 .Sh AUTHORS
-.An Ruslan Ermilov Aq ru@FreeBSD.org
+.An Ruslan Ermilov Aq Mt ru@FreeBSD.org

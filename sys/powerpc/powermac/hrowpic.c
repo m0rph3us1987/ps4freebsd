@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2003 by Peter Grehan. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -64,11 +64,11 @@ static int	hrowpic_probe(device_t);
 static int	hrowpic_attach(device_t);
 
 static void	hrowpic_dispatch(device_t, struct trapframe *);
-static void	hrowpic_enable(device_t, u_int, u_int);
-static void	hrowpic_eoi(device_t, u_int);
+static void	hrowpic_enable(device_t, u_int, u_int, void **);
+static void	hrowpic_eoi(device_t, u_int, void *);
 static void	hrowpic_ipi(device_t, u_int);
-static void	hrowpic_mask(device_t, u_int);
-static void	hrowpic_unmask(device_t, u_int);
+static void	hrowpic_mask(device_t, u_int, void *);
+static void	hrowpic_unmask(device_t, u_int, void *);
 
 static device_method_t  hrowpic_methods[] = {
 	/* Device interface */
@@ -92,9 +92,7 @@ static driver_t hrowpic_driver = {
 	sizeof(struct hrowpic_softc)
 };
 
-static devclass_t hrowpic_devclass;
-
-DRIVER_MODULE(hrowpic, macio, hrowpic_driver, hrowpic_devclass, 0, 0);
+DRIVER_MODULE(hrowpic, macio, hrowpic_driver, 0, 0);
 
 static uint32_t
 hrowpic_read_reg(struct hrowpic_softc *sc, u_int reg, u_int bank)
@@ -235,7 +233,7 @@ hrowpic_dispatch(device_t dev, struct trapframe *tf)
 }
 
 static void
-hrowpic_enable(device_t dev, u_int irq, u_int vector)
+hrowpic_enable(device_t dev, u_int irq, u_int vector, void **priv __unused)
 {
 	struct hrowpic_softc *sc;
 
@@ -245,7 +243,7 @@ hrowpic_enable(device_t dev, u_int irq, u_int vector)
 }
 
 static void
-hrowpic_eoi(device_t dev __unused, u_int irq __unused)
+hrowpic_eoi(device_t dev, u_int irq, void *priv __unused)
 {
 	struct hrowpic_softc *sc;
 	int bank;
@@ -262,7 +260,7 @@ hrowpic_ipi(device_t dev, u_int irq)
 }
 
 static void
-hrowpic_mask(device_t dev, u_int irq)
+hrowpic_mask(device_t dev, u_int irq, void *priv __unused)
 {
 	struct hrowpic_softc *sc;
 
@@ -271,7 +269,7 @@ hrowpic_mask(device_t dev, u_int irq)
 }
 
 static void
-hrowpic_unmask(device_t dev, u_int irq)
+hrowpic_unmask(device_t dev, u_int irq, void *priv __unused)
 {
 	struct hrowpic_softc *sc;
 

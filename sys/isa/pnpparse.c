@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Doug Rabson
  * All rights reserved.
  *
@@ -24,16 +26,12 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/bus.h>
-
-#include <machine/stdarg.h>
+#include <sys/stdarg.h>
 
 #include <isa/isavar.h>
 #include <isa/pnpreg.h>
@@ -45,7 +43,7 @@ __FBSDID("$FreeBSD$");
 #define I32(p)	(I16(p) + (I16((p)+2) << 16))
 
 void
-pnp_printf(u_int32_t id, char *fmt, ...)
+pnp_printf(uint32_t id, char *fmt, ...)
 {
 	va_list ap;
 
@@ -62,8 +60,8 @@ pnp_parse_desc(device_t dev, u_char tag, u_char *res, int len,
 	       struct isa_config *config, int ldn)
 {
 	char buf[100];
-	u_int32_t id;
-	u_int32_t compat_id;
+	uint32_t id;
+	uint32_t compat_id;
 	int temp;
 
 	id = isa_get_logicalid(dev);
@@ -412,7 +410,7 @@ pnp_parse_resources(device_t dev, u_char *resources, int len, int ldn)
 	u_char *start;
 	u_char *p;
 	u_char tag;
-	u_int32_t id;
+	uint32_t id;
 	int ncfgs;
 	int l;
 	int i;
@@ -499,7 +497,7 @@ pnp_parse_resources(device_t dev, u_char *resources, int len, int ldn)
 				/*
 				 * Back to the common part; clear it
 				 * as its contents has already been copied
-				 * to each dependant.
+				 * to each dependent.
 				 */
 				config = &configs[0];
 				bzero(config, sizeof(*config));

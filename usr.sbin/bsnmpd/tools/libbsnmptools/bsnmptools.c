@@ -27,11 +27,9 @@
  * SUCH DAMAGE.
  *
  * Helper functions for snmp client tools
- *
- * $FreeBSD$
  */
 
-#include <sys/param.h> 
+#include <sys/param.h>
 #include <sys/queue.h>
 #include <sys/uio.h>
 
@@ -52,7 +50,7 @@
 #include "bsnmptc.h"
 #include "bsnmptools.h"
 
-/* Internal varibale to turn on library debugging for testing and to
+/* Internal variable to turn on library debugging for testing and to
  * find bugs. It is not exported via the header file.
  * XXX should we cover it by some #ifdef BSNMPTOOLS_DEBUG? */
 int _bsnmptools_debug = 0;
@@ -87,7 +85,7 @@ static const struct {
 	{ "General error", SNMP_ERR_GENERR },
 	{ "No access", SNMP_ERR_NO_ACCESS },
 	{ "Wrong type", SNMP_ERR_WRONG_TYPE },
-	{ "Wrong lenght", SNMP_ERR_WRONG_LENGTH },
+	{ "Wrong length", SNMP_ERR_WRONG_LENGTH },
 	{ "Wrong encoding", SNMP_ERR_WRONG_ENCODING },
 	{ "Wrong value", SNMP_ERR_WRONG_VALUE },
 	{ "No creation", SNMP_ERR_NO_CREATION },
@@ -117,7 +115,7 @@ static const struct {
 	{ "Gauge", SNMP_SYNTAX_GAUGE },
 	{ "TimeTicks", SNMP_SYNTAX_TIMETICKS },
 	{ "Counter64", SNMP_SYNTAX_COUNTER64 },
-	{ "Unknown", SNMP_SYNTAX_UNKNOWN }, 
+	{ "Unknown", SNMP_SYNTAX_UNKNOWN },
 };
 
 int
@@ -132,6 +130,7 @@ snmptool_init(struct snmp_toolinfo *snmptoolctx)
 	snmptoolctx->flags = SNMP_PDU_GET;	/* XXX */
 	SLIST_INIT(&snmptoolctx->filelist);
 	snmp_client_init(&snmp_client);
+	SET_MAXREP(snmptoolctx, SNMP_MAX_REPETITIONS);
 
 	if (add_filename(snmptoolctx, bsnmpd_defs, &IsoOrgDod_OID, 0) < 0)
 		warnx("Error adding file %s to list", bsnmpd_defs);
@@ -176,11 +175,10 @@ snmptool_init(struct snmp_toolinfo *snmptoolctx)
 		if ((slen = strlen(str)) > MAXSTR)
 			slen = MAXSTR - 1;
 		if ((snmptoolctx->passwd = malloc(slen + 1)) == NULL) {
-			warnx("malloc() failed - %s", strerror(errno));
+			warn("malloc() failed");
 			return (-1);
 		}
-		if (slen > 0)
-			strlcpy(snmptoolctx->passwd, str, slen + 1);
+		strlcpy(snmptoolctx->passwd, str, slen + 1);
 	}
 
 	return (0);
@@ -188,7 +186,7 @@ snmptool_init(struct snmp_toolinfo *snmptoolctx)
 
 #define	OBJECT_IDX_LIST(o)	o->info->table_idx->index_list
 
-/* 
+/*
  * Walk through the file list and import string<->oid mappings from each file.
  */
 int32_t
@@ -227,12 +225,12 @@ snmp_import_all(struct snmp_toolinfo *snmptoolctx)
 }
 
 /*
- * Add a filename to the file list - the initail idea of keeping a list with all
+ * Add a filename to the file list - the initial idea of keeping a list with all
  * files to read OIDs from was that an application might want to have loaded in
  * memory the OIDs from a single file only and when done with them read the OIDs
  * from another file. This is not used yet but might be a good idea at some
  * point. Size argument is number of bytes in string including trailing '\0',
- * not string lenght.
+ * not string length.
  */
 int32_t
 add_filename(struct snmp_toolinfo *snmptoolctx, const char *filename,
@@ -251,12 +249,12 @@ add_filename(struct snmp_toolinfo *snmptoolctx, const char *filename,
 	}
 
 	if ((fstring = strdup(filename)) == NULL) {
-		warnx("strdup() failed - %s", strerror(errno));
+		warn("strdup() failed");
 		return (-1);
 	}
 
 	if ((entry = calloc(1, sizeof(struct fname))) == NULL) {
-		warnx("calloc() failed - %s", strerror(errno));
+		warn("calloc() failed");
 		free(fstring);
 		return (-1);
 	}
@@ -286,7 +284,7 @@ free_filelist(struct snmp_toolinfo *snmptoolctx)
 	}
 }
 
-static char 
+static char
 isvalid_fchar(char c, int pos)
 {
 	if (isalpha(c)|| c == '/'|| c == '_' || c == '.' || c == '~' ||
@@ -318,6 +316,7 @@ getsubopt1(char **arg, const char *const *options, char **valp, char **optp)
 	char *ptr;
 
 	*optp = NULL;
+	*valp = NULL;
 
 	/* Skip leading junk. */
 	for (ptr = *arg; *ptr != '\0'; ptr++)
@@ -447,7 +446,7 @@ parse_ascii(char *ascii, uint8_t *binstr, size_t binlen)
 	int32_t alen, i, saved_errno;
 	uint32_t val;
 
-	/* Filter 0x at the beggining */
+	/* Filter 0x at the beginning */
 	if ((alen = strlen(ascii)) > 2 && ascii[0] == '0' && ascii[1] == 'x')
 		i = 2;
 	else
@@ -466,7 +465,7 @@ parse_ascii(char *ascii, uint8_t *binstr, size_t binlen)
 		}
 		binstr[count] = (uint8_t) val;
 		if (++count >= binlen) {
-			warnx("Key %s too long - truncating to %zu octest",
+			warnx("Key %s too long - truncating to %zu octets",
 			    ascii, binlen);
 			break;
 		}
@@ -482,7 +481,7 @@ parse_ascii(char *ascii, uint8_t *binstr, size_t binlen)
 int32_t
 parse_authentication(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 {
-	int32_t count, subopt;
+	int32_t /* count, */ subopt;
 	char *val, *option;
 	const char *const subopts[] = {
 		"proto",
@@ -491,7 +490,7 @@ parse_authentication(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 	};
 
 	assert(opt_arg != NULL);
-	count = 1;
+	/* count = 1; */
 	while ((subopt = getsubopt1(&opt_arg, subopts, &val, &option)) != EOF) {
 		switch (subopt) {
 		case 0:
@@ -529,7 +528,7 @@ parse_authentication(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 			warnx("Unknown suboption - '%s'", suboptarg);
 			return (-1);
 		}
-		count += 1;
+		/* count += 1; */
 	}
 	return (2/* count */);
 }
@@ -537,7 +536,7 @@ parse_authentication(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 int32_t
 parse_privacy(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 {
-	int32_t count, subopt;
+	int32_t /* count, */ subopt;
 	char *val, *option;
 	const char *const subopts[] = {
 		"proto",
@@ -546,7 +545,7 @@ parse_privacy(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 	};
 
 	assert(opt_arg != NULL);
-	count = 1;
+	/* count = 1; */
 	while ((subopt = getsubopt1(&opt_arg, subopts, &val, &option)) != EOF) {
 		switch (subopt) {
 		case 0:
@@ -582,7 +581,7 @@ parse_privacy(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 			warnx("Unknown suboption - '%s'", suboptarg);
 			return (-1);
 		}
-		count += 1;
+		/* count += 1; */
 	}
 	return (2/* count */);
 }
@@ -590,7 +589,7 @@ parse_privacy(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 int32_t
 parse_context(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 {
-	int32_t count, subopt;
+	int32_t /* count, */ subopt;
 	char *val, *option;
 	const char *const subopts[] = {
 		"context",
@@ -599,7 +598,7 @@ parse_context(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 	};
 
 	assert(opt_arg != NULL);
-	count = 1;
+	/* count = 1; */
 	while ((subopt = getsubopt1(&opt_arg, subopts, &val, &option)) != EOF) {
 		switch (subopt) {
 		case 0:
@@ -624,7 +623,7 @@ parse_context(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 			warnx("Unknown suboption - '%s'", suboptarg);
 			return (-1);
 		}
-		count += 1;
+		/* count += 1; */
 	}
 	return (2/* count */);
 }
@@ -632,7 +631,7 @@ parse_context(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 int32_t
 parse_user_security(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 {
-	int32_t count, subopt, saved_errno;
+	int32_t /* count, */ subopt, saved_errno;
 	char *val, *option;
 	const char *const subopts[] = {
 		"engine",
@@ -643,7 +642,7 @@ parse_user_security(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 	};
 
 	assert(opt_arg != NULL);
-	count = 1;
+	/* count = 1; */
 	while ((subopt = getsubopt1(&opt_arg, subopts, &val, &option)) != EOF) {
 		switch (subopt) {
 		case 0:
@@ -651,7 +650,7 @@ parse_user_security(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 				warnx("Suboption 'engine' - no argument");
 				return (-1);
 			}
-			snmp_client.engine.engine_len = parse_ascii(val, 
+			snmp_client.engine.engine_len = parse_ascii(val,
 			    snmp_client.engine.engine_id, SNMP_ENGINE_ID_SIZ);
 			if ((int32_t)snmp_client.engine.engine_len == -1) {
 				warnx("Bad EngineID - %s", val);
@@ -667,8 +666,7 @@ parse_user_security(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 			errno = 0;
 			snmp_client.engine.engine_boots = strtoul(val, NULL, 10);
 			if (errno != 0) {
-				warnx("Bad 'engine-boots' value %s - %s", val,
-				    strerror(errno));
+				warn("Bad 'engine-boots' value %s", val);
 				errno = saved_errno;
 				return (-1);
 			}
@@ -683,8 +681,7 @@ parse_user_security(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 			errno = 0;
 			snmp_client.engine.engine_time = strtoul(val, NULL, 10);
 			if (errno != 0) {
-				warnx("Bad 'engine-time' value %s - %s", val,
-				    strerror(errno));
+				warn("Bad 'engine-time' value %s", val);
 				errno = saved_errno;
 				return (-1);
 			}
@@ -698,7 +695,7 @@ parse_user_security(struct snmp_toolinfo *snmptoolctx __unused, char *opt_arg)
 			warnx("Unknown suboption - '%s'", suboptarg);
 			return (-1);
 		}
-		count += 1;
+		/* count += 1; */
 	}
 	return (2/* count */);
 }
@@ -794,15 +791,6 @@ parse_server(char *opt_arg)
 	if (snmp_parse_server(&snmp_client, opt_arg) < 0)
 		return (-1);
 
-	if (snmp_client.trans > SNMP_TRANS_UDP && snmp_client.chost == NULL) {
-		if ((snmp_client.chost = malloc(strlen(SNMP_DEFAULT_LOCAL + 1)))
-		    == NULL) {
-			syslog(LOG_ERR, "malloc() failed: %s", strerror(errno));
-			return (-1);
-		}
-		strcpy(snmp_client.chost, SNMP_DEFAULT_LOCAL);
-	}
-
 	return (2);
 }
 
@@ -818,7 +806,7 @@ parse_timeout(char *opt_arg)
 
 	v = strtol(opt_arg, NULL, 10);
 	if (errno != 0) {
-		warnx( "Error parsing timeout value - %s", strerror(errno));
+		warn("Error parsing timeout value");
 		errno = saved_errno;
 		return (-1);
 	}
@@ -841,7 +829,7 @@ parse_retry(char *opt_arg)
 
 	v = strtoul(opt_arg, NULL, 10);
 	if (errno != 0) {
-		warnx("Error parsing retries count - %s", strerror(errno));
+		warn("Error parsing retries count");
 		errno = saved_errno;
 		return (-1);
 	}
@@ -864,7 +852,7 @@ parse_version(char *opt_arg)
 
 	v = strtoul(opt_arg, NULL, 10);
 	if (errno != 0) {
-		warnx("Error parsing version - %s", strerror(errno));
+		warn("Error parsing version");
 		errno = saved_errno;
 		return (-1);
 	}
@@ -894,12 +882,11 @@ parse_local_path(char *opt_arg)
 {
 	assert(opt_arg != NULL);
 
-	if (sizeof(opt_arg) > sizeof(SNMP_LOCAL_PATH)) {
+	if (strlcpy(snmp_client.local_path, opt_arg,
+	    sizeof(snmp_client.local_path)) >= sizeof(snmp_client.local_path)) {
 		warnx("Filename too long - %s", opt_arg);
 		return (-1);
 	}
-
-	strlcpy(snmp_client.local_path, opt_arg, sizeof(SNMP_LOCAL_PATH));
 	return (2);
 }
 
@@ -916,7 +903,7 @@ parse_buflen(char *opt_arg)
 
 	size = strtoul(opt_arg, NULL, 10);
 	if (errno != 0) {
-		warnx("Error parsing buffer size - %s", strerror(errno));
+		warn("Error parsing buffer size");
 		errno = saved_errno;
 		return (-1);
 	}
@@ -1039,8 +1026,7 @@ snmp_int2asn_oid(char *str, struct asn_oid *oid)
 
 	v = strtol(str, &endptr, 10);
 	if (errno != 0) {
-		warnx("Integer value %s not supported - %s", str,
-		    strerror(errno));
+		warn("Integer value %s not supported", str);
 		errno = saved_errno;
 		return (NULL);
 	}
@@ -1092,6 +1078,7 @@ snmp_ip2asn_oid(char *str, struct asn_oid *oid)
 	char *endptr, *ptr;
 
 	ptr = str;
+
 	for (i = 0; i < 4; i++) {
 		v = strtoul(ptr, &endptr, 10);
 		if (v > 0xff)
@@ -1119,8 +1106,7 @@ snmp_uint2asn_oid(char *str, struct asn_oid *oid)
 
 	v = strtoul(str, &endptr, 10);
 	if (errno != 0) {
-		warnx("Integer value %s not supported - %s\n", str,
-		    strerror(errno));
+		warn("Integer value %s not supported", str);
 		errno = saved_errno;
 		return (NULL);
 	}
@@ -1144,8 +1130,7 @@ snmp_cnt64_2asn_oid(char *str, struct asn_oid *oid)
 	v = strtoull(str, &endptr, 10);
 
 	if (errno != 0) {
-		warnx("Integer value %s not supported - %s", str,
-		    strerror(errno));
+		warn("Integer value %s not supported", str);
 		errno = saved_errno;
 		return (NULL);
 	}
@@ -1343,7 +1328,7 @@ snmp_suboid_pop(struct asn_oid *var)
 }
 
 /*
- * Parse the command-line provided string into an OID - alocate memory for a new
+ * Parse the command-line provided string into an OID - allocate memory for a new
  * snmp object, fill in its fields and insert it in the object list. A
  * (snmp_verify_inoid_f) function must be provided to validate the input string.
  */
@@ -1469,7 +1454,7 @@ snmp_pdu_add_bindings(struct snmp_toolinfo *snmptoolctx,
 	/* Return 0 in case of no more work todo. */
 	if (SLIST_EMPTY(&snmptoolctx->snmp_objectlist))
 		return (0);
-	
+
 	if (maxcount < 0 || maxcount > SNMP_MAX_BINDINGS) {
 		warnx("maxcount out of range: <0 || >SNMP_MAX_BINDINGS");
 		return (-1);
@@ -1518,10 +1503,10 @@ snmp_object_seterror(struct snmp_toolinfo *snmptoolctx,
 }
 
 /*
- * Check a PDU received in responce to a SNMP_PDU_GET/SNMP_PDU_GETBULK request
+ * Check a PDU received in response to a SNMP_PDU_GET/SNMP_PDU_GETBULK request
  * but don't compare syntaxes - when sending a request PDU they must be null.
  * This is a (almost) complete copy of snmp_pdu_check() - with matching syntaxes
- * checks and some other checks skiped.
+ * checks and some other checks skipped.
  */
 int32_t
 snmp_parse_get_resp(struct snmp_pdu *resp, struct snmp_pdu *req)
@@ -1600,7 +1585,7 @@ snmp_parse_getnext_resp(struct snmp_pdu *resp, struct snmp_pdu *req)
 }
 
 /*
- * Should be called to check a responce to get/getnext/getbulk.
+ * Should be called to check a response to get/getnext/getbulk.
  */
 int32_t
 snmp_parse_resp(struct snmp_pdu *resp, struct snmp_pdu *req)
@@ -1619,7 +1604,7 @@ snmp_parse_resp(struct snmp_pdu *resp, struct snmp_pdu *req)
 	}
 
 	if (resp->error_status != SNMP_ERR_NOERROR) {
-		warnx("Error %d in responce", resp->error_status);
+		warnx("Error %d in response", resp->error_status);
 		return (-1);
 	}
 
@@ -1831,11 +1816,11 @@ snmp_output_numval(struct snmp_toolinfo *snmptoolctx, struct snmp_value *val,
 		break;
 
 	    case SNMP_SYNTAX_NOSUCHOBJECT:
-		fprintf(stdout, "No Such Object\n");
+		fprintf(stderr, "No Such Object\n");
 		return (val->syntax);
 
 	    case SNMP_SYNTAX_NOSUCHINSTANCE:
-		fprintf(stdout, "No Such Instance\n");
+		fprintf(stderr, "No Such Instance\n");
 		return (val->syntax);
 
 	    case SNMP_SYNTAX_ENDOFMIBVIEW:
@@ -1844,12 +1829,12 @@ snmp_output_numval(struct snmp_toolinfo *snmptoolctx, struct snmp_value *val,
 
 	    case SNMP_SYNTAX_NULL:
 		/* NOTREACHED */
-		fprintf(stdout, "agent returned NULL Syntax\n");
+		fprintf(stderr, "agent returned NULL Syntax\n");
 		return (val->syntax);
 
 	    default:
 		/* NOTREACHED - If here - then all went completely wrong. */
-		fprintf(stdout, "agent returned unknown syntax\n");
+		fprintf(stderr, "agent returned unknown syntax\n");
 		return (-1);
 	}
 
@@ -2006,20 +1991,26 @@ snmp_output_object(struct snmp_toolinfo *snmptoolctx, struct snmp_object *o)
 void
 snmp_output_err_resp(struct snmp_toolinfo *snmptoolctx, struct snmp_pdu *pdu)
 {
+	struct snmp_object *object;
 	char buf[ASN_OIDSTRLEN];
-	struct snmp_object object;
 
-	if (pdu == NULL || (pdu->error_index > (int32_t) pdu->nbindings)) {
-		fprintf(stdout,"Invalid error index in PDU\n");
+	if (pdu == NULL || pdu->error_index < 1 ||
+	    (pdu->error_index > (int32_t) pdu->nbindings)) {
+		fprintf(stdout, "Invalid error index in PDU\n");
+		return;
+	}
+
+	if ((object = calloc(1, sizeof(struct snmp_object))) == NULL) {
+		fprintf(stdout, "calloc: %s", strerror(errno));
 		return;
 	}
 
 	fprintf(stdout, "Agent %s:%s returned error \n", snmp_client.chost,
 	    snmp_client.cport);
 
-	if (!ISSET_NUMERIC(snmptoolctx) && (snmp_fill_object(snmptoolctx, &object,
+	if (!ISSET_NUMERIC(snmptoolctx) && (snmp_fill_object(snmptoolctx, object,
 	    &(pdu->bindings[pdu->error_index - 1])) > 0))
-		snmp_output_object(snmptoolctx, &object);
+		snmp_output_object(snmptoolctx, object);
 	else {
 		asn_oid2str_r(&(pdu->bindings[pdu->error_index - 1].var), buf);
 		fprintf(stdout,"%s", buf);
@@ -2031,31 +2022,51 @@ snmp_output_err_resp(struct snmp_toolinfo *snmptoolctx, struct snmp_pdu *pdu)
 		fprintf(stdout, "%s\n", error_strings[pdu->error_status].str);
 	else
 		fprintf(stdout,"%s\n", error_strings[SNMP_ERR_UNKNOWN].str);
+
+	free(object);
+	object = NULL;
 }
 
 int32_t
-snmp_output_resp(struct snmp_toolinfo *snmptoolctx, struct snmp_pdu *pdu)
+snmp_output_resp(struct snmp_toolinfo *snmptoolctx, struct snmp_pdu *pdu,
+    struct asn_oid *root)
 {
-	int32_t error;
+	struct snmp_object *object;
 	char p[ASN_OIDSTRLEN];
+	int32_t error;
 	uint32_t i;
-	struct snmp_object object;
 
-	for (i = 0, error = 0; i < pdu->nbindings; i++) {
+	if ((object = calloc(1, sizeof(struct snmp_object))) == NULL)
+		return (-1);
+
+	i = error = 0;
+	while (i < pdu->nbindings) {
+		if (root != NULL && !(asn_is_suboid(root,
+		    &(pdu->bindings[i].var))))
+			break;
+
 		if (GET_OUTPUT(snmptoolctx) != OUTPUT_QUIET) {
 			if (!ISSET_NUMERIC(snmptoolctx) &&
-			    (snmp_fill_object(snmptoolctx, &object,
+			    (snmp_fill_object(snmptoolctx, object,
 			    &(pdu->bindings[i])) > 0))
-				snmp_output_object(snmptoolctx, &object);
+				snmp_output_object(snmptoolctx, object);
 			else {
 				asn_oid2str_r(&(pdu->bindings[i].var), p);
 				fprintf(stdout, "%s", p);
 			}
 		}
-		error |= snmp_output_numval(snmptoolctx, &(pdu->bindings[i]), object.info);
+		error |= snmp_output_numval(snmptoolctx, &(pdu->bindings[i]),
+		    object->info);
+		i++;
 	}
 
-	return (error);
+	free(object);
+	object = NULL;
+
+	if (error)
+		return (-1);
+
+	return (i);
 }
 
 void

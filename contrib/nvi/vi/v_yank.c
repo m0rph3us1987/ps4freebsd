@@ -9,10 +9,6 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)v_yank.c	10.9 (Berkeley) 5/19/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
 #include <sys/time.h>
@@ -39,12 +35,10 @@ static const char sccsid[] = "@(#)v_yank.c	10.9 (Berkeley) 5/19/96";
  * to the line and column marked by a.  Hopefully, the motion component code
  * got it right...   Unlike delete, we make no adjustments here.
  *
- * PUBLIC: int v_yank __P((SCR *, VICMD *));
+ * PUBLIC: int v_yank(SCR *, VICMD *);
  */
 int
-v_yank(sp, vp)
-	SCR *sp;
-	VICMD *vp;
+v_yank(SCR *sp, VICMD *vp)
 {
 	size_t len;
 

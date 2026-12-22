@@ -9,10 +9,6 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)v_xchar.c	10.9 (Berkeley) 10/23/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
 #include <sys/time.h>
@@ -28,12 +24,10 @@ static const char sccsid[] = "@(#)v_xchar.c	10.9 (Berkeley) 10/23/96";
  * v_xchar -- [buffer] [count]x
  *	Deletes the character(s) on which the cursor sits.
  *
- * PUBLIC: int v_xchar __P((SCR *, VICMD *));
+ * PUBLIC: int v_xchar(SCR *, VICMD *);
  */
 int
-v_xchar(sp, vp)
-	SCR *sp;
-	VICMD *vp;
+v_xchar(SCR *sp, VICMD *vp)
 {
 	size_t len;
 	int isempty;
@@ -77,12 +71,10 @@ nodel:		msgq(sp, M_BERR, "206|No characters to delete");
  *	Deletes the character(s) immediately before the current cursor
  *	position.
  *
- * PUBLIC: int v_Xchar __P((SCR *, VICMD *));
+ * PUBLIC: int v_Xchar(SCR *, VICMD *);
  */
 int
-v_Xchar(sp, vp)
-	SCR *sp;
-	VICMD *vp;
+v_Xchar(SCR *sp, VICMD *vp)
 {
 	u_long cnt;
 

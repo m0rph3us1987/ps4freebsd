@@ -47,14 +47,15 @@ syscall::getpid:entry
 /pid == $1/
 {
 	trace("raised");
-	raise(SIGINT);
+	raise(SIGUSR1);
 	/*
 	 * Wait no more than half a second for the process to die.
 	 */
 	timeout = timestamp + 500000000;
 }
 
-syscall::exit:entry
+syscall::_exit:entry
+/pid == $1/
 {
 	exit(0);
 }

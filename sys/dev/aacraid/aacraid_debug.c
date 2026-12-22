@@ -1,5 +1,6 @@
-
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006-2010 Adaptec, Inc.
  * Copyright (c) 2010-2012 PMC-Sierra, Inc.
  * All rights reserved.
@@ -28,8 +29,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Debugging support.
  */
@@ -52,13 +51,12 @@ __FBSDID("$FreeBSD$");
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/conf.h>
-
 #include <sys/bus.h>
 #include <sys/rman.h>
+#include <sys/stdarg.h>
 
 #include <machine/resource.h>
 #include <machine/bus.h>
-#include <machine/stdarg.h>
 
 #include <dev/aacraid/aacraid_debug.h>
 
@@ -265,7 +263,7 @@ aacraid_print_aif(struct aac_softc *sc, struct aac_aif_command *aif)
 			device_printf(sc->aac_dev, "(ClusterEvent) event %d\n",
 				      aif->data.EN.data.ECLE.eventType);
 			break;
-		case AifEnDiskSetEvent:		/* A disk set event occured. */
+		case AifEnDiskSetEvent:		/* A disk set event occurred. */
 			device_printf(sc->aac_dev, "(DiskSetEvent) event %d "
 				      "diskset %jd creator %jd\n",
 				      aif->data.EN.data.EDS.eventType,
@@ -304,7 +302,7 @@ aacraid_print_aif(struct aac_softc *sc, struct aac_aif_command *aif)
 		default:
 			status = "unknown status"; break;
 		}		
-	
+
 		device_printf(sc->aac_dev, "JobProgress (%d) - %s (%d, %d)\n",
 			      aif->seqNumber, status,
 			      aif->data.PR[0].currentTick,
@@ -703,7 +701,6 @@ void aacraid_fw_print_mem(struct aac_softc *sc, unsigned long PrintFlags, u_int8
 		 * Bump the offset by 16 for the next line
 		 */
 		Offset += 16;
-
 	}
 
 	/*
@@ -712,4 +709,3 @@ void aacraid_fw_print_mem(struct aac_softc *sc, unsigned long PrintFlags, u_int8
 	if (sc != NULL)
 		sc->FwDebugFlags = DebugFlags;
 }
-

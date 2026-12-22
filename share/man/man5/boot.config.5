@@ -21,14 +21,12 @@
 .\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
-.\"
-.\" $FreeBSD$
-.Dd May 13, 2007
+.Dd November 14, 2025
 .Dt BOOT.CONFIG 5
 .Os
 .Sh NAME
 .Nm boot.config
-.Nd "Configuration file for the boot blocks"
+.Nd "Configuration file for the legacy boot blocks"
 .Sh DESCRIPTION
 The
 .Nm
@@ -36,9 +34,9 @@ file contains options for the
 .Fx
 boot block code.
 .Pp
-When the
+When the first- and second-stage
 .Fx
-boot loader runs, it searches the
+boot loaders run, they search the
 .Dq Li a
 slice of the boot partition for a
 .Nm
@@ -68,6 +66,8 @@ manual page.
 .Bl -tag -width /boot.config -compact
 .It Pa /boot.config
 parameters for the boot blocks (optional)
+.It Pa /boot/config
+alternate location for boot config information
 .El
 .Sh EXAMPLES
 The command:
@@ -76,7 +76,8 @@ The command:
 .Ed
 .Pp
 will activate the serial console of
-.Fx .
+.Fx
+if no keyboard is present, otherwise video console will be used.
 .Pp
 The command:
 .Bd -literal -offset indent
@@ -100,4 +101,4 @@ will do both of the above.
 .Xr loader 8
 .Sh AUTHORS
 This manual page was written by
-.An Daniel Gerzo Aq danger@FreeBSD.org .
+.An Daniel Gerzo Aq Mt danger@FreeBSD.org .

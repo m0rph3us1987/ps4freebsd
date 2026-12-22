@@ -1,5 +1,7 @@
 /*-
- * Copyright (c) 1998 - 2008 Søren Schmidt <sos@FreeBSD.org>
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 1998 - 2008 SÃ¸ren Schmidt <sos@FreeBSD.org>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -24,10 +26,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_ata.h"
 #include <sys/param.h>
 #include <sys/module.h>
 #include <sys/systm.h>
@@ -39,9 +37,9 @@ __FBSDID("$FreeBSD$");
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/sema.h>
+#include <sys/stdarg.h>
 #include <sys/taskqueue.h>
 #include <vm/uma.h>
-#include <machine/stdarg.h>
 #include <machine/resource.h>
 #include <machine/bus.h>
 #include <sys/rman.h>
@@ -64,9 +62,6 @@ static int ata_ati_setmode(device_t dev, int target, int mode);
 #define ATI_SATA	SII_MEMIO
 #define ATI_PATA	0x02
 #define ATI_AHCI	0x04
-
-static int force_ahci = 1;
-TUNABLE_INT("hw.ahci.force", &force_ahci);
 
 /*
  * ATI chipset support functions
@@ -105,8 +100,6 @@ ata_ati_probe(device_t dev)
     if (!(ctlr->chip = ata_match_chip(dev, ids)))
 	return ENXIO;
 
-    ata_set_desc(dev);
-
     switch (ctlr->chip->cfg1) {
     case ATI_PATA:
 	ctlr->chipinit = ata_ati_chipinit;
@@ -118,13 +111,14 @@ ata_ati_probe(device_t dev)
 	ctlr->chipinit = ata_sii_chipinit;
 	break;
     case ATI_AHCI:
-	if (force_ahci == 1 || pci_get_subclass(dev) != PCIS_STORAGE_IDE)
-		ctlr->chipinit = ata_ahci_chipinit;
-	else
-		ctlr->chipinit = ata_ati_chipinit;
+	if (pci_get_subclass(dev) != PCIS_STORAGE_IDE)
+		return (ENXIO);
+	ctlr->chipinit = ata_ati_chipinit;
 	break;
     }
-    return (BUS_PROBE_DEFAULT);
+
+    ata_set_desc(dev);
+    return (BUS_PROBE_LOW_PRIORITY);
 }
 
 static int
@@ -265,5 +259,4 @@ ata_ati_setmode(device_t dev, int target, int mode)
 }
 
 ATA_DECLARE_DRIVER(ata_ati);
-MODULE_DEPEND(ata_ati, ata_ahci, 1, 1, 1);
 MODULE_DEPEND(ata_ati, ata_sii, 1, 1, 1);

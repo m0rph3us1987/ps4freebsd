@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1998 Alex Nash
  * All rights reserved.
  *
@@ -22,60 +24,107 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "namespace.h"
 #include <pthread.h>
 #include "un-namespace.h"
 #include "thr_private.h"
 
-__weak_reference(_pthread_rwlock_destroy, pthread_rwlock_destroy);
-__weak_reference(_pthread_rwlock_init, pthread_rwlock_init);
-__weak_reference(_pthread_rwlock_rdlock, pthread_rwlock_rdlock);
+_Static_assert(sizeof(struct pthread_rwlock) <= THR_PAGE_SIZE_MIN,
+    "pthread_rwlock is too large for off-page");
+
+int _pthread_rwlock_clockrdlock(pthread_rwlock_t * __restrict rwlock,
+    clockid_t clockid, const struct timespec * __restrict abstime);
+int _pthread_rwlock_clockwrlock(pthread_rwlock_t * __restrict rwlock,
+    clockid_t clockid, const struct timespec * __restrict abstime);
+
+__weak_reference(_thr_rwlock_destroy, pthread_rwlock_destroy);
+__weak_reference(_thr_rwlock_destroy, _pthread_rwlock_destroy);
+__weak_reference(_thr_rwlock_init, pthread_rwlock_init);
+__weak_reference(_thr_rwlock_init, _pthread_rwlock_init);
+__weak_reference(_Tthr_rwlock_rdlock, pthread_rwlock_rdlock);
+__weak_reference(_Tthr_rwlock_rdlock, _pthread_rwlock_rdlock);
 __weak_reference(_pthread_rwlock_timedrdlock, pthread_rwlock_timedrdlock);
-__weak_reference(_pthread_rwlock_tryrdlock, pthread_rwlock_tryrdlock);
-__weak_reference(_pthread_rwlock_trywrlock, pthread_rwlock_trywrlock);
-__weak_reference(_pthread_rwlock_unlock, pthread_rwlock_unlock);
-__weak_reference(_pthread_rwlock_wrlock, pthread_rwlock_wrlock);
+__weak_reference(_pthread_rwlock_clockrdlock, pthread_rwlock_clockrdlock);
+__weak_reference(_Tthr_rwlock_tryrdlock, pthread_rwlock_tryrdlock);
+__weak_reference(_Tthr_rwlock_tryrdlock, _pthread_rwlock_tryrdlock);
+__weak_reference(_Tthr_rwlock_trywrlock, pthread_rwlock_trywrlock);
+__weak_reference(_Tthr_rwlock_trywrlock, _pthread_rwlock_trywrlock);
+__weak_reference(_Tthr_rwlock_unlock, pthread_rwlock_unlock);
+__weak_reference(_Tthr_rwlock_unlock, _pthread_rwlock_unlock);
+__weak_reference(_Tthr_rwlock_wrlock, pthread_rwlock_wrlock);
+__weak_reference(_Tthr_rwlock_wrlock, _pthread_rwlock_wrlock);
 __weak_reference(_pthread_rwlock_timedwrlock, pthread_rwlock_timedwrlock);
+__weak_reference(_pthread_rwlock_clockwrlock, pthread_rwlock_clockwrlock);
 
-#define CHECK_AND_INIT_RWLOCK							\
-	if (__predict_false((prwlock = (*rwlock)) <= THR_RWLOCK_DESTROYED)) {	\
-		if (prwlock == THR_RWLOCK_INITIALIZER) {			\
-			int ret;						\
-			ret = init_static(_get_curthread(), rwlock);		\
-			if (ret)						\
-				return (ret);					\
-		} else if (prwlock == THR_RWLOCK_DESTROYED) {			\
-			return (EINVAL);					\
-		}								\
-		prwlock = *rwlock;						\
+static int init_static(struct pthread *thread, pthread_rwlock_t *rwlock);
+static int init_rwlock(pthread_rwlock_t *rwlock, pthread_rwlock_t *rwlock_out);
+
+static __always_inline int
+check_and_init_rwlock(pthread_rwlock_t *rwlock, pthread_rwlock_t *rwlock_out)
+{
+	if (__predict_false(*rwlock == THR_PSHARED_PTR ||
+	    *rwlock <= THR_RWLOCK_DESTROYED))
+		return (init_rwlock(rwlock, rwlock_out));
+	*rwlock_out = *rwlock;
+	return (0);
+}
+
+static int __noinline
+init_rwlock(pthread_rwlock_t *rwlock, pthread_rwlock_t *rwlock_out)
+{
+	pthread_rwlock_t prwlock;
+	int ret;
+
+	if (*rwlock == THR_PSHARED_PTR) {
+		prwlock = __thr_pshared_offpage(rwlock, 0);
+		if (prwlock == NULL)
+			return (EINVAL);
+	} else if ((prwlock = *rwlock) <= THR_RWLOCK_DESTROYED) {
+		if (prwlock == THR_RWLOCK_INITIALIZER) {
+			ret = init_static(_get_curthread(), rwlock);
+			if (ret != 0)
+				return (ret);
+		} else if (prwlock == THR_RWLOCK_DESTROYED) {
+			return (EINVAL);
+		}
+		prwlock = *rwlock;
 	}
-
-/*
- * Prototypes
- */
+	*rwlock_out = prwlock;
+	return (0);
+}
 
 static int
-rwlock_init(pthread_rwlock_t *rwlock, const pthread_rwlockattr_t *attr __unused)
+rwlock_init(pthread_rwlock_t *rwlock, const pthread_rwlockattr_t *attr)
 {
 	pthread_rwlock_t prwlock;
 
-	prwlock = (pthread_rwlock_t)calloc(1, sizeof(struct pthread_rwlock));
-	if (prwlock == NULL)
-		return (ENOMEM);
-	*rwlock = prwlock;
+	if (attr == NULL || *attr == NULL ||
+	    (*attr)->pshared == PTHREAD_PROCESS_PRIVATE) {
+		prwlock = aligned_alloc(CACHE_LINE_SIZE,
+		    roundup(sizeof(struct pthread_rwlock), CACHE_LINE_SIZE));
+		if (prwlock == NULL)
+			return (ENOMEM);
+		memset(prwlock, 0, sizeof(struct pthread_rwlock));
+		*rwlock = prwlock;
+	} else {
+		prwlock = __thr_pshared_offpage(rwlock, 1);
+		if (prwlock == NULL)
+			return (EFAULT);
+		prwlock->lock.rw_flags |= USYNC_PROCESS_SHARED;
+		*rwlock = THR_PSHARED_PTR;
+	}
 	return (0);
 }
 
 int
-_pthread_rwlock_destroy (pthread_rwlock_t *rwlock)
+_thr_rwlock_destroy(pthread_rwlock_t *rwlock)
 {
 	pthread_rwlock_t prwlock;
 	int ret;
@@ -85,9 +134,12 @@ _pthread_rwlock_destroy (pthread_rwlock_t *rwlock)
 		ret = 0;
 	else if (prwlock == THR_RWLOCK_DESTROYED)
 		ret = EINVAL;
-	else {
+	else if (prwlock == THR_PSHARED_PTR) {
 		*rwlock = THR_RWLOCK_DESTROYED;
-
+		__thr_pshared_destroy(rwlock);
+		ret = 0;
+	} else {
+		*rwlock = THR_RWLOCK_DESTROYED;
 		free(prwlock);
 		ret = 0;
 	}
@@ -112,24 +164,18 @@ init_static(struct pthread *thread, pthread_rwlock_t *rwlock)
 }
 
 int
-_pthread_rwlock_init (pthread_rwlock_t *rwlock, const pthread_rwlockattr_t *attr)
+_thr_rwlock_init(pthread_rwlock_t *rwlock, const pthread_rwlockattr_t *attr)
 {
+
+	_thr_check_init();
 	*rwlock = NULL;
 	return (rwlock_init(rwlock, attr));
 }
 
 static int
-rwlock_rdlock_common(pthread_rwlock_t *rwlock, const struct timespec *abstime)
+rdlock_flags(struct pthread *curthread)
 {
-	struct pthread *curthread = _get_curthread();
-	pthread_rwlock_t prwlock;
-	struct timespec ts, ts2, *tsp;
-	int flags;
-	int ret;
-
-	CHECK_AND_INIT_RWLOCK
-
-	if (curthread->rdlock_count) {
+	if (curthread->rdlock_count != 0) {
 		/*
 		 * To avoid having to track all the rdlocks held by
 		 * a thread or all of the threads that hold a rdlock,
@@ -142,10 +188,32 @@ rwlock_rdlock_common(pthread_rwlock_t *rwlock, const struct timespec *abstime)
 		 * when it already has one or more rdlocks avoids the
 		 * deadlock.  I hope the reader can follow that logic ;-)
 		 */
-		flags = URWLOCK_PREFER_READER;
-	} else {
-		flags = 0;
+		return (URWLOCK_PREFER_READER);
 	}
+	return (0);
+}
+
+static bool
+abstime_invalid(const struct timespec *abstime)
+{
+	return (abstime != NULL &&
+	    (abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000));
+}
+
+static int
+rwlock_rdlock_common(pthread_rwlock_t *rwlock, const struct timespec *abstime,
+    clockid_t clockid)
+{
+	struct pthread *curthread = _get_curthread();
+	pthread_rwlock_t prwlock;
+	int flags;
+	int ret;
+
+	ret = check_and_init_rwlock(rwlock, &prwlock);
+	if (ret != 0)
+		return (ret);
+
+	flags = rdlock_flags(curthread);
 
 	/*
 	 * POSIX said the validity of the abstimeout parameter need
@@ -157,23 +225,16 @@ rwlock_rdlock_common(pthread_rwlock_t *rwlock, const struct timespec *abstime)
 		return (ret);
 	}
 
-	if (__predict_false(abstime && 
-		(abstime->tv_nsec >= 1000000000 || abstime->tv_nsec < 0)))
+	if (__predict_false(prwlock->owner == TID(curthread)))
+		return (EDEADLK);
+
+	if (__predict_false(abstime_invalid(abstime)))
 		return (EINVAL);
 
 	for (;;) {
-		if (abstime) {
-			clock_gettime(CLOCK_REALTIME, &ts);
-			TIMESPEC_SUB(&ts2, abstime, &ts);
-			if (ts2.tv_sec < 0 || 
-			    (ts2.tv_sec == 0 && ts2.tv_nsec <= 0))
-				return (ETIMEDOUT);
-			tsp = &ts2;
-		} else
-			tsp = NULL;
-
 		/* goto kernel and lock it */
-		ret = __thr_rwlock_rdlock(&prwlock->lock, flags, tsp);
+		ret = __thr_rwlock_rdlock(&prwlock->lock, flags, abstime,
+		    clockid);
 		if (ret != EINTR)
 			break;
 
@@ -189,76 +250,77 @@ rwlock_rdlock_common(pthread_rwlock_t *rwlock, const struct timespec *abstime)
 }
 
 int
-_pthread_rwlock_rdlock (pthread_rwlock_t *rwlock)
+_Tthr_rwlock_rdlock(pthread_rwlock_t *rwlock)
 {
-	return (rwlock_rdlock_common(rwlock, NULL));
+	_thr_check_init();
+	return (rwlock_rdlock_common(rwlock, NULL, CLOCK_REALTIME));
 }
 
 int
-_pthread_rwlock_timedrdlock (pthread_rwlock_t *rwlock,
-	 const struct timespec *abstime)
+_pthread_rwlock_timedrdlock(pthread_rwlock_t * __restrict rwlock,
+    const struct timespec * __restrict abstime)
 {
-	return (rwlock_rdlock_common(rwlock, abstime));
+	_thr_check_init();
+	return (rwlock_rdlock_common(rwlock, abstime, CLOCK_REALTIME));
 }
 
 int
-_pthread_rwlock_tryrdlock (pthread_rwlock_t *rwlock)
+_pthread_rwlock_clockrdlock(pthread_rwlock_t * __restrict rwlock,
+    clockid_t clockid, const struct timespec * __restrict abstime)
 {
-	struct pthread *curthread = _get_curthread();
+	_thr_check_init();
+	return (rwlock_rdlock_common(rwlock, abstime, clockid));
+}
+
+int
+_Tthr_rwlock_tryrdlock(pthread_rwlock_t *rwlock)
+{
+	struct pthread *curthread;
 	pthread_rwlock_t prwlock;
-	int flags;
 	int ret;
 
-	CHECK_AND_INIT_RWLOCK
+	_thr_check_init();
+	ret = check_and_init_rwlock(rwlock, &prwlock);
+	if (ret != 0)
+		return (ret);
 
-	if (curthread->rdlock_count) {
-		/*
-		 * To avoid having to track all the rdlocks held by
-		 * a thread or all of the threads that hold a rdlock,
-		 * we keep a simple count of all the rdlocks held by
-		 * a thread.  If a thread holds any rdlocks it is
-		 * possible that it is attempting to take a recursive
-		 * rdlock.  If there are blocked writers and precedence
-		 * is given to them, then that would result in the thread
-		 * deadlocking.  So allowing a thread to take the rdlock
-		 * when it already has one or more rdlocks avoids the
-		 * deadlock.  I hope the reader can follow that logic ;-)
-		 */
-		flags = URWLOCK_PREFER_READER;
-	} else {
-		flags = 0;
-	}
-
-	ret = _thr_rwlock_tryrdlock(&prwlock->lock, flags);
+	curthread = _get_curthread();
+	ret = _thr_rwlock_tryrdlock(&prwlock->lock, rdlock_flags(curthread));
 	if (ret == 0)
 		curthread->rdlock_count++;
 	return (ret);
 }
 
 int
-_pthread_rwlock_trywrlock (pthread_rwlock_t *rwlock)
+_Tthr_rwlock_trywrlock(pthread_rwlock_t *rwlock)
 {
-	struct pthread *curthread = _get_curthread();
+	struct pthread *curthread;
 	pthread_rwlock_t prwlock;
 	int ret;
 
-	CHECK_AND_INIT_RWLOCK
+	_thr_check_init();
+	ret = check_and_init_rwlock(rwlock, &prwlock);
+	if (ret != 0)
+		return (ret);
 
+	curthread = _get_curthread();
 	ret = _thr_rwlock_trywrlock(&prwlock->lock);
 	if (ret == 0)
-		prwlock->owner = curthread;
+		prwlock->owner = TID(curthread);
 	return (ret);
 }
 
 static int
-rwlock_wrlock_common (pthread_rwlock_t *rwlock, const struct timespec *abstime)
+rwlock_wrlock_common(pthread_rwlock_t *rwlock, const struct timespec *abstime,
+    clockid_t clockid)
 {
 	struct pthread *curthread = _get_curthread();
 	pthread_rwlock_t prwlock;
-	struct timespec ts, ts2, *tsp;
 	int ret;
 
-	CHECK_AND_INIT_RWLOCK
+	ret = check_and_init_rwlock(rwlock, &prwlock);
+	if (ret != 0)
+		return (ret);
 
 	/*
 	 * POSIX said the validity of the abstimeout parameter need
@@ -266,29 +328,21 @@ rwlock_wrlock_common (pthread_rwlock_t *rwlock, const struct timespec *abstime)
 	 */
 	ret = _thr_rwlock_trywrlock(&prwlock->lock);
 	if (ret == 0) {
-		prwlock->owner = curthread;
+		prwlock->owner = TID(curthread);
 		return (ret);
 	}
 
-	if (__predict_false(abstime && 
-		(abstime->tv_nsec >= 1000000000 || abstime->tv_nsec < 0)))
+	if (__predict_false(prwlock->owner == TID(curthread)))
+		return (EDEADLK);
+
+	if (__predict_false(abstime_invalid(abstime)))
 		return (EINVAL);
 
 	for (;;) {
-		if (abstime != NULL) {
-			clock_gettime(CLOCK_REALTIME, &ts);
-			TIMESPEC_SUB(&ts2, abstime, &ts);
-			if (ts2.tv_sec < 0 || 
-			    (ts2.tv_sec == 0 && ts2.tv_nsec <= 0))
-				return (ETIMEDOUT);
-			tsp = &ts2;
-		} else
-			tsp = NULL;
-
 		/* goto kernel and lock it */
-		ret = __thr_rwlock_wrlock(&prwlock->lock, tsp);
+		ret = __thr_rwlock_wrlock(&prwlock->lock, abstime, clockid);
 		if (ret == 0) {
-			prwlock->owner = curthread;
+			prwlock->owner = TID(curthread);
 			break;
 		}
 
@@ -298,7 +352,7 @@ rwlock_wrlock_common (pthread_rwlock_t *rwlock, const struct timespec *abstime)
 		/* if interrupted, try to lock it in userland again. */
 		if (_thr_rwlock_trywrlock(&prwlock->lock) == 0) {
 			ret = 0;
-			prwlock->owner = curthread;
+			prwlock->owner = TID(curthread);
 			break;
 		}
 	}
@@ -306,36 +360,52 @@ rwlock_wrlock_common (pthread_rwlock_t *rwlock, const struct timespec *abstime)
 }
 
 int
-_pthread_rwlock_wrlock (pthread_rwlock_t *rwlock)
+_Tthr_rwlock_wrlock(pthread_rwlock_t *rwlock)
 {
-	return (rwlock_wrlock_common (rwlock, NULL));
+	_thr_check_init();
+	return (rwlock_wrlock_common(rwlock, NULL, CLOCK_REALTIME));
 }
 
 int
-_pthread_rwlock_timedwrlock (pthread_rwlock_t *rwlock,
-    const struct timespec *abstime)
+_pthread_rwlock_timedwrlock(pthread_rwlock_t * __restrict rwlock,
+    const struct timespec * __restrict abstime)
 {
-	return (rwlock_wrlock_common (rwlock, abstime));
+	_thr_check_init();
+	return (rwlock_wrlock_common(rwlock, abstime, CLOCK_REALTIME));
 }
 
 int
-_pthread_rwlock_unlock (pthread_rwlock_t *rwlock)
+_pthread_rwlock_clockwrlock(pthread_rwlock_t * __restrict rwlock,
+    clockid_t clockid, const struct timespec * __restrict abstime)
+{
+	_thr_check_init();
+	return (rwlock_wrlock_common(rwlock, abstime, clockid));
+}
+
+int
+_Tthr_rwlock_unlock(pthread_rwlock_t *rwlock)
 {
 	struct pthread *curthread = _get_curthread();
 	pthread_rwlock_t prwlock;
 	int ret;
 	int32_t state;
 
-	prwlock = *rwlock;
+	if (*rwlock == THR_PSHARED_PTR) {
+		prwlock = __thr_pshared_offpage(rwlock, 0);
+		if (prwlock == NULL)
+			return (EINVAL);
+	} else {
+		prwlock = *rwlock;
+	}
 
 	if (__predict_false(prwlock <= THR_RWLOCK_DESTROYED))
 		return (EINVAL);
 
 	state = prwlock->lock.rw_state;
 	if (state & URWLOCK_WRITE_OWNER) {
-		if (__predict_false(prwlock->owner != curthread))
+		if (__predict_false(prwlock->owner != TID(curthread)))
 			return (EPERM);
-		prwlock->owner = NULL;
+		prwlock->owner = 0;
 	}
 
 	ret = _thr_rwlock_unlock(&prwlock->lock);

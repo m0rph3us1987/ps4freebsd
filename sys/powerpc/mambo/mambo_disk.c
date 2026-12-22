@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Nathan Whitehorn.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -22,9 +24,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -113,7 +112,7 @@ mambodisk_attach(device_t dev)
 	d->d_strategy = mambodisk_strategy;
 	d->d_name = "mambodisk";
 	d->d_drv1 = sc;
-	d->d_maxsize = MAXPHYS;		/* Maybe ask bridge? */
+	d->d_maxsize = maxphys;		/* Maybe ask bridge? */
 
 	d->d_sectorsize = 512;
 	sc->maxblocks = mambocall(MAMBO_DISK_INFO,MAMBO_INFO_BLKSZ,d->d_unit)
@@ -272,6 +271,5 @@ static driver_t mambodisk_driver = {
 	mambodisk_methods,
 	sizeof(struct mambodisk_softc),
 };
-static devclass_t mambodisk_devclass;
 
-DRIVER_MODULE(mambodisk, mambo, mambodisk_driver, mambodisk_devclass, 0, 0);
+DRIVER_MODULE(mambodisk, mambo, mambodisk_driver, 0, 0);

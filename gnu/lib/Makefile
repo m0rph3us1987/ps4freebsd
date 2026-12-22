@@ -1,14 +1,9 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+SUBDIR=
+SUBDIR.${MK_DIALOG}+=	libdialog
+SUBDIR.${MK_TESTS}+=	tests
 
-SUBDIR= csu libgcc libgcov libdialog libgomp libodialog libregex libreadline \
-	libssp
-
-# libsupc++ uses libstdc++ headers, although 'make includes' should
-# have taken care of that already.
-.if ${MK_CXX} != "no"
-SUBDIR+= libstdc++ libsupc++
-.endif
+SUBDIR_PARALLEL=
 
 .include <bsd.subdir.mk>

@@ -31,16 +31,14 @@
 .\" OF SUCH DAMAGE.
 .\"
 .\" Author: Archie Cobbs <archie@FreeBSD.org>
-.\"
-.\" $FreeBSD$
 .\" $Whistle: ng_pptpgre.8,v 1.2 1999/12/08 00:20:53 archie Exp $
 .\"
-.Dd March 29, 2008
+.Dd September 15, 2026
 .Dt NG_PPTPGRE 4
 .Os
 .Sh NAME
 .Nm ng_pptpgre
-.Nd PPTP GRE protocol netgraph node type
+.Nd PPTP generic routing encapsulation protocol netgraph node
 .Sh SYNOPSIS
 .In sys/types.h
 .In netgraph/ng_pptpgre.h
@@ -72,20 +70,20 @@ hook of a
 node.
 .Sh HOOKS
 This node type supports the following hooks:
-.Pp
-.Bl -tag -compact -width ".Li session_hhhh"
-.It Li session_hhhh
+.Bl -tag -width ".Va session_hhhh"
+.It Va session_hhhh
 Session 0xhhhh data packets to the upper protocol layers
-.It Li upper
+.It Va upper
 Same as session_hhhh, but for single session with configurable cid (legacy)
-.It Li lower
+.It Va lower
 Connection to the lower protocol layers
 .El
 .Sh CONTROL MESSAGES
 This node type supports the generic control messages, plus the following:
-.Bl -tag -width indent
-.It Dv NGM_PPTPGRE_SET_CONFIG
-This command resets and configures hook for a session. If corresponding
+.Bl -tag -width foo
+.It Dv NGM_PPTPGRE_SET_CONFIG Pq Ic setconfig
+This command resets and configures hook for a session.
+If corresponding
 session_hhhh hook is not connected, upper hook will be configured.
 This command takes a
 .Vt "struct ng_pptpgre_conf"
@@ -95,7 +93,7 @@ as an argument:
 struct ng_pptpgre_conf {
     u_char      enabled;          /* enables traffic flow */
     u_char      enableDelayedAck; /* enables delayed acks */
-    u_char      enableAlwaysAck;  /* always send ack with data */
+    u_char      enableAlwaysAck;  /* always include ack with data */
     u_char      enableWindowing;  /* enable windowing algorithm */
     uint16_t    cid;              /* my call id */
     uint16_t    peerCid;          /* peer call id */
@@ -124,16 +122,16 @@ The windowing mechanism is a design error in the PPTP protocol;
 L2TP, the successor to PPTP, removes it.
 .Pp
 The remaining fields are as supplied by the PPTP virtual call setup process.
-.It Dv NGM_PPTPGRE_GET_CONFIG
+.It Dv NGM_PPTPGRE_GET_CONFIG Pq Ic getconfig
 Takes two byte argument as cid and returns the current configuration as a
 .Vt "struct ng_pptpgre_conf" .
-.It Dv NGM_PPTPGRE_GET_STATS
+.It Dv NGM_PPTPGRE_GET_STATS Pq Ic getstats
 This command returns a
 .Vt "struct ng_pptpgre_stats"
 containing various node statistics.
-.It Dv NGM_PPTPGRE_CLR_STATS
+.It Dv NGM_PPTPGRE_CLR_STATS Pq Ic clrstats
 This command resets the node statistics.
-.It Dv NGM_PPTPGRE_GETCLR_STATS
+.It Dv NGM_PPTPGRE_GETCLR_STATS Pq Ic getclrstats
 This command atomically gets and resets the node statistics, returning a
 .Vt "struct ng_pptpgre_stats" .
 .El
@@ -141,11 +139,33 @@ This command atomically gets and resets the node statistics, returning a
 This node shuts down upon receipt of a
 .Dv NGM_SHUTDOWN
 control message, or when both hooks have been disconnected.
+.Sh SYSCTL VARIABLES
+A set of
+.Xr sysctl 8
+variables controls ability of this node to deal with some
+amount of packet reorder that sometimes happens in transit.
+Packet reorder results in packet drops (unless the order is restored)
+as PPP protocol can not deliver reordered data.
+These variables are shown below together
+with their default value and meaning:
+.Bl -tag -width indent
+.It Va net.graph.pptpgre.reorder_max: 1
+Defines maximum length of node's private reorder queue
+used to keep data waiting for late packets.
+Zero value disables reordering.
+Default value allows the node to restore the order for two packets swapped
+in transit.
+Greater values allow the node to deliver packets being late after more
+packets in sequence at cost of increased kernel memory usage.
+.It Va net.graph.pptpgre.reorder_timeout: 1
+Defines time value in milliseconds used to wait for late packets.
+.El
 .Sh SEE ALSO
 .Xr netgraph 4 ,
 .Xr ng_ksocket 4 ,
 .Xr ng_ppp 4 ,
-.Xr ngctl 8
+.Xr ngctl 8 ,
+.Xr sysctl 8
 .Rs
 .%A K. Hamzeh
 .%A G. Pall
@@ -170,7 +190,7 @@ The
 node type was implemented in
 .Fx 4.0 .
 .Sh AUTHORS
-.An Archie Cobbs Aq archie@FreeBSD.org
+.An Archie Cobbs Aq Mt archie@FreeBSD.org
 .Sh BUGS
 The node should not expect incoming GRE packets to have an IP header.
 This behavior is inherited from the (converse) behavior of raw IP sockets.

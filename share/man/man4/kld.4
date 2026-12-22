@@ -23,8 +23,6 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd January 13, 2014
 .Dt KLD 4
 .Os
@@ -57,10 +55,8 @@ system makes extensive use of loadable kernel modules, and provides loadable
 versions of most file systems, the
 .Tn NFS
 client and server, all the screen-savers, and the
-.Tn iBCS2
-and
 .Tn Linux
-emulators.
+emulator.
 .Nm
 modules are placed by default in the
 .Pa /boot/kernel
@@ -100,7 +96,7 @@ drivers may be loaded into the system with
 .Nm .
 Device nodes for the loaded drivers are automatically created when a
 module is loaded and destroyed when it is unloaded by
-.Xr devfs 5 .
+.Xr devfs 4 .
 You can specify userland programs that will run when new devices
 become available as a result of loading modules, or existing devices
 go away when modules are unloaded, by configuring
@@ -125,7 +121,7 @@ example source code implementing a sample kld module
 .Xr kldnext 2 ,
 .Xr kldstat 2 ,
 .Xr kldunload 2 ,
-.Xr devfs 5 ,
+.Xr devfs 4 ,
 .Xr devd 8 ,
 .Xr kldload 8 ,
 .Xr kldstat 8 ,
@@ -146,7 +142,7 @@ facility provided by
 The
 .Nm
 facility was originally implemented by
-.An Doug Rabson Aq dfr@FreeBSD.org .
+.An Doug Rabson Aq Mt dfr@FreeBSD.org .
 .Sh BUGS
 If a module B, is dependent on another module A, but is not compiled with
 module A as a dependency, then

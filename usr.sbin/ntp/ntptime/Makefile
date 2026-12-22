@@ -1,17 +1,15 @@
-# $FreeBSD$
+.PATH: ${SRCTOP}/contrib/ntp/util
 
-.PATH: ${.CURDIR}/../../../contrib/ntp/util
-
+PACKAGE=ntp
 PROG=	ntptime
-NO_MAN=
+MAN=
 
-CFLAGS+= -I${.CURDIR}/../../../contrib/ntp/include \
-	-I${.CURDIR}/../../../contrib/ntp/lib/isc/include/ \
-	-I${.CURDIR}/../../../contrib/ntp/lib/isc/unix/include/ \
-	-I${.CURDIR}/../../../contrib/ntp/lib/isc/pthreads/include \
-	-I${.CURDIR}/../
+CFLAGS+= -I${SRCTOP}/contrib/ntp/include \
+	-I${SRCTOP}/contrib/ntp/libntp/lib/isc/include/ \
+	-I${SRCTOP}/contrib/ntp/libntp/lib/isc/unix/include/ \
+	-I${SRCTOP}/contrib/ntp/libntp/lib/isc/pthreads/include \
+	-I${.CURDIR:H}
 
-DPADD=	${LIBNTP}
-LDADD=	${LIBNTP}
+LIBADD=	m ntp pthread
 
 .include <bsd.prog.mk>

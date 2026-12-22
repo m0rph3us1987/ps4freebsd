@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2001, 2002 Dima Dorfman.
  * All rights reserved.
  *
@@ -27,9 +29,6 @@
 /*
  * DEVFS control.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/queue.h>
@@ -225,6 +224,8 @@ void
 usage(void)
 {
 
-	fprintf(stderr, "usage: devfs rule|ruleset arguments\n");
+	fprintf(stderr, "usage: %s\n%s\n",
+	    "\tdevfs [-m mount-point] rule [-s ruleset] ...",
+	    "\tdevfs [-m mount-point] ruleset ...");
 	exit(1);
 }

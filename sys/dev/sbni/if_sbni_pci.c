@@ -25,9 +25,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/socket.h>
@@ -58,7 +55,7 @@ static device_method_t sbni_pci_methods[] = {
 	DEVMETHOD(device_probe,	sbni_pci_probe),
 	DEVMETHOD(device_attach, sbni_pci_attach),
 	DEVMETHOD(device_detach, sbni_pci_detach),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t sbni_pci_driver = {
@@ -67,25 +64,20 @@ static driver_t sbni_pci_driver = {
 	sizeof(struct sbni_softc)
 };
 
-static devclass_t sbni_pci_devclass;
-
-DRIVER_MODULE(sbni, pci, sbni_pci_driver, sbni_pci_devclass, 0, 0);
+DRIVER_MODULE(sbni, pci, sbni_pci_driver, 0, 0);
 MODULE_DEPEND(sbni, pci, 1, 1, 1);
 
 static int
 sbni_pci_probe(device_t dev)
 {
 	struct sbni_softc  *sc;
-	u_int32_t  ports;
- 
-	ports = SBNI_PORTS;
+
 	if (pci_get_vendor(dev) != SBNI_PCI_VENDOR ||
 	    pci_get_device(dev) != SBNI_PCI_DEVICE)
 		return (ENXIO);
 
 	sc = device_get_softc(dev);
 	if (pci_get_subdevice(dev) == 2) {
-		ports <<= 1;
 		sc->slave_sc = malloc(sizeof(struct sbni_softc),
 				      M_DEVBUF, M_NOWAIT | M_ZERO);
 		if (!sc->slave_sc)
@@ -95,8 +87,8 @@ sbni_pci_probe(device_t dev)
 		device_set_desc(dev, "Granch SBNI12/PCI adapter");
 
 	sc->io_rid = PCIR_BAR(0);
- 	sc->io_res = bus_alloc_resource(dev, SYS_RES_IOPORT, &sc->io_rid,
-					0ul, ~0ul, ports, RF_ACTIVE);
+ 	sc->io_res = bus_alloc_resource_any(dev, SYS_RES_IOPORT,
+					    &sc->io_rid, RF_ACTIVE);
 	if (!sc->io_res) {
 		device_printf(dev, "cannot allocate io ports!\n");
 		if (sc->slave_sc)
@@ -137,22 +129,11 @@ sbni_pci_attach(device_t dev)
 		goto attach_failed;
 	}
 
-	*(u_int32_t*)&flags = 0;
+	memset(&flags, 0, sizeof(flags));
 
-	error = sbni_attach(sc, device_get_unit(dev) * 2, flags);
-	if (error) {
-		device_printf(dev, "cannot initialize driver\n");
-		goto attach_failed;
-	}
-	if (sc->slave_sc) {
-		error = sbni_attach(sc->slave_sc, device_get_unit(dev) * 2 + 1,
-		    flags);
-		if (error) {
-			device_printf(dev, "cannot initialize slave\n");
-			sbni_detach(sc);
-			goto attach_failed;
-		}
-	}
+	sbni_attach(sc, device_get_unit(dev) * 2, flags);
+	if (sc->slave_sc)
+		sbni_attach(sc->slave_sc, device_get_unit(dev) * 2 + 1, flags);
 
 	if (sc->irq_res) {
 		error = bus_setup_intr(dev, sc->irq_res, INTR_TYPE_NET |
@@ -183,7 +164,7 @@ sbni_pci_detach(device_t dev)
 	sbni_detach(sc);
 	if (sc->slave_sc)
 		sbni_detach(sc);
-	
+
 	sbni_release_resources(sc);
 	if (sc->slave_sc)
 		free(sc->slave_sc, M_DEVBUF);

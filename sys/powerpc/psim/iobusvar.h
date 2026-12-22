@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2002 by Peter Grehan. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _PSIM_IOBUSVAR_H_
@@ -35,7 +35,7 @@
  */
 
 enum iobus_ivars {
-        IOBUS_IVAR_NODE,
+        IOBUS_IVAR_NODE = BUS_IVARS_PRIVATE,
         IOBUS_IVAR_NAME,
 	IOBUS_IVAR_NREGS,
 	IOBUS_IVAR_REGS,

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2010 Nathan Whitehorn
  * Copyright (C) 2011 glevand (geoffrey.levand@mail.ru)
  * All rights reserved.
@@ -24,9 +26,6 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -35,6 +34,8 @@ __FBSDID("$FreeBSD$");
 #include <sys/bus.h>
 #include <sys/clock.h>
 #include <sys/cpu.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
 #include <sys/resource.h>
 #include <sys/rman.h>
 
@@ -43,7 +44,6 @@ __FBSDID("$FreeBSD$");
 
 #include <machine/bus.h>
 #include <machine/platform.h>
-#include <machine/pmap.h>
 #include <machine/resource.h>
 
 #include "ps3bus.h"
@@ -57,14 +57,19 @@ static int	ps3bus_attach(device_t);
 static int	ps3bus_print_child(device_t dev, device_t child);
 static int	ps3bus_read_ivar(device_t bus, device_t child, int which,
 		    uintptr_t *result);
+static struct rman *ps3bus_get_rman(device_t bus, int type, u_int flags);
 static struct resource *ps3bus_alloc_resource(device_t bus, device_t child,
-		    int type, int *rid, u_long start, u_long end,
-		    u_long count, u_int flags);
-static int	ps3bus_activate_resource(device_t bus, device_t child, int type,
-		    int rid, struct resource *res);
+		    int type, int *rid, rman_res_t start, rman_res_t end,
+		    rman_res_t count, u_int flags);
+static int	ps3bus_map_resource(device_t bus, device_t child,
+		    struct resource *r, struct resource_map_request *argsp,
+		    struct resource_map *map);
+static int	ps3bus_unmap_resource(device_t bus, device_t child,
+		    struct resource *r, struct resource_map *map);
 static bus_dma_tag_t ps3bus_get_dma_tag(device_t dev, device_t child);
-static int	ps3_iommu_map(device_t dev, bus_dma_segment_t *segs, int *nsegs,		    bus_addr_t min, bus_addr_t max, bus_size_t alignment,
-		    bus_size_t boundary, void *cookie);
+static int	ps3_iommu_map(device_t dev, bus_dma_segment_t *segs, int *nsegs,
+		    bus_addr_t min, bus_addr_t max, bus_size_t alignment,
+		    bus_addr_t boundary, void *cookie);
 static int	ps3_iommu_unmap(device_t dev, bus_dma_segment_t *segs,
 		    int nsegs, void *cookie);
 static int	ps3_gettime(device_t dev, struct timespec *ts);
@@ -109,8 +114,14 @@ static device_method_t ps3bus_methods[] = {
 	DEVMETHOD(bus_get_dma_tag,	ps3bus_get_dma_tag),
 	DEVMETHOD(bus_print_child,	ps3bus_print_child),
 	DEVMETHOD(bus_read_ivar,	ps3bus_read_ivar),
+	DEVMETHOD(bus_get_rman,		ps3bus_get_rman),
 	DEVMETHOD(bus_alloc_resource,	ps3bus_alloc_resource),
-	DEVMETHOD(bus_activate_resource, ps3bus_activate_resource),
+	DEVMETHOD(bus_adjust_resource,	bus_generic_rman_adjust_resource),
+	DEVMETHOD(bus_activate_resource, bus_generic_rman_activate_resource),
+	DEVMETHOD(bus_deactivate_resource, bus_generic_rman_deactivate_resource),
+	DEVMETHOD(bus_map_resource,	ps3bus_map_resource),
+	DEVMETHOD(bus_unmap_resource,	ps3bus_unmap_resource),
+	DEVMETHOD(bus_release_resource,	bus_generic_rman_release_resource),
 	DEVMETHOD(bus_setup_intr,	bus_generic_setup_intr),
 	DEVMETHOD(bus_teardown_intr,	bus_generic_teardown_intr),
 
@@ -127,6 +138,7 @@ static device_method_t ps3bus_methods[] = {
 
 struct ps3bus_softc {
 	struct rman sc_mem_rman;
+	struct rman sc_intr_rman;
 	struct mem_region *regions;
 	int rcount;
 };
@@ -137,9 +149,7 @@ static driver_t ps3bus_driver = {
 	sizeof(struct ps3bus_softc)
 };
 
-static devclass_t ps3bus_devclass;
-
-DRIVER_MODULE(ps3bus, nexus, ps3bus_driver, ps3bus_devclass, 0, 0);
+DRIVER_MODULE(ps3bus, nexus, ps3bus_driver, 0, 0);
 
 static void
 ps3bus_identify(driver_t *driver, device_t parent)
@@ -147,7 +157,7 @@ ps3bus_identify(driver_t *driver, device_t parent)
 	if (strcmp(installed_platform(), "ps3") != 0)
 		return;
 
-	if (device_find_child(parent, "ps3bus", -1) == NULL)
+	if (device_find_child(parent, "ps3bus", DEVICE_UNIT_ANY) == NULL)
 		BUS_ADD_CHILD(parent, 0, "ps3bus", 0);
 }
 
@@ -155,7 +165,7 @@ static int
 ps3bus_probe(device_t dev) 
 {
 	/* Do not attach to any OF nodes that may be present */
-	
+
 	device_set_desc(dev, "Playstation 3 System Bus");
 
 	return (BUS_PROBE_NOWILDCARD);
@@ -328,10 +338,14 @@ ps3bus_attach(device_t self)
 	sc = device_get_softc(self);
 	sc->sc_mem_rman.rm_type = RMAN_ARRAY;
 	sc->sc_mem_rman.rm_descr = "PS3Bus Memory Mapped I/O";
+	sc->sc_intr_rman.rm_type = RMAN_ARRAY;
+	sc->sc_intr_rman.rm_descr = "PS3Bus Interrupts";
 	rman_init(&sc->sc_mem_rman);
+	rman_init(&sc->sc_intr_rman);
+	rman_manage_region(&sc->sc_intr_rman, 0, ~0);
 
 	/* Get memory regions for DMA */
-	mem_regions(&sc->regions, &sc->rcount, &sc->regions, &sc->rcount);
+	mem_regions(&sc->regions, &sc->rcount, NULL, NULL);
 
 	/*
 	 * Probe all the PS3's buses.
@@ -394,7 +408,7 @@ ps3bus_attach(device_t self)
 				ps3bus_resources_init_by_type(&sc->sc_mem_rman, bus_index,
 				    dev_index, OHCI_IRQ, OHCI_REG, dinfo);
 
-				cdev = device_add_child(self, "ohci", -1);
+				cdev = device_add_child(self, "ohci", DEVICE_UNIT_ANY);
 				if (cdev == NULL) {
 					device_printf(self,
 					    "device_add_child failed\n");
@@ -420,7 +434,7 @@ ps3bus_attach(device_t self)
 				ps3bus_resources_init_by_type(&sc->sc_mem_rman, bus_index,
 				    dev_index, EHCI_IRQ, EHCI_REG, dinfo);
 
-				cdev = device_add_child(self, "ehci", -1);
+				cdev = device_add_child(self, "ehci", DEVICE_UNIT_ANY);
 				if (cdev == NULL) {
 					device_printf(self,
 					    "device_add_child failed\n");
@@ -449,7 +463,7 @@ ps3bus_attach(device_t self)
 				ps3bus_resources_init(&sc->sc_mem_rman, bus_index,
 				    dev_index, dinfo);
 
-				cdev = device_add_child(self, NULL, -1);
+				cdev = device_add_child(self, NULL, DEVICE_UNIT_ANY);
 				if (cdev == NULL) {
 					device_printf(self,
 					    "device_add_child failed\n");
@@ -462,10 +476,11 @@ ps3bus_attach(device_t self)
 			}
 		}
 	}
-	
+
 	clock_register(self, 1000);
 
-	return (bus_generic_attach(self));
+	bus_attach_children(self);
+	return (0);
 }
 
 static int
@@ -476,9 +491,9 @@ ps3bus_print_child(device_t dev, device_t child)
 
 	retval += bus_print_child_header(dev, child);
 	retval += resource_list_print_type(&dinfo->resources, "mem",
-	    SYS_RES_MEMORY, "%#lx");
+	    SYS_RES_MEMORY, "%#jx");
 	retval += resource_list_print_type(&dinfo->resources, "irq",
-	    SYS_RES_IRQ, "%ld");
+	    SYS_RES_IRQ, "%jd");
 
 	retval += bus_print_child_footer(dev, child);
 
@@ -516,22 +531,31 @@ ps3bus_read_ivar(device_t bus, device_t child, int which, uintptr_t *result)
 	return (0);
 }
 
-static struct resource *
-ps3bus_alloc_resource(device_t bus, device_t child, int type, int *rid,
-    u_long start, u_long end, u_long count, u_int flags)
+static struct rman *
+ps3bus_get_rman(device_t bus, int type, u_int flags)
 {
-	struct	ps3bus_devinfo *dinfo;
 	struct	ps3bus_softc *sc;
-	int	needactivate;
-        struct	resource *rv;
-        struct	rman *rm;
-        u_long	adjstart, adjend, adjcount;
-        struct	resource_list_entry *rle;
 
 	sc = device_get_softc(bus);
+	switch (type) {
+	case SYS_RES_MEMORY:
+		return (&sc->sc_mem_rman);
+	case SYS_RES_IRQ:
+		return (&sc->sc_intr_rman);
+	default:
+		return (NULL);
+	}
+}
+
+static struct resource *
+ps3bus_alloc_resource(device_t bus, device_t child, int type, int *rid,
+    rman_res_t start, rman_res_t end, rman_res_t count, u_int flags)
+{
+	struct	ps3bus_devinfo *dinfo;
+        rman_res_t	adjstart, adjend, adjcount;
+        struct	resource_list_entry *rle;
+
 	dinfo = device_get_ivars(child);
-	needactivate = flags & RF_ACTIVE;
-	flags &= ~RF_ACTIVE;
 
 	switch (type) {
 	case SYS_RES_MEMORY:
@@ -558,70 +582,73 @@ ps3bus_alloc_resource(device_t bus, device_t child, int type, int *rid,
 			adjend = end;
 
 		adjcount = adjend - adjstart;
-
-		rm = &sc->sc_mem_rman;
 		break;
 	case SYS_RES_IRQ:
-		return (resource_list_alloc(&dinfo->resources, bus, child,
-		    type, rid, start, end, count, flags));
+		rle = resource_list_find(&dinfo->resources, SYS_RES_IRQ,
+		    *rid);
+		adjstart = rle->start;
+		adjcount = ulmax(count, rle->count);
+		adjend = ulmax(rle->end, rle->start + adjcount - 1);
+		break;
 	default:
 		device_printf(bus, "unknown resource request from %s\n",
 			      device_get_nameunit(child));
 		return (NULL);
         }
 
-	rv = rman_reserve_resource(rm, adjstart, adjend, adjcount, flags,
-	    child);
-	if (rv == NULL) {
-		device_printf(bus,
-			"failed to reserve resource %#lx - %#lx (%#lx)"
-			" for %s\n", adjstart, adjend, adjcount,
-			device_get_nameunit(child));
-		return (NULL);
-	}
-
-	rman_set_rid(rv, *rid);
-
-	if (needactivate) {
-		if (bus_activate_resource(child, type, *rid, rv) != 0) {
-			device_printf(bus,
-				"failed to activate resource for %s\n",
-				device_get_nameunit(child));
-				rman_release_resource(rv);
-			return (NULL);
-		}
-	}
-
-	return (rv);
+	return (bus_generic_rman_alloc_resource(bus, child, type, rid, adjstart,
+	    adjend, adjcount, flags));
 }
 
 static int
-ps3bus_activate_resource(device_t bus, device_t child, int type, int rid,
-    struct resource *res)
+ps3bus_map_resource(device_t bus, device_t child, struct resource *r,
+    struct resource_map_request *argsp, struct resource_map *map)
 {
-	void *p;
+	struct resource_map_request args;
+	rman_res_t length, start;
+	int error;
 
-	if (type == SYS_RES_IRQ)
-		return (bus_activate_resource(bus, type, rid, res));
+	/* Resources must be active to be mapped. */
+	if (!(rman_get_flags(r) & RF_ACTIVE))
+		return (ENXIO);
 
-	if (type == SYS_RES_MEMORY) {
-		vm_offset_t start;
-
-		start = (vm_offset_t) rman_get_start(res);
-
-		if (bootverbose)
-			printf("ps3 mapdev: start %zx, len %ld\n", start,
-			       rman_get_size(res));
-
-		p = pmap_mapdev(start, (vm_size_t) rman_get_size(res));
-		if (p == NULL)
-			return (ENOMEM);
-		rman_set_virtual(res, p);
-		rman_set_bustag(res, &bs_be_tag);
-		rman_set_bushandle(res, (u_long)p);
+	/* Mappings are only supported on memory resources. */
+	switch (rman_get_type(r)) {
+	case SYS_RES_MEMORY:
+		break;
+	default:
+		return (EINVAL);
 	}
 
-	return (rman_activate_resource(res));
+	resource_init_map_request(&args);
+	error = resource_validate_map_request(r, argsp, &args, &start, &length);
+	if (error)
+		return (error);
+
+	if (bootverbose)
+		printf("ps3 mapdev: start %jx, len %jd\n", start, length);
+
+	map->r_vaddr = pmap_mapdev_attr(start, length, args.memattr);
+	if (map->r_vaddr == NULL)
+		return (ENOMEM);
+	map->r_bustag = &bs_be_tag;
+	map->r_bushandle = (vm_offset_t)map->r_vaddr;
+	map->r_size = length;
+	return (0);
+}
+
+static int
+ps3bus_unmap_resource(device_t bus, device_t child, struct resource *r,
+    struct resource_map *map)
+{
+
+	switch (rman_get_type(r)) {
+	case SYS_RES_MEMORY:
+		pmap_unmapdev(map->r_vaddr, map->r_size);
+		return (0);
+	default:
+		return (EINVAL);
+	}
 }
 
 static bus_dma_tag_t
@@ -697,7 +724,7 @@ fail:
 
 static int
 ps3_iommu_map(device_t dev, bus_dma_segment_t *segs, int *nsegs,
-    bus_addr_t min, bus_addr_t max, bus_size_t alignment, bus_size_t boundary,
+    bus_addr_t min, bus_addr_t max, bus_size_t alignment, bus_addr_t boundary,
     void *cookie)
 {
 	struct ps3bus_devinfo *dinfo = cookie;
@@ -745,10 +772,9 @@ ps3_gettime(device_t dev, struct timespec *ts)
 	ts->tv_nsec = 0;
 	return (0);
 }
-	
+
 static int
 ps3_settime(device_t dev, struct timespec *ts)
 {
 	return (-1);
 }
-

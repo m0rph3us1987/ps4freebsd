@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005-2006 Pawel Jakub Dawidek <pjd@FreeBSD.org>
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/vnode.h>
@@ -42,9 +41,8 @@ __FBSDID("$FreeBSD$");
 #include <ufs/ffs/ffs_extern.h>
 
 #include <geom/geom.h>
+#include <geom/geom_dbg.h>
 #include <geom/journal/g_journal.h>
-
-static const int superblocks[] = SBLOCKSEARCH;
 
 static int
 g_journal_ufs_clean(struct mount *mp)
@@ -68,33 +66,37 @@ static void
 g_journal_ufs_dirty(struct g_consumer *cp)
 {
 	struct fs *fs;
-	int error, i, sb;
+	int error;
 
-	if (SBLOCKSIZE % cp->provider->sectorsize != 0)
+	fs = NULL;
+	if (SBLOCKSIZE % cp->provider->sectorsize != 0 ||
+	    ffs_sbget(cp, &fs, UFS_STDSB, UFS_NOCSUM, M_GEOM, g_use_g_read_data)
+		    != 0) {
+		GJ_DEBUG(0, "Cannot find superblock to mark file system %s "
+		    "as dirty.", cp->provider->name);
+		KASSERT(fs == NULL,
+		    ("g_journal_ufs_dirty: non-NULL fs %p\n", fs));
 		return;
-	for (i = 0; (sb = superblocks[i]) != -1; i++) {
-		if (sb % cp->provider->sectorsize != 0)
-			continue;
-		fs = g_read_data(cp, sb, SBLOCKSIZE, NULL);
-		if (fs == NULL)
-			continue;
-		if (fs->fs_magic != FS_UFS1_MAGIC &&
-		    fs->fs_magic != FS_UFS2_MAGIC) {
-			g_free(fs);
-			continue;
-		}
-		GJ_DEBUG(0, "clean=%d flags=0x%x", fs->fs_clean, fs->fs_flags);
-		fs->fs_clean = 0;
-		fs->fs_flags |= FS_NEEDSFSCK | FS_UNCLEAN;
-		error = g_write_data(cp, sb, fs, SBLOCKSIZE);
-		g_free(fs);
-		if (error != 0) {
-			GJ_DEBUG(0, "Cannot mark file system %s as dirty "
-			    "(error=%d).", cp->provider->name, error);
-		} else {
-			GJ_DEBUG(0, "File system %s marked as dirty.",
-			    cp->provider->name);
-		}
+	}
+	/*
+	 * Do not use or change summary information, so free it now
+	 * to avoid unnecessarily writing it back out in ffs_sbput().
+	 */
+	g_free(fs->fs_csp);
+	g_free(fs->fs_si);
+	fs->fs_si = NULL;
+
+	GJ_DEBUG(0, "clean=%d flags=0x%x", fs->fs_clean, fs->fs_flags);
+	fs->fs_clean = 0;
+	fs->fs_flags |= FS_NEEDSFSCK | FS_UNCLEAN;
+	error = ffs_sbput(cp, fs, fs->fs_sblockloc, g_use_g_write_data);
+	g_free(fs);
+	if (error != 0) {
+		GJ_DEBUG(0, "Cannot mark file system %s as dirty "
+		    "(error=%d).", cp->provider->name, error);
+	} else {
+		GJ_DEBUG(0, "File system %s marked as dirty.",
+		    cp->provider->name);
 	}
 }
 
@@ -105,3 +107,4 @@ const struct g_journal_desc g_journal_ufs = {
 };
 
 MODULE_DEPEND(g_journal, ufs, 1, 1, 1);
+MODULE_VERSION(geom_journal, 0);

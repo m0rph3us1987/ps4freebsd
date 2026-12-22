@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2004 Marcel Moolenaar
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
@@ -47,30 +46,24 @@ __FBSDID("$FreeBSD$");
 #define	UART_TAG_RS	7
 #define	UART_TAG_SB	8
 #define	UART_TAG_XO	9
-
-static struct uart_class *uart_classes[] = {
-	&uart_ns8250_class,
-	&uart_sab82532_class,
-	&uart_z8530_class,
-};
-static size_t uart_nclasses = sizeof(uart_classes) / sizeof(uart_classes[0]);
+#define	UART_TAG_BD	10
+#define	UART_TAG_RW	11
 
 static bus_addr_t
-uart_parse_addr(__const char **p)
+uart_parse_addr(const char **p)
 {
 	return (strtoul(*p, (char**)(uintptr_t)p, 0));
 }
 
 static struct uart_class *
-uart_parse_class(struct uart_class *class, __const char **p)
+uart_parse_class(struct uart_class *class, const char **p)
 {
-	struct uart_class *uc;
+	struct uart_class **puc, *uc;
 	const char *nm;
 	size_t len;
-	u_int i;
 
-	for (i = 0; i < uart_nclasses; i++) {
-		uc = uart_classes[i];
+	SET_FOREACH(puc, uart_class_set) {
+		uc = *puc;
 		nm = uart_getname(uc);
 		if (nm == NULL || *nm == '\0')
 			continue;
@@ -84,13 +77,13 @@ uart_parse_class(struct uart_class *class, __const char **p)
 }
 
 static long
-uart_parse_long(__const char **p)
+uart_parse_long(const char **p)
 {
 	return (strtol(*p, (char**)(uintptr_t)p, 0));
 }
 
 static int
-uart_parse_parity(__const char **p)
+uart_parse_parity(const char **p)
 {
 	if (!strncmp(*p, "even", 4)) {
 		*p += 4;
@@ -116,10 +109,14 @@ uart_parse_parity(__const char **p)
 }
 
 static int
-uart_parse_tag(__const char **p)
+uart_parse_tag(const char **p)
 {
 	int tag;
 
+	if ((*p)[0] == 'b' && (*p)[1] == 'd') {
+		tag = UART_TAG_BD;
+		goto out;
+	}
 	if ((*p)[0] == 'b' && (*p)[1] == 'r') {
 		tag = UART_TAG_BR;
 		goto out;
@@ -152,6 +149,10 @@ uart_parse_tag(__const char **p)
 		tag = UART_TAG_RS;
 		goto out;
 	}
+	if ((*p)[0] == 'r' && (*p)[1] == 'w') {
+		tag = UART_TAG_RW;
+		goto out;
+	}
 	if ((*p)[0] == 's' && (*p)[1] == 'b') {
 		tag = UART_TAG_SB;
 		goto out;
@@ -164,7 +165,7 @@ uart_parse_tag(__const char **p)
 
 out:
 	*p += 2;
-	if ((*p)[0] != ':')
+	if ((*p)[0] != ':' && (*p)[0] != '=')
 		return (-1);
 	(*p)++;
 	return (tag);
@@ -175,6 +176,7 @@ out:
  * separated by commas. Each attribute is a tag-value pair with the tag and
  * value separated by a colon. Supported tags are:
  *
+ *	bd = Busy Detect
  *	br = Baudrate
  *	ch = Channel
  *	db = Data bits
@@ -183,6 +185,7 @@ out:
  *	mm = Memory mapped I/O address
  *	pa = Parity
  *	rs = Register shift
+ *	rw = Register width
  *	sb = Stopbits
  *	xo = Device clock (xtal oscillator)
  *
@@ -192,16 +195,10 @@ out:
 int
 uart_getenv(int devtype, struct uart_devinfo *di, struct uart_class *class)
 {
-	__const char *spec;
+	const char *spec;
+	char *cp;
 	bus_addr_t addr = ~0U;
 	int error;
-
-	/*
-	 * All uart_class references are weak. Make sure the default
-	 * device class has been compiled-in.
-	 */
-	if (class == NULL)
-		return (ENXIO);
 
 	/*
 	 * Check the environment variables "hw.uart.console" and
@@ -209,18 +206,25 @@ uart_getenv(int devtype, struct uart_devinfo *di, struct uart_class *class)
 	 * which UART port is to be used as serial console or debug
 	 * port (resp).
 	 */
-	if (devtype == UART_DEV_CONSOLE)
-		spec = getenv("hw.uart.console");
-	else if (devtype == UART_DEV_DBGPORT)
-		spec = getenv("hw.uart.dbgport");
-	else
-		spec = NULL;
-	if (spec == NULL)
+	switch (devtype) {
+	case UART_DEV_CONSOLE:
+		cp = kern_getenv("hw.uart.console");
+		break;
+	case UART_DEV_DBGPORT:
+		cp = kern_getenv("hw.uart.dbgport");
+		break;
+	default:
+		cp = NULL;
+		break;
+	}
+
+	if (cp == NULL)
 		return (ENXIO);
 
 	/* Set defaults. */
 	di->bas.chan = 0;
 	di->bas.regshft = 0;
+	di->bas.regiowidth = 1;
 	di->bas.rclk = 0;
 	di->baudrate = 0;
 	di->databits = 8;
@@ -228,8 +232,12 @@ uart_getenv(int devtype, struct uart_devinfo *di, struct uart_class *class)
 	di->parity = UART_PARITY_NONE;
 
 	/* Parse the attributes. */
-	while (1) {
+	spec = cp;
+	for (;;) {
 		switch (uart_parse_tag(&spec)) {
+		case UART_TAG_BD:
+			di->bas.busy_detect = uart_parse_long(&spec);
+			break;
 		case UART_TAG_BR:
 			di->baudrate = uart_parse_long(&spec);
 			break;
@@ -256,19 +264,24 @@ uart_getenv(int devtype, struct uart_devinfo *di, struct uart_class *class)
 		case UART_TAG_RS:
 			di->bas.regshft = uart_parse_long(&spec);
 			break;
+		case UART_TAG_RW:
+			di->bas.regiowidth = uart_parse_long(&spec);
+			break;
 		case UART_TAG_SB:
 			di->stopbits = uart_parse_long(&spec);
 			break;
 		case UART_TAG_XO:
 			di->bas.rclk = uart_parse_long(&spec);
+			if (di->bas.rclk == 0)
+				di->bas.rclk_guess = 1;
 			break;
 		default:
-			return (EINVAL);
+			goto inval;
 		}
 		if (*spec == '\0')
 			break;
 		if (*spec != ',')
-			return (EINVAL);
+			goto inval;
 		spec++;
 	}
 
@@ -277,7 +290,15 @@ uart_getenv(int devtype, struct uart_devinfo *di, struct uart_class *class)
 	 * missing an I/O port or memory address. We don't like that.
 	 */
 	if (addr == ~0U)
-		return (EINVAL);
+		goto inval;
+	freeenv(cp);
+
+	/*
+	 * The default uart_class reference is weak. Make sure the default
+	 * device class has been compiled-in or we've set one with dt=.
+	 */
+	if (class == NULL)
+		return (ENXIO);
 
 	/*
 	 * Accept only the well-known baudrates. Any invalid baudrate
@@ -303,4 +324,8 @@ uart_getenv(int devtype, struct uart_devinfo *di, struct uart_class *class)
 	error = bus_space_map(di->bas.bst, addr, uart_getrange(class), 0,
 	    &di->bas.bsh);
 	return (error);
+inval:
+	printf("warning: bad uart specification: %s\n", cp);
+	freeenv(cp);
+	return (EINVAL);
 }

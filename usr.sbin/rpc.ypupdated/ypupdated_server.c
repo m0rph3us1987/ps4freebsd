@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1995, 1996
  *      Bill Paul <wpaul@ctr.columbia.edu>.  All rights reserved.
  *
@@ -37,8 +39,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <stdio.h>
 #include <rpc/rpc.h>
 #include <rpc/key_prot.h>

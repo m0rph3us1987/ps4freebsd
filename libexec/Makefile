@@ -1,14 +1,21 @@
-#	@(#)Makefile	8.1 (Berkeley) 6/4/93
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+.include <bsd.compat.pre.mk>
 
-SUBDIR=	${_atrun} \
+SUBDIR=	${_atf} \
+	${_atrun} \
+	${_blocklistd-helper} \
 	${_comsat} \
+	${_dma} \
+	flua \
 	getty \
+	${_hyperv} \
 	${_mail.local} \
+	${_makewhatis.local} \
 	${_mknetid} \
+	${_phttpget} \
 	${_pppoed} \
+	rc \
 	revnetgroup \
 	${_rlogind} \
 	rpc.rquotad \
@@ -19,14 +26,19 @@ SUBDIR=	${_atrun} \
 	${_rshd} \
 	${_rtld-elf} \
 	save-entropy \
+	${_nuageinit} \
 	${_smrsh} \
-	${_telnetd} \
+	${_tests} \
 	${_tftp-proxy} \
 	ulog-helper \
 	${_ypxfr}
 
 .if ${MK_AT} != "no"
 _atrun=		atrun
+.endif
+
+.if ${MK_BLOCKLIST} != "no"
+_blocklistd-helper+=	blocklistd-helper
 .endif
 
 .if ${MK_BOOTPD} != "no"
@@ -37,12 +49,20 @@ SUBDIR+=	bootpd
 SUBDIR+=	fingerd
 .endif
 
-.if ${MK_FTP} != "no"
-SUBDIR+=	ftpd
+.if ${MK_FREEBSD_UPDATE} != "no"
+_phttpget=	phttpget
 .endif
 
 .if ${MK_MAIL} != "no"
 _comsat=	comsat
+.endif
+
+.if ${MK_DMAGENT} != "no"
+_dma=		dma
+.endif
+
+.if ${MK_HYPERV} != "no"
+_hyperv+=	hyperv
 .endif
 
 .if ${MK_NIS} != "no"
@@ -60,20 +80,22 @@ _tftp-proxy=	tftp-proxy
 
 .if !defined(NO_PIC) && !defined(NO_RTLD)
 _rtld-elf=	rtld-elf
+.for LIBCOMPAT libcompat in ${_ALL_LIBCOMPATS_libcompats}
+SUBDIR.${MK_LIB${LIBCOMPAT}}+=	rtld-elf${libcompat}
+.endfor
 .endif
 
 .if ${MK_RBOOTD} != "no"
 SUBDIR+=	rbootd
 .endif
 
-.if ${MK_RCMDS} != "no"
-_rlogind=	rlogind
-_rshd=		rshd
-.endif
-
 .if ${MK_SENDMAIL} != "no"
 _mail.local=	mail.local
 _smrsh=		smrsh
+.endif
+
+.if ${MK_MAN_UTILS} != "no"
+_makewhatis.local=	makewhatis.local
 .endif
 
 .if ${MK_TALK} != "no"
@@ -84,12 +106,22 @@ SUBDIR+=	talkd
 SUBDIR+=	tcpd
 .endif
 
-.if ${MK_TELNET} != "no"
-_telnetd=	telnetd
-.endif
-
 .if ${MK_TFTP} != "no"
 SUBDIR+=	tftpd
 .endif
+
+.if ${MK_TESTS} != "no"
+_tests=		tests
+.endif
+
+.if ${MK_TESTS_SUPPORT} != "no"
+_atf=		atf
+.endif
+
+.if ${MK_NUAGEINIT} != "no"
+_nuageinit=	nuageinit
+.endif
+
+.include <bsd.arch.inc.mk>
 
 .include <bsd.subdir.mk>

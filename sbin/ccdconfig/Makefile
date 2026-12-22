@@ -1,9 +1,7 @@
-# $FreeBSD$
-
+PACKAGE=ccdconfig
 PROG=	ccdconfig
 MAN=	ccdconfig.8
 
-DPADD=	${LIBGEOM}
-LDADD=	-lgeom
+LIBADD=	geom
 
 .include <bsd.prog.mk>

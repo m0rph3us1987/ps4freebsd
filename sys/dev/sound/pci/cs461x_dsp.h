@@ -1,5 +1,6 @@
-/* $FreeBSD$ */
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 1996-2008, 4Front Technologies
  * All rights reserved.
  *

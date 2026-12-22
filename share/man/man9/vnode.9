@@ -24,9 +24,7 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd February 12, 2014
+.Dd July 15, 2025
 .Dt VNODE 9
 .Os
 .Sh NAME
@@ -82,7 +80,7 @@ system calls.
 Any call which returns a vnode (e.g.,\&
 .Xr vget 9 ,
 .Xr VOP_LOOKUP 9 ,
-etc.)
+etc.\&)
 will increase the
 .Va v_usecount
 of the vnode by one.
@@ -106,9 +104,21 @@ the vnode.
 The
 .Va v_op
 field is used by the
-.Dv VOP_*
-macros to call functions in the file system which implement the vnode's
+.Fn VOP_*
+functions to call functions in the file system which implement the vnode's
 functionality.
+.Pp
+The
+.Fn VOP_*
+function declarations and definitions are generated from
+.Pa sys/kern/vnode_if.src
+by the
+.Pa sys/tools/vnode_if.awk
+script.
+The interfaces are documented in their respective manual pages like
+.Xr VOP_READ 9
+and
+.Xr VOP_WRITE 9 .
 .Sh VNODE TYPES
 .Bl -tag -width VSOCK
 .It Dv VNON
@@ -116,13 +126,13 @@ No type.
 .It Dv VREG
 A regular file; may be with or without VM object backing.
 If you want to make sure this get a backing object, call
-.Xr vfs_object_create 9 .
+.Fn vnode_create_vobject .
 .It Dv VDIR
 A directory.
 .It Dv VBLK
 A block device; may be with or without VM object backing.
 If you want to make sure this get a backing object, call
-.Xr vfs_object_create 9 .
+.Fn vnode_create_vobject .
 .It Dv VCHR
 A character device.
 .It Dv VLNK
@@ -156,11 +166,24 @@ when holding a
 .Nm
 interlock, will cause a LOR (Lock Order Reversal) due to the
 intertwining of VM Objects and Vnodes.
+.Sh FILES
+.Bl -tag -width "sys/tools/vnode_if.awk" -compact
+.It Pa sys/kern/vnode_if.src
+The input file for
+.Pa sys/tools/vnode_if.awk .
+.It Pa sys/tools/vnode_if.awk
+The script generating the source code of the
+.Fn VOP_*
+functions.
+.El
 .Sh SEE ALSO
 .Xr malloc 9 ,
+.Xr VFS 9 ,
 .Xr VOP_ACCESS 9 ,
 .Xr VOP_ACLCHECK 9 ,
+.Xr VOP_ADVISE 9 ,
 .Xr VOP_ADVLOCK 9 ,
+.Xr VOP_ALLOCATE 9 ,
 .Xr VOP_ATTRIB 9 ,
 .Xr VOP_BWRITE 9 ,
 .Xr VOP_CREATE 9 ,
@@ -178,6 +201,7 @@ intertwining of VM Objects and Vnodes.
 .Xr VOP_PATHCONF 9 ,
 .Xr VOP_PRINT 9 ,
 .Xr VOP_RDWR 9 ,
+.Xr VOP_READ_PGCACHE 9 ,
 .Xr VOP_READDIR 9 ,
 .Xr VOP_READLINK 9 ,
 .Xr VOP_REALLOCBLKS 9 ,
@@ -186,10 +210,10 @@ intertwining of VM Objects and Vnodes.
 .Xr VOP_REVOKE 9 ,
 .Xr VOP_SETACL 9 ,
 .Xr VOP_SETEXTATTR 9 ,
+.Xr VOP_SETLABEL 9 ,
 .Xr VOP_STRATEGY 9 ,
 .Xr VOP_VPTOCNP 9 ,
-.Xr VOP_VPTOFH 9 ,
-.Xr VFS 9
+.Xr VOP_VPTOFH 9
 .Sh AUTHORS
 This manual page was written by
 .An Doug Rabson .

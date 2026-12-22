@@ -22,8 +22,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef __NSCD_DEBUG_H__
@@ -31,8 +29,7 @@
 
 #define TRACE_WANTED 32
 
-/* #ifndef NDEBUG */
-#if 0
+#ifndef NDEBUG
 #define TRACE_IN(x)	nscd_trace_in(#x, __FILE__, __LINE__)
 #define TRACE_POINT()	nscd_trace_point(__FILE__, __LINE__)
 #define TRACE_MSG(x)	nscd_trace_msg(x, __FILE__, __LINE__)

@@ -9,10 +9,6 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)v_init.c	10.8 (Berkeley) 3/30/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
 #include <sys/time.h>
@@ -31,16 +27,15 @@ static const char sccsid[] = "@(#)v_init.c	10.8 (Berkeley) 3/30/96";
  * v_screen_copy --
  *	Copy vi screen.
  *
- * PUBLIC: int v_screen_copy __P((SCR *, SCR *));
+ * PUBLIC: int v_screen_copy(SCR *, SCR *);
  */
 int
-v_screen_copy(orig, sp)
-	SCR *orig, *sp;
+v_screen_copy(SCR *orig, SCR *sp)
 {
 	VI_PRIVATE *ovip, *nvip;
 
 	/* Create the private vi structure. */
-	CALLOC_RET(orig, nvip, VI_PRIVATE *, 1, sizeof(VI_PRIVATE));
+	CALLOC_RET(orig, nvip, 1, sizeof(VI_PRIVATE));
 	sp->vi_private = nvip;
 
 	/* Invalidate the line size cache. */
@@ -53,10 +48,15 @@ v_screen_copy(orig, sp)
 
 		/* User can replay the last input, but nothing else. */
 		if (ovip->rep_len != 0) {
-			MALLOC_RET(orig, nvip->rep, EVENT *, ovip->rep_len);
+			MALLOC_RET(orig, nvip->rep, ovip->rep_len);
 			memmove(nvip->rep, ovip->rep, ovip->rep_len);
 			nvip->rep_len = ovip->rep_len;
 		}
+
+		/* Copy the match characters information. */
+		if (ovip->mcs != NULL && (nvip->mcs =
+		    v_wstrdup(sp, ovip->mcs, STRLEN(ovip->mcs))) == NULL)
+			return (1);
 
 		/* Copy the paragraph/section information. */
 		if (ovip->ps != NULL && (nvip->ps =
@@ -75,25 +75,21 @@ v_screen_copy(orig, sp)
  * v_screen_end --
  *	End a vi screen.
  *
- * PUBLIC: int v_screen_end __P((SCR *));
+ * PUBLIC: int v_screen_end(SCR *);
  */
 int
-v_screen_end(sp)
-	SCR *sp;
+v_screen_end(SCR *sp)
 {
 	VI_PRIVATE *vip;
 
 	if ((vip = VIP(sp)) == NULL)
 		return (0);
-	if (vip->keyw != NULL)
-		free(vip->keyw);
-	if (vip->rep != NULL)
-		free(vip->rep);
-	if (vip->ps != NULL)
-		free(vip->ps);
+	free(vip->keyw);
+	free(vip->rep);
+	free(vip->mcs);
+	free(vip->ps);
 
-	if (HMAP != NULL)
-		free(HMAP);
+	free(HMAP);
 
 	free(vip);
 	sp->vi_private = NULL;
@@ -105,16 +101,14 @@ v_screen_end(sp)
  * v_optchange --
  *	Handle change of options for vi.
  *
- * PUBLIC: int v_optchange __P((SCR *, int, char *, u_long *));
+ * PUBLIC: int v_optchange(SCR *, int, char *, u_long *);
  */
 int
-v_optchange(sp, offset, str, valp)
-	SCR *sp;
-	int offset;
-	char *str;
-	u_long *valp;
+v_optchange(SCR *sp, int offset, char *str, u_long *valp)
 {
 	switch (offset) {
+	case O_MATCHCHARS:
+		return (v_buildmcs(sp, str));
 	case O_PARAGRAPHS:
 		return (v_buildps(sp, str, O_STR(sp, O_SECTIONS)));
 	case O_SECTIONS:

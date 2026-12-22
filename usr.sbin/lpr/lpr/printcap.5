@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,9 +25,6 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)printcap.5	8.2 (Berkeley) 12/11/93
-.\" $FreeBSD$
-.\"
 .Dd October 11, 2000
 .Dt PRINTCAP 5
 .Os
@@ -36,6 +33,9 @@
 .Nd printer capability data base
 .Sh SYNOPSIS
 .Nm
+.Sh DEPRECATION NOTICE
+This facility is scheduled for removal prior to the release of
+.Fx 16.0 .
 .Sh DESCRIPTION
 The
 .Nm Printcap
@@ -72,7 +72,7 @@ Refer to
 .Xr termcap 5
 for a description of the file layout.
 .Bl -column Namexxx Typexx "/var/spool/lpdxxxxx"
-.Sy "Name	Type	Default	Description
+.Sy "Name	Type	Default	Description"
 .It "af	str" Ta Dv NULL Ta No "name of accounting file"
 .It "br	num	none	if lp is a tty, set the baud rate"
 .Xr ( ioctl 2
@@ -82,6 +82,7 @@ call)
 .It "df	str" Ta Dv NULL Ta No "tex data filter"
 .Tn ( DVI
 format)
+.It "du	num	1	UID to run daemon as"
 .It "ff	str" Ta So Li \ef Sc Ta No "string to send for a form feed"
 .It "fo	bool	false	print a form feed when device is opened"
 .It "gf	str" Ta Dv NULL Ta No "graph data filter"

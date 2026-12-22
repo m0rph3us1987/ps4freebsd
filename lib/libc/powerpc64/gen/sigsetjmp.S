@@ -26,8 +26,6 @@
 /*      $NetBSD: sigsetjmp.S,v 1.4 1998/10/03 12:30:38 tsubai Exp $     */
 
 #include <machine/asm.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * C library -- sigsetjmp, siglongjmp
  *
@@ -53,7 +51,63 @@ __FBSDID("$FreeBSD$");
 	
 #include <sys/syscall.h>
 
+#ifdef IN_RTLD
+/*
+ * rtld can't use ifuncs, so it builds this file itself and gets a sigsetjmp
+ * that checks for Altivec when it's called.
+ */
 ENTRY(sigsetjmp)
+	addis	%r5,%r2,cpu_features@toc@ha
+	ld	%r5,cpu_features@toc@l(%r5)
+	andis.	%r5,%r5,0x1000		/* PPC_FEATURE_HAS_ALTIVEC */
+	beq	.Lplain
+	b	.Laltivec
+END(sigsetjmp)
+#endif
+
+/*
+ * v20-v31 are non-volatile too, but not every CPU has them, so an ifunc
+ * picks this entry when they're there. stvx needs 16-byte alignment, which
+ * jmp_buf doesn't have, so the save area is rounded up and its offset is
+ * left for longjmp.
+ */
+ENTRY(__sigsetjmp_altivec)
+.Laltivec:
+	addi	%r5,%r3,40 + 42*8 + 15
+	clrrdi	%r5,%r5,4
+	subf	%r0,%r3,%r5
+	std	%r0,40 + 41*8(%r3)
+	stvx	%v20,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v21,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v22,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v23,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v24,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v25,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v26,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v27,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v28,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v29,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v30,0,%r5
+	addi	%r5,%r5,16
+	stvx	%v31,0,%r5
+	b	.Lsave
+END(__sigsetjmp_altivec)
+
+ENTRY(__sigsetjmp)
+.Lplain:
+	li	%r0,0			/* no v20-v31 */
+	std	%r0,40 + 41*8(%r3)
+.Lsave:
 	mr	%r6,%r3
 	stw	%r4,0(%r3)
 	or.	%r7,%r4,%r4
@@ -72,23 +126,41 @@ ENTRY(sigsetjmp)
 	mr	%r9,%r2
 
 	std	%r9,40 + 0*8(%r6)
+	stfd	%f14,40 + 23*8(%r6)
 	std	%r10,40 + 1*8(%r6)
+	stfd	%f15,40 + 24*8(%r6)
 	std	%r11,40 + 2*8(%r6)
+	stfd	%f16,40 + 25*8(%r6)
 	std	%r12,40 + 3*8(%r6)
+	stfd	%f17,40 + 26*8(%r6)
 	std	%r13,40 + 4*8(%r6)
+	stfd	%f18,40 + 27*8(%r6)
 	std	%r14,40 + 5*8(%r6)
+	stfd	%f19,40 + 28*8(%r6)
 	std	%r15,40 + 6*8(%r6)
+	stfd	%f20,40 + 29*8(%r6)
 	std	%r16,40 + 7*8(%r6)
+	stfd	%f21,40 + 30*8(%r6)
 	std	%r17,40 + 8*8(%r6)
+	stfd	%f22,40 + 31*8(%r6)
 	std	%r18,40 + 9*8(%r6)
+	stfd	%f23,40 + 32*8(%r6)
 	std	%r19,40 + 10*8(%r6)
+	stfd	%f24,40 + 33*8(%r6)
 	std	%r20,40 + 11*8(%r6)
+	stfd	%f25,40 + 34*8(%r6)
 	std	%r21,40 + 12*8(%r6)
+	stfd	%f26,40 + 35*8(%r6)
 	std	%r22,40 + 13*8(%r6)
+	stfd	%f27,40 + 36*8(%r6)
 	std	%r23,40 + 14*8(%r6)
+	stfd	%f28,40 + 37*8(%r6)
 	std	%r24,40 + 15*8(%r6)
+	stfd	%f29,40 + 38*8(%r6)
 	std	%r25,40 + 16*8(%r6)
+	stfd	%f30,40 + 39*8(%r6)
 	std	%r26,40 + 17*8(%r6)
+	stfd	%f31,40 + 40*8(%r6)
 	std	%r27,40 + 18*8(%r6)
 	std	%r28,40 + 19*8(%r6)
 	std	%r29,40 + 20*8(%r6)
@@ -97,30 +169,94 @@ ENTRY(sigsetjmp)
 
 	li	%r3,0
 	blr
+END(__sigsetjmp)
 
 ENTRY(siglongjmp)
 	ld	%r9,40 + 0*8(%r3)
+	lfd	%f14,40 + 23*8(%r3)
 	ld	%r10,40 + 1*8(%r3)
+	lfd	%f15,40 + 24*8(%r3)
 	ld	%r11,40 + 2*8(%r3)
+	lfd	%f16,40 + 25*8(%r3)
 	ld	%r12,40 + 3*8(%r3)
+	lfd	%f17,40 + 26*8(%r3)
 	ld	%r14,40 + 5*8(%r3)
+	lfd	%f18,40 + 27*8(%r3)
 	ld	%r15,40 + 6*8(%r3)
+	lfd	%f19,40 + 28*8(%r3)
 	ld	%r16,40 + 7*8(%r3)
+	lfd	%f20,40 + 29*8(%r3)
 	ld	%r17,40 + 8*8(%r3)
+	lfd	%f21,40 + 30*8(%r3)
 	ld	%r18,40 + 9*8(%r3)
+	lfd	%f22,40 + 31*8(%r3)
 	ld	%r19,40 + 10*8(%r3)
+	lfd	%f23,40 + 32*8(%r3)
 	ld	%r20,40 + 11*8(%r3)
+	lfd	%f24,40 + 33*8(%r3)
 	ld	%r21,40 + 12*8(%r3)
+	lfd	%f25,40 + 34*8(%r3)
 	ld	%r22,40 + 13*8(%r3)
+	lfd	%f26,40 + 35*8(%r3)
 	ld	%r23,40 + 14*8(%r3)
+	lfd	%f27,40 + 36*8(%r3)
 	ld	%r24,40 + 15*8(%r3)
+	lfd	%f28,40 + 37*8(%r3)
 	ld	%r25,40 + 16*8(%r3)
+	lfd	%f29,40 + 38*8(%r3)
 	ld	%r26,40 + 17*8(%r3)
+	lfd	%f30,40 + 39*8(%r3)
 	ld	%r27,40 + 18*8(%r3)
+	lfd	%f31,40 + 40*8(%r3)
 	ld	%r28,40 + 19*8(%r3)
 	ld	%r29,40 + 20*8(%r3)
 	ld	%r30,40 + 21*8(%r3)
 	ld	%r31,40 + 22*8(%r3)
+	ld	%r5,40 + 41*8(%r3)	/* offset of v20-v31, 0 if not saved */
+	cmpdi	%r5,0
+	beq	3f
+	add	%r5,%r5,%r3
+	andi.	%r0,%r5,15
+	beq	2f
+	/*
+	 * The buffer was copied and v20-v31 aren't aligned any more, so
+	 * load them through the red zone.
+	 */
+	addi	%r6,%r1,-192
+	addi	%r5,%r5,-8
+	addi	%r7,%r6,-8
+	li	%r0,24
+	mtctr	%r0
+1:
+	ldu	%r0,8(%r5)
+	stdu	%r0,8(%r7)
+	bdnz	1b
+	mr	%r5,%r6
+2:
+	lvx	%v20,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v21,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v22,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v23,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v24,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v25,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v26,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v27,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v28,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v29,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v30,0,%r5
+	addi	%r5,%r5,16
+	lvx	%v31,0,%r5
+3:
 
 	lwz	%r7,0(%r3)
 	mr	%r6,%r4
@@ -141,5 +277,6 @@ ENTRY(siglongjmp)
 	bnelr
 	li	%r3,1
 	blr
+END(siglongjmp)
 
 	.section .note.GNU-stack,"",%progbits

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1997, 1998, 1999
  *	Bill Paul <wpaul@ee.columbia.edu>.  All rights reserved.
  *
@@ -31,8 +33,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * driver for AMD AM79c873 PHYs
  * This driver also works for Davicom DM910{1,2} PHYs, which appear
@@ -69,15 +69,13 @@ static device_method_t amphy_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t amphy_devclass;
-
 static driver_t amphy_driver = {
 	"amphy",
 	amphy_methods,
 	sizeof(struct mii_softc)
 };
 
-DRIVER_MODULE(amphy, miibus, amphy_driver, amphy_devclass, 0, 0);
+DRIVER_MODULE(amphy, miibus, amphy_driver, 0, 0);
 
 static int	amphy_service(struct mii_softc *, struct mii_data *, int);
 static void	amphy_status(struct mii_softc *);
@@ -119,12 +117,6 @@ amphy_service(struct mii_softc *sc, struct mii_data *mii, int cmd)
 		break;
 
 	case MII_MEDIACHG:
-		/*
-		 * If the interface is not up, don't do anything.
-		 */
-		if ((mii->mii_ifp->if_flags & IFF_UP) == 0)
-			break;
-
 		mii_phy_setmedia(sc);
 		break;
 

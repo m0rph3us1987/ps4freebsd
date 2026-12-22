@@ -1,15 +1,6 @@
-# $FreeBSD$
+PROG_CXX=	llvm-as
 
-.include <bsd.own.mk>
+SRCDIR=		llvm/tools/llvm-as
+SRCS+=		llvm-as.cpp
 
-PROG_CXX=llvm-as
-
-SRCDIR=	tools/llvm-as
-SRCS=	llvm-as.cpp
-
-LIBDEPS=llvmbitwriter \
-	llvmasmparser \
-	llvmcore \
-	llvmsupport
-
-.include "../clang.prog.mk"
+.include "../llvm.prog.mk"

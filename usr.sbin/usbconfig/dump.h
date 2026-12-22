@@ -1,5 +1,6 @@
-/* $FreeBSD$ */
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -31,10 +32,12 @@ const char *dump_mode(uint8_t value);
 const char *dump_speed(uint8_t value);
 const char *dump_power_mode(uint8_t value);
 void	dump_string_by_index(struct libusb20_device *pdev, uint8_t index);
-void	dump_device_info(struct libusb20_device *pdev, uint8_t show_drv);
+void	dump_device_info(struct libusb20_device *pdev, uint8_t show_drv,
+	    bool list_mode);
 void	dump_be_quirk_names(struct libusb20_backend *pbe);
 void	dump_be_dev_quirks(struct libusb20_backend *pbe);
-void	dump_device_desc(struct libusb20_device *pdev);
+void	dump_device_desc(struct libusb20_device *pdev, bool list_mode);
+void	dump_device_stats(struct libusb20_device *pdev);
 void	dump_config(struct libusb20_device *pdev, uint8_t all_cfg);
 
 #endif	/* _DUMP_H_ */

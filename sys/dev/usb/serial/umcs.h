@@ -1,5 +1,6 @@
-/* $FreeBSD$ */
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Lev Serebryakov <lev@FreeBSD.org>.
  * All rights reserved.
  *
@@ -43,7 +44,7 @@
  *   All these registers are documented only in full datasheet,
  * which can be requested from MosChip tech support.
  */
-#define	MCS7840_DEV_REG_SP1		0x00	/* Options for for UART 1, R/W */
+#define	MCS7840_DEV_REG_SP1		0x00	/* Options for UART 1, R/W */
 #define	MCS7840_DEV_REG_CONTROL1	0x01	/* Control bits for UART 1,
 						 * R/W */
 #define	MCS7840_DEV_REG_PINPONGHIGH	0x02	/* High bits of ping-pong
@@ -54,13 +55,13 @@
 #define	MCS7840_DEV_REG_GPIO		0x07	/* GPIO_0 and GPIO_1 bits,
 						 * undocumented, see notes
 						 * below R/W */
-#define	MCS7840_DEV_REG_SP2		0x08	/* Options for for UART 2, R/W */
+#define	MCS7840_DEV_REG_SP2		0x08	/* Options for UART 2, R/W */
 #define	MCS7840_DEV_REG_CONTROL2	0x09	/* Control bits for UART 2,
 						 * R/W */
-#define	MCS7840_DEV_REG_SP3		0x0a	/* Options for for UART 3, R/W */
+#define	MCS7840_DEV_REG_SP3		0x0a	/* Options for UART 3, R/W */
 #define	MCS7840_DEV_REG_CONTROL3	0x0b	/* Control bits for UART 3,
 						 * R/W */
-#define	MCS7840_DEV_REG_SP4		0x0c	/* Options for for UART 4, R/W */
+#define	MCS7840_DEV_REG_SP4		0x0c	/* Options for UART 4, R/W */
 #define	MCS7840_DEV_REG_CONTROL4	0x0d	/* Control bits for UART 4,
 						 * R/W */
 #define	MCS7840_DEV_REG_PLL_DIV_M	0x0e	/* Pre-diviedr for PLL, R/W */
@@ -107,28 +108,28 @@
 						 * 4, R/W */
 #define	MCS7840_DEV_REG_BI_FIFO_STAT1	0x32	/* Bulk-In FIFO Stat for Port
 						 * 1, contains number of
-						 * availiable bytes, R/Only */
+						 * available bytes, R/Only */
 #define	MCS7840_DEV_REG_BO_FIFO_STAT1	0x33	/* Bulk-out FIFO Stat for Port
 						 * 1, contains number of
-						 * availiable bytes, R/Only */
+						 * available bytes, R/Only */
 #define	MCS7840_DEV_REG_BI_FIFO_STAT2	0x34	/* Bulk-In FIFO Stat for Port
 						 * 2, contains number of
-						 * availiable bytes, R/Only */
+						 * available bytes, R/Only */
 #define	MCS7840_DEV_REG_BO_FIFO_STAT2	0x35	/* Bulk-out FIFO Stat for Port
 						 * 2, contains number of
-						 * availiable bytes, R/Only */
+						 * available bytes, R/Only */
 #define	MCS7840_DEV_REG_BI_FIFO_STAT3	0x36	/* Bulk-In FIFO Stat for Port
 						 * 3, contains number of
-						 * availiable bytes, R/Only */
+						 * available bytes, R/Only */
 #define	MCS7840_DEV_REG_BO_FIFO_STAT3	0x37	/* Bulk-out FIFO Stat for Port
 						 * 3, contains number of
-						 * availiable bytes, R/Only */
+						 * available bytes, R/Only */
 #define	MCS7840_DEV_REG_BI_FIFO_STAT4	0x38	/* Bulk-In FIFO Stat for Port
 						 * 4, contains number of
-						 * availiable bytes, R/Only */
+						 * available bytes, R/Only */
 #define	MCS7840_DEV_REG_BO_FIFO_STAT4	0x39	/* Bulk-out FIFO Stat for Port
 						 * 4, contains number of
-						 * availiable bytes, R/Only */
+						 * available bytes, R/Only */
 #define	MCS7840_DEV_REG_ZERO_PERIOD1	0x3a	/* Period between zero out
 						 * frames for Port 1, R/W */
 #define	MCS7840_DEV_REG_ZERO_PERIOD2	0x3b	/* Period between zero out
@@ -139,28 +140,28 @@
 						 * frames for Port 1, R/W */
 #define	MCS7840_DEV_REG_ZERO_ENABLE	0x3e	/* Enable/disable of zero out
 						 * frames, R/W */
-#define	MCS7840_DEV_REG_THR_VAL_LOW1	0x3f	/* Low 8 bits of threshhold
+#define	MCS7840_DEV_REG_THR_VAL_LOW1	0x3f	/* Low 8 bits of threshold
 						 * value for Bulk-Out for Port
 						 * 1, R/W */
-#define	MCS7840_DEV_REG_THR_VAL_HIGH1	0x40	/* High 1 bit of threshhold
+#define	MCS7840_DEV_REG_THR_VAL_HIGH1	0x40	/* High 1 bit of threshold
 						 * value for Bulk-Out and
 						 * enable flag for Port 1, R/W */
-#define	MCS7840_DEV_REG_THR_VAL_LOW2	0x41	/* Low 8 bits of threshhold
+#define	MCS7840_DEV_REG_THR_VAL_LOW2	0x41	/* Low 8 bits of threshold
 						 * value for Bulk-Out for Port
 						 * 2, R/W */
-#define	MCS7840_DEV_REG_THR_VAL_HIGH2	0x42	/* High 1 bit of threshhold
+#define	MCS7840_DEV_REG_THR_VAL_HIGH2	0x42	/* High 1 bit of threshold
 						 * value for Bulk-Out and
 						 * enable flag for Port 2, R/W */
-#define	MCS7840_DEV_REG_THR_VAL_LOW3	0x43	/* Low 8 bits of threshhold
+#define	MCS7840_DEV_REG_THR_VAL_LOW3	0x43	/* Low 8 bits of threshold
 						 * value for Bulk-Out for Port
 						 * 3, R/W */
-#define	MCS7840_DEV_REG_THR_VAL_HIGH3	0x44	/* High 1 bit of threshhold
+#define	MCS7840_DEV_REG_THR_VAL_HIGH3	0x44	/* High 1 bit of threshold
 						 * value for Bulk-Out and
 						 * enable flag for Port 3, R/W */
-#define	MCS7840_DEV_REG_THR_VAL_LOW4	0x45	/* Low 8 bits of threshhold
+#define	MCS7840_DEV_REG_THR_VAL_LOW4	0x45	/* Low 8 bits of threshold
 						 * value for Bulk-Out for Port
 						 * 4, R/W */
-#define	MCS7840_DEV_REG_THR_VAL_HIGH4	0x46	/* High 1 bit of threshhold
+#define	MCS7840_DEV_REG_THR_VAL_HIGH4	0x46	/* High 1 bit of threshold
 						 * value for Bulk-Out and
 						 * enable flag for Port 4, R/W */
 
@@ -168,7 +169,7 @@
 #define	MCS7840_DEV_SPx_LOOP_PIPES	0x01	/* Loop Bulk-Out FIFO to the
 						 * Bulk-In FIFO, default = 0 */
 #define	MCS7840_DEV_SPx_SKIP_ERR_DATA	0x02	/* Drop data bytes from UART,
-						 * which were recevied with
+						 * which were received with
 						 * errors, default = 0 */
 #define	MCS7840_DEV_SPx_RESET_OUT_FIFO	0x04	/* Reset Bulk-Out FIFO */
 #define	MCS7840_DEV_SPx_RESET_IN_FIFO	0x08	/* Reset Bulk-In FIFO */
@@ -596,7 +597,7 @@
 #define	MCS7840_UART_LSR_RHROVERRUN	0x02	/* Data FIFO/register overflow */
 #define	MCS7840_UART_LSR_PARITYERR	0x04	/* Parity error */
 #define	MCS7840_UART_LSR_FRAMEERR	0x10	/* Framing error */
-#define	MCS7840_UART_LSR_BREAKERR	0x20	/* BREAK sigmal received */
+#define	MCS7840_UART_LSR_BREAKERR	0x20	/* BREAK signal received */
 #define	MCS7840_UART_LSR_THREMPTY	0x40	/* THR register is empty,
 						 * ready for transmit */
 #define	MCS7840_UART_LSR_HASERR		0x80	/* Has error in receiver FIFO */

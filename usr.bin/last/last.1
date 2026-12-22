@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)last.1	8.1 (Berkeley) 6/6/93
-.\" $FreeBSD$
-.\"
-.Dd January 21, 2010
+.Dd July 16, 2025
 .Dt LAST 1
 .Os
 .Sh NAME
@@ -36,6 +33,7 @@
 .Nd indicate last logins of users and ttys
 .Sh SYNOPSIS
 .Nm
+.Op Fl -libxo
 .Op Fl swy
 .Oo
 .Fl d
@@ -72,6 +70,13 @@ will so indicate.
 .Pp
 The following options are available:
 .Bl -tag -width indent-two
+.It Fl -libxo
+Generate output via
+.Xr libxo 3
+in a selection of different human and machine readable formats.
+See
+.Xr xo_options 7
+for details on command line arguments.
 .It Fl d Ar date
 Specify the snapshot date and time.
 All users logged in at the snapshot date and time will
@@ -121,7 +126,7 @@ Hour of the day, from 0 to 23.
 .It Ar mm
 Minute of the hour, from 0 to 59.
 .It Ar SS
-Second of the minute, from 0 to 61.
+Second of the minute, from 0 to 60.
 .El
 .Pp
 If the
@@ -196,15 +201,45 @@ far the search has progressed and then continues.
 .It Pa /var/log/utx.log
 login data base
 .El
+.Sh EXAMPLES
+Show logins in pts/14 with the duration in seconds and limit the report to
+two lines:
+.Bd -literal -offset indent
+$ last -n2 -s -t pts/14
+bob    pts/1   Wed Dec  9 11:08   still logged in
+bob    pts/2   Mon Dec  7 20:10 - 20:23  (     776)
+.Ed
+.Pp
+Show active logins at
+.Ql December 7th 20:23
+of the current year:
+.Bd -literal -offset indent
+$ last -d 12072023
+bob    pts/1    Mon Dec  7 20:10 - 20:23  (00:12)
+bob    pts/6    Mon Dec  7 19:24 - 22:27  (03:03)
+alice  ttyv0    Mon Dec  7 19:18 - 22:27  (03:09)
+.Ed
 .Sh SEE ALSO
 .Xr lastcomm 1 ,
 .Xr getutxent 3 ,
-.Xr ac 8
+.Xr libxo 3 ,
+.Xr xo_options 7 ,
+.Xr ac 8 ,
+.Xr lastlogin 8
 .Sh HISTORY
-A
 .Nm
-utility appeared in
-.Bx 3.0 .
+utility first appeared in
+.Bx 1 .
+.Sh AUTHORS
+.An -nosplit
+The original version was written by
+.An Howard P. Katseff ;
+.An Keith Bostic
+rewrote it in 1986/87 to add functionality and to improve code quality.
+.An Philip Paeps
+added
+.Xr libxo 3
+support in August 2018.
 .Sh BUGS
 If a login shell should terminate abnormally for some reason, it is likely
 that a logout record will not be written to the

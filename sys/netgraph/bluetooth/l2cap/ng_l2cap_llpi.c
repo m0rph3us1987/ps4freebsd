@@ -3,6 +3,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
  *
@@ -28,7 +30,6 @@
  * SUCH DAMAGE.
  *
  * $Id: ng_l2cap_llpi.c,v 1.5 2003/09/08 19:11:45 max Exp $
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -64,7 +65,7 @@
  */
 
 int
-ng_l2cap_lp_con_req(ng_l2cap_p l2cap, bdaddr_p bdaddr)
+ng_l2cap_lp_con_req(ng_l2cap_p l2cap, bdaddr_p bdaddr, int type)
 {
 	struct ng_mesg		*msg = NULL;
 	ng_hci_lp_con_req_ep	*ep = NULL;
@@ -72,7 +73,7 @@ ng_l2cap_lp_con_req(ng_l2cap_p l2cap, bdaddr_p bdaddr)
 	int			 error = 0;
 
 	/* Verify that we DO NOT have connection to the remote unit */
-	con = ng_l2cap_con_by_addr(l2cap, bdaddr);
+	con = ng_l2cap_con_by_addr(l2cap, bdaddr, type);
 	if (con != NULL) {
 		NG_L2CAP_ALERT(
 "%s: %s - unexpected LP_ConnectReq event. " \
@@ -93,7 +94,7 @@ ng_l2cap_lp_con_req(ng_l2cap_p l2cap, bdaddr_p bdaddr)
 	}
 
 	/* Create and intialize new connection descriptor */
-	con = ng_l2cap_new_con(l2cap, bdaddr);
+	con = ng_l2cap_new_con(l2cap, bdaddr, type);
 	if (con == NULL)
 		return (ENOMEM);
 
@@ -108,7 +109,7 @@ ng_l2cap_lp_con_req(ng_l2cap_p l2cap, bdaddr_p bdaddr)
 
 	ep = (ng_hci_lp_con_req_ep *) (msg->data);
 	bcopy(bdaddr, &ep->bdaddr, sizeof(ep->bdaddr));
-	ep->link_type = NG_HCI_LINK_ACL;
+	ep->link_type = type;
 
 	con->flags |= NG_L2CAP_CON_OUTGOING;
 	con->state = NG_L2CAP_W4_LP_CON_CFM;
@@ -125,7 +126,7 @@ ng_l2cap_lp_con_req(ng_l2cap_p l2cap, bdaddr_p bdaddr)
 		 * the caller.
 		 */
 	}
-	
+
 	return (error);
 } /* ng_l2cap_lp_con_req */
 
@@ -152,9 +153,8 @@ ng_l2cap_lp_con_cfm(ng_l2cap_p l2cap, struct ng_mesg *msg)
 	}
 
 	ep = (ng_hci_lp_con_cfm_ep *) (msg->data);
-
 	/* Check if we have requested/accepted this connection */
-	con = ng_l2cap_con_by_addr(l2cap, &ep->bdaddr);
+	con = ng_l2cap_con_by_addr(l2cap, &ep->bdaddr, ep->link_type);
 	if (con == NULL) {
 		NG_L2CAP_ERR(
 "%s: %s - unexpected LP_ConnectCfm event. Connection does not exist\n",
@@ -224,7 +224,7 @@ ng_l2cap_lp_con_ind(ng_l2cap_p l2cap, struct ng_mesg *msg)
  	ep = (ng_hci_lp_con_ind_ep *) (msg->data);
 
 	/* Make sure we have only one connection to the remote unit */
-	con = ng_l2cap_con_by_addr(l2cap, &ep->bdaddr);
+	con = ng_l2cap_con_by_addr(l2cap, &ep->bdaddr, ep->link_type);
 	if (con != NULL) {
 		NG_L2CAP_ALERT(
 "%s: %s - unexpected LP_ConnectInd event. " \
@@ -245,7 +245,7 @@ ng_l2cap_lp_con_ind(ng_l2cap_p l2cap, struct ng_mesg *msg)
 	}
 
 	/* Create and intialize new connection descriptor */
-	con = ng_l2cap_new_con(l2cap, &ep->bdaddr);
+	con = ng_l2cap_new_con(l2cap, &ep->bdaddr, ep->link_type);
 	if (con == NULL)
 		return (ENOMEM);
 
@@ -402,7 +402,7 @@ ng_l2cap_lp_qos_req(ng_l2cap_p l2cap, u_int16_t con_handle,
 	ep->delay_variation = flow->delay_variation;
 
 	NG_SEND_MSG_HOOK(error, l2cap->node, msg, l2cap->hci, 0);
-	
+
 	return (error);
 } /* ng_l2cap_lp_con_req */
 
@@ -482,6 +482,58 @@ out:
 	return (error);
 } /* ng_l2cap_qos_ind */
 
+int
+ng_l2cap_lp_enc_change(ng_l2cap_p l2cap, struct ng_mesg *msg)
+{
+	ng_hci_lp_enc_change_ep	*ep = NULL;
+	ng_l2cap_con_p		 con = NULL;
+	int			 error = 0;
+	ng_l2cap_chan_p 	 ch = NULL;
+	/* Check message */
+	if (msg->header.arglen != sizeof(*ep)) {
+		NG_L2CAP_ALERT(
+"%s: %s - invalid LP_ENCChange message size\n",
+			__func__, NG_NODE_NAME(l2cap->node));
+		error = EMSGSIZE;
+		goto out;
+	}
+
+	ep = (ng_hci_lp_enc_change_ep *) (msg->data);
+
+	/* Check if we have this connection */
+	con = ng_l2cap_con_by_handle(l2cap, ep->con_handle);
+	if (con == NULL) {
+		NG_L2CAP_ERR(
+"%s: %s - unexpected LP_Enc Change Event. " \
+"Connection does not exist, con_handle=%d\n",
+			__func__, NG_NODE_NAME(l2cap->node), ep->con_handle);
+		error = ENOENT;
+		goto out;
+	}
+
+	/* Verify connection state */
+	if (con->state != NG_L2CAP_CON_OPEN) {
+		NG_L2CAP_ERR(
+"%s: %s - unexpected ENC_CHANGE event. " \
+"Invalid connection state, state=%d, con_handle=%d\n",
+			__func__, NG_NODE_NAME(l2cap->node), con->state, 
+			con->con_handle);
+		error = EINVAL;
+		goto out;
+	}
+
+	con->encryption = ep->status;
+
+	LIST_FOREACH(ch, &l2cap->chan_list, next){
+		if((ch->con->con_handle == ep->con_handle) &&
+		   (ch->con->linktype == ep->link_type))
+			ng_l2cap_l2ca_encryption_change(ch, ep->status);
+	}
+
+out:
+	return (error);
+} /* ng_l2cap_enc_change */
+
 /*
  * Prepare L2CAP packet. Prepend packet with L2CAP packet header and then 
  * segment it according to HCI MTU.
@@ -494,7 +546,7 @@ ng_l2cap_lp_send(ng_l2cap_con_p con, u_int16_t dcid, struct mbuf *m0)
 	ng_l2cap_hdr_t		*l2cap_hdr = NULL;
         ng_hci_acldata_pkt_t	*acl_hdr = NULL;
         struct mbuf		*m_last = NULL, *m = NULL;
-        int			 len, flag = NG_HCI_PACKET_START;
+        int			 len, flag = (con->linktype == NG_HCI_LINK_ACL) ? NG_HCI_PACKET_START : NG_HCI_LE_PACKET_START;
 
 	KASSERT((con->tx_pkt == NULL),
 ("%s: %s - another packet pending?!\n", __func__, NG_NODE_NAME(l2cap->node)));
@@ -528,7 +580,7 @@ ng_l2cap_lp_send(ng_l2cap_con_p con, u_int16_t dcid, struct mbuf *m0)
 		/* Check length of the packet against HCI MTU */
 		len = m0->m_pkthdr.len;
 		if (len > l2cap->pkt_size) {
-			m = m_split(m0, l2cap->pkt_size, M_DONTWAIT);
+			m = m_split(m0, l2cap->pkt_size, M_NOWAIT);
 			if (m == NULL) {
 				NG_L2CAP_ALERT(
 "%s: %s - m_split(%d) failed\n",	__func__, NG_NODE_NAME(l2cap->node),
@@ -660,7 +712,8 @@ ng_l2cap_lp_receive(ng_l2cap_p l2cap, struct mbuf *m)
 	}
 
 	/* Process packet */
-	if (pb == NG_HCI_PACKET_START) {
+	if ((pb == NG_HCI_PACKET_START) || (pb == NG_HCI_LE_PACKET_START))
+	  {
 		if (con->rx_pkt != NULL) {
 			NG_L2CAP_ERR(
 "%s: %s - dropping incomplete L2CAP packet, got %d bytes, want %d bytes\n",
@@ -687,7 +740,7 @@ ng_l2cap_lp_receive(ng_l2cap_p l2cap, struct mbuf *m)
 		l2cap_hdr = mtod(m, ng_l2cap_hdr_t *);
 
 		NG_L2CAP_INFO(
-"%s: %s - staring new L2CAP packet, con_handle=%d, length=%d\n",
+"%s: %s - starting new L2CAP packet, con_handle=%d, length=%d\n",
 			__func__, NG_NODE_NAME(l2cap->node), con_handle,
 			le16toh(l2cap_hdr->length));
 
@@ -773,6 +826,10 @@ ng_l2cap_lp_deliver(ng_l2cap_con_p con)
 		con->tx_pkt = con->tx_pkt->m_nextpkt;
 		m->m_nextpkt = NULL;
 
+		if(m->m_flags &M_PROTO2){
+			ng_l2cap_lp_receive(con->l2cap, m);
+			continue;
+		}
 		NG_L2CAP_INFO(
 "%s: %s - sending ACL packet, con_handle=%d, len=%d\n", 
 			__func__, NG_NODE_NAME(l2cap->node), con->con_handle, 
@@ -909,4 +966,3 @@ ng_l2cap_process_discon_timeout(node_p node, hook_p hook, void *arg1, int con_ha
 
 	NG_SEND_MSG_HOOK(error, l2cap->node, msg, l2cap->hci, 0);
 } /* ng_l2cap_process_discon_timeout */
-

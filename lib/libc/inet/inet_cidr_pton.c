@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: ISC
+ *
  * Copyright (c) 2004 by Internet Systems Consortium, Inc. ("ISC")
  * Copyright (c) 1998,1999 by Internet Software Consortium.
  *
@@ -14,12 +16,6 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
  * OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
-
-#if defined(LIBC_SCCS) && !defined(lint)
-static const char rcsid[] = "$Id: inet_cidr_pton.c,v 1.6 2005/04/27 04:56:19 sra Exp $";
-#endif
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include "port_before.h"
 
@@ -44,10 +40,9 @@ __FBSDID("$FreeBSD$");
 # define SPRINTF(x) ((size_t)sprintf x)
 #endif
 
-static int	inet_cidr_pton_ipv4 __P((const char *src, u_char *dst,
-					 int *bits, int ipv6));
-static int	inet_cidr_pton_ipv6 __P((const char *src, u_char *dst,
-					 int *bits));
+static int	inet_cidr_pton_ipv4 (const char *src, u_char *dst, int *bits,
+				     int ipv6);
+static int	inet_cidr_pton_ipv6 (const char *src, u_char *dst, int *bits);
 
 static int	getbits(const char *, int ipv6);
 
@@ -256,7 +251,8 @@ inet_cidr_pton_ipv6(const char *src, u_char *dst, int *pbits) {
 static int
 getbits(const char *src, int ipv6) {
 	int bits = 0;
-	char *cp, ch;
+	const char *cp;
+	char ch;
 	
 	if (*src == '\0')			/*%< syntax */
 		return (-2);

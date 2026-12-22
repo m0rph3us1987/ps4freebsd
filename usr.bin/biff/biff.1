@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)biff.1	8.1 (Berkeley) 6/6/93
-.\" $FreeBSD$
-.\"
-.Dd March 20, 2010
+.Dd April 28, 2013
 .Dt BIFF 1
 .Os
 .Sh NAME
@@ -97,9 +94,9 @@ The
 utility exits with one of the following values:
 .Bl -tag -width indent
 .It 0
-Notification is enabled.
+Notification was enabled at the time of invocation.
 .It 1
-Notification is disabled.
+Notification was disabled at the time of invocation.
 .It >1
 An error occurred.
 .El

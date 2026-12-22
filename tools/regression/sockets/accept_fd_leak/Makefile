@@ -1,11 +1,7 @@
 #
-# $FreeBSD$
 #
 
 PROG=	accept_fd_leak
-NO_MAN=
-
-regress:
-	./accept_fd_leak
+MAN=
 
 .include <bsd.prog.mk>

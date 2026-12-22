@@ -1,4 +1,4 @@
-/*                                                                              
+/*
  * CDDL HEADER START
  *
  * The contents of this file are subject to the terms of the
@@ -20,15 +20,11 @@
  * CDDL HEADER END
  *
  * Portions Copyright 2009 Stacey Son sson@FreeBSD.org
- *
- * $FreeBSD$
  */
 /*
  * Copyright 2004 Sun Microsystems, Inc.  All rights reserved.
  * Use is subject to license terms.
  */
-
-#pragma ident	"@(#)regs.d.in	1.1	04/09/28 SMI"
 
 inline int R_GS = 0;
 #pragma D binding "1.0" R_GS
@@ -82,11 +78,11 @@ inline int R_R0 = R_EAX;
 inline int R_R1 = R_EBX;
 #pragma D binding "1.0" R_R1
 
-inline int R_RSP = 18 + 1 + 20;
+inline int R_RSP = 18 + 1 + 24;
 #pragma D binding "1.0" R_RSP
-inline int R_RFL = 18 + 1 + 19;
+inline int R_RFL = 18 + 1 + 23;
 #pragma D binding "1.0" R_RFL
-inline int R_RIP = 18 + 1 + 17;
+inline int R_RIP = 18 + 1 + 21;
 #pragma D binding "1.0" R_RIP
 inline int R_RAX = 18 + 1 + 14;
 #pragma D binding "1.0" R_RAX
@@ -118,4 +114,3 @@ inline int R_R14 = 18 + 1 + 1;
 #pragma D binding "1.0" R_R14
 inline int R_R15 = 18 + 1 + 0;
 #pragma D binding "1.0" R_R15
-

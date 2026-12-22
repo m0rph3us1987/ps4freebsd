@@ -22,9 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd February 8, 2005
+.Dd May 17, 2016
 .Dt GDB 4
 .Os
 .Sh NAME
@@ -37,7 +35,7 @@
 The
 .Nm
 kernel debugger is a variation of
-.Xr gdb 1
+.Xr gdb 1 Pq Pa ports/devel/gdb
 which understands some aspects of the
 .Fx
 kernel environment.
@@ -90,7 +88,7 @@ on,
 In this mode, you need the
 .Fl k
 flag to indicate to
-.Xr gdb 1
+.Xr gdb 1 Pq Pa ports/devel/gdb
 that the
 .Dq "dump file"
 .Pa /dev/mem
@@ -252,7 +250,7 @@ Finally, establish connection:
 GNU gdb 5.2.1 (FreeBSD)
 .Em "(political statements omitted)"
 Ready to go.  Enter 'tr' to connect to the remote target
-with /dev/cuad0, 'tr /dev/cuad1' to connect to a different port
+with /dev/cuau0, 'tr /dev/cuau1' to connect to a different port
 or 'trf portno' to connect to the remote target with the firewire
 interface.  portno defaults to 5556.
 
@@ -336,9 +334,9 @@ The remote system continues to run.
 The user interface to
 .Nm
 is via
-.Xr gdb 1 ,
+.Xr gdb 1 Pq Pa ports/devel/gdb ,
 so
-.Xr gdb 1
+.Xr gdb 1 Pq Pa ports/devel/gdb
 commands also work.
 This section discusses only the extensions for kernel debugging that get
 installed in the kernel build directory.
@@ -370,10 +368,10 @@ instead.
 Debug a remote system via the specified serial or firewire interface.
 .It Ic tr0
 Debug a remote system via serial interface
-.Pa /dev/cuad0 .
+.Pa /dev/cuau0 .
 .It Ic tr1
 Debug a remote system via serial interface
-.Pa /dev/cuad1 .
+.Pa /dev/cuau1 .
 .It Ic trf
 Debug a remote system via firewire interface at default port 5556.
 .El
@@ -387,7 +385,7 @@ are convenience commands which invoke
 .Ss "The current process environment"
 The following macros are convenience functions intended to make things easier
 than the standard
-.Xr gdb 1
+.Xr gdb 1 Pq Pa ports/devel/gdb
 commands.
 .Bl -tag -width indent
 .It Ic f0
@@ -467,7 +465,7 @@ Show some PCB contents of the process
 .El
 .Ss "Examining data structures"
 You can use standard
-.Xr gdb 1
+.Xr gdb 1 Pq Pa ports/devel/gdb
 commands to look at most data structures.
 The macros in this section are
 convenience functions which typically display the data in a more readable
@@ -568,7 +566,7 @@ It does nothing else except to print a warning
 message to remind you to remove it again.
 .El
 .Sh SEE ALSO
-.Xr gdb 1 ,
+.Xr gdb 1 Pq Pa ports/devel/gdb ,
 .Xr ps 1 ,
 .Xr ddb 4 ,
 .Xr firewire 4 ,
@@ -578,10 +576,10 @@ message to remind you to remove it again.
 .Xr kldload 8
 .Sh AUTHORS
 This man page was written by
-.An "Greg Lehey" Aq grog@FreeBSD.org .
+.An Greg Lehey Aq Mt grog@FreeBSD.org .
 .Sh BUGS
 The
-.Xr gdb 1
+.Xr gdb 1 Pq Pa ports/devel/gdb
 debugger
 was never designed to debug kernels, and it is not a very good match.
 Many problems exist.
@@ -595,7 +593,7 @@ run the link at more than 9600 bps.
 Firewire connections do not have this problem.
 .Pp
 The debugging macros
-.Dq "just grown" .
+.Dq just grew.
 In general, the person who wrote them did so while looking for a specific
 problem, so they may not be general enough, and they may behave badly when used
 in ways for which they were not intended, even if those ways make sense.

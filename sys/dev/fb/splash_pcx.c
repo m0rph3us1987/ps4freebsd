@@ -1,7 +1,9 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1999 Michael Smith <msmith@freebsd.org>
  * Copyright (c) 1999 Kazutaka YOKOTA <yokota@freebsd.org>
- * Copyright (c) 1999 Dag-Erling Coïdan Smørgrav
+ * Copyright (c) 1999 Dag-Erling SmÃ¸rgrav
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -26,8 +28,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -200,7 +200,7 @@ static int
 pcx_draw(video_adapter_t *adp)
 {
 	uint8_t *vidmem;
-	int swidth, sheight, sbpsl, sdepth, splanes;
+	int swidth, sheight, sbpsl;
 	int banksize, origin;
 	int c, i, j, pos, scan, x, y;
 	uint8_t line[MAXSCANLINE];
@@ -214,8 +214,6 @@ pcx_draw(video_adapter_t *adp)
 	swidth = adp->va_info.vi_width;
 	sheight = adp->va_info.vi_height;
 	sbpsl = adp->va_line_width;
-	sdepth = adp->va_info.vi_depth;
-	splanes = adp->va_info.vi_planes;
 	banksize = adp->va_window_size;
 
 	for (origin = 0; origin < sheight*sbpsl; origin += banksize) {

@@ -1,6 +1,8 @@
 /*-
  * vkbd_var.h
  *
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2004 Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
  *
@@ -26,7 +28,6 @@
  * SUCH DAMAGE.
  *
  * $Id: vkbd_var.h,v 1.4 2004/08/17 17:43:14 max Exp $
- * $FreeBSD$
  */
 
 #ifndef _VKBD_VAR_H_
@@ -48,4 +49,3 @@ typedef struct vkbd_status	vkbd_status_t;
 typedef struct vkbd_status *	vkbd_status_p;
 
 #endif /* ndef _VKBD_VAR_H_ */
-

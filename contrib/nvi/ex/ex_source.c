@@ -9,10 +9,6 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)ex_source.c	10.12 (Berkeley) 8/10/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
 #include <sys/stat.h>
@@ -32,18 +28,21 @@ static const char sccsid[] = "@(#)ex_source.c	10.12 (Berkeley) 8/10/96";
  * ex_source -- :source file
  *	Execute ex commands from a file.
  *
- * PUBLIC: int ex_source __P((SCR *, EXCMD *));
+ * PUBLIC: int ex_source(SCR *, EXCMD *);
  */
 int
-ex_source(sp, cmdp)
-	SCR *sp;
-	EXCMD *cmdp;
+ex_source(SCR *sp, EXCMD *cmdp)
 {
 	struct stat sb;
 	int fd, len;
-	char *bp, *name;
+	char *bp;
+	char *name, *np;
+	size_t nlen;
+	CHAR_T *wp;
+	size_t wlen;
+	int rc;
 
-	name = cmdp->argv[0]->bp;
+	INT2CHAR(sp, cmdp->argv[0]->bp, cmdp->argv[0]->len + 1, name, nlen);
 	if ((fd = open(name, O_RDONLY, 0)) < 0 || fstat(fd, &sb))
 		goto err;
 
@@ -62,7 +61,7 @@ ex_source(sp, cmdp)
 		goto err;
 	}
 
-	MALLOC(sp, bp, char *, (size_t)sb.st_size + 1);
+	MALLOC(sp, bp, (size_t)sb.st_size + 1);
 	if (bp == NULL) {
 		(void)close(fd);
 		return (1);
@@ -80,6 +79,12 @@ err:		msgq_str(sp, M_SYSERR, name, "%s");
 		return (1);
 	}
 
+	np = strdup(name);
+	if (CHAR2INT(sp, bp, (size_t)sb.st_size + 1, wp, wlen))
+		msgq(sp, M_ERR, "323|Invalid input. Truncated.");
 	/* Put it on the ex queue. */
-	return (ex_run_str(sp, name, bp, (size_t)sb.st_size, 1, 1));
+	rc = ex_run_str(sp, np, wp, wlen - 1, 1, 0);
+	free(np);
+	free(bp);
+	return (rc);
 }

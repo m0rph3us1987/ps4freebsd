@@ -28,16 +28,6 @@
  */
 
 
-#if 0
-#ifndef lint
-#ident	"@(#)rpc_main.c	1.21	94/04/25 SMI"
-static char sccsid[] = "@(#)rpc_main.c 1.30 89/03/30 (C) 1987 SMI";
-#endif
-#endif
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * rpc_main.c, Top level of the RPC protocol compiler.
  * Copyright (C) 1987, Sun Microsystems, Inc.
@@ -45,6 +35,7 @@ __FBSDID("$FreeBSD$");
 
 #include <err.h>
 #include <ctype.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -64,11 +55,7 @@ static void clnt_output(const char *, const char *, int, const char * );
 static char *generate_guard(const char *);
 static void c_initialize(void);
 
-#if !defined(__FreeBSD__) && !defined(__NetBSD__)
-char * rindex();
-#endif
-
-static void usage(void);
+static void usage(void) __dead2;
 static void options_usage(void);
 static int do_registers(int, const char **);
 static int parseargs(int, const char **, struct commandline *);
@@ -86,29 +73,23 @@ static char pathbuf[MAXPATHLEN + 1];
 static const char *allv[] = {
 	"rpcgen", "-s", "udp", "-s", "tcp",
 };
-static int allc = sizeof (allv)/sizeof (allv[0]);
+static int allc = nitems(allv);
 static const char *allnv[] = {
 	"rpcgen", "-s", "netpath",
 };
-static int allnc = sizeof (allnv)/sizeof (allnv[0]);
+static int allnc = nitems(allnv);
 
 /*
  * machinations for handling expanding argument list
  */
 static void addarg(const char *);	/* add another argument to the list */
 static void insarg(int, const char *);	/* insert arg at specified location */
-static void clear_args(void);		/* clear argument list */
 static void checkfiles(const char *, const char *);
 					/* check if out file already exists */
 
-
-
-#define	ARGLISTLEN	20
-#define	FIXEDARGS	0
-
-static char *arglist[ARGLISTLEN];
-static int argcount = FIXEDARGS;
-
+static char **arglist;
+static int argcount = 0;
+static int argmax = 0;
 
 int nonfatalerrors;	/* errors */
 int inetdflag = 0;	/* Support for inetd is disabled by default, use -I */
@@ -145,7 +126,6 @@ main(int argc, const char *argv[])
 	struct commandline cmd;
 
 	(void) memset((char *)&cmd, 0, sizeof (struct commandline));
-	clear_args();
 	if (!parseargs(argc, argv, &cmd))
 		usage();
 	/*
@@ -228,7 +208,7 @@ extendfile(const char *path, const char *ext)
 	const char *p;
 	const char *file;
 
-	if ((file = rindex(path, '/')) == NULL)
+	if ((file = strrchr(path, '/')) == NULL)
 		file = path;
 	else
 		file++;
@@ -277,34 +257,118 @@ add_warning(void)
 	f_print(fout, " */\n\n");
 }
 
-/* clear list of arguments */
-static void
-clear_args(void)
-{
-	int i;
-	for (i = FIXEDARGS; i < ARGLISTLEN; i++)
-		arglist[i] = NULL;
-	argcount = FIXEDARGS;
-}
-
 /* prepend C-preprocessor and flags before arguments */
 static void
 prepend_cpp(void)
 {
-	int idx = 1;
-	const char *var;
-	char *dupvar, *s, *t;
+	int idx = 0, quoted;
+	const char *var, *s;
+	char *dupvar, *t, *word;
 
 	if (CPP != NULL)
-		insarg(0, CPP);
+		insarg(idx++, CPP);
 	else if ((var = getenv("RPCGEN_CPP")) == NULL)
-		insarg(0, "/usr/bin/cpp");
+		insarg(idx++, "/usr/bin/cpp");
 	else {
-		/* Parse command line in a rudimentary way */
-		dupvar = xstrdup(var);
-		for (s = dupvar, idx = 0; (t = strsep(&s, " \t")) != NULL; ) {
-			if (t[0])
-				insarg(idx++, t);
+		/*
+		 * Parse command line like a shell (but only handle whitespace,
+		 * quotes and backslash).
+		 */
+		dupvar = malloc(strlen(var) + 1);
+		quoted = 0;
+		word = NULL;
+		for (s = var, t = dupvar; *s; ++s) {
+			switch (quoted) {
+			/* Unquoted */
+			case 0:
+				switch (*s) {
+				case ' ':
+				case '\t':
+				case '\n':
+					if (word != NULL) {
+						*t++ = '\0';
+						insarg(idx++, word);
+						word = NULL;
+					}
+					break;
+				case '\'':
+					if (word == NULL)
+						word = t;
+					quoted = 1;
+					break;
+				case '"':
+					if (word == NULL)
+						word = t;
+					quoted = 2;
+					break;
+				case '\\':
+					switch (*(s + 1)) {
+					case '\0':
+						break;
+					case '\n':
+						++s;
+						continue;
+					default:
+						++s;
+						break;
+					}
+					/* FALLTHROUGH */
+				default:
+					if (word == NULL)
+						word = t;
+					*t++ = *s;
+					break;
+				}
+				break;
+
+			/* Single-quoted */
+			case 1:
+				switch (*s) {
+				case '\'':
+					quoted = 0;
+					break;
+				default:
+					*t++ = *s;
+					break;
+				}
+				break;
+
+			/* Double-quoted */
+			case 2:
+				switch (*s) {
+				case '"':
+					quoted = 0;
+					break;
+				case '\\':
+					switch (*(s + 1)) {
+					case '\0':
+						break;
+					case '$':
+					case '`':
+					case '"':
+					case '\\':
+						++s;
+						break;
+					case '\n':
+						++s;
+						continue;
+					default:
+						break;
+					}
+					/* FALLTHROUGH */
+				default:
+					*t++ = *s;
+					break;
+				}
+				break;
+			}
+		}
+		if (quoted)
+			errx(1, "RPCGEN_CPP: unterminated %c",
+			    quoted == 1 ? '\'' : '"');
+		if (word != NULL) {
+			*t++ = '\0';
+			insarg(idx++, word);
 		}
 		free(dupvar);
 	}
@@ -439,7 +503,7 @@ c_initialize(void)
 
 }
 
-const char rpcgen_table_dcl[] = "struct rpcgen_table {\n\
+static const char rpcgen_table_dcl[] = "struct rpcgen_table {\n\
 	char	*(*proc)(); \n\
 	xdrproc_t	xdr_arg; \n\
 	unsigned	len_arg; \n\
@@ -455,7 +519,7 @@ generate_guard(const char *pathname)
 	char *guard, *tmp, *stopat;
 
 	filename = strrchr(pathname, '/');  /* find last component */
-	filename = ((filename == 0) ? pathname : filename+1);
+	filename = ((filename == NULL) ? pathname : filename+1);
 	guard = xstrdup(filename);
 	stopat = strrchr(guard, '.');
 
@@ -488,7 +552,9 @@ generate_guard(const char *pathname)
 			;
 		strcpy(guard, tmp);
 	}
+	tmp = guard;
 	guard = extendfile(guard, "_H_RPCGEN");
+	free(tmp);
 	return (guard);
 }
 
@@ -506,13 +572,14 @@ h_output(const char *infile, const char *define, int extend, const char *outfile
 	const char *guard;
 	list *l;
 	xdrfunc *xdrfuncp;
+	void *tmp = NULL;
 
 	open_input(infile, define);
 	outfilename =  extend ? extendfile(infile, outfile) : outfile;
 	open_output(infile, outfilename);
 	add_warning();
 	if (outfilename || infile){
-		guard = generate_guard(outfilename ? outfilename: infile);
+		guard = tmp = generate_guard(outfilename ? outfilename: infile);
 	} else
 		guard = "STDIN_";
 
@@ -578,6 +645,7 @@ h_output(const char *infile, const char *define, int extend, const char *outfile
 	f_print(fout, "#endif\n");
 
 	f_print(fout, "\n#endif /* !_%s */\n", guard);
+	free(tmp);
 }
 
 /*
@@ -780,6 +848,8 @@ clnt_output(const char *infile, const char *define, int extend, const char *outf
 		free(include);
 	} else
 		f_print(fout, "#include <rpc/rpc.h>\n");
+	f_print(fout, "#include <stdio.h>\n");
+	f_print(fout, "#include <stdlib.h>\n");
 	tell = ftell(fout);
 	while ( (def = get_definition()) ) {
 		has_program += write_sample_clnt(def);
@@ -798,7 +868,8 @@ static void mkfile_output(struct commandline *cmd)
 {
 	const char *mkfilename, *clientname, *clntname, *xdrname, *hdrname;
 	const char *servername, *svcname, *servprogname, *clntprogname;
-	char *temp, *mkftemp;
+	const char *temp;
+	char *mkftemp;
 
 	svcname = file_name(cmd->infile, "_svc.c");
 	clntname = file_name(cmd->infile, "_clnt.c");
@@ -819,7 +890,7 @@ static void mkfile_output(struct commandline *cmd)
 	if (allfiles){
 		mkftemp = xmalloc(strlen("makefile.") +
 		                     strlen(cmd->infile) + 1);
-		temp = (char *)rindex(cmd->infile, '.');
+		temp = strrchr(cmd->infile, '.');
 		strcpy(mkftemp, "makefile.");
 		(void) strncat(mkftemp, cmd->infile,
 			(temp - cmd->infile));
@@ -867,6 +938,10 @@ $(TARGETS_SVC.c:%%.c=%%.o) ");
 	f_print(fout, "all : $(CLIENT) $(SERVER)\n\n");
 	f_print(fout, "$(TARGETS) : $(SOURCES.x) \n");
 	f_print(fout, "\trpcgen $(RPCGENFLAGS) $(SOURCES.x)\n\n");
+	if (allfiles) {
+		f_print(fout, "\trpcgen -Sc $(RPCGENFLAGS) $(SOURCES.x) -o %s\n\n", clientname);
+		f_print(fout, "\trpcgen -Ss $(RPCGENFLAGS) $(SOURCES.x) -o %s\n\n", servername);
+	}
 	f_print(fout, "$(OBJECTS_CLNT) : $(SOURCES_CLNT.c) $(SOURCES_CLNT.h) \
 $(TARGETS_CLNT.c) \n\n");
 
@@ -919,21 +994,39 @@ do_registers(int argc, const char *argv[])
 }
 
 /*
+ * Extend the argument list
+ */
+static void
+moreargs(void)
+{
+	char **newarglist;
+
+	argmax = argmax == 0 ? 32 : argmax << 1;
+	if (argmax > INT_MAX / 4) {
+		warnx("refusing to allocate too many arguments");
+		crash();
+	}
+	newarglist = realloc(arglist, argmax * sizeof(*arglist));
+	if (newarglist == NULL) {
+		warnx("unable to allocate arglist");
+		crash();
+	}
+	arglist = newarglist;
+}
+
+/*
  * Add another argument to the arg list
  */
 static void
 addarg(const char *cp)
 {
-	if (argcount >= ARGLISTLEN) {
-		warnx("too many defines");
-		crash();
-		/*NOTREACHED*/
-	}
+	if (argcount >= argmax)
+		moreargs();
+
 	if (cp != NULL)
 		arglist[argcount++] = xstrdup(cp);
 	else
 		arglist[argcount++] = NULL;
-
 }
 
 /*
@@ -944,11 +1037,8 @@ insarg(int place, const char *cp)
 {
 	int i;
 
-	if (argcount >= ARGLISTLEN) {
-		warnx("too many defines");
-		crash();
-		/*NOTREACHED*/
-	}
+	if (argcount >= argmax)
+		moreargs();
 
 	/* Move up existing arguments */
 	for (i = argcount - 1; i >= place; i--)
@@ -975,7 +1065,7 @@ checkfiles(const char *infile, const char *outfile)
 		{
 			warn("%s", infile);
 			crash();
-		};
+		}
 	if (outfile) {
 		if (stat(outfile, &buf) < 0)
 			return;	/* file does not exist */

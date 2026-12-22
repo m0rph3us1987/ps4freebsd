@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright 1996, 1997, 1998, 1999 John D. Polstra.
  * All rights reserved.
  *
@@ -21,8 +23,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -33,6 +33,7 @@
 
 #include <sys/param.h>
 #include <sys/mman.h>
+
 #include <machine/segments.h>
 #include <machine/sysarch.h>
 
@@ -48,6 +49,23 @@
 
 #include "debug.h"
 #include "rtld.h"
+#include "rtld_tls.h"
+
+void
+md_obj_entry_init(Obj_Entry *obj)
+{
+	STAILQ_INIT(&obj->tlsdesc_dynargs);
+}
+
+void
+md_obj_entry_fini(Obj_Entry *obj)
+{
+	struct tlsdesc_dynarg *tda, *t;
+
+	STAILQ_FOREACH_SAFE(tda, &obj->tlsdesc_dynargs, link, t) {
+		free(tda);
+	}
+}
 
 /*
  * Process the special R_386_COPY relocations in the main program.  These
@@ -59,63 +77,122 @@
 int
 do_copy_relocations(Obj_Entry *dstobj)
 {
-    const Elf_Rel *rellim;
-    const Elf_Rel *rel;
+	const Elf_Rel *rellim;
+	const Elf_Rel *rel;
 
-    assert(dstobj->mainprog);	/* COPY relocations are invalid elsewhere */
+	assert(dstobj->mainprog); /* COPY relocations are invalid elsewhere */
 
-    rellim = (const Elf_Rel *) ((caddr_t) dstobj->rel + dstobj->relsize);
-    for (rel = dstobj->rel;  rel < rellim;  rel++) {
-	if (ELF_R_TYPE(rel->r_info) == R_386_COPY) {
-	    void *dstaddr;
-	    const Elf_Sym *dstsym;
-	    const char *name;
-	    size_t size;
-	    const void *srcaddr;
-	    const Elf_Sym *srcsym;
-	    const Obj_Entry *srcobj, *defobj;
-	    SymLook req;
-	    int res;
+	rellim = (const Elf_Rel *)((const char *)dstobj->rel + dstobj->relsize);
+	for (rel = dstobj->rel; rel < rellim; rel++) {
+		if (ELF_R_TYPE(rel->r_info) == R_386_COPY) {
+			void *dstaddr;
+			const Elf_Sym *dstsym;
+			const char *name;
+			size_t size;
+			const void *srcaddr;
+			const Elf_Sym *srcsym;
+			const Obj_Entry *srcobj, *defobj;
+			SymLook req;
+			int res;
 
-	    dstaddr = (void *) (dstobj->relocbase + rel->r_offset);
-	    dstsym = dstobj->symtab + ELF_R_SYM(rel->r_info);
-	    name = dstobj->strtab + dstsym->st_name;
-	    size = dstsym->st_size;
-	    symlook_init(&req, name);
-	    req.ventry = fetch_ventry(dstobj, ELF_R_SYM(rel->r_info));
-	    req.flags = SYMLOOK_EARLY;
+			dstaddr = (void *)(dstobj->relocbase + rel->r_offset);
+			dstsym = dstobj->symtab + ELF_R_SYM(rel->r_info);
+			name = dstobj->strtab + dstsym->st_name;
+			size = dstsym->st_size;
+			symlook_init(&req, name);
+			req.ventry = fetch_ventry(dstobj,
+			    ELF_R_SYM(rel->r_info));
+			req.flags = SYMLOOK_EARLY;
 
-	    for (srcobj = dstobj->next;  srcobj != NULL;  srcobj = srcobj->next) {
-		res = symlook_obj(&req, srcobj);
-		if (res == 0) {
-		    srcsym = req.sym_out;
-		    defobj = req.defobj_out;
-		    break;
+			for (srcobj = globallist_next(dstobj); srcobj != NULL;
+			    srcobj = globallist_next(srcobj)) {
+				res = symlook_obj(&req, srcobj);
+				if (res == 0) {
+					srcsym = req.sym_out;
+					defobj = req.defobj_out;
+					break;
+				}
+			}
+
+			if (srcobj == NULL) {
+				_rtld_error(
+			    "Undefined symbol \"%s\" referenced from COPY"
+				    " relocation in %s",
+				    name, dstobj->path);
+				return (-1);
+			}
+
+			srcaddr = (const void *)(defobj->relocbase +
+			    srcsym->st_value);
+			memcpy(dstaddr, srcaddr, size);
 		}
-	    }
-
-	    if (srcobj == NULL) {
-		_rtld_error("Undefined symbol \"%s\" referenced from COPY"
-		  " relocation in %s", name, dstobj->path);
-		return -1;
-	    }
-
-	    srcaddr = (const void *) (defobj->relocbase + srcsym->st_value);
-	    memcpy(dstaddr, srcaddr, size);
 	}
-    }
 
-    return 0;
+	return (0);
 }
 
 /* Initialize the special GOT entries. */
 void
 init_pltgot(Obj_Entry *obj)
 {
-    if (obj->pltgot != NULL) {
-	obj->pltgot[1] = (Elf_Addr) obj;
-	obj->pltgot[2] = (Elf_Addr) &_rtld_bind_start;
-    }
+	if (obj->pltgot != NULL) {
+		obj->pltgot[1] = (Elf_Addr)obj;
+		obj->pltgot[2] = (Elf_Addr)&_rtld_bind_start;
+	}
+}
+
+static struct tlsdesc_dynarg *
+reloc_tlsdesc_alloc(Obj_Entry *obj, Elf_Addr tlsoffs)
+{
+	struct tlsdesc_dynarg *tda;
+
+	tda = xmalloc(sizeof(struct tlsdesc_dynarg));
+	tda->tlsinfo.ti_module = obj->tlsindex;
+	tda->tlsinfo.ti_offset = tlsoffs;
+	STAILQ_INSERT_TAIL(&obj->tlsdesc_dynargs, tda, link);
+	return (tda);
+}
+
+static void
+reloc_tlsdesc(const Obj_Entry *obj, const Elf_Rel *rel,
+    struct tlsdesc *where, int flags, RtldLockState *lockstate)
+{
+	const Elf_Sym *def;
+	const Obj_Entry *defobj;
+	Elf_Addr offs;
+
+	dbg("reloc_tlsdesc obj %s rel %p where %p", obj->path, rel, where);
+	offs = 0;
+	if (ELF_R_SYM(rel->r_info) != 0) {
+		def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj, flags,
+		    NULL, lockstate);
+		if (def == NULL)
+			rtld_die();
+		if (ELF_ST_TYPE(def->st_info) == STT_GNU_IFUNC) {
+			_rtld_error("%s: IFUNC for TLSDESC reloc",
+			    obj->path);
+			rtld_die();
+		}
+		offs = def->st_value;
+		obj = defobj;
+		if (def->st_shndx == SHN_UNDEF) {
+			/* Weak undefined thread variable */
+			where->entry = rtld_tlsdesc_undef;
+			return;
+		}
+	}
+	offs += where->offset;
+
+	if (obj->tlsoffset != 0) {
+		/* Variable is in initialy allocated TLS segment */
+		where->entry = rtld_tlsdesc_static;
+		where->offset = offs - obj->tlsoffset;
+	} else {
+		/* TLS offest is unknown at load time, use dynamic resolving */
+		where->entry = rtld_tlsdesc_dynamic;
+		where->arg = reloc_tlsdesc_alloc(__DECONST(Obj_Entry *, obj),
+		    offs);
+	}
 }
 
 /* Process the non-PLT relocations. */
@@ -126,342 +203,445 @@ reloc_non_plt(Obj_Entry *obj, Obj_Entry *obj_rtld, int flags,
 	const Elf_Rel *rellim;
 	const Elf_Rel *rel;
 	SymCache *cache;
-	int r = -1;
+	const Elf_Sym *def;
+	const Obj_Entry *defobj;
+	Elf_Addr *where, symval, add;
+	int r;
 
+	r = -1;
 	/*
 	 * The dynamic loader may be called from a thread, we have
 	 * limited amounts of stack available so we cannot use alloca().
 	 */
 	if (obj != obj_rtld) {
-	    cache = calloc(obj->dynsymcount, sizeof(SymCache));
-	    /* No need to check for NULL here */
-	} else
-	    cache = NULL;
+		cache = calloc(obj->dynsymcount, sizeof(SymCache));
+		/* No need to check for NULL here */
+	} else {
+		cache = NULL;
+	}
 
-	rellim = (const Elf_Rel *) ((caddr_t) obj->rel + obj->relsize);
-	for (rel = obj->rel;  rel < rellim;  rel++) {
-	    Elf_Addr *where = (Elf_Addr *) (obj->relocbase + rel->r_offset);
+	/* Appease some compilers. */
+	symval = 0;
+	def = NULL;
 
-	    switch (ELF_R_TYPE(rel->r_info)) {
-
-	    case R_386_NONE:
-		break;
-
-	    case R_386_32:
-		{
-		    const Elf_Sym *def;
-		    const Obj_Entry *defobj;
-
-		    def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
-		      flags, cache, lockstate);
-		    if (def == NULL)
-			goto done;
-
-		    *where += (Elf_Addr) (defobj->relocbase + def->st_value);
-		}
-		break;
-
-	    case R_386_PC32:
-		/*
-		 * I don't think the dynamic linker should ever see this
-		 * type of relocation.  But the binutils-2.6 tools sometimes
-		 * generate it.
-		 */
-		{
-		    const Elf_Sym *def;
-		    const Obj_Entry *defobj;
-
-		    def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
-		      flags, cache, lockstate);
-		    if (def == NULL)
-			goto done;
-
-		    *where +=
-		      (Elf_Addr) (defobj->relocbase + def->st_value) -
-		      (Elf_Addr) where;
-		}
-		break;
-
-	    case R_386_COPY:
-		/*
-		 * These are deferred until all other relocations have
-		 * been done.  All we do here is make sure that the COPY
-		 * relocation is not in a shared library.  They are allowed
-		 * only in executable files.
-		 */
-		if (!obj->mainprog) {
-		    _rtld_error("%s: Unexpected R_386_COPY relocation"
-		      " in shared library", obj->path);
-		    goto done;
-		}
-		break;
-
-	    case R_386_GLOB_DAT:
-		{
-		    const Elf_Sym *def;
-		    const Obj_Entry *defobj;
-
-		    def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
-		      flags, cache, lockstate);
-		    if (def == NULL)
-			goto done;
-
-		    *where = (Elf_Addr) (defobj->relocbase + def->st_value);
-		}
-		break;
-
-	    case R_386_RELATIVE:
-		*where += (Elf_Addr) obj->relocbase;
-		break;
-
-	    case R_386_TLS_TPOFF:
-	    case R_386_TLS_TPOFF32:
-		{
-		    const Elf_Sym *def;
-		    const Obj_Entry *defobj;
-		    Elf_Addr add;
-
-		    def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
-		      flags, cache, lockstate);
-		    if (def == NULL)
-			goto done;
-
-		    /*
-		     * We lazily allocate offsets for static TLS as we
-		     * see the first relocation that references the
-		     * TLS block. This allows us to support (small
-		     * amounts of) static TLS in dynamically loaded
-		     * modules. If we run out of space, we generate an
-		     * error.
-		     */
-		    if (!defobj->tls_done) {
-			if (!allocate_tls_offset((Obj_Entry*) defobj)) {
-			    _rtld_error("%s: No space available for static "
-					"Thread Local Storage", obj->path);
-			    goto done;
+	rellim = (const Elf_Rel *)((const char *)obj->rel + obj->relsize);
+	for (rel = obj->rel; rel < rellim; rel++) {
+		switch (ELF_R_TYPE(rel->r_info)) {
+		case R_386_32:
+		case R_386_PC32:
+		case R_386_GLOB_DAT:
+		case R_386_TLS_TPOFF:
+		case R_386_TLS_TPOFF32:
+		case R_386_TLS_DTPMOD32:
+		case R_386_TLS_DTPOFF32:
+			def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
+			    flags, cache, lockstate);
+			if (def == NULL)
+				goto done;
+			if (ELF_ST_TYPE(def->st_info) == STT_GNU_IFUNC) {
+				switch (ELF_R_TYPE(rel->r_info)) {
+				case R_386_32:
+				case R_386_PC32:
+				case R_386_GLOB_DAT:
+					if ((flags & SYMLOOK_IFUNC) == 0) {
+						obj->non_plt_gnu_ifunc = true;
+						continue;
+					}
+					symval = (Elf_Addr)
+					    rtld_resolve_ifunc(defobj, def);
+					break;
+				case R_386_TLS_TPOFF:
+				case R_386_TLS_TPOFF32:
+				case R_386_TLS_DTPMOD32:
+				case R_386_TLS_DTPOFF32:
+					_rtld_error("%s: IFUNC for TLS reloc",
+					    obj->path);
+					goto done;
+				}
+			} else {
+				if ((flags & SYMLOOK_IFUNC) != 0)
+					continue;
+				symval = (Elf_Addr)defobj->relocbase +
+				    def->st_value;
 			}
-		    }
-		    add = (Elf_Addr) (def->st_value - defobj->tlsoffset);
-		    if (ELF_R_TYPE(rel->r_info) == R_386_TLS_TPOFF)
-			*where += add;
-		    else
-			*where -= add;
+			break;
+		default:
+			if ((flags & SYMLOOK_IFUNC) != 0)
+				continue;
+			break;
 		}
-		break;
+		where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
 
-	    case R_386_TLS_DTPMOD32:
-		{
-		    const Elf_Sym *def;
-		    const Obj_Entry *defobj;
-
-		    def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
-		      flags, cache, lockstate);
-		    if (def == NULL)
+		switch (ELF_R_TYPE(rel->r_info)) {
+		case R_386_NONE:
+			break;
+		case R_386_32:
+			*where += symval;
+			break;
+		case R_386_PC32:
+			/*
+			 * I don't think the dynamic linker should ever
+			 * see this type of relocation.  But the
+			 * binutils-2.6 tools sometimes generate it.
+			 */
+			*where += symval - (Elf_Addr)where;
+			break;
+		case R_386_COPY:
+			/*
+			 * These are deferred until all other
+			 * relocations have been done.  All we do here
+			 * is make sure that the COPY relocation is
+			 * not in a shared library.  They are allowed
+			 * only in executable files.
+			 */
+			if (!obj->mainprog) {
+				_rtld_error(
+		"%s: Unexpected R_386_COPY relocation in shared library",
+				    obj->path);
+				goto done;
+			}
+			break;
+		case R_386_GLOB_DAT:
+			*where = symval;
+			break;
+		case R_386_RELATIVE:
+			*where += (Elf_Addr)obj->relocbase;
+			break;
+		case R_386_TLS_TPOFF:
+		case R_386_TLS_TPOFF32:
+			/*
+			 * We lazily allocate offsets for static TLS
+			 * as we see the first relocation that
+			 * references the TLS block. This allows us to
+			 * support (small amounts of) static TLS in
+			 * dynamically loaded modules. If we run out
+			 * of space, we generate an error.
+			 */
+			if (!defobj->tls_static) {
+				if (!allocate_tls_offset(
+				    __DECONST(Obj_Entry *, defobj))) {
+					_rtld_error(
+		"%s: No space available for static Thread Local Storage",
+					    obj->path);
+					goto done;
+				}
+			}
+			add = (Elf_Addr)(def->st_value - defobj->tlsoffset);
+			if (ELF_R_TYPE(rel->r_info) == R_386_TLS_TPOFF)
+				*where += add;
+			else
+				*where -= add;
+			break;
+		case R_386_TLS_DTPMOD32:
+			*where += (Elf_Addr)defobj->tlsindex;
+			break;
+		case R_386_TLS_DTPOFF32:
+			*where += (Elf_Addr)def->st_value;
+			break;
+		case R_386_IRELATIVE:
+			obj->irelative_nonplt = true;
+			break;
+		case R_386_TLS_DESC:
+			reloc_tlsdesc(obj, rel, (struct tlsdesc *)where,
+			    flags, lockstate);
+			break;
+		default:
+			_rtld_error(
+		"%s: Unsupported relocation type %d in non-PLT relocations",
+			    obj->path, ELF_R_TYPE(rel->r_info));
 			goto done;
-
-		    *where += (Elf_Addr) defobj->tlsindex;
 		}
-		break;
-
-	    case R_386_TLS_DTPOFF32:
-		{
-		    const Elf_Sym *def;
-		    const Obj_Entry *defobj;
-
-		    def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
-		      flags, cache, lockstate);
-		    if (def == NULL)
-			goto done;
-
-		    *where += (Elf_Addr) def->st_value;
-		}
-		break;
-
-	    default:
-		_rtld_error("%s: Unsupported relocation type %d"
-		  " in non-PLT relocations\n", obj->path,
-		  ELF_R_TYPE(rel->r_info));
-		goto done;
-	    }
 	}
 	r = 0;
 done:
-	if (cache != NULL)
-	    free(cache);
+	free(cache);
 	return (r);
 }
 
 /* Process the PLT relocations. */
 int
-reloc_plt(Obj_Entry *obj)
+reloc_plt(Obj_Entry *obj, int flags, RtldLockState *lockstate)
 {
-    const Elf_Rel *rellim;
-    const Elf_Rel *rel;
+	const Elf_Rel *rellim;
+	const Elf_Rel *rel;
 
-    rellim = (const Elf_Rel *)((char *)obj->pltrel + obj->pltrelsize);
-    for (rel = obj->pltrel;  rel < rellim;  rel++) {
-	Elf_Addr *where/*, val*/;
+	rellim = (const Elf_Rel *)((const char *)obj->pltrel + obj->pltrelsize);
+	for (rel = obj->pltrel; rel < rellim; rel++) {
+		Elf_Addr *where;
 
-	switch (ELF_R_TYPE(rel->r_info)) {
-	case R_386_JMP_SLOT:
-	  /* Relocate the GOT slot pointing into the PLT. */
-	  where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
-	  *where += (Elf_Addr)obj->relocbase;
-	  break;
+		where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
+		switch (ELF_R_TYPE(rel->r_info)) {
+		case R_386_JMP_SLOT:
+			/* Relocate the GOT slot pointing into the PLT. */
+			*where += (Elf_Addr)obj->relocbase;
+			break;
 
-	case R_386_IRELATIVE:
-	  obj->irelative = true;
-	  break;
+		case R_386_IRELATIVE:
+			obj->irelative = true;
+			break;
 
-	default:
-	  _rtld_error("Unknown relocation type %x in PLT",
-	    ELF_R_TYPE(rel->r_info));
-	  return (-1);
+		case R_386_TLS_DESC:
+			reloc_tlsdesc(obj, rel, (struct tlsdesc *)where,
+			    SYMLOOK_IN_PLT | flags, lockstate);
+			break;
+
+		default:
+			_rtld_error("Unknown relocation type %x in PLT",
+			    ELF_R_TYPE(rel->r_info));
+			return (-1);
+		}
 	}
-    }
-    return 0;
+	return (0);
 }
 
 /* Relocate the jump slots in an object. */
 int
 reloc_jmpslots(Obj_Entry *obj, int flags, RtldLockState *lockstate)
 {
-    const Elf_Rel *rellim;
-    const Elf_Rel *rel;
+	const Elf_Rel *rellim;
+	const Elf_Rel *rel;
 
-    if (obj->jmpslots_done)
-	return 0;
-    rellim = (const Elf_Rel *)((char *)obj->pltrel + obj->pltrelsize);
-    for (rel = obj->pltrel;  rel < rellim;  rel++) {
-	Elf_Addr *where, target;
-	const Elf_Sym *def;
-	const Obj_Entry *defobj;
+	if (obj->jmpslots_done)
+		return (0);
+	rellim = (const Elf_Rel *)((const char *)obj->pltrel + obj->pltrelsize);
+	for (rel = obj->pltrel; rel < rellim; rel++) {
+		Elf_Addr *where, target;
+		const Elf_Sym *def;
+		const Obj_Entry *defobj;
 
-	switch (ELF_R_TYPE(rel->r_info)) {
-	case R_386_JMP_SLOT:
-	  where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
-	  def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
-		SYMLOOK_IN_PLT | flags, NULL, lockstate);
-	  if (def == NULL)
-	      return (-1);
-	  if (ELF_ST_TYPE(def->st_info) == STT_GNU_IFUNC) {
-	      obj->gnu_ifunc = true;
-	      continue;
-	  }
-	  target = (Elf_Addr)(defobj->relocbase + def->st_value);
-	  reloc_jmpslot(where, target, defobj, obj, rel);
-	  break;
+		switch (ELF_R_TYPE(rel->r_info)) {
+		case R_386_JMP_SLOT:
+			where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
+			def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
+			    SYMLOOK_IN_PLT | flags, NULL, lockstate);
+			if (def == NULL)
+				return (-1);
+			if (ELF_ST_TYPE(def->st_info) == STT_GNU_IFUNC) {
+				obj->gnu_ifunc = true;
+				continue;
+			}
+			target = (Elf_Addr)(defobj->relocbase + def->st_value);
+			reloc_jmpslot(where, target, defobj, obj, rel);
+			break;
 
-	case R_386_IRELATIVE:
-	  break;
+		case R_386_IRELATIVE:
+			break;
 
-	default:
-	  _rtld_error("Unknown relocation type %x in PLT",
-	    ELF_R_TYPE(rel->r_info));
-	  return (-1);
+		default:
+			_rtld_error("Unknown relocation type %x in PLT",
+			    ELF_R_TYPE(rel->r_info));
+			return (-1);
+		}
 	}
-    }
 
-    obj->jmpslots_done = true;
-    return 0;
+	obj->jmpslots_done = true;
+	return (0);
+}
+
+/* Fixup the jump slot at "where" to transfer control to "target". */
+Elf_Addr
+reloc_jmpslot(Elf_Addr *where, Elf_Addr target, const Obj_Entry *obj __unused,
+    const Obj_Entry *refobj __unused, const Elf_Rel *rel __unused)
+{
+	dbg("reloc_jmpslot: *%p = %p", where, (void *)target);
+	if (!ld_bind_not)
+		*where = target;
+	return (target);
+}
+
+static void
+reloc_iresolve_one(Obj_Entry *obj, const Elf_Rel *rel, RtldLockState *lockstate)
+{
+	Elf_Addr *where, target;
+
+	where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
+	lock_release(rtld_bind_lock, lockstate);
+	target = call_ifunc_resolver(obj->relocbase + *where);
+	wlock_acquire(rtld_bind_lock, lockstate);
+	*where = target;
 }
 
 int
 reloc_iresolve(Obj_Entry *obj, RtldLockState *lockstate)
 {
-    const Elf_Rel *rellim;
-    const Elf_Rel *rel;
-    Elf_Addr *where, target;
+	const Elf_Rel *rellim;
+	const Elf_Rel *rel;
 
-    if (!obj->irelative)
-	return (0);
-    rellim = (const Elf_Rel *)((char *)obj->pltrel + obj->pltrelsize);
-    for (rel = obj->pltrel;  rel < rellim;  rel++) {
-	switch (ELF_R_TYPE(rel->r_info)) {
-	case R_386_IRELATIVE:
-	  where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
-	  lock_release(rtld_bind_lock, lockstate);
-	  target = ((Elf_Addr (*)(void))(obj->relocbase + *where))();
-	  wlock_acquire(rtld_bind_lock, lockstate);
-	  *where = target;
-	  break;
+	if (!obj->irelative)
+		return (0);
+	obj->irelative = false;
+	rellim = (const Elf_Rel *)((const char *)obj->pltrel + obj->pltrelsize);
+	for (rel = obj->pltrel; rel < rellim; rel++) {
+		if (ELF_R_TYPE(rel->r_info) == R_386_IRELATIVE)
+			reloc_iresolve_one(obj, rel, lockstate);
 	}
-    }
-    obj->irelative = false;
-    return (0);
+	return (0);
+}
+
+int
+reloc_iresolve_nonplt(Obj_Entry *obj, RtldLockState *lockstate)
+{
+	const Elf_Rel *rellim;
+	const Elf_Rel *rel;
+
+	if (!obj->irelative_nonplt)
+		return (0);
+	obj->irelative_nonplt = false;
+	rellim = (const Elf_Rel *)((const char *)obj->rel + obj->relsize);
+	for (rel = obj->rel; rel < rellim; rel++) {
+		if (ELF_R_TYPE(rel->r_info) == R_386_IRELATIVE)
+			reloc_iresolve_one(obj, rel, lockstate);
+	}
+	return (0);
 }
 
 int
 reloc_gnu_ifunc(Obj_Entry *obj, int flags, RtldLockState *lockstate)
 {
-    const Elf_Rel *rellim;
-    const Elf_Rel *rel;
+	const Elf_Rel *rellim;
+	const Elf_Rel *rel;
 
-    if (!obj->gnu_ifunc)
-	return (0);
-    rellim = (const Elf_Rel *)((char *)obj->pltrel + obj->pltrelsize);
-    for (rel = obj->pltrel;  rel < rellim;  rel++) {
-	Elf_Addr *where, target;
-	const Elf_Sym *def;
-	const Obj_Entry *defobj;
+	if (!obj->gnu_ifunc)
+		return (0);
+	rellim = (const Elf_Rel *)((const char *)obj->pltrel + obj->pltrelsize);
+	for (rel = obj->pltrel; rel < rellim; rel++) {
+		Elf_Addr *where, target;
+		const Elf_Sym *def;
+		const Obj_Entry *defobj;
 
-	switch (ELF_R_TYPE(rel->r_info)) {
-	case R_386_JMP_SLOT:
-	  where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
-	  def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
-		SYMLOOK_IN_PLT | flags, NULL, lockstate);
-	  if (def == NULL)
-	      return (-1);
-	  if (ELF_ST_TYPE(def->st_info) != STT_GNU_IFUNC)
-	      continue;
-	  lock_release(rtld_bind_lock, lockstate);
-	  target = (Elf_Addr)rtld_resolve_ifunc(defobj, def);
-	  wlock_acquire(rtld_bind_lock, lockstate);
-	  reloc_jmpslot(where, target, defobj, obj, rel);
-	  break;
+		switch (ELF_R_TYPE(rel->r_info)) {
+		case R_386_JMP_SLOT:
+			where = (Elf_Addr *)(obj->relocbase + rel->r_offset);
+			def = find_symdef(ELF_R_SYM(rel->r_info), obj, &defobj,
+			    SYMLOOK_IN_PLT | flags, NULL, lockstate);
+			if (def == NULL)
+				return (-1);
+			if (ELF_ST_TYPE(def->st_info) != STT_GNU_IFUNC)
+				continue;
+			lock_release(rtld_bind_lock, lockstate);
+			target = (Elf_Addr)rtld_resolve_ifunc(defobj, def);
+			wlock_acquire(rtld_bind_lock, lockstate);
+			reloc_jmpslot(where, target, defobj, obj, rel);
+			break;
+		}
 	}
-    }
 
-    obj->gnu_ifunc = false;
-    return (0);
+	obj->gnu_ifunc = false;
+	return (0);
+}
+
+uint32_t cpu_feature, cpu_feature2, cpu_stdext_feature, cpu_stdext_feature2;
+
+static void
+rtld_cpuid_count(int idx, int cnt, u_int *p)
+{
+	__asm __volatile(
+	    "	pushl	%%ebx\n"
+	    "	cpuid\n"
+	    "	movl	%%ebx,%1\n"
+	    "	popl	%%ebx\n"
+	    : "=a"(p[0]), "=r"(p[1]), "=c"(p[2]), "=d"(p[3])
+	    : "0"(idx), "2"(cnt));
+}
+
+void
+ifunc_init(Elf_Auxinfo *aux_info[__min_size(AT_COUNT)] __unused)
+{
+	u_int p[4], cpu_high;
+	int cpuid_supported;
+
+	__asm __volatile(
+	    "	pushfl\n"
+	    "	popl	%%eax\n"
+	    "	movl    %%eax,%%ecx\n"
+	    "	xorl    $0x200000,%%eax\n"
+	    "	pushl	%%eax\n"
+	    "	popfl\n"
+	    "	pushfl\n"
+	    "	popl    %%eax\n"
+	    "	xorl    %%eax,%%ecx\n"
+	    "	je	1f\n"
+	    "	movl	$1,%0\n"
+	    "	jmp	2f\n"
+	    "1:	movl	$0,%0\n"
+	    "2:\n"
+	    : "=r"(cpuid_supported)
+	    :
+	    : "eax", "ecx");
+	if (!cpuid_supported)
+		return;
+
+	rtld_cpuid_count(1, 0, p);
+	cpu_feature = p[3];
+	cpu_feature2 = p[2];
+	rtld_cpuid_count(0, 0, p);
+	cpu_high = p[0];
+	if (cpu_high >= 7) {
+		rtld_cpuid_count(7, 0, p);
+		cpu_stdext_feature = p[1];
+		cpu_stdext_feature2 = p[2];
+	}
 }
 
 void
 allocate_initial_tls(Obj_Entry *objs)
 {
-    void* tls;
+	void *tls;
 
-    /*
-     * Fix the size of the static TLS block by using the maximum
-     * offset allocated so far and adding a bit for dynamic modules to
-     * use.
-     */
-    tls_static_space = tls_last_offset + RTLD_STATIC_TLS_EXTRA;
-    tls = allocate_tls(objs, NULL, 3*sizeof(Elf_Addr), sizeof(Elf_Addr));
-    i386_set_gsbase(tls);
+	/*
+	 * Fix the size of the static TLS block by using the maximum
+	 * offset allocated so far and adding a bit for dynamic modules to
+	 * use.
+	 */
+	tls_static_space = tls_last_offset + ld_static_tls_extra;
+	tls = allocate_tls(objs, NULL, TLS_TCB_SIZE, TLS_TCB_ALIGN);
+	_tcb_set(tls);
 }
 
-/* GNU ABI */
-__attribute__((__regparm__(1)))
-void *___tls_get_addr(tls_index *ti)
+__GNU_ABI void *
+___tls_get_addr(tls_index *ti)
 {
-    Elf_Addr** segbase;
-    Elf_Addr* dtv;
-
-    __asm __volatile("movl %%gs:0, %0" : "=r" (segbase));
-    dtv = segbase[1];
-
-    return tls_get_addr_common(&segbase[1], ti->ti_module, ti->ti_offset);
+	return (tls_get_addr_common(_tcb_get(), ti->ti_module, ti->ti_offset));
 }
 
 /* Sun ABI */
-void *__tls_get_addr(tls_index *ti)
+void *
+__tls_get_addr(tls_index *ti)
 {
-    Elf_Addr** segbase;
-    Elf_Addr* dtv;
+	return (tls_get_addr_common(_tcb_get(), ti->ti_module, ti->ti_offset));
+}
 
-    __asm __volatile("movl %%gs:0, %0" : "=r" (segbase));
-    dtv = segbase[1];
+size_t
+calculate_tls_offset(size_t prev_offset, size_t prev_size __unused, size_t size,
+    size_t align, size_t offset)
+{
+	size_t res;
 
-    return tls_get_addr_common(&segbase[1], ti->ti_module, ti->ti_offset);
+	/*
+	 * res is the smallest integer satisfying res - prev_offset >= size
+	 * and (-res) % p_align = p_vaddr % p_align (= p_offset % p_align).
+	 */
+	res = prev_offset + size + align - 1;
+	res -= (res + offset) & (align - 1);
+	return (res);
+}
+
+size_t
+calculate_first_tls_offset(size_t size, size_t align, size_t offset)
+{
+	return (calculate_tls_offset(0, 0, size, align, offset));
+}
+
+__GNU_ABI ptrdiff_t
+rtld_tlsdesc_dynamic_impl(struct tlsdesc *tdp)
+{
+	struct tlsdesc_dynarg *tda;
+	struct tcb *tcb;
+	tls_index *ti;
+
+	tda = tdp->arg;
+	ti = &tda->tlsinfo;
+	tcb = _tcb_get();
+	return ((ptrdiff_t)tls_get_addr_common(tcb, ti->ti_module,
+	    ti->ti_offset) - (ptrdiff_t)tcb);
 }

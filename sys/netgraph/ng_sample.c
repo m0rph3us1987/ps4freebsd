@@ -36,8 +36,6 @@
  * OF SUCH DAMAGE.
  *
  * Author: Julian Elischer <julian@freebsd.org>
- *
- * $FreeBSD$
  * $Whistle: ng_sample.c,v 1.13 1999/11/01 09:24:52 julian Exp $
  */
 
@@ -241,7 +239,7 @@ ng_xxx_newhook(node_p node, hook_p hook, const char *name)
 
 /*
  * Get a netgraph control message.
- * We actually recieve a queue item that has a pointer to the message.
+ * We actually receive a queue item that has a pointer to the message.
  * If we free the item, the message will be freed too, unless we remove
  * it from the item using NGI_GET_MSG();
  * The return address is also stored in the item, as an ng_ID_t,
@@ -273,7 +271,7 @@ ng_xxx_rcvmsg(node_p node, item_p item, hook_p lasthook)
 			struct ngxxxstat *stats;
 
 			NG_MKRESPONSE(resp, msg, sizeof(*stats), M_NOWAIT);
-			if (!resp) {
+			if (resp == NULL) {
 				error = ENOMEM;
 				break;
 			}
@@ -322,7 +320,7 @@ ng_xxx_rcvmsg(node_p node, item_p item, hook_p lasthook)
  * in the connect() method.
  */
 static int
-ng_xxx_rcvdata(hook_p hook, item_p item )
+ng_xxx_rcvdata(hook_p hook, item_p item)
 {
 	const xxx_p xxxp = NG_NODE_PRIVATE(NG_HOOK_NODE(hook));
 	int chan = -2;
@@ -356,17 +354,8 @@ ng_xxx_rcvdata(hook_p hook, item_p item )
 				NG_FREE_M(m);
 				return (ENETUNREACH);
 			}
-			/* If we were called at splnet, use the following:
-			 * NG_SEND_DATA_ONLY(error, otherhook, m); if this
-			 * node is running at some SPL other than SPLNET
-			 * then you should use instead: error =
-			 * ng_queueit(otherhook, m, NULL); m = NULL;
-			 * This queues the data using the standard NETISR
-			 * system and schedules the data to be picked
-			 * up again once the system has moved to SPLNET and
-			 * the processing of the data can continue. After
-			 * these are run 'm' should be considered
-			 * as invalid and NG_SEND_DATA actually zaps them. */
+			/* After this are run 'm' should be considered
+			 * as invalid. */
 			NG_FWD_NEW_DATA(error, item,
 				xxxp->channel[chan].hook, m);
 			xxxp->packets_in++;
@@ -393,7 +382,7 @@ devintr()
 
 	/* get packet from device and send on */
 	m = MGET(blah blah)
-	
+
 	NG_SEND_DATA_ONLY(error, xxxp->upstream_hook.hook, m);
 				/* see note above in xxx_rcvdata() */
 				/* and ng_xxx_connect() */
@@ -404,8 +393,8 @@ devintr()
 /*
  * Do local shutdown processing..
  * All our links and the name have already been removed.
- * If we are a persistant device, we might refuse to go away.
- * In the case of a persistant node we signal the framework that we
+ * If we are a persistent device, we might refuse to go away.
+ * In the case of a persistent node we signal the framework that we
  * are still in business by clearing the NGF_INVALID bit. However
  * If we find the NGF_REALLY_DIE bit set, this means that
  * we REALLY need to die (e.g. hardware removed).
@@ -426,7 +415,7 @@ ng_xxx_shutdown(node_p node)
 	if (node->nd_flags & NGF_REALLY_DIE) {
 		/*
 		 * WE came here because the widget card is being unloaded,
-		 * so stop being persistant.
+		 * so stop being persistent.
 		 * Actually undo all the things we did on creation.
 		 */
 		NG_NODE_SET_PRIVATE(node, NULL);
@@ -493,4 +482,3 @@ ng_xxx_disconnect(hook_p hook)
 		ng_rmnode_self(NG_HOOK_NODE(hook));
 	return (0);
 }
-

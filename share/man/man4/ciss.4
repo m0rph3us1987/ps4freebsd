@@ -1,8 +1,7 @@
-.\" $FreeBSD$
 .\" Written by Tom Rhodes
 .\" This file is in the public domain.
 .\"
-.Dd January 26, 2012
+.Dd April 6, 2026
 .Dt CISS 4
 .Os
 .Sh NAME
@@ -62,14 +61,11 @@ control protocol from earlier Compaq adapter families.
 .Pp
 Currently
 .Nm
-only supports the
+supports the
 .Dq simple
-transport layer over PCI.
-This interface (ab)uses the I2O register set (specifically the post
-queues) to exchange commands with the adapter.
-Other interfaces are available, but we are not supposed to know about them,
-and it is dubious whether they would provide major performance improvements
-except under extreme load.
+and
+.Dq performant
+transport layer.
 .Pp
 Non-disk devices (such as internal DATs and devices
 attached to the external SCSI bus) are supported as normal CAM devices
@@ -82,8 +78,8 @@ Direct Access devices (such as disk
 drives) are only exposed as
 .Xr pass 4
 devices.
-Hot-insertion and removal of devices is supported but a bus
-rescan might be necessary.
+Hot-insertion and removal of devices is supported and notification messages
+will be reported to the console and logs.
 .Pp
 The problem which adapter freezes with the message
 .Dq ADAPTER HEARTBEAT FAILED
@@ -91,13 +87,14 @@ might be solved by updating the firmware and/or setting the
 .Va hw.ciss.nop_message_heartbeat
 tunable to non-zero at boot time.
 .Sh HARDWARE
-Controllers supported by the
+The
 .Nm
-driver include:
+driver supports controllers implementing
+Common Interface for SCSI-3 Support Open Specification v1.04, including:
 .Pp
 .Bl -bullet -compact
 .It
-Compaq Smart Array 5300
+Compaq Smart Array 5300 (simple mode only)
 .It
 Compaq Smart Array 532
 .It
@@ -119,6 +116,18 @@ HP Smart Array E200
 .It
 HP Smart Array E200i
 .It
+HP Smart Array E500
+.It
+HP Smart Array H240
+.It
+HP Smart Array H240ar
+.It
+HP Smart Array H240nr
+.It
+HP Smart Array H241
+.It
+HP Smart Array H244br
+.It
 HP Smart Array P212
 .It
 HP Smart Array P220i
@@ -126,6 +135,12 @@ HP Smart Array P220i
 HP Smart Array P222
 .It
 HP Smart Array P230i
+.It
+HP Smart Array P240nr
+.It
+HP Smart Array P244br
+.It
+HP Smart Array P246br
 .It
 HP Smart Array P400
 .It
@@ -149,28 +164,56 @@ HP Smart Array P430i
 .It
 HP Smart Array P431
 .It
+HP Smart Array P440
+.It
+HP Smart Array P440ar
+.It
+HP Smart Array P441
+.It
 HP Smart Array P530
 .It
 HP Smart Array P531
 .It
+HP Smart Array P542d
+.It
 HP Smart Array P600
+.It
+HP Smart Array P700m
+.It
+HP Smart Array P712m
 .It
 HP Smart Array P721m
 .It
 HP Smart Array P731m
 .It
+HP Smart Array P741m
+.It
 HP Smart Array P800
 .It
 HP Smart Array P812
+.It
+HP Smart Array P822
 .It
 HP Smart Array P830
 .It
 HP Smart Array P830i
 .It
+HP Smart Array P840
+.It
+HP Smart Array P840ar
+.It
+HP Smart Array P841
+.It
 HP Modular Smart Array 20 (MSA20)
 .It
 HP Modular Smart Array 500 (MSA500)
 .El
+.Pp
+Additionally, several HP Smart Array controllers are supported by PCI
+subdevice ID only, as no model name is available for them:
+0x3220, 0x3222, 0x3230, 0x3231, 0x3232, 0x3233, 0x3236, 0x3238,
+0x3239, 0x323A, 0x323B, 0x323C, and 0x324B
+(all with PCI subvendor 0x103C).
 .Sh SEE ALSO
 .Xr cam 4 ,
 .Xr pass 4 ,
@@ -187,7 +230,7 @@ HP Modular Smart Array 500 (MSA500)
 The
 .Nm
 driver was written by
-.An Mike Smith Aq msmith@FreeBSD.org .
+.An Mike Smith Aq Mt msmith@FreeBSD.org .
 .Pp
 This manual page is based on his comments and was written by
-.An Tom Rhodes Aq trhodes@FreeBSD.org .
+.An Tom Rhodes Aq Mt trhodes@FreeBSD.org .

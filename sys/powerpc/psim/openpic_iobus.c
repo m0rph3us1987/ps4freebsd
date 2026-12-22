@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2003 by Peter Grehan. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -30,9 +32,6 @@
  * The psim iobus attachment for the OpenPIC interrupt controller.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/module.h>
@@ -53,6 +52,7 @@ __FBSDID("$FreeBSD$");
 
 #include <sys/rman.h>
 
+#include <machine/openpicreg.h>
 #include <machine/openpicvar.h>
 #include <powerpc/psim/iobusvar.h>
 
@@ -77,7 +77,6 @@ static device_method_t  openpic_iobus_methods[] = {
 	DEVMETHOD(pic_ipi,		openpic_ipi),
 	DEVMETHOD(pic_mask,		openpic_mask),
 	DEVMETHOD(pic_unmask,		openpic_unmask),
-
 	{ 0, 0 }
 };
 
@@ -87,7 +86,7 @@ static driver_t openpic_iobus_driver = {
 	sizeof(struct openpic_softc)
 };
 
-DRIVER_MODULE(openpic, iobus, openpic_iobus_driver, openpic_devclass, 0, 0);
+DRIVER_MODULE(openpic, iobus, openpic_iobus_driver, 0, 0);
 
 static int
 openpic_iobus_probe(device_t dev)

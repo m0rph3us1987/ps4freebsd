@@ -1,8 +1,8 @@
 #
-# $FreeBSD$
 #
 
-.include <bsd.own.mk>
+.include <src.opts.mk>
+PACKAGE=	rescue
 MK_SSP=		no
 
 # Certain library entries have hard-coded references to
@@ -12,15 +12,17 @@ MK_SSP=		no
 # This library should never be installed, and isn't even linked
 # with in the normal way. (See ../rescue/Makefile for details.)
 
-.PATH: ${.CURDIR}/../../lib/libc/gen \
-       ${.CURDIR}/../../lib/libc/net \
-       ${.CURDIR}/../../lib/libc/stdlib \
-       ${.CURDIR}/../../lib/libutil 
+.PATH: ${SRCTOP}/lib/libc/gen \
+       ${SRCTOP}/lib/libc/net \
+       ${SRCTOP}/lib/libc/stdlib \
+       ${SRCTOP}/lib/libutil 
 
 LIB=		rescue
 INTERNALLIB=	# Don't install this library
 SRCS=		exec.c getusershell.c login_class.c popen.c rcmdsh.c \
 		sysctl.c system.c
+
+WARNS?=		3
 
 CFLAGS+=	-DRESCUE
 # Flags copied from src/lib/libc and src/lib/libutil
@@ -41,6 +43,6 @@ CFLAGS+=       -DYP
 .if ${MK_HESIOD} != "no"
 CFLAGS+=       -DHESIOD
 .endif
-CFLAGS+=	-I${.CURDIR}/../../lib/libc/include
+CFLAGS+=	-I${SRCTOP}/lib/libc/include
 
 .include <bsd.lib.mk>

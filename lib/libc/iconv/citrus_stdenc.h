@@ -1,7 +1,8 @@
-/* $FreeBSD$ */
 /* $NetBSD: citrus_stdenc.h,v 1.4 2005/10/29 18:02:04 tshiozak Exp $ */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c)2003 Citrus Project,
  * All rights reserved.
  *
@@ -111,6 +112,20 @@ _citrus_stdenc_get_state_size(struct _citrus_stdenc *ce)
 {
 
 	return (ce->ce_traits->et_state_size);
+}
+
+static __inline size_t
+_citrus_stdenc_get_mb_cur_min(struct _citrus_stdenc *ce)
+{
+
+	return (ce->ce_traits->et_mb_cur_min);
+}
+
+static __inline size_t
+_citrus_stdenc_get_mb_cur_max(struct _citrus_stdenc *ce)
+{
+
+	return (ce->ce_traits->et_mb_cur_max);
 }
 
 static __inline int

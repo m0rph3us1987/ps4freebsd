@@ -1,7 +1,5 @@
-#	$FreeBSD$
-
 PROG=   pirtool
 SRCS=   pirtool.c
-NO_MAN=
+MAN=
 
 .include <bsd.prog.mk>

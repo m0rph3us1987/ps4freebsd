@@ -1,8 +1,7 @@
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*-
- * Copyright (c) 2004 Dag-Erling Coïdan Smørgrav
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2004 Dag-Erling SmÃ¸rgrav
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -52,6 +51,8 @@ __FBSDID("$FreeBSD$");
 #include <sys/callout.h>
 #include <sys/malloc.h>
 #include <sys/priv.h>
+
+#include <dev/hid/hid.h>
 
 #include <dev/usb/usb.h>
 #include <dev/usb/usbdi.h>
@@ -127,7 +128,6 @@ static void	ucycom_cfg_param(struct ucom_softc *, struct termios *);
 static void	ucycom_poll(struct ucom_softc *ucom);
 
 static const struct usb_config ucycom_config[UCYCOM_N_TRANSFER] = {
-
 	[UCYCOM_CTRL_RD] = {
 		.type = UE_CONTROL,
 		.endpoint = 0x00,	/* Control pipe */
@@ -166,18 +166,11 @@ static device_method_t ucycom_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t ucycom_devclass;
-
 static driver_t ucycom_driver = {
 	.name = "ucycom",
 	.methods = ucycom_methods,
 	.size = sizeof(struct ucycom_softc),
 };
-
-DRIVER_MODULE(ucycom, uhub, ucycom_driver, ucycom_devclass, NULL, 0);
-MODULE_DEPEND(ucycom, ucom, 1, 1, 1);
-MODULE_DEPEND(ucycom, usb, 1, 1, 1);
-MODULE_VERSION(ucycom, 1);
 
 /*
  * Supported devices
@@ -185,6 +178,13 @@ MODULE_VERSION(ucycom, 1);
 static const STRUCT_USB_HOST_ID ucycom_devs[] = {
 	{USB_VPI(USB_VENDOR_DELORME, USB_PRODUCT_DELORME_EARTHMATE, MODEL_CY7C64013)},
 };
+
+DRIVER_MODULE(ucycom, uhub, ucycom_driver, NULL, NULL);
+MODULE_DEPEND(ucycom, ucom, 1, 1, 1);
+MODULE_DEPEND(ucycom, usb, 1, 1, 1);
+MODULE_DEPEND(ucycom, hid, 1, 1, 1);
+MODULE_VERSION(ucycom, 1);
+USB_PNP_HOST_INFO(ucycom_devs);
 
 #define	UCYCOM_DEFAULT_RATE	 4800
 #define	UCYCOM_DEFAULT_CFG	 0x03	/* N-8-1 */
@@ -246,9 +246,9 @@ ucycom_attach(device_t dev)
 	}
 	/* get report sizes */
 
-	sc->sc_flen = hid_report_size(urd_ptr, urd_len, hid_feature, &sc->sc_fid);
-	sc->sc_ilen = hid_report_size(urd_ptr, urd_len, hid_input, &sc->sc_iid);
-	sc->sc_olen = hid_report_size(urd_ptr, urd_len, hid_output, &sc->sc_oid);
+	sc->sc_flen = hid_report_size_max(urd_ptr, urd_len, hid_feature, &sc->sc_fid);
+	sc->sc_ilen = hid_report_size_max(urd_ptr, urd_len, hid_input, &sc->sc_iid);
+	sc->sc_olen = hid_report_size_max(urd_ptr, urd_len, hid_output, &sc->sc_oid);
 
 	if ((sc->sc_ilen > UCYCOM_MAX_IOLEN) || (sc->sc_ilen < 1) ||
 	    (sc->sc_olen > UCYCOM_MAX_IOLEN) || (sc->sc_olen < 2) ||
@@ -395,7 +395,6 @@ tr_transferred:
 
 		if (ucom_get_data(&sc->sc_ucom, pc1, offset,
 		    sc->sc_olen - offset, &actlen)) {
-
 			req.bmRequestType = UT_WRITE_CLASS_INTERFACE;
 			req.bRequest = UR_SET_REPORT;
 			USETW2(req.wValue, UHID_OUTPUT_REPORT, sc->sc_oid);
@@ -599,7 +598,6 @@ tr_setup:
 			goto tr_setup;
 		}
 		return;
-
 	}
 }
 

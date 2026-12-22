@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Shteryana Shopova <syrinx@FreeBSD.org>
  * All rights reserved.
  *
@@ -25,8 +27,6 @@
  *
  * Bridge MIB implementation for SNMPd.
  * Bridge OS specific ioctls.
- *
- * $FreeBSD$
  */
 
 #include <sys/ioctl.h>
@@ -56,6 +56,7 @@
 #include <bsnmp/snmpmod.h>
 #include <bsnmp/snmp_mibII.h>
 
+#define	SNMPTREE_TYPES
 #include "bridge_tree.h"
 #include "bridge_snmp.h"
 
@@ -295,7 +296,7 @@ bridge_set_priority(struct bridge_if *bif, int32_t priority)
 
 	/*
 	 * Re-fetching the data from the driver after that might be a good
-	 * idea, since changing our bridge's priority should invoke 
+	 * idea, since changing our bridge's priority should invoke
 	 * recalculation of the active spanning tree topology in the network.
 	 */
 	bif->priority = priority;
@@ -309,7 +310,7 @@ bridge_set_priority(struct bridge_if *bif, int32_t priority)
  * 1/256 seconds, the following algorithm should be used:
  *	b = floor( (n * 256) / 100)
  * The conversion to 1/256 of a second happens in the kernel -
- * just make sure we correctly convert the seconds to Timout
+ * just make sure we correctly convert the seconds to Timeout
  * and vice versa.
  */
 static uint32_t
@@ -485,7 +486,7 @@ bridge_set_if_up(const char* b_name, int8_t up)
 	struct ifreq ifr;
 
 	bzero(&ifr, sizeof(ifr));
-	strcpy(ifr.ifr_name, b_name);
+	strlcpy(ifr.ifr_name, b_name, sizeof(ifr.ifr_name));
 	if (ioctl(sock, SIOCGIFFLAGS, (caddr_t) &ifr) < 0) {
 		syslog(LOG_ERR, "set bridge up: ioctl(SIOCGIFFLAGS) "
 		    "failed: %s", strerror(errno));
@@ -516,7 +517,7 @@ bridge_create(const char *b_name)
 	struct ifreq ifr;
 
 	bzero(&ifr, sizeof(ifr));
-	strcpy(ifr.ifr_name, b_name);
+	strlcpy(ifr.ifr_name, b_name, sizeof(ifr.ifr_name));
 
 	if (ioctl(sock, SIOCIFCREATE, &ifr) < 0) {
 		syslog(LOG_ERR, "create bridge: ioctl(SIOCIFCREATE) "
@@ -549,7 +550,7 @@ bridge_destroy(const char *b_name)
 	struct ifreq ifr;
 
 	bzero(&ifr, sizeof(ifr));
-	strcpy(ifr.ifr_name, b_name);
+	strlcpy(ifr.ifr_name, b_name, sizeof(ifr.ifr_name));
 
 	if (ioctl(sock, SIOCIFDESTROY, &ifr) < 0) {
 		syslog(LOG_ERR, "destroy bridge: ioctl(SIOCIFDESTROY) "
@@ -583,8 +584,7 @@ bridge_get_basemac(const char *bif_name, u_char *mac, size_t mlen)
 			continue;
 
 		/*
-		 * Not just casting because of alignment constraints
-		 * on sparc64 and ia64.
+		 * Not just casting because of alignment constraints.
 		 */
 		bcopy(ifa->ifa_addr, &sdl, sizeof(struct sockaddr_dl));
 
@@ -1167,7 +1167,7 @@ bridge_port_find_ifstplist(uint8_t port_no, struct ifbpstpreq *buf,
 /*
  * Read the initial info for all members of a bridge interface.
  * Returns the number of ports, 0 - if none, otherwise
- * -1 if some other error occured.
+ * -1 if some other error occurred.
  */
 int
 bridge_getinfo_bif_ports(struct bridge_if *bif)
@@ -1221,7 +1221,7 @@ bridge_getinfo_bif_ports(struct bridge_if *bif)
 int
 bridge_update_memif(struct bridge_if *bif)
 {
-	int added, updated;
+	int updated;
 	uint32_t i;
 	int32_t buf_len;
 	struct ifbreq *b_req_buf, *b_req;
@@ -1232,7 +1232,7 @@ bridge_update_memif(struct bridge_if *bif)
 	if ((buf_len = bridge_port_get_iflist(bif, &b_req_buf)) < 0)
 		return (-1);
 
-	added = updated = 0;
+	updated = 0;
 
 #define	BP_FOUND	0x01
 	for (i = 0; i < buf_len / sizeof(struct ifbreq); i++) {
@@ -1247,7 +1247,6 @@ bridge_update_memif(struct bridge_if *bif)
 		if ((bp = bridge_port_find(m_if->index, bif)) == NULL &&
 		    (bp = bridge_new_port(m_if, bif)) != NULL) {
 			bp->status = RowStatus_active;
-			added++;
 		}
 
 		if (bp != NULL) {
@@ -1319,7 +1318,7 @@ bridge_addrs_getinfo_ifalist(struct bridge_if *bif, struct ifbareq **buf)
 	struct ifbaconf bac;
 	struct ifdrv ifd;
 
-	*buf = NULL; 
+	*buf = NULL;
 	strlcpy(ifd.ifd_name, bif->bif_name, IFNAMSIZ);
 	ifd.ifd_cmd = BRDGRTS;
 	ifd.ifd_len = sizeof(bac);
@@ -1358,7 +1357,7 @@ bridge_addrs_getinfo_ifalist(struct bridge_if *bif, struct ifbareq **buf)
 /*
  * Read the initial info for all addresses on a bridge interface.
  * Returns the number of addresses, 0 - if none, otherwise
- * -1 if some other error occured.
+ * -1 if some other error occurred.
  */
 int
 bridge_getinfo_bif_addrs(struct bridge_if *bif)
@@ -1449,8 +1448,8 @@ static struct {
 int32_t
 bridge_get_pfval(uint8_t which)
 {
-	if (which > sizeof(bridge_pf_sysctl) / sizeof(bridge_pf_sysctl[0])
-	    || which < 1)
+
+	if (which > nitems(bridge_pf_sysctl) || which < 1)
 		return (-1);
 
 	return (bridge_pf_sysctl[which - 1].val);
@@ -1459,9 +1458,9 @@ bridge_get_pfval(uint8_t which)
 int32_t
 bridge_do_pfctl(int32_t bridge_ctl, enum snmp_op op, int32_t *val)
 {
-	char mib_name[100];
-	int32_t i, s_i;
+	char *mib_oid;
 	size_t len, s_len;
+	int32_t i, s_i;
 
 	if (bridge_ctl >= LEAF_begemotBridgeLayer2PfStatus)
 		return (-2);
@@ -1472,20 +1471,25 @@ bridge_do_pfctl(int32_t bridge_ctl, enum snmp_op op, int32_t *val)
 	} else
 		s_len = 0;
 
-        len = sizeof(i);
+	len = sizeof(i);
 
-	strcpy(mib_name, bridge_sysctl);
+	asprintf(&mib_oid, "%s%s", bridge_sysctl,
+	    bridge_pf_sysctl[bridge_ctl].name);
+	if (mib_oid == NULL)
+		return (-1);
 
-	if (sysctlbyname(strcat(mib_name,
-	    bridge_pf_sysctl[bridge_ctl].name), &i, &len,
-	    (op == SNMP_OP_SET ? &s_i : NULL), s_len) == -1) {
-		syslog(LOG_ERR, "sysctl(%s%s) failed - %s", bridge_sysctl,
-		    bridge_pf_sysctl[bridge_ctl].name, strerror(errno));
+	if (sysctlbyname(mib_oid, &i, &len, (op == SNMP_OP_SET ? &s_i : NULL),
+	    s_len) == -1) {
+		syslog(LOG_ERR, "sysctl(%s) failed - %s", mib_oid,
+		    strerror(errno));
+		free(mib_oid);
 		return (-1);
 	}
 
 	bridge_pf_sysctl[bridge_ctl].val = i;
 	*val = i;
+
+	free(mib_oid);
 
 	return (i);
 }
@@ -1495,8 +1499,7 @@ bridge_pf_dump(void)
 {
 	uint8_t i;
 
-	for (i = 0; i < sizeof(bridge_pf_sysctl) / sizeof(bridge_pf_sysctl[0]);
-	    i++) {
+	for (i = 0; i < nitems(bridge_pf_sysctl); i++) {
 		syslog(LOG_ERR, "%s%s = %d", bridge_sysctl,
 		    bridge_pf_sysctl[i].name, bridge_pf_sysctl[i].val);
 	}

@@ -1,6 +1,7 @@
 /*-
- * Copyright (c) 2005 Antoine Brodin
- * All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2019 Ian Lepore <ian@freebsd.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -24,53 +25,59 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
+#include <sys/types.h>
 #include <sys/systm.h>
-#include <sys/param.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/stack.h>
 
-#include <machine/vmparam.h>
 #include <machine/pcb.h>
 #include <machine/stack.h>
 
 static void
-stack_capture(struct stack *st, u_int32_t *frame)
+stack_capture(struct stack *st, struct unwind_state *state)
 {
-	vm_offset_t callpc;
 
 	stack_zero(st);
-	while (1) {
-		if (!INKERNEL(frame))
+	while (unwind_stack_one(state, 0) == 0) {
+		if (stack_put(st, state->registers[PC]) == -1)
 			break;
-		callpc = frame[FR_SCP];
-		if (stack_put(st, callpc) == -1)
-			break;
-		frame = (u_int32_t *)(frame[FR_RFP]);
 	}
-}
-
-void
-stack_save_td(struct stack *st, struct thread *td)
-{
-	u_int32_t *frame;
-
-	if (TD_IS_SWAPPED(td))
-		panic("stack_save_td: swapped");
-	if (TD_IS_RUNNING(td))
-		panic("stack_save_td: running");
-
-	frame = (u_int32_t *)td->td_pcb->un_32.pcb32_r11;
-	stack_capture(st, frame);
 }
 
 void
 stack_save(struct stack *st)
 {
-	u_int32_t *frame;
+	struct unwind_state state;
+	uint32_t sp;
 
-	frame = (u_int32_t *)__builtin_frame_address(0);
-	stack_capture(st, frame);
+	/* Read the stack pointer */
+	__asm __volatile("mov %0, sp" : "=&r" (sp));
+
+	state.registers[FP] = (uint32_t)__builtin_frame_address(0);
+	state.registers[SP] = sp;
+	state.registers[LR] = (uint32_t)__builtin_return_address(0);
+	state.registers[PC] = (uint32_t)stack_save;
+
+	stack_capture(st, &state);
+}
+
+int
+stack_save_td(struct stack *st, struct thread *td)
+{
+	struct unwind_state state;
+
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+
+	if (TD_IS_RUNNING(td))
+		return (EOPNOTSUPP);
+
+	state.registers[FP] = td->td_pcb->pcb_regs.sf_r11;
+	state.registers[SP] = td->td_pcb->pcb_regs.sf_sp;
+	state.registers[LR] = td->td_pcb->pcb_regs.sf_lr;
+	state.registers[PC] = td->td_pcb->pcb_regs.sf_pc;
+
+	stack_capture(st, &state);
+	return (0);
 }

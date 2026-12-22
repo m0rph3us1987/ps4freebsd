@@ -36,8 +36,6 @@
  * OF SUCH DAMAGE.
  *
  * Author: Julian Elischer <julian@freebsd.org>
- *
- * $FreeBSD$
  * $Whistle: ng_lmi.c,v 1.38 1999/11/01 09:24:52 julian Exp $
  */
 
@@ -317,7 +315,7 @@ nglmi_inquire(sc_p sc, int full)
 
 	if (sc->lmi_channel == NULL)
 		return;
-	MGETHDR(m, M_DONTWAIT, MT_DATA);
+	MGETHDR(m, M_NOWAIT, MT_DATA);
 	if (m == NULL) {
 		log(LOG_ERR, "nglmi: unable to start up LMI processing\n");
 		return;
@@ -429,7 +427,7 @@ ngauto_state_machine(sc_p sc)
 		break;
 	}
 
-	/* send an inquirey encoded appropriatly */
+	/* send an inquirey encoded appropriately */
 	nglmi_inquire(sc, 0);
 	sc->poll_count--;
 }
@@ -585,7 +583,7 @@ nglmi_rcvdata(hook_p hook, item_p item)
 
 	/* Now check if there is a 'locking shift'. This is only seen in
 	 * Annex D frames. don't bother checking, we already did that. Don't
-	 * increment immediatly as it might not be there. */
+	 * increment immediately as it might not be there. */
 	if (ANNEXD(sc))
 		STEPBY(1);
 
@@ -742,7 +740,9 @@ nglmi_checkdata(hook_p hook, struct mbuf *m)
 	u_char  nextbyte;
 	int     seq_seen = 0;
 	int     resptype_seen = 0;	/* 0 , 1 (partial) or 2 (full) */
+#if 0
 	int     highest_dlci = 0;
+#endif
 
 	packetlen = m->m_len;
 	data = mtod(m, const u_char *);
@@ -959,7 +959,9 @@ nglmi_checkdata(hook_p hook, struct mbuf *m)
 				log(LOG_WARNING, "nglmi: DLCI out of range\n");
 				goto reject;
 			}
+#if 0
 			highest_dlci = dlci;
+#endif
 			break;
 		default:
 			log(LOG_WARNING,
@@ -1077,4 +1079,3 @@ nglmi_disconnect(hook_p hook)
 		ng_rmnode_self(NG_HOOK_NODE(hook));
 	return (0);
 }
-

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2008 Nathan Whitehorn
  * All rights reserved.
  *
@@ -21,14 +23,13 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
  * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
-#include <sys/cdefs.h>
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/lock.h>
 #include <sys/module.h>
+#include <sys/mutex.h>
 #include <sys/bus.h>
 #include <sys/conf.h>
 #include <sys/mouse.h>
@@ -103,8 +104,7 @@ static device_method_t adb_mouse_methods[] = {
 
 	/* ADB interface */
 	DEVMETHOD(adb_receive_packet,	adb_mouse_receive_packet),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t adb_mouse_driver = {
@@ -113,9 +113,7 @@ static driver_t adb_mouse_driver = {
 	sizeof(struct adb_mouse_softc),
 };
 
-static devclass_t adb_mouse_devclass;
-
-DRIVER_MODULE(ams, adb, adb_mouse_driver, adb_mouse_devclass, 0, 0);
+DRIVER_MODULE(ams, adb, adb_mouse_driver, 0, 0);
 
 static struct cdevsw ams_cdevsw = {
 	.d_version = 	D_VERSION,
@@ -141,7 +139,7 @@ adb_mouse_probe(device_t dev)
 	device_set_desc(dev,"ADB Mouse");
 	return (0);
 }
-	
+
 static int 
 adb_mouse_attach(device_t dev) 
 {
@@ -326,8 +324,8 @@ adb_init_trackpad(device_t dev)
 	ctx = device_get_sysctl_ctx(dev);
 	tree = device_get_sysctl_tree(dev);
 	SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO, "tapping",
-			CTLTYPE_INT | CTLFLAG_RW, sc, 0, adb_tapping_sysctl,
-			"I", "Tapping the pad causes button events");
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, sc, 0,
+	    adb_tapping_sysctl, "I", "Tapping the pad causes button events");
 	return;
 }
 
@@ -403,7 +401,7 @@ adb_mouse_receive_packet(device_t dev, u_char status, u_char command,
 	 * high button events when they are touched.
 	 */
 
-	if (buttons & ~((1 << sc->hw.buttons) - 1)
+	if (rounddown2(buttons, 1 << sc->hw.buttons)
 	    && !(sc->flags & AMS_TOUCHPAD)) {
 		buttons |= 1 << (sc->hw.buttons - 1);
 	}
@@ -505,13 +503,11 @@ ams_read(struct cdev *dev, struct uio *uio, int flag)
 	if (!sc->packet_read_len) {
 		if (sc->xdelta == 0 && sc->ydelta == 0 && 
 		   sc->buttons == sc->last_buttons) {
-
 			if (flag & O_NONBLOCK) {
 				mtx_unlock(&sc->sc_mtx);
 				return EWOULDBLOCK;
 			}
 
-	
 			/* Otherwise, block on new data */
 			error = cv_wait_sig(&sc->sc_cv, &sc->sc_mtx);
 			if (error) {
@@ -520,7 +516,7 @@ ams_read(struct cdev *dev, struct uio *uio, int flag)
 			}
 		}
 
-		sc->packet[0] = 1 << 7;
+		sc->packet[0] = 1U << 7;
 		sc->packet[0] |= (!(sc->buttons & 1)) << 2;
 		sc->packet[0] |= (!(sc->buttons & 4)) << 1;
 		sc->packet[0] |= (!(sc->buttons & 2));
@@ -553,7 +549,6 @@ ams_read(struct cdev *dev, struct uio *uio, int flag)
 
 		sc->packet[7] = ~((uint8_t)(sc->buttons >> 3)) & 0x7f;
 
-
 		sc->last_buttons = sc->buttons;
 		sc->xdelta = 0;
 		sc->ydelta = 0;
@@ -570,11 +565,10 @@ ams_read(struct cdev *dev, struct uio *uio, int flag)
 
 	mtx_unlock(&sc->sc_mtx);
 
-	uiomove(outpacket,len,uio);
+	error = uiomove(outpacket,len,uio);
 
-	return (0);
+	return (error);
 }
-
 
 static int
 ams_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flag, 
@@ -612,12 +606,12 @@ ams_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flag,
 			sc->mode.packetsize = 5;
 			break;
 		}
-	
+
 		return EINVAL;
 	case MOUSE_GETLEVEL:
 		*(int *)addr = sc->mode.level;
 		break;
-	
+
 	case MOUSE_GETSTATUS: {
 		mousestatus_t *status = (mousestatus_t *) addr;
 
@@ -642,7 +636,6 @@ ams_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flag,
 		sc->last_buttons = sc->buttons;
 
 		mtx_unlock(&sc->sc_mtx);
-
 		break; }
 	default:
 		return ENOTTY;

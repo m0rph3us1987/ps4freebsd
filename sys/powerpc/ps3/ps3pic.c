@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright 2010 Nathan Whitehorn
  *
  * Redistribution and use in source and binary forms, with or without
@@ -21,8 +23,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -49,11 +49,11 @@ static int	ps3pic_probe(device_t);
 static int	ps3pic_attach(device_t);
 
 static void	ps3pic_dispatch(device_t, struct trapframe *);
-static void	ps3pic_enable(device_t, u_int, u_int);
-static void	ps3pic_eoi(device_t, u_int);
+static void	ps3pic_enable(device_t, u_int, u_int, void **);
+static void	ps3pic_eoi(device_t, u_int, void *);
 static void	ps3pic_ipi(device_t, u_int);
-static void	ps3pic_mask(device_t, u_int);
-static void	ps3pic_unmask(device_t, u_int);
+static void	ps3pic_mask(device_t, u_int, void *);
+static void	ps3pic_unmask(device_t, u_int, void *);
 
 struct ps3pic_softc {
 	volatile uint64_t *bitmap_thread0;
@@ -89,9 +89,7 @@ static driver_t ps3pic_driver = {
 	sizeof(struct ps3pic_softc)
 };
 
-static devclass_t ps3pic_devclass;
-
-DRIVER_MODULE(ps3pic, nexus, ps3pic_driver, ps3pic_devclass, 0, 0);
+DRIVER_MODULE(ps3pic, nexus, ps3pic_driver, 0, 0);
 
 static MALLOC_DEFINE(M_PS3PIC, "ps3pic", "PS3 PIC");
 
@@ -101,7 +99,7 @@ ps3pic_identify(driver_t *driver, device_t parent)
 	if (strcmp(installed_platform(), "ps3") != 0)
 		return;
 
-	if (device_find_child(parent, "ps3pic", -1) == NULL)
+	if (device_find_child(parent, "ps3pic", DEVICE_UNIT_ANY) == NULL)
 		BUS_ADD_CHILD(parent, 0, "ps3pic", 0);
 }
 
@@ -166,12 +164,13 @@ ps3pic_dispatch(device_t dev, struct trapframe *tf)
 	sc = device_get_softc(dev);
 
 	if (PCPU_GET(cpuid) == 0) {
-		bitmap = sc->bitmap_thread0[0];
+		bitmap = atomic_readandclear_64(&sc->bitmap_thread0[0]);
 		mask = sc->mask_thread0[0];
 	} else {
-		bitmap = sc->bitmap_thread1[0];
+		bitmap = atomic_readandclear_64(&sc->bitmap_thread1[0]);
 		mask = sc->mask_thread1[0];
 	}
+	powerpc_sync();
 
 	while ((irq = ffsl(bitmap & mask) - 1) != -1) {
 		bitmap &= ~(1UL << irq);
@@ -180,18 +179,18 @@ ps3pic_dispatch(device_t dev, struct trapframe *tf)
 }
 
 static void
-ps3pic_enable(device_t dev, u_int irq, u_int vector)
+ps3pic_enable(device_t dev, u_int irq, u_int vector, void **priv)
 {
 	struct ps3pic_softc *sc;
 
 	sc = device_get_softc(dev);
 	sc->sc_vector[irq] = vector;
 
-	ps3pic_unmask(dev, irq);
+	ps3pic_unmask(dev, irq, priv);
 }
 
 static void
-ps3pic_eoi(device_t dev, u_int irq)
+ps3pic_eoi(device_t dev, u_int irq, void *priv)
 {
 	uint64_t ppe;
 	int thread;
@@ -212,7 +211,7 @@ ps3pic_ipi(device_t dev, u_int cpu)
 }
 
 static void
-ps3pic_mask(device_t dev, u_int irq)
+ps3pic_mask(device_t dev, u_int irq, void *priv)
 {
 	struct ps3pic_softc *sc;
 	uint64_t ppe;
@@ -232,7 +231,7 @@ ps3pic_mask(device_t dev, u_int irq)
 }
 
 static void
-ps3pic_unmask(device_t dev, u_int irq)
+ps3pic_unmask(device_t dev, u_int irq, void *priv)
 {
 	struct ps3pic_softc *sc;
 	uint64_t ppe;

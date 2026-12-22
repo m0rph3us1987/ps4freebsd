@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 2003 Hidetoshi SHimokawa
  * Copyright (c) 1998-2002 Katsushi Kobayashi and Hidetoshi SHimokawa
  * All rights reserved.
@@ -31,10 +33,10 @@
  * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  * 
- * $FreeBSD$
  *
  */
 
+#include <sys/callout.h>
 #include <sys/taskqueue.h>
 
 typedef struct fwohci_softc {
@@ -42,13 +44,9 @@ typedef struct fwohci_softc {
 	bus_space_tag_t bst;
 	bus_space_handle_t bsh;
 	void *ih;
-#if defined(__DragonFly__) || __FreeBSD_version < 500000
-	void *ih_cam;
-	void *ih_bio;
-#endif
 	struct resource *bsr;
 	struct resource *irq_res;
-	struct fwohci_dbch{
+	struct fwohci_dbch {
 		u_int ndb;
 		u_int ndesc;
 		STAILQ_HEAD(, fwohcidb_tr) db_trq;
@@ -74,6 +72,8 @@ typedef struct fwohci_softc {
 	struct task fwohci_task_busreset;
 	struct task fwohci_task_sid;
 	struct task fwohci_task_dma;
+	struct callout sid_timeout_callout; /* fires if SID phase doesn't complete */
+	int sid_timeout_count;		    /* consecutive SID timeouts */
 	int cycle_lost;
 } fwohci_softc_t;
 

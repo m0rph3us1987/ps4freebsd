@@ -1,7 +1,4 @@
-# $FreeBSD$
-
 PROG=	reflect
-NO_MAN=
-WARNS?=	6
+MAN=
 
 .include <bsd.prog.mk>

@@ -1,4 +1,3 @@
-# $FreeBSD$
 ---
 debug.disablecwd
 bool
@@ -231,16 +230,6 @@ be turned on or off.
 See
 .Xr tuning 7 
 for more information.
-
----
-hw.bus.devctl_disable
-bool
-
-This can be used to turn off
-.Xr devctl 4
-when no
-.Xr devd 8 
-is running.
 
 ---
 hw.bus.devices
@@ -817,7 +806,7 @@ kern.ipc.nsfbufs
 kern.ipc.numopensockets
 
 ---
-kern.ipc.somaxconn
+kern.ipc.soacceptqueue
 int
 
 The maximum pending socket connection queue size.
@@ -1045,6 +1034,20 @@ is attempting to comply with.
 This is a read-only variable.
 
 ---
+kern.powercycle_on_panic
+bool
+
+In the event of a panic, this variable controls whether or not the
+system should try to power cycle instead of rebooting.
+
+---
+kern.poweroff_on_panic
+bool
+
+In the event of a panic, this variable controls whether or not the
+system should try to power off instead of rebooting.
+
+---
 kern.proc.all
 
 ---
@@ -1093,6 +1096,13 @@ line programs.
 kern.quantum
 
 ---
+kern.random.adaptors
+str
+
+Displays registered PRNG adaptors.
+This is a read-only variable.
+
+---
 kern.random.sys.burst
 
 ---
@@ -1109,21 +1119,6 @@ kern.random.sys.harvest.swi
 
 ---
 kern.random.sys.seeded
-
----
-kern.random.yarrow.bins
-
----
-kern.random.yarrow.fastthresh
-
----
-kern.random.yarrow.gengateinterval
-
----
-kern.random.yarrow.slowoverthresh
-
----
-kern.random.yarrow.slowthresh
 
 ---
 kern.randompid
@@ -1277,12 +1272,12 @@ bool
 Controls forwarding of source-routed IP packets.
 
 ---
-net.inet.ip.check_interface
+net.inet.ip.rfc1122_strong_es
 bool
 
 This
 .Nm 
-verifies that packets arrive on the correct interfaces.  
+verifies that the packet's IP destination address matches an address on the arrival interface.
 
 ---
 net.inet.ip.fastforwarding
@@ -1315,14 +1310,6 @@ net.inet.ip.intr_queue_drops
 net.inet.ip.intr_queue_maxlen
 
 ---
-net.inet.ip.keepfaith
-bool
-
-This is used in conjunction with 
-.Xr faithd 8
-to control the FAITH IPv6/v4 translator daemon.
-
----
 net.inet.ip.maxfragpackets
 
 ---
@@ -1334,37 +1321,6 @@ bool
 
 Controls the sending of ICMP redirects in response to unforwardable IP
 packets.
-
----
-net.inet.ip.rtexpire
-int
-
-Lifetime in seconds of protocol-cloned IP routes after the last
-reference drops (default one hour).  
-
----
-net.inet.ip.rtmaxcache
-int
-
-Trigger level of cached, unreferenced, protocol-cloned 
-routes which initiates dynamic adaptation.
-
----
-net.inet.ip.rtminexpire
-int
-
-See 
-.Xr inet 4
-for more information.
-
----
-net.inet.ip.sendsourcequench
-bool
-
-This 
-.Nm
-enables or disables the transmission of
-source quench packets.
 
 ---
 net.inet.ip.sourceroute
@@ -1438,54 +1394,7 @@ net.inet.tcp.getcred
 net.inet.tcp.icmp_may_rst
 
 ---
-net.inet.tcp.inflight_debug
-bool
-
-Control debugging for the
-.Va net.inet.tcp.inflight_enable
-.Nm .
-Please see the
-.Xr tuning 7
-man page for more information.
-
----
-net.inet.tcp.inflight_enable
-bool
-
-Turns on bandwidth delay product limiting for all
-TCP connections.  Please see the
-.Xr tuning 7
-man page for more information.
-
----
-net.inet.tcp.inflight_max
-bool
-
-.Em double check
-The maximum amount of data that may be queued for 
-bandwidth delay product limiting.
-
----
-net.inet.tcp.inflight_min
-bool
-
-.Em double check
-The minimum amount of data that may be queued for 
-bandwidth delay product limiting.
-
----
-net.inet.tcp.inflight_stab
-bool
-
-This parameter represents the maximal packets 
-added to the bandwidth delay product window
-calculation.  Changing this is not recommended.
-
----
 net.inet.tcp.isn_reseed_interval
-
----
-net.inet.tcp.local_slowstart_flightsize
 
 ---
 net.inet.tcp.log_in_vain
@@ -2227,9 +2136,6 @@ circumstances may stall processes and can therefore
 be turned off.
 
 ---
-vm.defer_swapspace_pageouts
-
----
 vm.disable_swapspace_pageouts
 
 ---
@@ -2257,9 +2163,6 @@ int
 
 Displays the number of swap devices available
 to the system.  This is a read-only variable.
-
----
-vm.pageout_algorithm
 
 ---
 vm.pageout_full_stats_interval

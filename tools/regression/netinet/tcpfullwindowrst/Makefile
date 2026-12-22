@@ -1,6 +1,4 @@
-# $FreeBSD$
-
 PROG=	tcpfullwindowrsttest
-NO_MAN=
+MAN=
 
 .include <bsd.prog.mk>

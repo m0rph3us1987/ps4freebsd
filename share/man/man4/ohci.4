@@ -22,9 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd June 23, 2005
+.Dd December 24, 2020
 .Dt OHCI 4
 .Os
 .Sh NAME
@@ -56,13 +54,23 @@ CMD Tech 670 (USB0670)
 CMD Tech 673 (USB0673)
 .It
 NVIDIA nForce3
-.It
-Sun PCIO-2 (RIO USB)
+.El
+.Sh SYSCTL VARIABLES
+The following variables are available as both
+.Xr sysctl 8
+variables and
+.Xr loader 8
+tunables:
+.Bl -tag -width indent
+.It Va hw.usb.ohci.debug
+Debug output level, where 0 is debugging disabled and larger values increase
+debug message verbosity.
+Default is 0.
 .El
 .Sh SEE ALSO
-.Xr xhci 4 ,
 .Xr ehci 4 ,
-.Xr uhci 4
+.Xr uhci 4 ,
+.Xr xhci 4
 .Sh HISTORY
 The
 .Nm
@@ -72,7 +80,7 @@ device driver first appeared in
 The
 .Nm
 driver was written by
-.An Lennart Augustsson Aq augustss@carlstedt.se
+.An Lennart Augustsson Aq Mt augustss@carlstedt.se
 for the
 .Nx
 project.

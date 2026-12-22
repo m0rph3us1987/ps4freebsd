@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Luoqi Chen <luoqi@freebsd.org>
  * Copyright (c) Peter Wemm <peter@netplex.com.au>
  * All rights reserved.
@@ -23,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef	_MACHINE_PCPU_H_
@@ -35,6 +35,7 @@
 #include <machine/tlb.h>
 
 struct pmap;
+struct pvo_entry;
 #define	CPUSAVE_LEN	9
 
 #define	PCPU_MD_COMMON_FIELDS						\
@@ -42,22 +43,33 @@ struct pmap;
 	struct pmap	*pc_curpmap;		/* current pmap */	\
 	struct thread	*pc_fputhread;		/* current fpu user */  \
 	struct thread	*pc_vecthread;		/* current vec user */  \
+	struct thread	*pc_htmthread;		/* current htm user */  \
 	uintptr_t	pc_hwref;					\
-	uint32_t	pc_pir;						\
 	int		pc_bsp;						\
 	volatile int	pc_awake;					\
 	uint32_t	pc_ipimask;					\
+	uint32_t	pc_flags;		/* cpu feature flags */ \
 	register_t	pc_tempsave[CPUSAVE_LEN];			\
 	register_t	pc_disisave[CPUSAVE_LEN];			\
-	register_t	pc_dbsave[CPUSAVE_LEN];
+	register_t	pc_dbsave[CPUSAVE_LEN];				\
+	void		*pc_restore;					\
+	vm_offset_t	pc_qmap_addr;
 
-#define PCPU_MD_AIM32_FIELDS
+#define PCPU_MD_AIM32_FIELDS						\
+	struct pvo_entry *qmap_pvo;					\
+	struct mtx	qmap_lock;					\
+	char		__pad[128];
 
 #define PCPU_MD_AIM64_FIELDS						\
-	struct slb	pc_slb[64];					\
-	struct slb	**pc_userslb;					\
-	register_t	pc_slbsave[18];					\
-	uint8_t		pc_slbstack[1024];
+	struct slb	slb[64];					\
+	struct slb	**userslb;					\
+	register_t	slbsave[18];					\
+	uint8_t		slbstack[1024];				\
+	struct pvo_entry *qmap_pvo;					\
+	struct mtx	qmap_lock;					\
+	uint64_t	opal_hmi_flags;					\
+	void		*dbstack;		/* KDB trap stack top */	\
+	char		__pad[1329];
 
 #ifdef __powerpc64__
 #define PCPU_MD_AIM_FIELDS	PCPU_MD_AIM64_FIELDS
@@ -65,18 +77,27 @@ struct pmap;
 #define PCPU_MD_AIM_FIELDS	PCPU_MD_AIM32_FIELDS
 #endif
 
+/* CPU feature flags, can be used for cached flow control. */
+#define	PC_FLAG_NOSRS		0x80000000
+
 #define	BOOKE_CRITSAVE_LEN	(CPUSAVE_LEN + 2)
-#define	BOOKE_TLB_MAXNEST	3
+#define	BOOKE_TLB_MAXNEST	4
 #define	BOOKE_TLB_SAVELEN	16
 #define	BOOKE_TLBSAVE_LEN	(BOOKE_TLB_SAVELEN * BOOKE_TLB_MAXNEST)
 
+#ifdef __powerpc64__
+#define	BOOKE_PCPU_PAD	901
+#else
+#define	BOOKE_PCPU_PAD	365
+#endif
 #define PCPU_MD_BOOKE_FIELDS						\
-	register_t	pc_booke_critsave[BOOKE_CRITSAVE_LEN];		\
-	register_t	pc_booke_mchksave[CPUSAVE_LEN];			\
-	register_t	pc_booke_tlbsave[BOOKE_TLBSAVE_LEN];		\
-	register_t	pc_booke_tlb_level;				\
-	uint32_t	*pc_booke_tlb_lock;				\
-	int		pc_tid_next;
+	register_t	critsave[BOOKE_CRITSAVE_LEN];		\
+	register_t	mchksave[CPUSAVE_LEN];			\
+	register_t	tlbsave[BOOKE_TLBSAVE_LEN];		\
+	register_t	tlb_level;				\
+	uintptr_t	*tlb_lock;				\
+	int		tid_next;					\
+	char		__pad[BOOKE_PCPU_PAD];
 
 /* Definitions for register offsets within the exception tmp save areas */
 #define	CPUSAVE_R27	0		/* where r27 gets saved */
@@ -90,6 +111,8 @@ struct pmap;
 #define	CPUSAVE_BOOKE_ESR	6	/* where SPR_ESR gets saved */
 #define	CPUSAVE_SRR0	7		/* where SRR0 gets saved */
 #define	CPUSAVE_SRR1	8		/* where SRR1 gets saved */
+#define	BOOKE_CRITSAVE_SRR0	9	/* where real SRR0 gets saved (critical) */
+#define	BOOKE_CRITSAVE_SRR1	10	/* where real SRR0 gets saved (critical) */
 
 /* Book-E TLBSAVE is more elaborate */
 #define TLBSAVE_BOOKE_LR	0
@@ -109,42 +132,43 @@ struct pmap;
 #define TLBSAVE_BOOKE_R30	14
 #define TLBSAVE_BOOKE_R31	15
 
-#ifndef COMPILING_LINT
-#ifdef AIM
 #define	PCPU_MD_FIELDS		\
 	PCPU_MD_COMMON_FIELDS	\
-	PCPU_MD_AIM_FIELDS
-#endif
-#ifdef E500
-#define	PCPU_MD_FIELDS		\
-	PCPU_MD_COMMON_FIELDS	\
-	PCPU_MD_BOOKE_FIELDS
-#endif
-#else
-#define	PCPU_MD_FIELDS		\
-	PCPU_MD_COMMON_FIELDS	\
-	PCPU_MD_AIM_FIELDS	\
-	PCPU_MD_BOOKE_FIELDS
-#endif
-/*
- * Catch-all for ports (e.g. lsof, used by gtop)
- */
-#ifndef PCPU_MD_FIELDS
-#define	PCPU_MD_FIELDS							\
-	int		pc_md_placeholder
-#endif
+	union {			\
+	    struct {		\
+		PCPU_MD_AIM_FIELDS	\
+	    } pc_aim;		\
+	    struct {		\
+		PCPU_MD_BOOKE_FIELDS	\
+	    } pc_booke;		\
+	}
 
 #ifdef _KERNEL
 
-#define pcpup	((struct pcpu *) powerpc_get_pcpup())
+static __inline struct pcpu *
+get_pcpu(void)
+{
+	struct pcpu *ret;
+
+	__asm __volatile("mfsprg %0, 0" : "=r"(ret));
+
+	return (ret);
+}
+
+#define pcpup	(get_pcpu())
+
+static __inline __pure2 struct thread *
+__curthread(void)
+{
+	struct thread *td;
 #ifdef __powerpc64__
-register struct thread *curthread_reg __asm("%r13");
+	__asm __volatile("mr %0,13" : "=r"(td));
 #else
-register struct thread *curthread_reg __asm("%r2");
+	__asm __volatile("mr %0,2" : "=r"(td));
 #endif
-#ifdef AIM /* Book-E not yet adapted */
-#define curthread	curthread_reg
-#endif
+	return (td);
+}
+#define curthread (__curthread())
 
 #define	PCPU_GET(member)	(pcpup->pc_ ## member)
 
@@ -153,7 +177,6 @@ register struct thread *curthread_reg __asm("%r2");
  * with respect to preemption.
  */
 #define	PCPU_ADD(member, value)	(pcpup->pc_ ## member += (value))
-#define	PCPU_INC(member)	PCPU_ADD(member, 1)
 #define	PCPU_PTR(member)	(&pcpup->pc_ ## member)
 #define	PCPU_SET(member,value)	(pcpup->pc_ ## member = (value))
 

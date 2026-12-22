@@ -1,6 +1,5 @@
 /*-
  * Copyright (c) 2009 The FreeBSD Foundation
- * All rights reserved.
  *
  * This software was developed by Ed Schouten under sponsorship from the
  * FreeBSD Foundation.
@@ -28,42 +27,26 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/endian.h>
 #include <sys/param.h>
+#include <sys/font.h>
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-struct file_mapping {
-	uint32_t	source;
-	uint16_t	destination;
-	uint16_t	length;
-} __packed;
-
-struct file_header {
-	uint8_t		magic[8];
-	uint8_t		width;
-	uint8_t		height;
-	uint16_t	nglyphs;
-	uint16_t	nmappings_normal;
-	uint16_t	nmappings_bold;
-} __packed;
-
 static int
-print_glyphs(struct file_header *fh)
+print_glyphs(struct font_header *fh)
 {
-	unsigned int gbytes, nglyphs, j, k, total;
+	unsigned int gbytes, glyph_count, j, k, total;
 	uint8_t *gbuf;
 
-	gbytes = howmany(fh->width, 8) * fh->height;
-	nglyphs = be16toh(fh->nglyphs);
+	gbytes = howmany(fh->fh_width, 8) * fh->fh_height;
+	glyph_count = be32toh(fh->fh_glyph_count);
 
-	printf("\nstatic uint8_t font_bytes[%u * %u] = {", nglyphs, gbytes);
-	total = nglyphs * gbytes;
+	printf("\nstatic uint8_t font_bytes[%u * %u] = {", glyph_count, gbytes);
+	total = glyph_count * gbytes;
 	gbuf = malloc(total);
 
 	if (fread(gbuf, total, 1, stdin) != 1) {
@@ -84,26 +67,23 @@ print_glyphs(struct file_header *fh)
 	return (0);
 }
 
+static const char *map_names[4] = {
+    "normal", "normal_right", "bold", "bold_right" };
+
 static int
-print_mappings(struct file_header *fh, int bold)
+print_mappings(struct font_header *fh, int map_index)
 {
-	struct file_mapping fm;
-	const char *name;
+	vfnt_map_t fm;
 	unsigned int nmappings, i, col = 0;
 
-	if (bold) {
-		nmappings = be16toh(fh->nmappings_bold);
-		name = "bold";
-	} else {
-		nmappings = be16toh(fh->nmappings_normal);
-		name = "normal";
-	}
+	
+	nmappings = be32toh(fh->fh_map_count[map_index]);
 
 	if (nmappings == 0)
 		return (0);
 
-	printf("\nstatic struct vt_font_map font_mapping_%s[%u] = {",
-	    name, nmappings);
+	printf("\nstatic vfnt_map_t font_mapping_%s[%u] = {",
+	    map_names[map_index], nmappings);
 
 	for (i = 0; i < nmappings; i++) {
 		if (fread(&fm, sizeof fm, 1, stdin) != 1) {
@@ -113,8 +93,8 @@ print_mappings(struct file_header *fh, int bold)
 
 		printf(col == 0 ? "\n\t" : " ");
 		printf("{ 0x%04x, 0x%04x, 0x%02x },",
-		    be32toh(fm.source), be16toh(fm.destination),
-		    be16toh(fm.length));
+		    be32toh(fm.vfm_src), be16toh(fm.vfm_dst),
+		    be16toh(fm.vfm_len));
 		col = (col + 1) % 2;
 	}
 
@@ -124,28 +104,30 @@ print_mappings(struct file_header *fh, int bold)
 }
 
 static int
-print_info(struct file_header *fh)
+print_info(struct font_header *fh)
 {
-	unsigned int nnormal, nbold;
+	unsigned int i;
 
 	printf(
 	    "\nstruct vt_font vt_font_default = {\n"
 	    "\t.vf_width\t\t= %u,\n"
 	    "\t.vf_height\t\t= %u,\n"
 	    "\t.vf_bytes\t\t= font_bytes,\n",
-	    fh->width, fh->height);
+	    fh->fh_width, fh->fh_height);
 
-	nnormal = be16toh(fh->nmappings_normal);
-	nbold = be16toh(fh->nmappings_bold);
-
-	if (nnormal != 0)
-		printf(
-		    "\t.vf_normal\t\t= font_mapping_normal,\n"
-		    "\t.vf_normal_length\t= %u,\n", nnormal);
-	if (nbold != 0)
-		printf(
-		    "\t.vf_bold\t\t= font_mapping_bold,\n"
-		    "\t.vf_bold_length\t\t= %u,\n", nbold);
+	printf("\t.vf_map\t\t\t= {\n");
+	for (i = 0; i < 4; i++) {
+		if (fh->fh_map_count[i] > 0)
+			printf("\t\t\t\t    font_mapping_%s,\n", map_names[i]);
+		else
+			printf("\t\t\t\t    NULL,\n");
+	}
+	printf("\t\t\t\t  },\n");
+	printf("\t.vf_map_count\t\t= { %u, %u, %u, %u },\n",
+	    be32toh(fh->fh_map_count[0]),
+	    be32toh(fh->fh_map_count[1]),
+	    be32toh(fh->fh_map_count[2]),
+	    be32toh(fh->fh_map_count[3]));
 	printf("\t.vf_refcount\t\t= 1,\n};\n");
 
 	return (0);
@@ -154,15 +136,15 @@ print_info(struct file_header *fh)
 int
 main(int argc __unused, char *argv[] __unused)
 {
-	struct file_header fh;
+	struct font_header fh;
 	unsigned int i;
 
 	if (fread(&fh, sizeof fh, 1, stdin) != 1) {
-		perror("file_header");
+		perror("font_header");
 		return (1);
 	}
 
-	if (memcmp(fh.magic, "VFNT 1.0", 8) != 0) {
+	if (memcmp(fh.fh_magic, "VFNT0002", 8) != 0) {
 		fprintf(stderr, "Bad magic\n");
 		return (1);
 	}

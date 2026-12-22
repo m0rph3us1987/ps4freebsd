@@ -24,8 +24,6 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"	$FreeBSD$
-.\"
 .\" The following commands are required for all man pages.
 .Dd January 26, 2010
 .Dt GSS_INQUIRE_CONTEXT 3 PRM
@@ -55,7 +53,7 @@ The caller must already have obtained a handle that refers to the
 context,
 although the context need not be fully established.
 .Sh PARAMETERS
-.Bl -tag
+.Bl -tag -width ".It locally_initiated"
 .It minor_status
 Mechanism specific status code.
 .It context_handle
@@ -229,20 +227,20 @@ Specify
 if not required.
 .El
 .Sh RETURN VALUES
-.Bl -tag
+.Bl -tag -width ".It GSS_S_NO_CONTEXT"
 .It GSS_S_COMPLETE
 Successful completion
 .It GSS_S_NO_CONTEXT
 The referenced context could not be accessed
 .El
 .Sh SEE ALSO
-.Xr gss_release_name 3 ,
-.Xr gss_init_sec_context 3 ,
-.Xr gss_wrap 3 ,
+.Xr gss_export_sec_context 3 ,
 .Xr gss_get_mic 3 ,
-.Xr gss_export_sec_context 3
+.Xr gss_init_sec_context 3 ,
+.Xr gss_release_name 3 ,
+.Xr gss_wrap 3
 .Sh STANDARDS
-.Bl -tag
+.Bl -tag -width ".It RFC 2743"
 .It RFC 2743
 Generic Security Service Application Program Interface Version 2, Update 1
 .It RFC 2744

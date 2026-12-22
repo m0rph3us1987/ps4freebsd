@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2013-2014 Qlogic Corporation
  * All rights reserved.
  *
@@ -23,8 +25,6 @@
  *  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  *  POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -94,7 +94,6 @@ struct qla_tx_buf {
 typedef struct qla_tx_buf qla_tx_buf_t;
 
 struct qla_tx_ring {
-
 	volatile struct {
 		uint32_t	wq_dma:1,
 				privb_dma:1;
@@ -117,7 +116,7 @@ struct qla_tx_ring {
 
 	uint32_t		*txr_cons_vaddr;
 	bus_addr_t		txr_cons_paddr;
-	
+
 	volatile uint32_t	txr_free; /* # of free entries in tx ring */
 	volatile uint32_t	txr_next; /* # next available tx ring entry */
 	volatile uint32_t	txr_done;
@@ -144,7 +143,6 @@ typedef struct qla_tx_ring qla_tx_ring_t;
 
 #define QLA_LGBQ_AND_TABLE_SIZE	\
 	((QLA_LBQ_SIZE + PAGE_SIZE + (PAGE_SIZE - 1)) & ~(PAGE_SIZE - 1))
-
 
 /* Please note that Small Buffer size is determined by max mtu size */
 #define QLA_NUM_SMB_ENTRIES	NUM_RX_DESCRIPTORS
@@ -220,7 +218,6 @@ struct qla_rx_ring {
 };
 typedef struct qla_rx_ring qla_rx_ring_t;
 
-
 #define QLA_WATCHDOG_CALLOUT_TICKS	1
 
 /*
@@ -237,7 +234,7 @@ typedef struct _qla_mcast {
 #define QLA_PAGE_SIZE		4096
 
 /*
- * Adapter structure contains the hardware independant information of the
+ * Adapter structure contains the hardware independent information of the
  * pci function.
  */
 struct qla_host {
@@ -284,7 +281,7 @@ struct qla_host {
 	bus_dma_tag_t           parent_tag;
 
 	/* interface to o.s */
-	struct ifnet		*ifp;
+	if_t ifp;
 
 	struct ifmedia		media;
 	uint16_t		max_frame_size;
@@ -324,7 +321,7 @@ struct qla_host {
 	uint8_t			mac_addr[ETHER_ADDR_LEN];
 	uint32_t		nmcast;
 	qla_mcast_t		mcast[Q8_MAX_NUM_MULTICAST_ADDRS];
-	
+
 	/* Link Related */
         uint8_t			link_up;
 	uint32_t		link_status;
@@ -356,16 +353,16 @@ struct qla_host {
 	/* mpi dump related */
 	qla_dma_t		mpi_dma;
 	qla_dma_t		rss_dma;
-	
+
 };
 typedef struct qla_host qla_host_t;
 
 /* note that align has to be a power of 2 */
-#define QL_ALIGN(size, align) (size + (align - 1)) & ~(align - 1);
+#define QL_ALIGN(size, align) (((size) + ((align) - 1)) & (~((align) - 1)))
 #define QL_MIN(x, y) ((x < y) ? x : y)
 
 #define QL_RUNNING(ifp) \
-		((ifp->if_drv_flags & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) == \
+		((if_getdrvflags(ifp) & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) == \
 			IFF_DRV_RUNNING)
 
 /* Return 0, if identical, else 1 */

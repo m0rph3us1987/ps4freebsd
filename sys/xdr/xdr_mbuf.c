@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Isilon Inc http://www.isilon.com/
  * Authors: Doug Rabson <dfr@rabson.org>
  * Developed with Red Inc: Alfred Perlstein <alfred@freebsd.org>
@@ -25,9 +27,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/malloc.h>
@@ -41,20 +40,22 @@ static bool_t xdrmbuf_getlong(XDR *, long *);
 static bool_t xdrmbuf_putlong(XDR *, const long *);
 static bool_t xdrmbuf_getbytes(XDR *, char *, u_int);
 static bool_t xdrmbuf_putbytes(XDR *, const char *, u_int);
+static bool_t xdrmbuf_putmbuf(XDR *, struct mbuf *);
 /* XXX: w/64-bit pointers, u_int not enough! */
 static u_int xdrmbuf_getpos(XDR *);
 static bool_t xdrmbuf_setpos(XDR *, u_int);
 static int32_t *xdrmbuf_inline(XDR *, u_int);
 
 static const struct	xdr_ops xdrmbuf_ops = {
-	xdrmbuf_getlong,
-	xdrmbuf_putlong,
-	xdrmbuf_getbytes,
-	xdrmbuf_putbytes,
-	xdrmbuf_getpos,
-	xdrmbuf_setpos,
-	xdrmbuf_inline,
-	xdrmbuf_destroy
+	.x_getlong =	xdrmbuf_getlong,
+	.x_putlong =	xdrmbuf_putlong,
+	.x_getbytes =	xdrmbuf_getbytes,
+	.x_putbytes =	xdrmbuf_putbytes,
+	.x_putmbuf =	xdrmbuf_putmbuf,
+	.x_getpostn =	xdrmbuf_getpos,
+	.x_setpostn =	xdrmbuf_setpos,
+	.x_inline =	xdrmbuf_inline,
+	.x_destroy =	xdrmbuf_destroy,
 };
 
 /*
@@ -79,25 +80,27 @@ xdrmbuf_create(XDR *xdrs, struct mbuf *m, enum xdr_op op)
 	}
 }
 
-void
-xdrmbuf_append(XDR *xdrs, struct mbuf *madd)
+/*
+ * Append mbuf.  Always succeds and we own mbuf.
+ */
+static bool_t
+xdrmbuf_putmbuf(XDR *xdrs, struct mbuf *madd)
 {
 	struct mbuf *m;
 
-	KASSERT(xdrs->x_ops == &xdrmbuf_ops && xdrs->x_op == XDR_ENCODE,
-	    ("xdrmbuf_append: invalid XDR stream"));
-
 	if (m_length(madd, NULL) == 0) {
 		m_freem(madd);
-		return;
+		return (TRUE);
 	}
-	
+
 	m = (struct mbuf *) xdrs->x_private;
 	m->m_next = madd;
 
 	m = m_last(madd);
 	xdrs->x_private = m;
 	xdrs->x_handy = m->m_len;
+
+	return (TRUE);
 }
 
 struct mbuf *
@@ -123,7 +126,7 @@ xdrmbuf_getall(XDR *xdrs)
 	if (m)
 		m_adj(m, xdrs->x_handy);
 	else
-		MGET(m, M_WAITOK, MT_DATA);
+		m = m_get(M_WAITOK, MT_DATA);
 	return (m);
 }
 
@@ -148,7 +151,8 @@ xdrmbuf_getlong(XDR *xdrs, long *lp)
 	if (p) {
 		t = *p;
 	} else {
-		xdrmbuf_getbytes(xdrs, (char *) &t, sizeof(int32_t));
+		if (!xdrmbuf_getbytes(xdrs, (char *) &t, sizeof(int32_t)))
+			return (FALSE);
 	}
 
 	*lp = ntohl(t);
@@ -156,9 +160,7 @@ xdrmbuf_getlong(XDR *xdrs, long *lp)
 }
 
 static bool_t
-xdrmbuf_putlong(xdrs, lp)
-	XDR *xdrs;
-	const long *lp;
+xdrmbuf_putlong(XDR *xdrs, const long *lp)
 {
 	int32_t *p;
 	int32_t t = htonl(*lp);
@@ -204,7 +206,7 @@ xdrmbuf_getbytes(XDR *xdrs, char *addr, u_int len)
 			xdrs->x_handy = 0;
 		}
 	}
-	
+
 	return (TRUE);
 }
 
@@ -228,9 +230,10 @@ xdrmbuf_putbytes(XDR *xdrs, const char *addr, u_int len)
 
 		if (xdrs->x_handy == m->m_len && M_TRAILINGSPACE(m) == 0) {
 			if (!m->m_next) {
-				MGET(n, M_TRYWAIT, m->m_type);
 				if (m->m_flags & M_EXT)
-					MCLGET(n, M_TRYWAIT);
+					n = m_getcl(M_WAITOK, m->m_type, 0);
+				else
+					n = m_get(M_WAITOK, m->m_type);
 				m->m_next = n;
 			}
 			m = m->m_next;
@@ -238,7 +241,7 @@ xdrmbuf_putbytes(XDR *xdrs, const char *addr, u_int len)
 			xdrs->x_handy = 0;
 		}
 	}
-	
+
 	return (TRUE);
 }
 

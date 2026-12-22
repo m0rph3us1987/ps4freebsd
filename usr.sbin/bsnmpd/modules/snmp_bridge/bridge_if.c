@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Shteryana Shopova <syrinx@FreeBSD.org>
  * All rights reserved.
  *
@@ -25,8 +27,6 @@
  *
  * Bridge MIB implementation for SNMPd.
  * Bridge interface objects.
- *
- * $FreeBSD$
  */
 
 #include <sys/queue.h>
@@ -48,6 +48,7 @@
 #include <bsnmp/snmpmod.h>
 #include <bsnmp/snmp_mibII.h>
 
+#define	SNMPTREE_TYPES
 #include "bridge_tree.h"
 #include "bridge_snmp.h"
 #include "bridge_oid.h"
@@ -356,7 +357,7 @@ bridge_get_time_since_tc(struct bridge_if *bif, uint32_t *ticks)
 
 	if (gettimeofday(&ct, NULL) < 0) {
 		syslog(LOG_ERR, "bridge get time since last TC:"
-		    "getttimeofday failed: %s", strerror(errno));
+		    "gettimeofday failed: %s", strerror(errno));
 		return (-1);
 	}
 
@@ -378,7 +379,7 @@ bridge_get_time_since_tc(struct bridge_if *bif, uint32_t *ticks)
  * Return:
  * 1, if successful
  * 0, if the interface was deleted
- * -1, error occured while fetching the info from the kernel.
+ * -1, error occurred while fetching the info from the kernel.
  */
 static int
 bridge_update_bif(struct bridge_if *bif)
@@ -433,7 +434,7 @@ bridge_update_bif(struct bridge_if *bif)
 }
 
 /*
- * Update all bridge interfaces' ports only - 
+ * Update all bridge interfaces' ports only -
  * make sure each bridge interface exists first.
  */
 void

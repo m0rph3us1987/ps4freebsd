@@ -24,9 +24,7 @@
 .\" ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd October 19, 2009
+.Dd October 31, 2025
 .Dt HIFN 4
 .Os
 .Sh NAME
@@ -48,6 +46,11 @@ module at boot time, place the following line in
 .Bd -literal -offset indent
 hifn_load="YES"
 .Ed
+.Sh DEPRECATION NOTICE
+The
+.Nm
+driver is deprecated and is scheduled for removal in
+.Fx 16.0 .
 .Sh DESCRIPTION
 The
 .Nm
@@ -56,9 +59,9 @@ driver supports various cards containing the Hifn 7751, 7951,
 .Pp
 The
 .Nm
-driver registers itself to accelerate DES, Triple-DES,
-AES (7955 and 7956 only), ARC4, MD5,
-MD5-HMAC, SHA1, and SHA1-HMAC operations for
+driver registers itself to accelerate
+AES (7955 and 7956 only),
+SHA1, and SHA1-HMAC operations for
 .Xr ipsec 4
 and
 .Xr crypto 4 .
@@ -101,11 +104,11 @@ See
 Contains a 7955 and supports symmetric and random number operations.
 .El
 .Sh SEE ALSO
-.Xr crypt 3 ,
 .Xr crypto 4 ,
 .Xr intro 4 ,
 .Xr ipsec 4 ,
 .Xr random 4 ,
+.Xr crypto 7 ,
 .Xr crypto 9
 .Sh HISTORY
 The

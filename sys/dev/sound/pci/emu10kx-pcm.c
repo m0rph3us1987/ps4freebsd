@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Cameron Grant <gandalf@vilnya.demon.co.uk>
  * Copyright (c) 2003-2007 Yuriy Tsibizov <yuriy.tsibizov@gfk.ru>
  * All rights reserved.
@@ -23,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -43,7 +43,6 @@
 #include "opt_snd.h"
 #endif
 
-#include <dev/sound/chip.h>
 #include <dev/sound/pcm/sound.h>
 #include <dev/sound/pcm/ac97.h>
 
@@ -91,7 +90,7 @@ struct emu_pcm_rchinfo {
 #endif
 
 struct emu_pcm_info {
-	struct mtx		*lock;
+	struct mtx		lock;
 	device_t		dev;		/* device information */
 	struct emu_sc_info 	*card;
 	struct emu_pcm_pchinfo	pch[MAX_CHANNELS];	/* hardware channels */
@@ -113,7 +112,6 @@ struct emu_pcm_info {
 	int			mch_disabled;
 	unsigned int		emu10k1_volcache[2][2];
 };
-
 
 static uint32_t emu_rfmt_adc[] = {
 	SND_FORMAT(AFMT_S16_LE, 1, 0),
@@ -261,11 +259,12 @@ emu_dspmixer_uninit(struct snd_mixer *m)
 
 	/* drop submixer for AC97 codec */
 	sc = mix_getdevinfo(m);
-	if (sc->sm != NULL)
+	if (sc->sm != NULL) {
 		err = mixer_delete(sc->sm);
 		if (err)
 			return (err);
 		sc->sm = NULL;
+	}
 	return (0);
 }
 
@@ -389,19 +388,19 @@ emu_dspmixer_set(struct snd_mixer *m, unsigned dev, unsigned left, unsigned righ
 	return  (0);
 }
 
-static u_int32_t
-emu_dspmixer_setrecsrc(struct snd_mixer *m, u_int32_t src)
+static uint32_t
+emu_dspmixer_setrecsrc(struct snd_mixer *m, uint32_t src)
 {
 	struct emu_pcm_info *sc;
 	int i;
-	u_int32_t recmask;
+	uint32_t recmask;
 	int	input[8];
 
 	sc = mix_getdevinfo(m);
 	recmask = 0;
 	for (i=0; i < 8; i++)
 		input[i]=0;
-	
+
 	if (sc->sm != NULL)
 		if ((src & sc->ac97_recdevs) !=0)
 			if (mix_setrecsrc(sc->sm, src & sc->ac97_recdevs) == 0) {
@@ -453,7 +452,7 @@ emu_dspmixer_setrecsrc(struct snd_mixer *m, u_int32_t src)
 
 	emumix_set_volume(sc->card, M_IN6_REC_L, input[6] == 1 ? 100 : 0);
 	emumix_set_volume(sc->card, M_IN6_REC_R, input[6] == 1 ? 100 : 0);
-	
+
 	/* XXX check for K1/k2 differences? */
 	if ((src & (1 << SOUND_MIXER_PCM)) == (1 << SOUND_MIXER_PCM)) {
 		emumix_set_volume(sc->card, M_FX0_REC_L, emumix_get_volume(sc->card, M_FX0_FRONT_L));
@@ -490,8 +489,8 @@ emu_efxmixer_set(struct snd_mixer *m, unsigned dev, unsigned left, unsigned righ
 	return  (0);
 }
 
-static u_int32_t
-emu_efxmixer_setrecsrc(struct snd_mixer *m __unused, u_int32_t src __unused)
+static uint32_t
+emu_efxmixer_setrecsrc(struct snd_mixer *m __unused, uint32_t src __unused)
 {
 	return (SOUND_MASK_MONITOR);
 }
@@ -681,7 +680,6 @@ static kobj_method_t emu_ac97_methods[] = {
 };
 AC97_DECLARE(emu_ac97);
 
-
 static int
 emu_k1_recval(int speed)
 {
@@ -713,7 +711,6 @@ emupchan_init(kobj_t obj __unused, void *devinfo, struct snd_dbuf *b, struct pcm
 
 	KASSERT(dir == PCMDIR_PLAY, ("emupchan_init: bad direction"));
 	KASSERT(sc->card != NULL, ("empchan_init: no soundcard"));
-
 
 	if (sc->pnum >= MAX_CHANNELS)
 		return (NULL);
@@ -771,13 +768,30 @@ emupchan_setblocksize(kobj_t obj __unused, void *c_devinfo, uint32_t blocksize)
 {
 	struct emu_pcm_pchinfo *ch = c_devinfo;
 	struct emu_pcm_info *sc = ch->pcm;
+	uint32_t blkcnt;
 
-	if (blocksize > ch->pcm->bufsz)
-		blocksize = ch->pcm->bufsz;
-	snd_mtxlock(sc->lock);
+	/*
+	 * The channel always plays the whole EMU_PLAY_BUFSZ buffer, so the
+	 * blocks have to cover it exactly, or the part they do not cover is
+	 * "played" without ever being written to.
+	 *
+	 * sndbuf_resize() needs at least two blocks, so a block can be at most
+	 * half the buffer's size. The block count has to be a power of two as
+	 * well, because only then does the division come out exact.
+	 */
+	if (blocksize == 0 || blocksize > EMU_PLAY_BUFSZ / 2)
+		blocksize = EMU_PLAY_BUFSZ / 2;
+	blkcnt = 1 << (fls(EMU_PLAY_BUFSZ / blocksize) - 1);
+	blocksize = EMU_PLAY_BUFSZ / blkcnt;
+
+	if (sndbuf_resize(ch->buffer, blkcnt, blocksize) != 0)
+		return (0);
+
+	mtx_lock(&sc->lock);
 	ch->blksz = blocksize;
-	emu_timer_set(sc->card, ch->timer, ch->blksz / sndbuf_getalign(ch->buffer));
-	snd_mtxunlock(sc->lock);
+	emu_timer_set(sc->card, ch->timer, ch->blksz / ch->buffer->align);
+	mtx_unlock(&sc->lock);
+
 	return (ch->blksz);
 }
 
@@ -790,7 +804,7 @@ emupchan_trigger(kobj_t obj __unused, void *c_devinfo, int go)
 	if (!PCMTRIG_COMMON(go))
 		return (0);
 
-	snd_mtxlock(sc->lock); /* XXX can we trigger on parallel threads ? */
+	mtx_lock(&sc->lock); /* XXX can we trigger on parallel threads ? */
 	if (go == PCMTRIG_START) {
 		emu_vsetup(ch->master, ch->fmt, ch->spd);
 		if (AFMT_CHANNEL(ch->fmt) > 1)
@@ -798,13 +812,14 @@ emupchan_trigger(kobj_t obj __unused, void *c_devinfo, int go)
 		else
 			emu_vroute(sc->card, &(sc->rt_mono), ch->master);
 		emu_vwrite(sc->card, ch->master);
-		emu_timer_set(sc->card, ch->timer, ch->blksz / sndbuf_getalign(ch->buffer));
+		emu_timer_set(sc->card, ch->timer, ch->blksz /
+		    ch->buffer->align);
 		emu_timer_enable(sc->card, ch->timer, 1);
 	}
 	/* PCM interrupt handler will handle PCMTRIG_STOP event */
 	ch->run = (go == PCMTRIG_START) ? 1 : 0;
 	emu_vtrigger(sc->card, ch->master, ch->run);
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 	return (0);
 }
 
@@ -881,7 +896,7 @@ emurchan_init(kobj_t obj __unused, void *devinfo, struct snd_dbuf *b, struct pcm
 		return (NULL);
 	else {
 		ch->timer = emu_timer_create(sc->card);
-		emu_wrptr(sc->card, 0, ch->basereg, sndbuf_getbufaddr(ch->buffer));
+		emu_wrptr(sc->card, 0, ch->basereg, ch->buffer->buf_addr);
 		emu_wrptr(sc->card, 0, ch->sizereg, 0);	/* off */
 		return (ch);
 	}
@@ -933,7 +948,8 @@ emurchan_setblocksize(kobj_t obj __unused, void *c_devinfo, uint32_t blocksize)
 	 * (and use) timer interrupts. Otherwise channel will be marked dead.
 	 */
 	if (ch->blksz < (ch->pcm->bufsz / 2)) {
-		emu_timer_set(sc->card, ch->timer, ch->blksz / sndbuf_getalign(ch->buffer));
+		emu_timer_set(sc->card, ch->timer, ch->blksz /
+		    ch->buffer->align);
 		emu_timer_enable(sc->card, ch->timer, 1);
 	} else {
 		emu_timer_enable(sc->card, ch->timer, 0);
@@ -971,7 +987,7 @@ emurchan_trigger(kobj_t obj __unused, void *c_devinfo, int go)
 		sz = EMU_RECBS_BUFSIZE_4096;
 	}
 
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	switch (go) {
 	case PCMTRIG_START:
 		ch->run = 1;
@@ -1000,7 +1016,7 @@ emurchan_trigger(kobj_t obj __unused, void *c_devinfo, int go)
 	default:
 		break;
 	}
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 	return (0);
 }
@@ -1062,7 +1078,7 @@ emufxrchan_init(kobj_t obj __unused, void *devinfo, struct snd_dbuf *b, struct p
 	if (sndbuf_alloc(ch->buffer, emu_gettag(sc->card), 0, sc->bufsz) != 0)
 		return (NULL);
 	else {
-		emu_wrptr(sc->card, 0, ch->basereg, sndbuf_getbufaddr(ch->buffer));
+		emu_wrptr(sc->card, 0, ch->basereg, ch->buffer->buf_addr);
 		emu_wrptr(sc->card, 0, ch->sizereg, 0);	/* off */
 		return (ch);
 	}
@@ -1131,7 +1147,7 @@ emufxrchan_trigger(kobj_t obj __unused, void *c_devinfo, int go)
 		sz = EMU_RECBS_BUFSIZE_4096;
 	}
 
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	switch (go) {
 	case PCMTRIG_START:
 		ch->run = 1;
@@ -1170,7 +1186,7 @@ emufxrchan_trigger(kobj_t obj __unused, void *c_devinfo, int go)
 	default:
 		break;
 	}
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 	return (0);
 }
@@ -1226,7 +1242,6 @@ static kobj_method_t emufxrchan_methods[] = {
 };
 CHANNEL_DECLARE(emufxrchan);
 
-
 static uint32_t
 emu_pcm_intr(void *pcm, uint32_t stat)
 {
@@ -1236,24 +1251,24 @@ emu_pcm_intr(void *pcm, uint32_t stat)
 
 	ack = 0;
 
-	snd_mtxlock(sc->lock);
-	
+	mtx_lock(&sc->lock);
+
 	if (stat & EMU_IPR_INTERVALTIMER) {
 		ack |= EMU_IPR_INTERVALTIMER;
 		for (i = 0; i < MAX_CHANNELS; i++)
 			if (sc->pch[i].channel) {
 				if (sc->pch[i].run == 1) {
-					snd_mtxunlock(sc->lock);
+					mtx_unlock(&sc->lock);
 					chn_intr(sc->pch[i].channel);
-					snd_mtxlock(sc->lock);
+					mtx_lock(&sc->lock);
 				} else
 					emu_timer_enable(sc->card, sc->pch[i].timer, 0);
 			}
 		/* ADC may install timer to get low-latency interrupts */
 		if ((sc->rch_adc.channel) && (sc->rch_adc.run)) {
-			snd_mtxunlock(sc->lock);
+			mtx_unlock(&sc->lock);
 			chn_intr(sc->rch_adc.channel);
-			snd_mtxlock(sc->lock);
+			mtx_lock(&sc->lock);
 		}
 		/*
 		 * EFX does not use timer, because it will fill
@@ -1261,25 +1276,24 @@ emu_pcm_intr(void *pcm, uint32_t stat)
 		 */
 	}
 
-
 	if (stat & (EMU_IPR_ADCBUFFULL | EMU_IPR_ADCBUFHALFFULL)) {
 		ack |= stat & (EMU_IPR_ADCBUFFULL | EMU_IPR_ADCBUFHALFFULL);
 		if (sc->rch_adc.channel) {
-			snd_mtxunlock(sc->lock);
+			mtx_unlock(&sc->lock);
 			chn_intr(sc->rch_adc.channel);
-			snd_mtxlock(sc->lock);
+			mtx_lock(&sc->lock);
 		}
 	}
 
 	if (stat & (EMU_IPR_EFXBUFFULL | EMU_IPR_EFXBUFHALFFULL)) {
 		ack |= stat & (EMU_IPR_EFXBUFFULL | EMU_IPR_EFXBUFHALFFULL);
 		if (sc->rch_efx.channel) {
-			snd_mtxunlock(sc->lock);
+			mtx_unlock(&sc->lock);
 			chn_intr(sc->rch_efx.channel);
-			snd_mtxlock(sc->lock);
+			mtx_lock(&sc->lock);
 		}
 	}
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 	return (ack);
 }
@@ -1300,17 +1314,11 @@ emu_pcm_uninit(struct emu_pcm_info *sc __unused)
 static int
 emu_pcm_probe(device_t dev)
 {
-	uintptr_t func, route, r;
+	uintptr_t route;
 	const char *rt;
-	char buffer[255];
-
-	r = BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_FUNC, &func);
-
-	if (func != SCF_PCM)
-		return (ENXIO);
 
 	rt = "UNKNOWN";
-	r = BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_ROUTE, &route);
+	BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_ROUTE, &route);
 	switch (route) {
 	case RT_FRONT:
 		rt = "front";
@@ -1332,8 +1340,7 @@ emu_pcm_probe(device_t dev)
 		break;
 	}
 
-	snprintf(buffer, 255, "EMU10Kx DSP %s PCM interface", rt);
-	device_set_desc_copy(dev, buffer);
+	device_set_descf(dev, "EMU10Kx DSP %s PCM interface", rt);
 	return (0);
 }
 
@@ -1344,7 +1351,7 @@ emu_pcm_attach(device_t dev)
 	unsigned int i;
 	char status[SND_STATUSLEN];
 	uint32_t inte, ipr;
-	uintptr_t route, r, ivar;
+	uintptr_t route, ivar;
 
 	sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
 	sc->card = (struct emu_sc_info *)(device_get_softc(device_get_parent(dev)));
@@ -1354,13 +1361,14 @@ emu_pcm_attach(device_t dev)
 		return (ENXIO);
 	}
 
-	sc->lock = snd_mtxcreate(device_get_nameunit(dev), "snd_emu10kx pcm softc");
+	mtx_init(&sc->lock, device_get_nameunit(dev), "snd_emu10kx pcm softc",
+	    MTX_DEF);
 	sc->dev = dev;
 
-	r = BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_ISEMU10K1, &ivar);
+	BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_ISEMU10K1, &ivar);
 	sc->is_emu10k1 = ivar ? 1 : 0;
 
-	r = BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_MCH_DISABLED, &ivar);
+	BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_MCH_DISABLED, &ivar);
 	sc->mch_disabled = ivar ? 1 : 0;
 
 	sc->codec = NULL;
@@ -1383,8 +1391,9 @@ emu_pcm_attach(device_t dev)
 	sc->emu10k1_volcache[1][0] = 75;
 	sc->emu10k1_volcache[0][1] = 75;
 	sc->emu10k1_volcache[1][1] = 75;
-	r = BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_ROUTE, &route);
+	BUS_READ_IVAR(device_get_parent(dev), dev, EMU_VAR_ROUTE, &route);
 	sc->route = route;
+	pcm_init(dev, sc);
 	switch (route) {
 	case RT_FRONT:
 		sc->rt.amounts_left[0] = 0xff;
@@ -1466,10 +1475,6 @@ emu_pcm_attach(device_t dev)
 	pcm_setflags(dev, pcm_getflags(dev) | SD_F_MPSAFE);
 
 	/* XXX we should better get number of available channels from parent */
-	if (pcm_register(dev, sc, (route == RT_FRONT) ? MAX_CHANNELS : 1, (route == RT_FRONT) ? 1 : 0)) {
-		device_printf(dev, "can't register PCM channels!\n");
-		goto bad;
-	}
 	sc->pnum = 0;
 	if (route != RT_MCHRECORD)
 		pcm_addchan(dev, PCMDIR_PLAY, &emupchan_class, sc);
@@ -1481,16 +1486,17 @@ emu_pcm_attach(device_t dev)
 	if (route == RT_MCHRECORD)
 		pcm_addchan(dev, PCMDIR_REC, &emufxrchan_class, sc);
 
-	snprintf(status, SND_STATUSLEN, "on %s", device_get_nameunit(device_get_parent(dev)));
-	pcm_setstatus(dev, status);
+	snprintf(status, SND_STATUSLEN, "on %s",
+	    device_get_nameunit(device_get_parent(dev)));
+	if (pcm_register(dev, status))
+		goto bad;
 
 	return (0);
 
 bad:
 	if (sc->codec)
 		ac97_destroy(sc->codec);
-	if (sc->lock)
-		snd_mtxfree(sc->lock);
+	mtx_destroy(&sc->lock);
 	free(sc, M_DEVBUF);
 	return (ENXIO);
 }
@@ -1509,8 +1515,7 @@ emu_pcm_detach(device_t dev)
 
 	emu_pcm_uninit(sc);
 
-	if (sc->lock)
-		snd_mtxfree(sc->lock);
+	mtx_destroy(&sc->lock);
 	free(sc, M_DEVBUF);
 
 	return (0);
@@ -1520,7 +1525,8 @@ static device_method_t emu_pcm_methods[] = {
 	DEVMETHOD(device_probe, emu_pcm_probe),
 	DEVMETHOD(device_attach, emu_pcm_attach),
 	DEVMETHOD(device_detach, emu_pcm_detach),
-	{0, 0}
+
+	DEVMETHOD_END
 };
 
 static driver_t emu_pcm_driver = {
@@ -1531,7 +1537,7 @@ static driver_t emu_pcm_driver = {
 	0,
 	NULL
 };
-DRIVER_MODULE(snd_emu10kx_pcm, emu10kx, emu_pcm_driver, pcm_devclass, 0, 0);
+DRIVER_MODULE(snd_emu10kx_pcm, emu10kx, emu_pcm_driver, 0, 0);
 MODULE_DEPEND(snd_emu10kx_pcm, snd_emu10kx, SND_EMU10KX_MINVER, SND_EMU10KX_PREFVER, SND_EMU10KX_MAXVER);
 MODULE_DEPEND(snd_emu10kx_pcm, sound, SOUND_MINVER, SOUND_PREFVER, SOUND_MAXVER);
 MODULE_VERSION(snd_emu10kx_pcm, SND_EMU10KX_PREFVER);

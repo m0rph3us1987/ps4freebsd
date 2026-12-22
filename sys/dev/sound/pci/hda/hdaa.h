@@ -1,4 +1,6 @@
-/*-7
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Stephane E. Potvin <sepotvin@videotron.ca>
  * Copyright (c) 2006 Ariff Abdullah <ariff@FreeBSD.org>
  * Copyright (c) 2008-2012 Alexander Motin <mav@FreeBSD.org>
@@ -24,8 +26,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -56,7 +56,7 @@
 #define HDAA_QUIRK_IVREF100	(1 << 28)
 #define HDAA_QUIRK_OVREF50	(1 << 29)
 #define HDAA_QUIRK_OVREF80	(1 << 30)
-#define HDAA_QUIRK_OVREF100	(1 << 31)
+#define HDAA_QUIRK_OVREF100	(1U << 31)
 
 #define HDAA_QUIRK_IVREF	(HDAA_QUIRK_IVREF50 | HDAA_QUIRK_IVREF80 | \
 						HDAA_QUIRK_IVREF100)
@@ -105,7 +105,7 @@ struct hdaa_widget {
 	uint32_t ossmask;
 	int unsol;
 	nid_t conns[HDA_MAX_CONNS];
-	u_char connsenable[HDA_MAX_CONNS];
+	uint8_t connsenable[HDA_MAX_CONNS];
 	char name[HDA_MAX_NAMELEN];
 	uint8_t	*eld;
 	int	eld_len;
@@ -148,12 +148,12 @@ struct hdaa_audio_ctl {
 
 /* Association is a group of pins bound for some special function. */
 struct hdaa_audio_as {
-	u_char enable;
-	u_char index;
-	u_char dir;
-	u_char pincnt;
-	u_char fakeredir;
-	u_char digital;
+	uint8_t enable;
+	uint8_t index;
+	uint8_t dir;
+	uint8_t pincnt;
+	uint8_t fakeredir;
+	uint8_t digital;
 	uint16_t pinset;
 	nid_t hpredir;
 	nid_t pins[16];
@@ -172,13 +172,13 @@ struct hdaa_pcm_devinfo {
 	int	index;
 	int	registered;
 	int	playas, recas;
-	u_char	left[SOUND_MIXER_NRDEVICES];
-	u_char	right[SOUND_MIXER_NRDEVICES];
+	uint8_t	left[SOUND_MIXER_NRDEVICES];
+	uint8_t	right[SOUND_MIXER_NRDEVICES];
 	int	minamp[SOUND_MIXER_NRDEVICES]; /* Minimal amps in 1/4dB. */
 	int	maxamp[SOUND_MIXER_NRDEVICES]; /* Maximal amps in 1/4dB. */
 	int	chan_size;
 	int	chan_blkcnt;
-	u_char	digital;
+	uint8_t	digital;
 	uint32_t	ossmask;	/* Mask of supported OSS devices. */
 	uint32_t	recsrc;		/* Mask of supported OSS sources. */
 	int		autorecsrc;
@@ -212,6 +212,7 @@ struct hdaa_devinfo {
 	struct hdaa_chan	*chans;
 	struct callout		poll_jack;
 	int			poll_ival;
+	uint32_t		init_clear;
 };
 
 #define HDAA_CHN_RUNNING	0x00000001
@@ -249,10 +250,10 @@ struct hdaa_chan {
 #define RANGEQDB(ctl)							\
 	((ctl)->step * ((ctl)->size + 1))
 
-#define VAL2QDB(ctl, val) 						\
+#define VAL2QDB(ctl, val)						\
 	(((ctl)->size + 1) * ((int)(val) - (ctl)->offset))
 
-#define QDB2VAL(ctl, qdb) 						\
+#define QDB2VAL(ctl, qdb)						\
 	imax(imin((((qdb) + (ctl)->size / 2 * ((qdb) > 0 ? 1 : -1)) /	\
 	 ((ctl)->size + 1) + (ctl)->offset), (ctl)->step), 0)
 

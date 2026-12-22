@@ -24,23 +24,17 @@
  * rights to redistribute these changes.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_compat.h"
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kdb.h>
 #include <sys/proc.h>
+#include <sys/reg.h>
 #include <sys/smp.h>
 #include <sys/stack.h>
-#include <sys/sysent.h>
 
 #include <machine/cpu.h>
 #include <machine/md_var.h>
 #include <machine/pcb.h>
-#include <machine/reg.h>
 #include <machine/stack.h>
 
 #include <vm/vm.h>
@@ -125,65 +119,36 @@ db_frame(struct db_variable *vp, db_expr_t *valuep, int op)
 #define	TRAP		1
 #define	INTERRUPT	2
 #define	SYSCALL		3
-#define	TRAP_INTERRUPT	5
-
-static void db_nextframe(struct amd64_frame **, db_addr_t *, struct thread *);
-static void db_print_stack_entry(const char *, db_addr_t, void *);
-static void decode_syscall(int, struct thread *);
-
-static const char * watchtype_str(int type);
-int  amd64_set_watch(int watchnum, unsigned long watchaddr, int size,
-		    int access, struct dbreg *d);
-int  amd64_clr_watch(int watchnum, struct dbreg *d);
 
 static void
-db_print_stack_entry(const char *name, db_addr_t callpc, void *frame)
+db_print_stack_entry(const char *name, db_addr_t callpc, db_addr_t frame)
 {
 
 	db_printf("%s() at ", name != NULL ? name : "??");
 	db_printsym(callpc, DB_STGY_PROC);
-	if (frame != NULL)
-		db_printf("/frame 0x%lx", (register_t)frame);
+	if (frame != 0)
+		db_printf("/frame %#lx", frame);
 	db_printf("\n");
-}
-
-static void
-decode_syscall(int number, struct thread *td)
-{
-	struct proc *p;
-	c_db_sym_t sym;
-	db_expr_t diff;
-	sy_call_t *f;
-	const char *symname;
-
-	db_printf(" (%d", number);
-	p = (td != NULL) ? td->td_proc : NULL;
-	if (p != NULL && 0 <= number && number < p->p_sysent->sv_size) {
-		f = p->p_sysent->sv_table[number].sy_call;
-		sym = db_search_symbol((db_addr_t)f, DB_STGY_ANY, &diff);
-		if (sym != DB_SYM_NULL && diff == 0) {
-			db_symbol_values(sym, &symname, NULL);
-			db_printf(", %s, %s", p->p_sysent->sv_name, symname);
-		}
-	}
-	db_printf(")");
 }
 
 /*
  * Figure out the next frame up in the call stack.
  */
 static void
-db_nextframe(struct amd64_frame **fp, db_addr_t *ip, struct thread *td)
+db_nextframe(db_addr_t *fp, db_addr_t *ip, struct thread *td)
 {
 	struct trapframe *tf;
+	db_addr_t tf_addr;
 	int frame_type;
 	long rip, rsp, rbp;
 	db_expr_t offset;
 	c_db_sym_t sym;
 	const char *name;
 
-	rip = db_get_value((long) &(*fp)->f_retaddr, 8, FALSE);
-	rbp = db_get_value((long) &(*fp)->f_frame, 8, FALSE);
+	rip = db_get_value(*fp + offsetof(struct amd64_frame, f_retaddr), 8,
+	    false);
+	rbp = db_get_value(*fp + offsetof(struct amd64_frame, f_frame), 8,
+	    false);
 
 	/*
 	 * Figure out frame type.  We look at the address just before
@@ -200,90 +165,95 @@ db_nextframe(struct amd64_frame **fp, db_addr_t *ip, struct thread *td)
 	if (name != NULL) {
 		if (strcmp(name, "calltrap") == 0 ||
 		    strcmp(name, "fork_trampoline") == 0 ||
+		    strcmp(name, "mchk_calltrap") == 0 ||
 		    strcmp(name, "nmi_calltrap") == 0 ||
-		    strcmp(name, "Xdblfault") == 0)
+		    strcmp(name, "Xdblfault") == 0 ||
+		    strcmp(name, "fred_events_handlers") == 0 ||
+		    strcmp(name, "user_fred_non_syscall") == 0)
 			frame_type = TRAP;
 		else if (strncmp(name, "Xatpic_intr", 11) == 0 ||
 		    strncmp(name, "Xapic_isr", 9) == 0 ||
+		    strcmp(name, "Xxen_intr_upcall") == 0 ||
 		    strcmp(name, "Xtimerint") == 0 ||
 		    strcmp(name, "Xipi_intr_bitmap_handler") == 0 ||
 		    strcmp(name, "Xcpustop") == 0 ||
 		    strcmp(name, "Xcpususpend") == 0 ||
 		    strcmp(name, "Xrendezvous") == 0)
 			frame_type = INTERRUPT;
-		else if (strcmp(name, "Xfast_syscall") == 0)
+		else if (strcmp(name, "Xfast_syscall") == 0 ||
+		    strcmp(name, "Xfast_syscall_pti") == 0 ||
+		    strcmp(name, "fast_syscall_common") == 0 ||
+		    strcmp(name, "user_fred_syscall") == 0)
 			frame_type = SYSCALL;
 #ifdef COMPAT_FREEBSD32
 		else if (strcmp(name, "Xint0x80_syscall") == 0)
 			frame_type = SYSCALL;
 #endif
-		/* XXX: These are interrupts with trap frames. */
-		else if (strcmp(name, "Xtimerint") == 0 ||
-		    strcmp(name, "Xcpustop") == 0 ||
-		    strcmp(name, "Xcpususpend") == 0 ||
-		    strcmp(name, "Xrendezvous") == 0 ||
-		    strcmp(name, "Xipi_intr_bitmap_handler") == 0)
-			frame_type = TRAP_INTERRUPT;
 	}
 
 	/*
 	 * Normal frames need no special processing.
 	 */
 	if (frame_type == NORMAL) {
-		*ip = (db_addr_t) rip;
-		*fp = (struct amd64_frame *) rbp;
+		*ip = rip;
+		*fp = rbp;
 		return;
 	}
 
-	db_print_stack_entry(name, rip, &(*fp)->f_frame);
+	db_print_stack_entry(name, rip, *fp);
 
 	/*
 	 * Point to base of trapframe which is just above the
 	 * current frame.
 	 */
-	tf = (struct trapframe *)((long)*fp + 16);
+	tf_addr = *fp + 16;
 
-	if (INKERNEL((long) tf)) {
-		rsp = tf->tf_rsp;
-		rip = tf->tf_rip;
-		rbp = tf->tf_rbp;
-		switch (frame_type) {
-		case TRAP:
-			db_printf("--- trap %#r", tf->tf_trapno);
-			break;
-		case SYSCALL:
-			db_printf("--- syscall");
-			decode_syscall(tf->tf_rax, td);
-			break;
-		case TRAP_INTERRUPT:
-		case INTERRUPT:
-			db_printf("--- interrupt");
-			break;
-		default:
-			panic("The moon has moved again.");
-		}
-		db_printf(", rip = %#lr, rsp = %#lr, rbp = %#lr ---\n", rip,
-		    rsp, rbp);
+	if (!__is_aligned(tf_addr, _Alignof(struct trapframe)) ||
+	    !INKERNEL(tf_addr)) {
+		db_printf("--- invalid trapframe %p\n", (void *)tf_addr);
+		*ip = 0;
+		*fp = 0;
+		return;
 	}
+	tf = (struct trapframe *)tf_addr;
 
-	*ip = (db_addr_t) rip;
-	*fp = (struct amd64_frame *) rbp;
+	rsp = tf->tf_rsp;
+	rip = tf->tf_rip;
+	rbp = tf->tf_rbp;
+	switch (frame_type) {
+	case TRAP:
+		db_printf("--- trap %#r", tf->tf_trapno);
+		break;
+	case SYSCALL:
+		db_printf("--- syscall");
+		db_decode_syscall(td, tf->tf_rax);
+		break;
+	case INTERRUPT:
+		db_printf("--- interrupt");
+		break;
+	default:
+		__assert_unreachable();
+	}
+	db_printf(", rip = %#lr, rsp = %#lr, rbp = %#lr ---\n", rip, rsp, rbp);
+
+	*ip = rip;
+	*fp = rbp;
 }
 
-static int
-db_backtrace(struct thread *td, struct trapframe *tf, struct amd64_frame *frame,
+static int __nosanitizeaddress __nosanitizememory
+db_backtrace(struct thread *td, struct trapframe *tf, db_addr_t frame,
     db_addr_t pc, register_t sp, int count)
 {
-	struct amd64_frame *actframe;
+	db_addr_t actframe;
 	const char *name;
 	db_expr_t offset;
 	c_db_sym_t sym;
-	boolean_t first;
+	bool first;
 
 	if (count == -1)
 		count = 1024;
 
-	first = TRUE;
+	first = true;
 	while (count-- && !db_pager_quit) {
 		sym = db_search_symbol(pc, DB_STGY_ANY, &offset);
 		db_symbol_values(sym, &name, NULL);
@@ -301,15 +271,15 @@ db_backtrace(struct thread *td, struct trapframe *tf, struct amd64_frame *frame,
 		 */
 		actframe = frame;
 		if (first) {
-			first = FALSE;
+			first = false;
 			if (sym == C_DB_SYM_NULL && sp != 0) {
 				/*
 				 * If a symbol couldn't be found, we've probably
 				 * jumped to a bogus location, so try and use
 				 * the return address to find our caller.
 				 */
-				db_print_stack_entry(name, pc, NULL);
-				pc = db_get_value(sp, 8, FALSE);
+				db_print_stack_entry(name, pc, 0);
+				pc = db_get_value(sp, 8, false);
 				if (db_search_symbol(pc, DB_STGY_PROC,
 				    &offset) == C_DB_SYM_NULL)
 					break;
@@ -317,25 +287,26 @@ db_backtrace(struct thread *td, struct trapframe *tf, struct amd64_frame *frame,
 			} else if (tf != NULL) {
 				int instr;
 
-				instr = db_get_value(pc, 4, FALSE);
+				instr = db_get_value(pc, 4, false);
 				if ((instr & 0xffffffff) == 0xe5894855) {
 					/* pushq %rbp; movq %rsp, %rbp */
-					actframe = (void *)(tf->tf_rsp - 8);
+					actframe = tf->tf_rsp - 8;
 				} else if ((instr & 0xffffff) == 0xe58948) {
 					/* movq %rsp, %rbp */
-					actframe = (void *)tf->tf_rsp;
+					actframe = tf->tf_rsp;
 					if (tf->tf_rbp == 0) {
 						/* Fake frame better. */
 						frame = actframe;
 					}
 				} else if ((instr & 0xff) == 0xc3) {
 					/* ret */
-					actframe = (void *)(tf->tf_rsp - 8);
+					actframe = tf->tf_rsp - 8;
 				} else if (offset == 0) {
 					/* Probably an assembler symbol. */
-					actframe = (void *)(tf->tf_rsp - 8);
+					actframe = tf->tf_rsp - 8;
 				}
-			} else if (strcmp(name, "fork_trampoline") == 0) {
+			} else if (name != NULL &&
+			    strcmp(name, "fork_trampoline") == 0) {
 				/*
 				 * Don't try to walk back on a stack for a
 				 * process that hasn't actually been run yet.
@@ -349,20 +320,24 @@ db_backtrace(struct thread *td, struct trapframe *tf, struct amd64_frame *frame,
 
 		if (actframe != frame) {
 			/* `frame' belongs to caller. */
-			pc = (db_addr_t)
-			    db_get_value((long)&actframe->f_retaddr, 8, FALSE);
+			pc = db_get_value(actframe +
+			    offsetof(struct amd64_frame, f_retaddr), 8, false);
 			continue;
 		}
 
 		db_nextframe(&frame, &pc, td);
-
-		if (INKERNEL((long)pc) && !INKERNEL((long)frame)) {
-			sym = db_search_symbol(pc, DB_STGY_ANY, &offset);
-			db_symbol_values(sym, &name, NULL);
-			db_print_stack_entry(name, pc, frame);
+		if (frame == 0)
 			break;
-		}
-		if (!INKERNEL((long) frame)) {
+
+		if (!__is_aligned(frame, _Alignof(struct amd64_frame)) ||
+		    !INKERNEL(frame)) {
+			if (INKERNEL(pc)) {
+				sym = db_search_symbol(pc, DB_STGY_ANY,
+				    &offset);
+				db_symbol_values(sym, &name, NULL);
+				db_print_stack_entry(name, pc, frame);
+				break;
+			}
 			break;
 		}
 	}
@@ -373,14 +348,14 @@ db_backtrace(struct thread *td, struct trapframe *tf, struct amd64_frame *frame,
 void
 db_trace_self(void)
 {
-	struct amd64_frame *frame;
-	db_addr_t callpc;
+	db_addr_t callpc, frame;
 	register_t rbp;
 
 	__asm __volatile("movq %%rbp,%0" : "=r" (rbp));
-	frame = (struct amd64_frame *)rbp;
-	callpc = (db_addr_t)db_get_value((long)&frame->f_retaddr, 8, FALSE);
-	frame = frame->f_frame;
+	callpc = db_get_value(rbp + offsetof(struct amd64_frame, f_retaddr), 8,
+	    false);
+	frame = db_get_value(rbp + offsetof(struct amd64_frame, f_frame), 8,
+	    false);
 	db_backtrace(curthread, NULL, frame, callpc, 0, -1);
 }
 
@@ -392,233 +367,13 @@ db_trace_thread(struct thread *thr, int count)
 
 	ctx = kdb_thr_ctx(thr);
 	tf = thr == kdb_thread ? kdb_frame : NULL;
-	return (db_backtrace(thr, tf, (struct amd64_frame *)ctx->pcb_rbp,
-	    ctx->pcb_rip, ctx->pcb_rsp, count));
-}
-
-int
-amd64_set_watch(watchnum, watchaddr, size, access, d)
-	int watchnum;
-	unsigned long watchaddr;
-	int size;
-	int access;
-	struct dbreg *d;
-{
-	int i, len;
-
-	if (watchnum == -1) {
-		for (i = 0; i < 4; i++)
-			if (!DBREG_DR7_ENABLED(d->dr[7], i))
-				break;
-		if (i < 4)
-			watchnum = i;
-		else
-			return (-1);
-	}
-
-	switch (access) {
-	case DBREG_DR7_EXEC:
-		size = 1; /* size must be 1 for an execution breakpoint */
-		/* fall through */
-	case DBREG_DR7_WRONLY:
-	case DBREG_DR7_RDWR:
-		break;
-	default:
-		return (-1);
-	}
-
-	/*
-	 * we can watch a 1, 2, 4, or 8 byte sized location
-	 */
-	switch (size) {
-	case 1:
-		len = DBREG_DR7_LEN_1;
-		break;
-	case 2:
-		len = DBREG_DR7_LEN_2;
-		break;
-	case 4:
-		len = DBREG_DR7_LEN_4;
-		break;
-	case 8:
-		len = DBREG_DR7_LEN_8;
-		break;
-	default:
-		return (-1);
-	}
-
-	/* clear the bits we are about to affect */
-	d->dr[7] &= ~DBREG_DR7_MASK(watchnum);
-
-	/* set drN register to the address, N=watchnum */
-	DBREG_DRX(d, watchnum) = watchaddr;
-
-	/* enable the watchpoint */
-	d->dr[7] |= DBREG_DR7_SET(watchnum, len, access,
-	    DBREG_DR7_GLOBAL_ENABLE);
-
-	return (watchnum);
-}
-
-
-int
-amd64_clr_watch(watchnum, d)
-	int watchnum;
-	struct dbreg *d;
-{
-
-	if (watchnum < 0 || watchnum >= 4)
-		return (-1);
-
-	d->dr[7] &= ~DBREG_DR7_MASK(watchnum);
-	DBREG_DRX(d, watchnum) = 0;
-
-	return (0);
-}
-
-
-int
-db_md_set_watchpoint(addr, size)
-	db_expr_t addr;
-	db_expr_t size;
-{
-	struct dbreg *d;
-	struct pcpu *pc;
-	int avail, c, cpu, i, wsize;
-
-	d = (struct dbreg *)PCPU_PTR(dbreg);
-	cpu = PCPU_GET(cpuid);
-	fill_dbregs(NULL, d);
-
-	avail = 0;
-	for (i = 0; i < 4; i++) {
-		if (!DBREG_DR7_ENABLED(d->dr[7], i))
-			avail++;
-	}
-
-	if (avail * 8 < size)
-		return (-1);
-
-	for (i = 0; i < 4 && size > 0; i++) {
-		if (!DBREG_DR7_ENABLED(d->dr[7], i)) {
-			if (size >= 8 || (avail == 1 && size > 4))
-				wsize = 8;
-			else if (size > 2)
-				wsize = 4;
-			else
-				wsize = size;
-			amd64_set_watch(i, addr, wsize, DBREG_DR7_WRONLY, d);
-			addr += wsize;
-			size -= wsize;
-			avail--;
-		}
-	}
-
-	set_dbregs(NULL, d);
-	CPU_FOREACH(c) {
-		if (c == cpu)
-			continue;
-		pc = pcpu_find(c);
-		memcpy(pc->pc_dbreg, d, sizeof(*d));
-		pc->pc_dbreg_cmd = PC_DBREG_CMD_LOAD;
-	}
-
-	return (0);
-}
-
-int
-db_md_clr_watchpoint(addr, size)
-	db_expr_t addr;
-	db_expr_t size;
-{
-	struct dbreg *d;
-	struct pcpu *pc;
-	int i, c, cpu;
-
-	d = (struct dbreg *)PCPU_PTR(dbreg);
-	cpu = PCPU_GET(cpuid);
-	fill_dbregs(NULL, d);
-
-	for (i = 0; i < 4; i++) {
-		if (DBREG_DR7_ENABLED(d->dr[7], i)) {
-			if (DBREG_DRX((d), i) >= addr &&
-			    DBREG_DRX((d), i) < addr + size)
-				amd64_clr_watch(i, d);
-
-		}
-	}
-
-	set_dbregs(NULL, d);
-	CPU_FOREACH(c) {
-		if (c == cpu)
-			continue;
-		pc = pcpu_find(c);
-		memcpy(pc->pc_dbreg, d, sizeof(*d));
-		pc->pc_dbreg_cmd = PC_DBREG_CMD_LOAD;
-	}
-
-	return (0);
-}
-
-
-static const char *
-watchtype_str(type)
-	int type;
-{
-	switch (type) {
-		case DBREG_DR7_EXEC   : return "execute";    break;
-		case DBREG_DR7_RDWR   : return "read/write"; break;
-		case DBREG_DR7_WRONLY : return "write";	     break;
-		default		      : return "invalid";    break;
-	}
-}
-
-
-void
-db_md_list_watchpoints()
-{
-	struct dbreg d;
-	int i, len, type;
-
-	fill_dbregs(NULL, &d);
-
-	db_printf("\nhardware watchpoints:\n");
-	db_printf("  watch    status        type  len             address\n");
-	db_printf("  -----  --------  ----------  ---  ------------------\n");
-	for (i = 0; i < 4; i++) {
-		if (DBREG_DR7_ENABLED(d.dr[7], i)) {
-			type = DBREG_DR7_ACCESS(d.dr[7], i);
-			len = DBREG_DR7_LEN(d.dr[7], i);
-			if (len == DBREG_DR7_LEN_8)
-				len = 8;
-			else
-				len++;
-			db_printf("  %-5d  %-8s  %10s  %3d  ",
-			    i, "enabled", watchtype_str(type), len);
-			db_printsym((db_addr_t)DBREG_DRX((&d), i), DB_STGY_ANY);
-			db_printf("\n");
-		} else {
-			db_printf("  %-5d  disabled\n", i);
-		}
-	}
-
-	db_printf("\ndebug register values:\n");
-	for (i = 0; i < 8; i++) {
-		db_printf("  dr%d 0x%016lx\n", i, DBREG_DRX((&d), i));
-	}
-	db_printf("\n");
+	return (db_backtrace(thr, tf, ctx->pcb_rbp, ctx->pcb_rip, ctx->pcb_rsp,
+	    count));
 }
 
 void
-amd64_db_resume_dbreg(void)
+db_md_list_watchpoints(void)
 {
-	struct dbreg *d;
 
-	switch (PCPU_GET(dbreg_cmd)) {
-	case PC_DBREG_CMD_LOAD:
-		d = (struct dbreg *)PCPU_PTR(dbreg);
-		set_dbregs(NULL, d);
-		PCPU_SET(dbreg_cmd, PC_DBREG_CMD_NONE);
-		break;
-	}
+	dbreg_list_watchpoints();
 }

@@ -1,6 +1,7 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009-2010 The FreeBSD Foundation
- * All rights reserved.
  *
  * This software was developed by Pawel Jakub Dawidek under sponsorship from
  * the FreeBSD Foundation.
@@ -26,9 +27,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 
@@ -61,6 +59,7 @@ enum {
 	CMD_ROLE,
 	CMD_STATUS,
 	CMD_DUMP,
+	CMD_STOP,
 	CMD_LIST
 };
 
@@ -432,6 +431,9 @@ main(int argc, char *argv[])
 	} else if (strcmp(argv[1], "dump") == 0) {
 		cmd = CMD_DUMP;
 		optstr = "c:dh";
+	} else if (strcmp(argv[1], "stop") == 0) {
+		cmd = CMD_STOP;
+		optstr = "c:dh";
 	} else
 		usage();
 
@@ -526,6 +528,13 @@ main(int argc, char *argv[])
 				nv_add_string(nv, argv[ii], "resource%d", ii);
 		}
 		break;
+	case CMD_STOP:
+		/* Stop hastd. */
+		if (argc > 0)
+			usage();
+		nv = nv_alloc();
+		nv_add_uint8(nv, HASTCTL_CMD_STOP, "cmd");
+		break;
 	default:
 		PJDLOG_ABORT("Impossible command!");
 	}
@@ -575,6 +584,9 @@ main(int argc, char *argv[])
 		break;
 	case CMD_STATUS:
 		error = control_status(nv);
+		break;
+	case CMD_STOP:
+		error = 0;
 		break;
 	default:
 		PJDLOG_ABORT("Impossible command!");

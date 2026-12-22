@@ -1,5 +1,6 @@
-/* $FreeBSD$ */
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -24,6 +25,9 @@
  * SUCH DAMAGE.
  */
 
+#ifdef USB_GLOBAL_INCLUDE_FILE
+#include USB_GLOBAL_INCLUDE_FILE
+#else
 #include <sys/stdint.h>
 #include <sys/stddef.h>
 #include <sys/param.h>
@@ -59,6 +63,7 @@
 
 #include <dev/usb/usb_controller.h>
 #include <dev/usb/usb_bus.h>
+#endif			/* USB_GLOBAL_INCLUDE_FILE */
 
 #if USB_HAVE_BUSDMA
 static void	usb_dma_tag_create(struct usb_dma_tag *, usb_size_t, usb_size_t);
@@ -84,11 +89,9 @@ usbd_get_page(struct usb_page_cache *pc, usb_frlength_t offset,
 	struct usb_page *page;
 
 	if (pc->page_start) {
-
 		/* Case 1 - something has been loaded into DMA */
 
 		if (pc->buffer) {
-
 			/* Case 1a - Kernel Virtual Address */
 
 			res->buffer = USB_ADD_BYTES(pc->buffer, offset);
@@ -100,7 +103,6 @@ usbd_get_page(struct usb_page_cache *pc, usb_frlength_t offset,
 		page = pc->page_start;
 
 		if (pc->ismultiseg) {
-
 			page += (offset / USB_PAGE_SIZE);
 
 			offset %= USB_PAGE_SIZE;
@@ -112,7 +114,6 @@ usbd_get_page(struct usb_page_cache *pc, usb_frlength_t offset,
 			res->physaddr = page->physaddr + offset;
 		}
 		if (!pc->buffer) {
-
 			/* Case 1b - Non Kernel Virtual Address */
 
 			res->buffer = USB_ADD_BYTES(page->buffer, offset);
@@ -142,7 +143,6 @@ usb_pc_buffer_is_aligned(struct usb_page_cache *pc, usb_frlength_t offset,
 	struct usb_page_search buf_res;
 
 	while (len != 0) {
-
 		usbd_get_page(pc, offset, &buf_res);
 
 		if (buf_res.length > len)
@@ -168,7 +168,6 @@ usbd_copy_in(struct usb_page_cache *cache, usb_frlength_t offset,
 	struct usb_page_search buf_res;
 
 	while (len != 0) {
-
 		usbd_get_page(cache, offset, &buf_res);
 
 		if (buf_res.length > len) {
@@ -198,7 +197,6 @@ usbd_copy_in_user(struct usb_page_cache *cache, usb_frlength_t offset,
 	int error;
 
 	while (len != 0) {
-
 		usbd_get_page(cache, offset, &buf_res);
 
 		if (buf_res.length > len) {
@@ -228,7 +226,7 @@ struct usb_m_copy_in_arg {
 static int
 usbd_m_copy_in_cb(void *arg, void *src, uint32_t count)
 {
-	register struct usb_m_copy_in_arg *ua = arg;
+	struct usb_m_copy_in_arg *ua = arg;
 
 	usbd_copy_in(ua->cache, ua->dst_offset, src, count);
 	ua->dst_offset += count;
@@ -256,7 +254,6 @@ usb_uiomove(struct usb_page_cache *pc, struct uio *uio,
 	int error = 0;
 
 	while (len != 0) {
-
 		usbd_get_page(pc, pc_offset, &res);
 
 		if (res.length > len) {
@@ -288,7 +285,6 @@ usbd_copy_out(struct usb_page_cache *cache, usb_frlength_t offset,
 	struct usb_page_search res;
 
 	while (len != 0) {
-
 		usbd_get_page(cache, offset, &res);
 
 		if (res.length > len) {
@@ -318,7 +314,6 @@ usbd_copy_out_user(struct usb_page_cache *cache, usb_frlength_t offset,
 	int error;
 
 	while (len != 0) {
-
 		usbd_get_page(cache, offset, &res);
 
 		if (res.length > len) {
@@ -346,7 +341,6 @@ usbd_frame_zero(struct usb_page_cache *cache, usb_frlength_t offset,
 	struct usb_page_search res;
 
 	while (len != 0) {
-
 		usbd_get_page(cache, offset, &res);
 
 		if (res.length > len) {
@@ -463,22 +457,27 @@ usb_pc_common_mem_cb(void *arg, bus_dma_segment_t *segs,
 
 	off = 0;
 	pg = pc->page_start;
-	pg->physaddr = segs->ds_addr & ~(USB_PAGE_SIZE - 1);
+	pg->physaddr = rounddown2(segs->ds_addr, USB_PAGE_SIZE);
 	rem = segs->ds_addr & (USB_PAGE_SIZE - 1);
 	pc->page_offset_buf = rem;
 	pc->page_offset_end += rem;
 #ifdef USB_DEBUG
-	if (nseg > 1 &&
-	    ((segs->ds_addr + segs->ds_len) & (USB_PAGE_SIZE - 1)) !=
-	    ((segs + 1)->ds_addr & (USB_PAGE_SIZE - 1))) {
-		/*
-		 * This check verifies there is no page offset hole
-		 * between the first and second segment. See the
-		 * BUS_DMA_KEEP_PG_OFFSET flag.
-		 */
-		DPRINTFN(0, "Page offset was not preserved\n");
-		error = 1;
-		goto done;
+	if (nseg > 1) {
+		int x;
+
+		for (x = 0; x != nseg - 1; x++) {
+			if (((segs[x].ds_addr + segs[x].ds_len) & (USB_PAGE_SIZE - 1)) ==
+			    ((segs[x + 1].ds_addr & (USB_PAGE_SIZE - 1))))
+				continue;
+			/*
+			 * This check verifies there is no page offset
+			 * hole between any of the segments. See the
+			 * BUS_DMA_KEEP_PG_OFFSET flag.
+			 */
+			DPRINTFN(0, "Page offset was not preserved\n");
+			error = 1;
+			goto done;
+		}
 	}
 #endif
 	while (pc->ismultiseg) {
@@ -493,13 +492,13 @@ usb_pc_common_mem_cb(void *arg, bus_dma_segment_t *segs,
 				break;
 		}
 		pg++;
-		pg->physaddr = (segs->ds_addr + off) & ~(USB_PAGE_SIZE - 1);
+		pg->physaddr = rounddown2(segs->ds_addr + off, USB_PAGE_SIZE);
 	}
 
 done:
 	owned = mtx_owned(uptag->mtx);
 	if (!owned)
-		mtx_lock(uptag->mtx);
+		USB_MTX_LOCK(uptag->mtx);
 
 	uptag->dma_error = (error ? 1 : 0);
 	if (isload) {
@@ -508,7 +507,7 @@ done:
 		cv_broadcast(uptag->cv);
 	}
 	if (!owned)
-		mtx_unlock(uptag->mtx);
+		USB_MTX_UNLOCK(uptag->mtx);
 }
 
 /*------------------------------------------------------------------------*
@@ -546,7 +545,7 @@ usb_pc_alloc_mem(struct usb_page_cache *pc, struct usb_page *pg,
 		/*
 		 * XXX BUS-DMA workaround - FIXME later:
 		 *
-		 * We assume that that the aligment at this point of
+		 * We assume that the alignment at this point of
 		 * the code is greater than or equal to the size and
 		 * less than two times the size, so that if we double
 		 * the size, the size will be greater than the
@@ -583,7 +582,7 @@ usb_pc_alloc_mem(struct usb_page_cache *pc, struct usb_page *pg,
 	pc->tag = utag->tag;
 	pc->ismultiseg = (align == 1);
 
-	mtx_lock(uptag->mtx);
+	USB_MTX_LOCK(uptag->mtx);
 
 	/* load memory into DMA */
 	err = bus_dmamap_load(
@@ -594,12 +593,13 @@ usb_pc_alloc_mem(struct usb_page_cache *pc, struct usb_page *pg,
 		cv_wait(uptag->cv, uptag->mtx);
 		err = 0;
 	}
-	mtx_unlock(uptag->mtx);
+	USB_MTX_UNLOCK(uptag->mtx);
 
 	if (err || uptag->dma_error) {
 		bus_dmamem_free(utag->tag, ptr, map);
 		goto error;
 	}
+	pc->isloaded = 1;
 	memset(ptr, 0, size);
 
 	usb_pc_cpu_flush(pc);
@@ -612,6 +612,7 @@ error:
 	pc->page_start = NULL;
 	pc->page_offset_buf = 0;
 	pc->page_offset_end = 0;
+	pc->isloaded = 0;
 	pc->map = NULL;
 	pc->tag = NULL;
 	return (1);
@@ -626,12 +627,13 @@ void
 usb_pc_free_mem(struct usb_page_cache *pc)
 {
 	if (pc && pc->buffer) {
-
-		bus_dmamap_unload(pc->tag, pc->map);
+		if (pc->isloaded)
+			bus_dmamap_unload(pc->tag, pc->map);
 
 		bus_dmamem_free(pc->tag, pc->buffer, pc->map);
 
 		pc->buffer = NULL;
+		pc->isloaded = 0;
 	}
 }
 
@@ -650,7 +652,7 @@ usb_pc_load_mem(struct usb_page_cache *pc, usb_size_t size, uint8_t sync)
 	pc->page_offset_end = size;
 	pc->ismultiseg = 1;
 
-	mtx_assert(pc->tag_parent->mtx, MA_OWNED);
+	USB_MTX_ASSERT(pc->tag_parent->mtx, MA_OWNED);
 
 	if (size > 0) {
 		if (sync) {
@@ -663,7 +665,8 @@ usb_pc_load_mem(struct usb_page_cache *pc, usb_size_t size, uint8_t sync)
 			 * We have to unload the previous loaded DMA
 			 * pages before trying to load a new one!
 			 */
-			bus_dmamap_unload(pc->tag, pc->map);
+			if (pc->isloaded)
+				bus_dmamap_unload(pc->tag, pc->map);
 
 			/*
 			 * Try to load memory into DMA.
@@ -676,15 +679,16 @@ usb_pc_load_mem(struct usb_page_cache *pc, usb_size_t size, uint8_t sync)
 				err = 0;
 			}
 			if (err || uptag->dma_error) {
+				pc->isloaded = 0;
 				return (1);
 			}
 		} else {
-
 			/*
 			 * We have to unload the previous loaded DMA
 			 * pages before trying to load a new one!
 			 */
-			bus_dmamap_unload(pc->tag, pc->map);
+			if (pc->isloaded)
+				bus_dmamap_unload(pc->tag, pc->map);
 
 			/*
 			 * Try to load memory into DMA. The callback
@@ -695,6 +699,7 @@ usb_pc_load_mem(struct usb_page_cache *pc, usb_size_t size, uint8_t sync)
 			    &usb_pc_load_mem_cb, pc, BUS_DMA_WAITOK)) {
 			}
 		}
+		pc->isloaded = 1;
 	} else {
 		if (!sync) {
 			/*
@@ -787,6 +792,8 @@ void
 usb_pc_dmamap_destroy(struct usb_page_cache *pc)
 {
 	if (pc && pc->tag) {
+		if (pc->isloaded)
+			bus_dmamap_unload(pc->tag, pc->map);
 		bus_dmamap_destroy(pc->tag, pc->map);
 		pc->tag = NULL;
 		pc->map = NULL;
@@ -810,7 +817,6 @@ usb_dma_tag_find(struct usb_dma_parent_tag *udpt,
 	nudt = udpt->utag_max;
 
 	while (nudt--) {
-
 		if (udt->align == 0) {
 			usb_dma_tag_create(udt, size, align);
 			if (udt->tag == NULL) {
@@ -877,7 +883,6 @@ usb_dma_tag_unsetup(struct usb_dma_parent_tag *udpt)
 	nudt = udpt->utag_max;
 
 	while (nudt--) {
-
 		if (udt->align) {
 			/* destroy the USB DMA tag */
 			usb_dma_tag_destroy(udt);
@@ -908,7 +913,7 @@ usb_bdma_work_loop(struct usb_xfer_queue *pq)
 	xfer = pq->curr;
 	info = xfer->xroot;
 
-	mtx_assert(info->xfer_mtx, MA_OWNED);
+	USB_MTX_ASSERT(info->xfer_mtx, MA_OWNED);
 
 	if (xfer->error) {
 		/* some error happened */
@@ -983,7 +988,6 @@ usb_bdma_work_loop(struct usb_xfer_queue *pq)
 			pg += (xfer->frlengths[nframes] / USB_PAGE_SIZE);
 			pg += 2;
 		}
-
 	}
 	if (info->dma_error) {
 		USB_BUS_LOCK(info->bus);
@@ -992,7 +996,6 @@ usb_bdma_work_loop(struct usb_xfer_queue *pq)
 		return;
 	}
 	if (info->dma_currframe != info->dma_nframes) {
-
 		if (info->dma_currframe == 0) {
 			/* special case */
 			usb_pc_load_mem(xfer->frbuffers,
@@ -1032,7 +1035,7 @@ usb_bdma_done_event(struct usb_dma_parent_tag *udpt)
 
 	info = USB_DMATAG_TO_XROOT(udpt);
 
-	mtx_assert(info->xfer_mtx, MA_OWNED);
+	USB_MTX_ASSERT(info->xfer_mtx, MA_OWNED);
 
 	/* copy error */
 	info->dma_error = udpt->dma_error;
@@ -1065,7 +1068,6 @@ usb_bdma_pre_sync(struct usb_xfer *xfer)
 	pc = xfer->frbuffers;
 
 	while (nframes--) {
-
 		if (pc->isread) {
 			usb_pc_cpu_invalidate(pc);
 		} else {

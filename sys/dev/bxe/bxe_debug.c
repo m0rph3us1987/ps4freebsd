@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2007-2014 QLogic Corporation. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -25,8 +27,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "bxe.h"
 
 #include "ddb/ddb.h"
@@ -290,16 +290,10 @@ static void bxe_ddb_usage()
     db_printf("Usage: bxe[/hpv] <instance> [<address>]\n");
 }
 
-static db_cmdfcn_t bxe_ddb;
-_DB_SET(_cmd, bxe, bxe_ddb, db_cmd_table, CS_OWN, NULL);
-
-static void bxe_ddb(db_expr_t blah1,
-                    boolean_t blah2,
-                    db_expr_t blah3,
-                    char      *blah4)
+DB_COMMAND_FLAGS(bxe, bxe_ddb, CS_OWN)
 {
     char if_xname[IFNAMSIZ];
-    struct ifnet *ifp = NULL;
+    if_t ifp = NULL;
     struct bxe_softc *sc;
     db_expr_t next_arg;
     int index;
@@ -335,13 +329,13 @@ static void bxe_ddb(db_expr_t blah1,
     }
 
     snprintf(if_xname, sizeof(if_xname), "bxe%d", index);
-    if ((ifp = ifunit_ref(if_xname)) == NULL)
+    if ((ifp = ifunit_ref(if_xname)) == NULL) /* XXX */
     {
         db_printf("ERROR: Invalid interface %s\n", if_xname);
         goto bxe_ddb_done;
     }
 
-    sc = (struct bxe_softc *)ifp->if_softc;
+    sc = (struct bxe_softc *)if_getsoftc(ifp);
     db_printf("ifnet=%p (%s)\n", ifp, if_xname);
     db_printf("softc=%p\n", sc);
     db_printf("  dev=%p\n", sc->dev);

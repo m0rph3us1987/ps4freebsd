@@ -1,4 +1,3 @@
-/*	$FreeBSD$	*/
 
 /*-
  * Copyright (c) 2005
@@ -23,7 +22,6 @@
 #define URAL_SCAN_START         1
 #define URAL_SCAN_END           2
 #define URAL_SET_CHANNEL        3
-
 
 struct ural_rx_radiotap_header {
 	struct ieee80211_radiotap_header wr_ihdr;
@@ -51,7 +49,7 @@ struct ural_tx_radiotap_header {
 	uint16_t	wt_chan_freq;
 	uint16_t	wt_chan_flags;
 	uint8_t		wt_antenna;
-} __packed __aligned(8);
+} __packed;
 
 #define RAL_TX_RADIOTAP_PRESENT						\
 	((1 << IEEE80211_RADIOTAP_FLAGS) |				\
@@ -73,7 +71,7 @@ typedef STAILQ_HEAD(, ural_tx_data) ural_txdhead;
 
 struct ural_vap {
 	struct ieee80211vap		vap;
-	struct ieee80211_beacon_offsets	bo;
+
 	struct usb_callout		ratectl_ch;
 	struct task			ratectl_task;
 
@@ -89,14 +87,16 @@ enum {
 };
 
 struct ural_softc {
-	struct ifnet			*sc_ifp;
+	struct ieee80211com		sc_ic;
+	struct ieee80211_ratectl_tx_stats sc_txs;
+	struct mbufq			sc_snd;
 	device_t			sc_dev;
 	struct usb_device		*sc_udev;
 
 	uint32_t			asic_rev;
 	uint8_t				rf_rev;
 
-	struct usb_xfer		*sc_xfer[URAL_N_TRANSFER];
+	struct usb_xfer			*sc_xfer[URAL_N_TRANSFER];
 
 	struct ural_tx_data		tx_data[RAL_TX_LIST_COUNT];
 	ural_txdhead			tx_q;
@@ -109,8 +109,10 @@ struct ural_softc {
 	uint16_t			sta[11];
 	uint32_t			rf_regs[4];
 	uint8_t				txpow[14];
-	uint8_t				sc_bssid[6];
-	uint8_t				sc_detached;
+	u_int				sc_detached:1,
+					sc_running:1;
+
+	uint8_t				sc_bssid[IEEE80211_ADDR_LEN];
 
 	struct {
 		uint8_t			val;
@@ -124,10 +126,7 @@ struct ural_softc {
 	int				nb_ant;
 
 	struct ural_rx_radiotap_header	sc_rxtap;
-	int				sc_rxtap_len;
-
 	struct ural_tx_radiotap_header	sc_txtap;
-	int				sc_txtap_len;
 };
 
 #define RAL_LOCK(sc)		mtx_lock(&(sc)->sc_mtx)

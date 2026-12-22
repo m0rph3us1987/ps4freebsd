@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Alcove - Nicolas Souchu <nsouch@freebsd.org>
  * All rights reserved.
  *
@@ -27,8 +29,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /* Enable LFB on S3 cards that has only VESA 1.2 BIOS */
 
 #include <sys/param.h>
@@ -478,8 +478,8 @@ s3pci_attach(device_t dev)
 	/* Allocate resources
 	 */
 	rid = 0;
-	if (!(sc->port_res = bus_alloc_resource(dev, SYS_RES_IOPORT, &rid,
-				0ul, ~0ul, 0, RF_ACTIVE | RF_SHAREABLE))) {
+	if (!(sc->port_res = bus_alloc_resource_any(dev, SYS_RES_IOPORT, &rid,
+				RF_ACTIVE | RF_SHAREABLE))) {
 		printf("%s: port resource allocation failed!\n", __func__);
 		goto error;
 	}
@@ -487,8 +487,8 @@ s3pci_attach(device_t dev)
 	sc->sh = rman_get_bushandle(sc->port_res);
 
 	rid = 1;
-	if (!(sc->enh_res = bus_alloc_resource(dev, SYS_RES_IOPORT, &rid,
-				0ul, ~0ul, 0, RF_ACTIVE | RF_SHAREABLE))) {
+	if (!(sc->enh_res = bus_alloc_resource_any(dev, SYS_RES_IOPORT, &rid,
+				RF_ACTIVE | RF_SHAREABLE))) {
 		printf("%s: enhanced port resource allocation failed!\n",
 			__func__);
 		goto error;
@@ -513,7 +513,7 @@ s3pci_attach(device_t dev)
 	/* Attach the driver to the VGA/VESA framework
 	 */
 	for (i = 0; (adp = vid_get_adapter(i)) != NULL; ++i) {
-		if ((adp->va_type == KD_VGA))
+		if (adp->va_type == KD_VGA)
 			break;
 	}
 
@@ -562,6 +562,4 @@ static driver_t s3pci_driver = {
 	sizeof(struct s3pci_softc),
 };
 
-static devclass_t s3pci_devclass;
-
-DRIVER_MODULE(s3pci, pci, s3pci_driver, s3pci_devclass, 0, 0);
+DRIVER_MODULE(s3pci, pci, s3pci_driver, 0, 0);

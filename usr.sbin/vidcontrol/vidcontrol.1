@@ -1,5 +1,7 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.\" vidcontrol - a utility for manipulating the syscons video driver
+.\" vidcontrol - a utility for manipulating the syscons or vt video driver
 .\"
 .\" Redistribution and use in source and binary forms, with or without
 .\" modification, are permitted provided that the following conditions
@@ -10,28 +12,28 @@
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
 .\"
-.\"     @(#)vidcontrol.1
-.\" $FreeBSD$
-.\"
-.Dd December 23, 2006
+.Dd November 22, 2025
 .Dt VIDCONTROL 1
 .Os
 .Sh NAME
 .Nm vidcontrol
-.Nd system console control and configuration utility
+.Nd system video console control and configuration utility
 .Sh SYNOPSIS
 .Nm
-.Op Fl CdLHPpx
+.Op Fl CdHLPpx
 .Op Fl b Ar color
 .Op Fl c Ar appearance
+.Op Fl E Ar emulator
 .Oo
 .Fl f
+.Oo
 .Op Ar size
 .Ar file
 .Oc
+.Oc
 .Op Fl g Ar geometry
 .Op Fl h Ar size
-.Op Fl i Cm adapter | mode
+.Op Fl i Cm active | adapter | mode
 .Op Fl l Ar screen_map
 .Op Fl M Ar char
 .Op Fl m Cm on | off
@@ -48,9 +50,15 @@ The
 .Nm
 utility is used to set various options for the
 .Xr syscons 4
+or
+.Xr vt 4
 console driver,
-such as video mode, colors, cursor shape, screen output map, font and screen
+such as video mode, colors, cursor shape, screen output map, font, and screen
 saver timeout.
+Only a small subset of options is supported by
+.Xr vt 4 .
+Unsupported options lead to error messages, typically including
+the text "Inappropriate ioctl for device".
 .Pp
 The following command line options are supported:
 .Bl -tag -width indent
@@ -101,10 +109,10 @@ below.
 .It Ar foreground Op Ar background
 Change colors when displaying text.
 Specify the foreground color
-(e.g.\&
+(e.g.,
 .Dq vidcontrol white ) ,
 or both a foreground and background colors
-(e.g.\&
+(e.g.,
 .Dq vidcontrol yellow blue ) .
 Use the
 .Cm show
@@ -117,21 +125,180 @@ Set border color to
 This option may not be always supported by the video driver.
 .It Fl C
 Clear the history buffer.
-.It Fl c Cm normal | blink | destructive
+.It Fl c Ar setting Ns Op , Ns Ar setting ...
 Change the cursor appearance.
-The cursor is either an inverting block
-.Pq Cm normal
-that can optionally
-.Cm blink ,
-or it can be like the old hardware cursor
-.Pq Cm destructive .
-The latter is actually a simulation.
+The change is specified by a non-empty comma-separated list of
+.Ar setting Ns s .
+Each
+.Ar setting
+overrides or modifies previous ones in left to right order.
+.Pp
+The following override
+.Ar setting Ns s
+are available:
+.Bl -tag -width indent
+.It Cm normal
+Set to a block covering 1 character cell,
+with a configuration-dependent coloring
+that should be at worst inverse video.
+.It Cm destructive
+Set to a blinking sub-block with
+.Cm height
+scanlines starting at
+.Cm base .
+The name
+.Dq destructive
+is bad for backwards compatibility.
+This
+.Ar setting
+should not force destructiveness,
+and it now only gives destructiveness in some
+configurations (typically for hardware cursors
+in text mode).
+Blinking limits destructiveness.
+This
+.Ar setting
+should now be spelled
+.Cm normal , Ns Cm blink , Ns Cm noblock .
+A non-blinking destructive cursor would be unusable,
+so old versions of
+.Nm
+did not support it,
+and this version does not have an override for it.
+.It Cm base Ns = Ns Ar value , Cm height Ns = Ns Ar value
+Set the specified scanline parameters.
+These parameters are only active in
+.Cm noblock
+mode.
+.Cm value
+is an integer in any base supported by
+.Xr strtol 3 .
+Setting
+.Cm height
+to 0 turns off the cursor in
+.Cm noblock
+mode.
+Negative
+.Ar value Ns s
+are silently ignored.
+Positive
+.Ar value Ns s
+are clamped to fit in the character cell when the cursor is drawn.
+.El
+.Pp
+The following modifier
+.Ar setting Ns s
+are available:
+.Bl -tag -width indent
+.It Cm blink , noblink
+Set or clear the blinking attribute.
+This is not quite backwards compatible.
+In old versions of
+.Nm , Cm blink
+was an override to a blinking block.
+.It Cm block , noblock
+Set or clear the
+.Cm block
+attribute.
+This attribute is the inverse of the flag
+.Dv CONS_CHAR_CURSOR
+in the implementation.
+It deactivates the scanline parameters,
+and expresses a preference for using a
+simpler method of implementation.
+Its inverse does the opposite.
+When the scanline parameters give a full block,
+this attribute reduces to a method selection bit.
+The
+.Cm block
+method tends to give better coloring.
+.It Cm hidden , nohidden
+Set or clear the hidden attribute.
+.El
+.Pp
+The following (non-sticky) flags control application of the
+.Ar setting Ns s :
+.Bl -tag -width indent
+.It Cm charcolors
+Apply
+.Cm base
+and
+.Cm height
+to the (character) cursor's list of preferred colors instead of its shape.
+Beware that the color numbers are raw VGA palette indexes,
+not ANSI color numbers.
+The indexes are reduced mod 8, 16 or 256,
+or ignored,
+depending on the video mode and renderer.
+.It Cm mousecolors
+Colors for the mouse cursor in graphics mode.
+Like
+.Cm charcolors ,
+except there is no preference or sequence;
+.Cm base
+gives the mouse border color and
+.Cm height
+gives the mouse interior color.
+Together with
+.Cm charcolors ,
+this gives 2 selection bits which select between
+only 3 of 4 sub-destinations of the 4 destinations selected by
+.Cm default
+and
+.Cm local
+(by ignoring
+.Cm mousecolors
+if
+.Cm charcolors
+is also set).
+.It Cm default
+Apply the changes to the default settings and then to the active settings,
+instead of only to the active settings.
+Together with
+.Cm local ,
+this gives 2 selection bits which select between 4 destinations.
+.It Cm shapeonly
+Ignore any changes to the
+.Cm block
+and
+.Cm hidden
+attributes.
+.It Cm local
+Apply the changes to the current vty.
+The default is to apply them to a global place
+and copy from there to all vtys.
+.It Cm reset
+Reset everything.
+The default is to not reset.
+When the
+.Cm local
+parameter is specified, the current local settings are reset
+to default local settings.
+Otherwise, the current global settings are reset to default
+global settings and then copied to the current and default
+settings for all vtys.
+.It Cm show
+Show the current changes.
+.El
 .It Fl d
 Print out current output screen map.
+Supported only with
+.Xr syscons 4 .
+.It Fl E Ar emulator
+Set the terminal emulator to
+.Ar emulator .
+Supported only with
+.Xr syscons 4 .
+.It Fl e
+Show the active and available terminal emulators.
+Supported only with
+.Xr syscons 4 .
 .It Xo
 .Fl f
+.Oo
 .Op Ar size
 .Ar file
+.Oc
 .Xc
 Load font
 .Ar file
@@ -152,14 +319,25 @@ may be omitted, in this case
 .Nm
 will try to guess it from the size of font file.
 .Pp
+When using
+.Xr vt 4
+both
+.Ar size
+and
+.Ar file
+can be omitted, and the default font will be loaded.
+.Pp
 Note that older video cards, such as MDA and CGA, do not support
 software font.
 See also
 .Sx Video Mode Support
 and
 .Sx EXAMPLES
-below and the man page for
-.Xr syscons 4 .
+below and the man page for either
+.Xr syscons 4
+or
+.Xr vt 4
+(depending on which driver you use).
 .It Fl g Ar geometry
 Set the
 .Ar geometry
@@ -177,6 +355,8 @@ below.
 Set the size of the history (scrollback) buffer to
 .Ar size
 lines.
+.It Fl i Cm active
+Shows the active vty number.
 .It Fl i Cm adapter
 Shows info about the current video adapter.
 .It Fl i Cm mode
@@ -184,10 +364,12 @@ Shows the possible video modes with the current video hardware.
 .It Fl l Ar screen_map
 Install screen output map file from
 .Ar screen_map .
-See also
+Supported only with
 .Xr syscons 4 .
 .It Fl L
 Install default screen output map.
+Supported only with
+.Xr syscons 4 .
 .It Fl M Ar char
 Sets the base character used to render the mouse pointer to
 .Ar char .
@@ -210,12 +392,16 @@ For details about that
 format see
 .Sx Format of Video Buffer Dump
 below.
+Supported only with
+.Xr syscons 4 .
 .It Fl P
 Same as
 .Fl p ,
 but dump contents of the video buffer in a plain text format
 ignoring nonprintable characters and information about text
 attributes.
+Supported only with
+.Xr syscons 4 .
 .It Fl H
 When used with
 .Fl p
@@ -242,7 +428,7 @@ option.
 However, you probably should not compile the kernel debugger on a box which
 is supposed to be physically secure.
 .It Fl s Ar number
-Set the current vty to
+Set the active vty to
 .Ar number .
 .It Fl T Cm xterm | cons25
 Switch between xterm and cons25 style terminal emulation.
@@ -307,6 +493,9 @@ kernel with the
 option.
 See
 .Xr syscons 4
+or
+.Xr vt 4
+(depending on which driver you use)
 for more details on this kernel option.
 .Ss Format of Video Buffer Dump
 The
@@ -394,7 +583,7 @@ the output.
 The first 10 bytes are always arranged as follows:
 .Bl -column "Byte range" "Contents" -offset indent
 .It Sy "Byte Range	Contents"
-.It "1 thru 8	Literal text" Dq Li SCRSHOT_
+.It "1 - 8	Literal text" Dq Li SCRSHOT_
 .It "9	File format version number"
 .It "10	Remaining number of bytes in the header"
 .El
@@ -447,15 +636,18 @@ for more details.
 The video card driver may let you change default configuration
 options, such as the default font, so that you do not need to set up
 the options at boot time.
-See video card driver manuals, (e.g.\&
+See video card driver manuals, (e.g.,
 .Xr vga 4 )
 for details.
 .Sh FILES
 .Bl -tag -width /usr/share/syscons/scrnmaps/foo-bar -compact
 .It Pa /usr/share/syscons/fonts/*
+.It Pa /usr/share/vt/fonts/*
 font files.
 .It Pa /usr/share/syscons/scrnmaps/*
-screen output map files.
+screen output map files (relevant for
+.Xr syscons 4
+only).
 .El
 .Sh EXAMPLES
 If you want to load
@@ -467,7 +659,10 @@ as:
 .Dl vidcontrol -f 8x16 /usr/share/syscons/fonts/iso-8x16.fnt
 .Pp
 So long as the font file is in
-.Pa /usr/share/syscons/fonts ,
+.Pa /usr/share/syscons/fonts
+(if using syscons) or
+.Pa /usr/share/vt/fonts
+(if using vt),
 you may abbreviate the file name as
 .Pa iso-8x16 :
 .Pp
@@ -478,7 +673,7 @@ Furthermore, you can also omit font size
 .Pp
 .Dl vidcontrol -f iso-8x16
 .Pp
-Moreover, the suffix specifying the font size can be also omitted; in
+Moreover, the suffix specifying the font size can also be omitted; in
 this case,
 .Nm
 will use the size of the currently displayed font to construct the
@@ -521,6 +716,7 @@ to the standard output in the human readable format:
 .Xr screen 4 ,
 .Xr syscons 4 ,
 .Xr vga 4 ,
+.Xr vt 4 ,
 .Xr rc.conf 5 ,
 .Xr kldload 8 ,
 .Xr moused 8 ,
@@ -535,8 +731,9 @@ and
 categories of the
 .Em "Ports Collection" .
 .Sh AUTHORS
-.An S\(/oren Schmidt Aq sos@FreeBSD.org
-.An Sascha Wildner
+.An S\(/oren Schmidt Aq Mt sos@FreeBSD.org
+.An Sascha Wildner Aq Mt saw@online.de
 .Sh CONTRIBUTORS
-.An Maxim Sobolev Aq sobomax@FreeBSD.org ,
-.An Nik Clayton Aq nik@FreeBSD.org
+.An -split
+.An Maxim Sobolev Aq Mt sobomax@FreeBSD.org
+.An Nik Clayton Aq Mt nik@FreeBSD.org

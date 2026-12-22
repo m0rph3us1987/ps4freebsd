@@ -1,6 +1,8 @@
 /*	$NetBSD: am7990.c,v 1.68 2005/12/11 12:21:25 christos Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause AND BSD-3-Clause
+ *
  * Copyright (c) 1997, 1998 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
@@ -60,12 +62,7 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- *	@(#)if_le.c	8.2 (Berkeley) 11/16/93
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/bus.h>
@@ -145,7 +142,7 @@ am7990_detach(struct am7990_softc *sc)
 static void
 am7990_meminit(struct lance_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct leinit init;
 	struct lermd rmd;
 	struct letmd tmd;
@@ -154,7 +151,7 @@ am7990_meminit(struct lance_softc *sc)
 
 	LE_LOCK_ASSERT(sc, MA_OWNED);
 
-	if (ifp->if_flags & IFF_PROMISC)
+	if (if_getflags(ifp) & IFF_PROMISC)
 		init.init_mode = LE_MODE_NORMAL | LE_MODE_PROM;
 	else
 		init.init_mode = LE_MODE_NORMAL;
@@ -209,7 +206,7 @@ am7990_meminit(struct lance_softc *sc)
 static void
 am7990_rint(struct lance_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct mbuf *m;
 	struct lermd rmd;
 	int bix, rp;
@@ -272,7 +269,7 @@ am7990_rint(struct lance_softc *sc)
 			bix = 0;
 
 		if (m != NULL) {
-			ifp->if_ipackets++;
+			if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
 
 #ifdef LANCE_REVC_BUG
 			/*
@@ -293,10 +290,10 @@ am7990_rint(struct lance_softc *sc)
 
 			/* Pass the packet up. */
 			LE_UNLOCK(sc);
-			(*ifp->if_input)(ifp, m);
+			if_input(ifp, m);
 			LE_LOCK(sc);
 		} else
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 	}
 
 	sc->sc_last_rd = bix;
@@ -305,7 +302,7 @@ am7990_rint(struct lance_softc *sc)
 static void
 am7990_tint(struct lance_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct letmd tmd;
 	int bix;
 
@@ -330,7 +327,7 @@ am7990_tint(struct lance_softc *sc)
 		if (tmd.tmd1_bits & LE_T1_OWN)
 			break;
 
-		ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+		if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 
 		if (tmd.tmd1_bits & LE_T1_ERR) {
 			if (tmd.tmd3 & LE_T3_BUFF)
@@ -352,22 +349,22 @@ am7990_tint(struct lance_softc *sc)
 					if_printf(ifp, "lost carrier\n");
 			}
 			if (tmd.tmd3 & LE_T3_LCOL)
-				ifp->if_collisions++;
+				if_inc_counter(ifp, IFCOUNTER_COLLISIONS, 1);
 			if (tmd.tmd3 & LE_T3_RTRY) {
 #ifdef LEDEBUG
 				if_printf(ifp, "excessive collisions, tdr %d\n",
 				    tmd.tmd3 & LE_T3_TDR_MASK);
 #endif
-				ifp->if_collisions += 16;
+				if_inc_counter(ifp, IFCOUNTER_COLLISIONS, 16);
 			}
-			ifp->if_oerrors++;
+			if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 		} else {
 			if (tmd.tmd1_bits & LE_T1_ONE)
-				ifp->if_collisions++;
+				if_inc_counter(ifp, IFCOUNTER_COLLISIONS, 1);
 			else if (tmd.tmd1_bits & LE_T1_MORE)
 				/* Real number is unknown. */
-				ifp->if_collisions += 2;
-			ifp->if_opackets++;
+				if_inc_counter(ifp, IFCOUNTER_COLLISIONS, 2);
+			if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
 		}
 
 		if (++bix == sc->sc_ntbuf)
@@ -388,13 +385,13 @@ void
 am7990_intr(void *arg)
 {
 	struct lance_softc *sc = arg;
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	uint16_t isr;
 
 	LE_LOCK(sc);
 
 	if (sc->sc_hwintr && (*sc->sc_hwintr)(sc) == -1) {
-		ifp->if_ierrors++;
+		if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 		lance_init_locked(sc);
 		LE_UNLOCK(sc);
 		return;
@@ -426,19 +423,19 @@ am7990_intr(void *arg)
 #ifdef LEDEBUG
 			if_printf(ifp, "babble\n");
 #endif
-			ifp->if_oerrors++;
+			if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 		}
 #if 0
 		if (isr & LE_C0_CERR) {
 			if_printf(ifp, "collision error\n");
-			ifp->if_collisions++;
+			if_inc_counter(ifp, IFCOUNTER_COLLISIONS, 1);
 		}
 #endif
 		if (isr & LE_C0_MISS) {
 #ifdef LEDEBUG
 			if_printf(ifp, "missed packet\n");
 #endif
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 		}
 		if (isr & LE_C0_MERR) {
 			if_printf(ifp, "memory error\n");
@@ -450,14 +447,14 @@ am7990_intr(void *arg)
 
 	if ((isr & LE_C0_RXON) == 0) {
 		if_printf(ifp, "receiver disabled\n");
-		ifp->if_ierrors++;
+		if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 		lance_init_locked(sc);
 		LE_UNLOCK(sc);
 		return;
 	}
 	if ((isr & LE_C0_TXON) == 0) {
 		if_printf(ifp, "transmitter disabled\n");
-		ifp->if_oerrors++;
+		if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 		lance_init_locked(sc);
 		LE_UNLOCK(sc);
 		return;
@@ -478,7 +475,7 @@ am7990_intr(void *arg)
 	/* Enable interrupts again. */
 	(*sc->sc_wrcsr)(sc, LE_CSR0, LE_C0_INEA);
 
-	if (!IFQ_DRV_IS_EMPTY(&ifp->if_snd))
+	if (!if_sendq_empty(ifp))
 		am7990_start_locked(sc);
 
 	LE_UNLOCK(sc);
@@ -492,14 +489,14 @@ am7990_intr(void *arg)
 static void
 am7990_start_locked(struct lance_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct letmd tmd;
 	struct mbuf *m;
 	int bix, enq, len, rp;
 
 	LE_LOCK_ASSERT(sc, MA_OWNED);
 
-	if ((ifp->if_drv_flags & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) !=
+	if ((if_getdrvflags(ifp) & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) !=
 	    IFF_DRV_RUNNING)
 		return;
 
@@ -507,19 +504,19 @@ am7990_start_locked(struct lance_softc *sc)
 	enq = 0;
 
 	for (; sc->sc_no_td < sc->sc_ntbuf &&
-	    !IFQ_DRV_IS_EMPTY(&ifp->if_snd);) {
+	    !if_sendq_empty(ifp);) {
 		rp = LE_TMDADDR(sc, bix);
 		(*sc->sc_copyfromdesc)(sc, &tmd, rp, sizeof(tmd));
 
 		if (tmd.tmd1_bits & LE_T1_OWN) {
-			ifp->if_drv_flags |= IFF_DRV_OACTIVE;
+			if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
 			if_printf(ifp,
 			    "missing buffer, no_td = %d, last_td = %d\n",
 			    sc->sc_no_td, sc->sc_last_td);
 		}
 
-		IFQ_DRV_DEQUEUE(&ifp->if_snd, m);
-		if (m == 0)
+		m = if_dequeue(ifp);
+		if (m == NULL)
 			break;
 
 		/*
@@ -559,7 +556,7 @@ am7990_start_locked(struct lance_softc *sc)
 			bix = 0;
 
 		if (++sc->sc_no_td == sc->sc_ntbuf) {
-			ifp->if_drv_flags |= IFF_DRV_OACTIVE;
+			if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
 			break;
 		}
 	}
@@ -574,7 +571,7 @@ am7990_start_locked(struct lance_softc *sc)
 static void
 am7990_recv_print(struct lance_softc *sc, int no)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct ether_header eh;
 	struct lermd rmd;
 	uint16_t len;
@@ -597,7 +594,7 @@ am7990_recv_print(struct lance_softc *sc, int no)
 static void
 am7990_xmit_print(struct lance_softc *sc, int no)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct ether_header eh;
 	struct letmd tmd;
 	uint16_t len;

@@ -1,7 +1,4 @@
-# $FreeBSD$
-
 PROG=	zerosend
-NO_MAN=
-WARNS?=	2
+MAN=
 
 .include <bsd.prog.mk>

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010, Pyun YongHyeon <yongari@FreeBSD.org>
  * All rights reserved.
  *
@@ -26,8 +28,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Driver for the RDC Semiconductor R6040 10/100 PHY.
  */
@@ -68,21 +68,20 @@ static device_method_t rdcphy_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t rdcphy_devclass;
-
 static driver_t rdcphy_driver = {
 	"rdcphy",
 	rdcphy_methods,
 	sizeof(struct rdcphy_softc)
 };
 
-DRIVER_MODULE(rdcphy, miibus, rdcphy_driver, rdcphy_devclass, 0, 0);
+DRIVER_MODULE(rdcphy, miibus, rdcphy_driver, 0, 0);
 
 static int	rdcphy_service(struct mii_softc *, struct mii_data *, int);
 static void	rdcphy_status(struct mii_softc *);
 
 static const struct mii_phydesc rdcphys[] = {
 	MII_PHY_DESC(RDC, R6040),
+	MII_PHY_DESC(RDC, R6040_2),
 	MII_PHY_END
 };
 
@@ -121,12 +120,6 @@ rdcphy_service(struct mii_softc *sc, struct mii_data *mii, int cmd)
 		break;
 
 	case MII_MEDIACHG:
-		/*
-		 * If the interface is not up, don't do anything.
-		 */
-		if ((mii->mii_ifp->if_flags & IFF_UP) == 0)
-			break;
-
 		mii_phy_setmedia(sc);
 		switch (IFM_SUBTYPE(ife->ifm_media)) {
 		case IFM_100_TX:
@@ -189,11 +182,9 @@ static void
 rdcphy_status(struct mii_softc *sc)
 {
 	struct mii_data *mii;
-	struct ifmedia_entry *ife;
 	int bmsr, bmcr, physts;
 
 	mii = sc->mii_pdata;
-	ife = mii->mii_media.ifm_cur;
 
 	mii->mii_media_status = IFM_AVALID;
 	mii->mii_media_active = IFM_ETHER;

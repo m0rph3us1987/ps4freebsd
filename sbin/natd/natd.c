@@ -11,8 +11,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #define SYSLOG_NAMES
 
 #include <sys/types.h>
@@ -24,7 +22,6 @@ __FBSDID("$FreeBSD$");
 #include <netinet/in.h>
 #include <netinet/in_systm.h>
 #include <netinet/ip.h>
-#include <machine/in_cksum.h>
 #include <netinet/tcp.h>
 #include <netinet/udp.h>
 #include <netinet/ip_icmp.h>
@@ -71,8 +68,8 @@ struct instance {
 static LIST_HEAD(, instance) root = LIST_HEAD_INITIALIZER(root);
 
 struct libalias *mla;
-struct instance *mip;
-int ninstance = 1;
+static struct instance *mip;
+static int ninstance = 1;
 
 /* 
  * Default values for input and output
@@ -124,7 +121,7 @@ static void	StrToAddr (const char* str, struct in_addr* addr);
 static u_short  StrToPort (const char* str, const char* proto);
 static int      StrToPortRange (const char* str, const char* proto, port_range *portRange);
 static int 	StrToProto (const char* str);
-static int      StrToAddrAndPortRange (const char* str, struct in_addr* addr, char* proto, port_range *portRange);
+static int      StrToAddrAndPortRange (char* str, struct in_addr* addr, char* proto, port_range *portRange);
 static void	ParseArgs (int argc, char** argv);
 static void	SetupPunchFW(const char *strValue);
 static void	SetupSkinnyPort(const char *strValue);
@@ -223,11 +220,11 @@ int main (int argc, char** argv)
 /*
  * Create divert sockets. Use only one socket if -p was specified
  * on command line. Otherwise, create separate sockets for
- * outgoing and incoming connnections.
+ * outgoing and incoming connections.
  */
 		if (mip->inOutPort) {
 
-			mip->divertInOut = socket (PF_INET, SOCK_RAW, IPPROTO_DIVERT);
+			mip->divertInOut = socket(PF_DIVERT, SOCK_RAW, 0);
 			if (mip->divertInOut == -1)
 				Quit ("Unable to create divert socket.");
 			if (mip->divertInOut > fdMax)
@@ -250,14 +247,14 @@ int main (int argc, char** argv)
 		}
 		else {
 
-			mip->divertIn = socket (PF_INET, SOCK_RAW, IPPROTO_DIVERT);
+			mip->divertIn = socket(PF_DIVERT, SOCK_RAW, 0);
 			if (mip->divertIn == -1)
 				Quit ("Unable to create incoming divert socket.");
 			if (mip->divertIn > fdMax)
 				fdMax = mip->divertIn;
 
 
-			mip->divertOut = socket (PF_INET, SOCK_RAW, IPPROTO_DIVERT);
+			mip->divertOut = socket(PF_DIVERT, SOCK_RAW, 0);
 			if (mip->divertOut == -1)
 				Quit ("Unable to create outgoing divert socket.");
 			if (mip->divertOut > fdMax)
@@ -318,7 +315,7 @@ int main (int argc, char** argv)
 	}
 	if (globalPort) {
 
-		divertGlobal = socket (PF_INET, SOCK_RAW, IPPROTO_DIVERT);
+		divertGlobal = socket(PF_DIVERT, SOCK_RAW, 0);
 		if (divertGlobal == -1)
 			Quit ("Unable to create divert socket.");
 		if (divertGlobal > fdMax)
@@ -618,7 +615,7 @@ static void DoGlobal (int fd)
 	
 	if (wrote != bytes) {
 
-		if (errno == EMSGSIZE) {
+		if (errno == EMSGSIZE && mip != NULL) {
 
 			if (mip->ifMTU != -1)
 				SendNeedFragIcmp (icmpSock,
@@ -1141,6 +1138,14 @@ static struct OptionInfo optionTable[] = {
 		"same_ports",
 		"m" },
 
+	{ LibAliasOption,
+		PKT_ALIAS_UDP_EIM,
+		YesNo,
+		"[yes|no]",
+		"UDP traffic uses endpoint-independent mapping (\"full cone\" NAT)",
+		"udp_eim",
+		NULL },
+
 	{ Verbose,
 		0,
 		YesNo,
@@ -1330,7 +1335,7 @@ static void ParseOption (const char* option, const char* parms)
 	struct in_addr		addrValue;
 	int			max;
 	char*			end;
-	CODE* 			fac_record = NULL;
+	const CODE* 		fac_record = NULL;
 /*
  * Find option from table.
  */
@@ -1896,7 +1901,7 @@ u_short StrToPort (const char* str, const char* proto)
 
 int StrToPortRange (const char* str, const char* proto, port_range *portRange)
 {
-	char*           sep;
+	const char*	sep;
 	struct servent*	sp;
 	char*		end;
 	u_short         loPort;
@@ -1938,7 +1943,8 @@ int StrToPortRange (const char* str, const char* proto, port_range *portRange)
 }
 
 
-int StrToProto (const char* str)
+static int
+StrToProto (const char* str)
 {
 	if (!strcmp (str, "tcp"))
 		return IPPROTO_TCP;
@@ -1949,7 +1955,8 @@ int StrToProto (const char* str)
 	errx (1, "unknown protocol %s. Expected tcp or udp", str);
 }
 
-int StrToAddrAndPortRange (const char* str, struct in_addr* addr, char* proto, port_range *portRange)
+static int
+StrToAddrAndPortRange (char* str, struct in_addr* addr, char* proto, port_range *portRange)
 {
 	char*	ptr;
 
@@ -2004,7 +2011,7 @@ NewInstance(const char *name)
 		}
 	}
 	ninstance++;
-	ip = calloc(sizeof *ip, 1);
+	ip = calloc(1, sizeof(*ip));
 	ip->name = strdup(name);
 	ip->la = LibAliasInit (ip->la);
 	ip->assignAliasAddr	= 0;

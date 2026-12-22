@@ -7,11 +7,7 @@ use and modify. Please send modifications and/or suggestions + bug fixes to
 
 */
 
-#ifndef lint
-static const char rcsid[] =
-  "$FreeBSD$";
-#endif /* not lint */
-
+#include <sys/cdefs.h>
 #include <ctype.h>
 #include <err.h>
 #include <netdb.h>
@@ -30,13 +26,18 @@ static const char rcsid[] =
 #include <arpa/inet.h>
 #include "bootparam_prot.h"
 
+extern int debug, dolog;
+extern in_addr_t route_addr;
+extern const char *bootpfile;
+
 int debug = 0;
 int dolog = 0;
 in_addr_t route_addr = -1;
-struct sockaddr_in my_addr;
-char *bootpfile = "/etc/bootparams";
+const char *bootpfile = "/etc/bootparams";
 
-static void usage(void);
+static struct sockaddr_in my_addr;
+
+static void usage(void) __dead2;
 
 int
 main(int argc, char **argv)
@@ -83,7 +84,7 @@ main(int argc, char **argv)
 	if ( stat(bootpfile, &buf ) )
 	  err(1, "%s", bootpfile);
 
-	if (route_addr == -1) {
+	if (route_addr == INADDR_NONE) {
 	  get_myaddress(&my_addr);
 	  bcopy(&my_addr.sin_addr.s_addr, &route_addr, sizeof (route_addr));
 	}

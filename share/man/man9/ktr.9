@@ -1,5 +1,4 @@
 .\" Copyright (c) 2001 John H. Baldwin <jhb@FreeBSD.org>
-.\" All rights reserved.
 .\"
 .\" Redistribution and use in source and binary forms, with or without
 .\" modification, are permitted provided that the following conditions
@@ -22,9 +21,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd November 30, 2008
+.Dd April 12, 2022
 .Dt KTR 9
 .Os
 .Sh NAME
@@ -39,6 +36,8 @@
 .Vt "extern int ktr_mask" ;
 .Vt "extern int ktr_verbose" ;
 .Vt "extern struct ktr_entry ktr_buf[]" ;
+.Ft void
+.Fn CTR "u_int mask" "char *format" "..."
 .Ft void
 .Fn CTR0 "u_int mask" "char *format"
 .Ft void
@@ -60,17 +59,19 @@ style
 fashion.
 These events can then be dumped with
 .Xr ddb 4 ,
-.Xr gdb 1
+.Xr gdb 1 Pq Pa ports/devel/gdb
 or
 .Xr ktrdump 8 .
 .Pp
 Events are created and logged in the kernel via the
+.Dv CTR
+and
 .Dv CTR Ns Ar x
 macros.
 The first parameter is a mask of event types
 .Pq Dv KTR_*
 defined in
-.In sys/ktr.h .
+.In sys/ktr_class.h .
 The event will be logged only if any of the event types specified in
 .Fa mask
 are enabled in the global event mask stored in
@@ -82,7 +83,7 @@ argument is a
 style format string used to build the text of the event log message.
 Following the
 .Fa format
-string are zero to five arguments referenced by
+string are zero to six arguments referenced by
 .Fa format .
 Each event is logged with a file name and source line number of the
 originating CTR call, and a timestamp in addition to the log message.
@@ -92,7 +93,9 @@ and formatting is done at the dump time.
 Do not use pointers to the objects with limited lifetime, for instance,
 strings, because the pointer may become invalid when buffer is printed.
 .Pp
-Note that the different macros differ only in the number of arguments each
+The
+.Dv CTR Ns Ar x
+macros differ only in the number of arguments each
 one takes, as indicated by its name.
 .Pp
 The
@@ -144,6 +147,11 @@ The KTR kernel tracing facility first appeared in
 .Bsx 3.0
 and was imported into
 .Fx 5.0 .
+.Pp
+The
+.Fn CTR
+macro accepting a variable number of arguments first appeared in
+.Fx 14.0 .
 .Sh BUGS
 Currently there is one global buffer shared among all CPUs.
 It might be profitable at some point in time to use per-CPU buffers instead

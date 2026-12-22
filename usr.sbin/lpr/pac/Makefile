@@ -1,14 +1,11 @@
-#	From: @(#)Makefile	8.1 (Berkeley) 6/6/93
-# $FreeBSD$
+.PATH: ${.CURDIR:H}/common_source
 
-.PATH: ${.CURDIR}/../common_source
-
+PACKAGE=lp
 PROG=	pac
 MAN=	pac.8
 
-CFLAGS+= -I${.CURDIR}/../common_source
+CFLAGS+= -I${.CURDIR:H}/common_source
 
-DPADD=	${LIBLPR}
-LDADD=	${LIBLPR}
+LIBADD=	lpr
 
 .include <bsd.prog.mk>

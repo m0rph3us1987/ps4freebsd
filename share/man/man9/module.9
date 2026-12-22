@@ -26,9 +26,7 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd July 19, 2007
+.Dd November 11, 2021
 .Dt MODULE 9
 .Os
 .Sh NAME
@@ -42,6 +40,9 @@ The structure contains the name of the device, a unique ID number,
 a pointer to an event handler function and to an argument,
 which is given to the event handler,
 as well as some kernel internal data.
+If the event handler function is
+.Dv NULL ,
+the module will use a no-operation function handler instead.
 .Pp
 The
 .Xr DECLARE_MODULE 9
@@ -99,7 +100,7 @@ static int foo_handler(module_t mod, int /*modeventtype_t*/ what,
 static moduledata_t mod_data= {
         "foo",
         foo_handler,
-        0
+	NULL
 };
 
 MODULE_VERSION(foo, 1);
@@ -112,10 +113,11 @@ DECLARE_MODULE(foo, mod_data, SI_SUB_EXEC, SI_ORDER_ANY);
 .Xr DEV_MODULE 9 ,
 .Xr DRIVER_MODULE 9 ,
 .Xr MODULE_DEPEND 9 ,
+.Xr MODULE_PNP_INFO 9 ,
 .Xr MODULE_VERSION 9 ,
 .Xr SYSCALL_MODULE 9
 .Pp
 .Pa /usr/share/examples/kld
 .Sh AUTHORS
 This manual page was written by
-.An Alexander Langer Aq alex@FreeBSD.org .
+.An Alexander Langer Aq Mt alex@FreeBSD.org .

@@ -1,6 +1,8 @@
 /*-
  * Core definitions and data structures shareable across OS platforms.
  *
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Spectra Logic Corporation
  * Copyright (C) 2008 Doug Rabson
  * All rights reserved.
@@ -29,8 +31,6 @@
  * STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
  * IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGES.
- *
- * $FreeBSD$
  */
 #ifndef _XEN_XENBUS_XENBUSB_H
 #define _XEN_XENBUS_XENBUSB_H
@@ -39,7 +39,7 @@
  * \file xenbusb.h
  *
  * Datastructures and function declarations for use in implementing
- * bus attachements (e.g. frontend and backend device busses) for XenBus.
+ * bus attachements (e.g. frontend and backend device buses) for XenBus.
  */
 
 /**
@@ -110,7 +110,6 @@ struct xenbusb_softc {
  * the xenbusb_softc structure.
  */
 typedef enum {
-
 	/**
 	 * This device is contributing to the xbs_connecting_children
 	 * count of its parent bus.

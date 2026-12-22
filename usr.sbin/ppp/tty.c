@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Brian Somers <brian@Awfulhak.org>
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -187,8 +187,7 @@ tty_StartTimer(struct physical *p)
   dev->Timer.func = tty_Timeout;
   dev->Timer.name = "tty CD";
   dev->Timer.arg = p;
-  log_Printf(LogDEBUG, "%s: Using tty_Timeout [%p]\n",
-             p->link.name, tty_Timeout);
+  log_Printf(LogDEBUG, "%s: Using tty_Timeout\n", p->link.name);
   timer_Start(&dev->Timer);
 }
 

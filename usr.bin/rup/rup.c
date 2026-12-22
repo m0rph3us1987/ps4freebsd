@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1993, John Brezak
  * All rights reserved.
  *
@@ -31,9 +33,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/socket.h>
@@ -58,7 +57,7 @@ __FBSDID("$FreeBSD$");
 
 #define HOST_WIDTH 15
 
-struct host_list {
+static struct host_list {
 	struct host_list *next;
 	struct in_addr addr;
 } *hosts;
@@ -91,7 +90,7 @@ remember_host(struct in_addr addr)
 }
 
 static bool_t
-rstat_reply(caddr_t replyp, struct sockaddr_in *raddrp)
+rstat_reply(statstime *host_stat, struct sockaddr_in *raddrp)
 {
 	struct tm *tmp_time;
 	struct tm host_time;
@@ -100,7 +99,6 @@ rstat_reply(caddr_t replyp, struct sockaddr_in *raddrp)
 	char hours_buf[16];
 	struct hostent *hp;
 	char *host;
-	statstime *host_stat = (statstime *)replyp;
 	time_t tmp_time_t;
 
 	if (search_host(raddrp->sin_addr))
@@ -119,26 +117,15 @@ rstat_reply(caddr_t replyp, struct sockaddr_in *raddrp)
 
 	printf("%-*s\t", HOST_WIDTH, host);
 
-	if (sizeof(time_t) == sizeof(host_stat->curtime.tv_sec)) {
-		tmp_time = localtime((time_t *)&host_stat->curtime.tv_sec);
-		host_time = *tmp_time;
+	tmp_time_t = host_stat->curtime.tv_sec;
+	tmp_time = localtime(&tmp_time_t);
+	host_time = *tmp_time;
 
-		host_stat->curtime.tv_sec -= host_stat->boottime.tv_sec;
+	host_stat->curtime.tv_sec -= host_stat->boottime.tv_sec;
 
-		tmp_time = gmtime((time_t *)&host_stat->curtime.tv_sec);
-		host_uptime = *tmp_time;
-	}
-	else {			/* non-32-bit time_t */
-		tmp_time_t = host_stat->curtime.tv_sec;
-		tmp_time = localtime(&tmp_time_t);
-		host_time = *tmp_time;
-
-		host_stat->curtime.tv_sec -= host_stat->boottime.tv_sec;
-
-		tmp_time_t = host_stat->curtime.tv_sec;
-		tmp_time = gmtime(&tmp_time_t);
-		host_uptime = *tmp_time;
-	}
+	tmp_time_t = host_stat->curtime.tv_sec;
+	tmp_time = gmtime(&tmp_time_t);
+	host_uptime = *tmp_time;
 
 	#define updays (host_stat->curtime.tv_sec  / 86400)
 	if (host_uptime.tm_yday != 0)
@@ -204,8 +191,8 @@ onehost(char *host)
 		return(-1);
 	}
 
-	addr.sin_addr.s_addr = *(int *)hp->h_addr;
-	rstat_reply((caddr_t)&host_stat, &addr);
+	memcpy(&addr.sin_addr.s_addr, hp->h_addr, sizeof(int));
+	rstat_reply(&host_stat, &addr);
 	clnt_destroy(rstat_clnt);
 	return (0);
 }
@@ -240,7 +227,6 @@ main(int argc, char *argv[])
 		switch (ch) {
 		default:
 			usage();
-			/*NOTREACHED*/
 		}
 
 	setlinebuf(stdout);

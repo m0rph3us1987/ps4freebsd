@@ -1,5 +1,3 @@
-# $FreeBSD$
-
 SUBDIR=	tablegen refgen	posix gnu
 
 ENCODING= ASCII ISO8859-1 ISO8859-2 ISO8859-3 ISO8859-4	ISO8859-5 ISO8859-6 \
@@ -29,19 +27,19 @@ ENCODING+= ATARIST BIG5-2003 C99 CP1046 CP1124 CP1125 CP1129 CP1131 CP1133 \
 #	MACHEBREW
 .endif
 
-GEN_FWD?= ${.CURDIR}/tablegen/tablegen -t
-GEN_REV?= ${.CURDIR}/tablegen/tablegen -tr
-REF_FWD?= ${.CURDIR}/refgen/refgen -t
-REF_REV?= ${.CURDIR}/refgen/refgen -tr
+GEN_FWD?= ${.OBJDIR}/tablegen/tablegen -t
+GEN_REV?= ${.OBJDIR}/tablegen/tablegen -tr
+REF_FWD?= ${.OBJDIR}/refgen/refgen -t
+REF_REV?= ${.OBJDIR}/refgen/refgen -tr
 CMP?=	${.CURDIR}/tablegen/cmp.sh
 
 make-ref: refgen
 	mkdir -p ref
 .for enc in ${ENCODING}
 	@echo "Generating ${enc} --> UTF-32 ..."
-	-@${REF_FWD} ${enc} >ref/${enc}
+	-@${REF_FWD} ${enc} >${.CURDIR}/ref/${enc}
 	@echo "Generating UTF-32 --> ${enc} ..."
-	-@${REF_REV} ${enc} >ref/${enc}-rev
+	-@${REF_REV} ${enc} >${.CURDIR}/ref/${enc}-rev
 .endfor
 
 check: tablegen
@@ -49,10 +47,10 @@ check: tablegen
 .for enc in ${ENCODING}
 	@echo "Checking ${enc} --> UTF-32 ..."
 	-@${GEN_FWD} ${enc} >output/${enc}
-	@${CMP} ref/${enc} output/${enc}
+	@${CMP} ${.CURDIR}/ref/${enc} ${.OBJDIR}/output/${enc}
 	@echo "Checking UTF-32 --> ${enc} ..."
 	-@${GEN_REV} ${enc} >output/${enc}-rev
-	@${CMP} ref/${enc}-rev output/${enc}-rev
+	@${CMP} ${.CURDIR}/ref/${enc}-rev ${.OBJDIR}/output/${enc}-rev
 .endfor
 
 perftest: refgen tablegen
@@ -70,10 +68,10 @@ perftest: refgen tablegen
 .endfor
 
 posixtest: posix
-	@${.CURDIR}/posix/posix
+	@${.OBJDIR}/posix/posix
 
 gnutest: gnu
-	@${.CURDIR}/gnu/gnu
+	@${.OBJDIR}/gnu/gnu
 
 test-everything: check perftest posixtest gnutest
 

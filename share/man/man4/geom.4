@@ -32,14 +32,40 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd September 10, 2013
+.Dd July 8, 2024
 .Dt GEOM 4
 .Os
 .Sh NAME
 .Nm GEOM
 .Nd "modular disk I/O request transformation framework"
+.Sh SYNOPSIS
+.Cd options GEOM_CACHE
+.Cd options GEOM_CONCAT
+.Cd options GEOM_ELI
+.Cd options GEOM_GATE
+.Cd options GEOM_JOURNAL
+.Cd options GEOM_LABEL
+.Cd options GEOM_LINUX_LVM
+.Cd options GEOM_MAP
+.Cd options GEOM_MIRROR
+.Cd options GEOM_MOUNTVER
+.Cd options GEOM_MULTIPATH
+.Cd options GEOM_NOP
+.Cd options GEOM_PART_APM
+.Cd options GEOM_PART_BSD
+.Cd options GEOM_PART_BSD64
+.Cd options GEOM_PART_EBR
+.Cd options GEOM_PART_EBR_COMPAT
+.Cd options GEOM_PART_GPT
+.Cd options GEOM_PART_LDM
+.Cd options GEOM_PART_MBR
+.Cd options GEOM_RAID
+.Cd options GEOM_RAID3
+.Cd options GEOM_SHSEC
+.Cd options GEOM_STRIPE
+.Cd options GEOM_UZIP
+.Cd options GEOM_VIRSTOR
+.Cd options GEOM_ZERO
 .Sh DESCRIPTION
 The
 .Nm
@@ -199,6 +225,12 @@ Examine the rank number of the provider's geom.
 .It
 Examine the method name of the provider's geom.
 .El
+.Pp
+Tasting is controlled by the
+.Va kern.geom.notaste
+sysctl.
+To disable tasting, set the sysctl to 1, to
+re-enable tasting, set the sysctl to 0.
 .It Em ORPHANIZATION
 is the process by which a provider is removed while
 it potentially is still being used.
@@ -415,8 +447,9 @@ Dump contents of gctl requests.
 .El
 .Sh SEE ALSO
 .Xr libgeom 3 ,
-.Xr disk 9 ,
+.Xr geom 8 ,
 .Xr DECLARE_GEOM_CLASS 9 ,
+.Xr disk 9 ,
 .Xr g_access 9 ,
 .Xr g_attach 9 ,
 .Xr g_bio 9 ,
@@ -427,7 +460,7 @@ Dump contents of gctl requests.
 .Xr g_provider 9 ,
 .Xr g_provider_by_name 9
 .Sh HISTORY
-This software was developed for the
+This software was initially developed for the
 .Fx
 Project by
 .An Poul-Henning Kamp
@@ -437,13 +470,36 @@ under DARPA/SPAWAR contract N66001-01-C-8035
 as part of the
 DARPA CHATS research program.
 .Pp
-The first precursor for
+The following obsolete
 .Nm
-was a gruesome hack to Minix 1.2 and was
-never distributed.
-An earlier attempt to implement a less general scheme
-in
-.Fx
-never succeeded.
+components were removed in
+.Fx 13.0 :
+.Bl -bullet -offset indent -compact
+.It
+.Cd GEOM_BSD ,
+.It
+.Cd GEOM_FOX ,
+.It
+.Cd GEOM_MBR ,
+.It
+.Cd GEOM_SUNLABEL ,
+and
+.It
+.Cd GEOM_VOL .
+.El
+.Pp
+Use
+.Bl -bullet -offset indent -compact
+.It
+.Cd GEOM_PART_BSD ,
+.It
+.Cd GEOM_MULTIPATH ,
+.It
+.Cd GEOM_PART_MBR ,
+and
+.It
+.Cd GEOM_LABEL
+.El
+options, respectively, instead.
 .Sh AUTHORS
-.An "Poul-Henning Kamp" Aq phk@FreeBSD.org
+.An Poul-Henning Kamp Aq Mt phk@FreeBSD.org

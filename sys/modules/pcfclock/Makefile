@@ -1,6 +1,4 @@
-# $FreeBSD$
-
-.PATH:	${.CURDIR}/../../dev/ppbus
+.PATH:	${SRCTOP}/sys/dev/ppbus
 
 KMOD=	pcfclock
 SRCS=	pcfclock.c opt_pcfclock.h

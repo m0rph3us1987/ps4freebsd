@@ -26,9 +26,7 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd July 24, 1996
+.Dd December 13, 2021
 .Dt VOP_READDIR 9
 .Os
 .Sh NAME
@@ -39,7 +37,7 @@
 .In sys/dirent.h
 .In sys/vnode.h
 .Ft int
-.Fn VOP_READDIR "struct vnode *vp" "struct uio *uio" "struct ucred *cred" "int *eofflag" "int *ncookies" "u_long **cookies"
+.Fn VOP_READDIR "struct vnode *vp" "struct uio *uio" "struct ucred *cred" "int *eofflag" "int *ncookies" "uint64_t **cookies"
 .Sh DESCRIPTION
 Read directory entries.
 .Bl -tag -width ncookies
@@ -92,7 +90,7 @@ Memory for the cookies should be allocated using:
 .Bd -literal
 	...;
 	*ncookies = number of entries read;
-	*cookies = malloc(*ncookies * sizeof(u_long), M_TEMP, M_WAITOK);
+	*cookies = malloc(*ncookies * sizeof(**cookies), M_TEMP, M_WAITOK);
 .Ed
 .Sh ERRORS
 .Bl -tag -width Er
@@ -100,6 +98,8 @@ Memory for the cookies should be allocated using:
 An attempt was made to read from an illegal offset in the directory.
 .It Bq Er EIO
 A read error occurred while reading the directory.
+.It Bq Er EINTEGRITY
+Corrupted data was detected while reading the directory.
 .El
 .Sh SEE ALSO
 .Xr vnode 9

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Doug Rabson
  * All rights reserved.
  *
@@ -23,11 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_bus.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -71,7 +68,7 @@ agp_ali_match(device_t dev)
 		return ("Ali M1541 host to AGP bridge");
 	case 0x162110b9:
 		return ("Ali M1621 host to AGP bridge");
-	};
+	}
 
 	return NULL;
 }
@@ -130,7 +127,7 @@ agp_ali_attach(device_t dev)
 	attbase = pci_read_config(dev, AGP_ALI_ATTBASE, 4);
 	pci_write_config(dev, AGP_ALI_ATTBASE, gatt->ag_physical |
 	    (attbase & 0xfff), 4);
-	
+
 	/* Enable the TLB. */
 	pci_write_config(dev, AGP_ALI_TLBCTRL, 0x10, 1);
 
@@ -173,7 +170,7 @@ static u_int32_t agp_ali_table[] = {
 	128*M,			/* 9 - invalid */
 	256*M,			/* 10 - invalid */
 };
-#define agp_ali_table_size (sizeof(agp_ali_table) / sizeof(agp_ali_table[0]))
+#define	AGP_ALI_TABLE_SIZE nitems(agp_ali_table)
 
 static u_int32_t
 agp_ali_get_aperture(device_t dev)
@@ -183,7 +180,7 @@ agp_ali_get_aperture(device_t dev)
 	 * I'm not sure this is correct..
 	 */
 	int i = pci_read_config(dev, AGP_ALI_ATTBASE, 4) & 0xf;
-	if (i >= agp_ali_table_size)
+	if (i >= AGP_ALI_TABLE_SIZE)
 		return 0;
 	return agp_ali_table[i];
 }
@@ -194,10 +191,10 @@ agp_ali_set_aperture(device_t dev, u_int32_t aperture)
 	int i;
 	u_int32_t attbase;
 
-	for (i = 0; i < agp_ali_table_size; i++)
+	for (i = 0; i < AGP_ALI_TABLE_SIZE; i++)
 		if (agp_ali_table[i] == aperture)
 			break;
-	if (i == agp_ali_table_size)
+	if (i == AGP_ALI_TABLE_SIZE)
 		return EINVAL;
 
 	attbase = pci_read_config(dev, AGP_ALI_ATTBASE, 4);
@@ -256,8 +253,7 @@ static device_method_t agp_ali_methods[] = {
 	DEVMETHOD(agp_free_memory,	agp_generic_free_memory),
 	DEVMETHOD(agp_bind_memory,	agp_generic_bind_memory),
 	DEVMETHOD(agp_unbind_memory,	agp_generic_unbind_memory),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t agp_ali_driver = {
@@ -266,8 +262,6 @@ static driver_t agp_ali_driver = {
 	sizeof(struct agp_ali_softc),
 };
 
-static devclass_t agp_devclass;
-
-DRIVER_MODULE(agp_ali, hostb, agp_ali_driver, agp_devclass, 0, 0);
+DRIVER_MODULE(agp_ali, hostb, agp_ali_driver, 0, 0);
 MODULE_DEPEND(agp_ali, agp, 1, 1, 1);
 MODULE_DEPEND(agp_ali, pci, 1, 1, 1);

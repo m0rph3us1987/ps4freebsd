@@ -30,14 +30,13 @@
 .\" DAMAGE.
 .\"
 .\" Author: Dave Chapeskie
-.\" $FreeBSD$
 .\"
-.Dd March 1, 2007
+.Dd September 13, 2026
 .Dt NG_SOURCE 4
 .Os
 .Sh NAME
 .Nm ng_source
-.Nd netgraph node for traffic generation
+.Nd traffic generation netgraph node
 .Sh SYNOPSIS
 .In sys/types.h
 .In netgraph/ng_source.h
@@ -91,7 +90,14 @@ should be turned off on
 .Xr ng_ether 4
 node manually.
 .Pp
-Once interface is configured, upon receipt of a
+If the node is connected to a netgraph network, which does not
+terminate in a real
+.Xr ng_ether 4
+interface, limit the packet injection rate explicitly with the
+.Va NGM_SOURCE_SETPPS
+control message.
+.Pp
+Upon receipt of a
 .Dv NGM_SOURCE_START
 control message the node starts sending
 the previously queued packets out the
@@ -111,10 +117,10 @@ This node type supports the generic control messages as well as the following,
 which must be sent with the
 .Dv NGM_SOURCE_COOKIE
 attached.
-.Bl -tag -width indent
+.Bl -tag -width foo
 .It Dv NGM_SOURCE_GET_STATS Pq Ic getstats
 Returns a structure containing the following fields:
-.Bl -tag -width indent
+.Bl -tag -width ".Va elapsedTime"
 .It Va outOctets
 The number of octets/bytes sent out the
 .Va output
@@ -185,7 +191,7 @@ This message specifies that a timestamp (in the format of a
 .Vt "struct timeval" )
 should be inserted in the transmitted packets.
 This message requires a structure containing the following fields:
-.Bl -tag -width indent
+.Bl -tag -width ".Va offset"
 .It Va offset
 The offset from the beginning of the packet at which the timestamp is to be
 inserted.
@@ -200,7 +206,7 @@ This message specifies that a counter should be embedded in transmitted
 packets.
 Up to four counters may be independently configured.
 This message requires a structure containing the following fields:
-.Bl -tag -width indent
+.Bl -tag -width ".Va increment"
 .It Va offset
 The offset from the beginning of the packet at which the counter is to be
 inserted.

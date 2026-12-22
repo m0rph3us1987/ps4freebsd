@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Michael Smith
  * All rights reserved.
  *
@@ -24,13 +26,14 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/bio.h>
 #include <sys/kernel.h>
+#include <sys/lock.h>
 #include <sys/module.h>
+#include <sys/mutex.h>
+#include <sys/sx.h>
 
 #include <sys/bus.h>
 #include <sys/conf.h>
@@ -44,7 +47,6 @@ __FBSDID("$FreeBSD$");
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 
-#include <dev/mlx/mlx_compat.h>
 #include <dev/mlx/mlxio.h>
 #include <dev/mlx/mlxvar.h>
 #include <dev/mlx/mlxreg.h>
@@ -70,7 +72,7 @@ static driver_t mlx_pci_driver = {
 	sizeof(struct mlx_softc)
 };
 
-DRIVER_MODULE(mlx, pci, mlx_pci_driver, mlx_devclass, 0, 0);
+DRIVER_MODULE(mlx, pci, mlx_pci_driver, 0, 0);
 
 struct mlx_ident
 {
@@ -88,6 +90,21 @@ struct mlx_ident
     {0, 0, 0, 0, 0, 0}
 };
 
+static struct mlx_ident *
+mlx_pci_match(device_t dev)
+{
+    struct mlx_ident *m;
+
+    for (m = mlx_identifiers; m->vendor != 0; m++) {
+	if ((m->vendor == pci_get_vendor(dev)) &&
+	    (m->device == pci_get_device(dev)) &&
+	    ((m->subvendor == 0) || ((m->subvendor == pci_get_subvendor(dev)) &&
+				     (m->subdevice == pci_get_subdevice(dev)))))
+	    return (m);
+    }
+    return (NULL);
+}
+
 static int
 mlx_pci_probe(device_t dev)
 {
@@ -95,15 +112,10 @@ mlx_pci_probe(device_t dev)
 
     debug_called(1);
 
-    for (m = mlx_identifiers; m->vendor != 0; m++) {
-	if ((m->vendor == pci_get_vendor(dev)) &&
-	    (m->device == pci_get_device(dev)) &&
-	    ((m->subvendor == 0) || ((m->subvendor == pci_get_subvendor(dev)) &&
-				     (m->subdevice == pci_get_subdevice(dev))))) {
-	    
-	    device_set_desc(dev, m->desc);
-	    return(BUS_PROBE_DEFAULT);
-	}
+    m = mlx_pci_match(dev);
+    if (m != NULL) {
+	device_set_desc(dev, m->desc);
+	return(BUS_PROBE_DEFAULT);
     }
     return(ENXIO);
 }
@@ -112,35 +124,29 @@ static int
 mlx_pci_attach(device_t dev)
 {
     struct mlx_softc	*sc;
-    int			i, error;
+    struct mlx_ident	*m;
+    int			error;
 
     debug_called(1);
 
-    /* force the busmaster enable bit on */
     pci_enable_busmaster(dev);
 
-    /*
-     * Initialise softc.
-     */
     sc = device_get_softc(dev);
-    bzero(sc, sizeof(*sc));
     sc->mlx_dev = dev;
 
     /*
      * Work out what sort of adapter this is (we need to know this in order
      * to map the appropriate interface resources).
      */
-    sc->mlx_iftype = 0;
-    for (i = 0; mlx_identifiers[i].vendor != 0; i++) {
-	if ((mlx_identifiers[i].vendor == pci_get_vendor(dev)) &&
-	    (mlx_identifiers[i].device == pci_get_device(dev))) {
-	    sc->mlx_iftype = mlx_identifiers[i].iftype;
-	    break;
-	}
-    }
-    if (sc->mlx_iftype == 0)		/* shouldn't happen */
+    m = mlx_pci_match(dev);
+    if (m == NULL)		/* shouldn't happen */
 	return(ENXIO);
-    
+    sc->mlx_iftype = m->iftype;
+
+    mtx_init(&sc->mlx_io_lock, "mlx I/O", NULL, MTX_DEF);
+    sx_init(&sc->mlx_config_lock, "mlx config");
+    callout_init_mtx(&sc->mlx_timeout, &sc->mlx_io_lock, 0);
+
     /*
      * Allocate the PCI register window.
      */
@@ -173,8 +179,6 @@ mlx_pci_attach(device_t dev)
 	mlx_free(sc);
 	return(ENXIO);
     }
-    sc->mlx_btag = rman_get_bustag(sc->mlx_mem);
-    sc->mlx_bhandle = rman_get_bushandle(sc->mlx_mem);
 
     /*
      * Allocate the parent bus DMA tag appropriate for PCI.
@@ -198,7 +202,7 @@ mlx_pci_attach(device_t dev)
     }
 
     /*
-     * Do bus-independant initialisation.
+     * Do bus-independent initialisation.
      */
     error = mlx_attach(sc);
     if (error != 0) {

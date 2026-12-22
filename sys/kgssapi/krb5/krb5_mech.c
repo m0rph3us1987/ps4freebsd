@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Isilon Inc http://www.isilon.com/
  * Authors: Doug Rabson <dfr@rabson.org>
  * Developed with Red Inc: Alfred Perlstein <alfred@freebsd.org>
@@ -26,8 +28,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_inet6.h"
 
 #include <sys/param.h>
@@ -217,6 +217,18 @@ copy_key(struct krb5_keyblock *from, struct krb5_keyblock **to)
 		*to = NULL;
 }
 
+static void
+copy_lucid_key(gss_buffer_desc *from, uint32_t type, struct krb5_keyblock *to)
+{
+
+	to->kk_type = type;
+	to->kk_key.kd_length = from->length;
+	if (from->length > 0) {
+		to->kk_key.kd_data = malloc(from->length, M_GSSAPI, M_WAITOK);
+		memcpy(to->kk_key.kd_data, from->value, from->length);
+	}
+}
+
 /*
  * Return non-zero if we are initiator.
  */
@@ -402,6 +414,70 @@ krb5_init(gss_ctx_id_t ctx)
 }
 
 static OM_uint32
+krb5_lucid_import(gss_ctx_id_t ctx,
+    enum sec_context_format format,
+    const gss_buffer_t context_token)
+{
+	struct krb5_context *kc = (struct krb5_context *)ctx;
+	kgss_lucid_desc *lctx = (kgss_lucid_desc *)context_token;
+	OM_uint32 res;
+
+	kc->kc_more_flags = 0;
+	if (lctx->protocol == 0) {
+		kc->kc_cksumtype = lctx->rfc_sign;
+		kc->kc_keytype = lctx->rfc_seal;
+		copy_lucid_key(&lctx->ctx_key, lctx->ctx_type,
+		    &kc->kc_keyblock);
+	} else if (lctx->protocol == 1) {
+		if (lctx->have_subkey != 0) {
+			if (lctx->initiate != 0)
+				copy_lucid_key(&lctx->subkey_key,
+				    lctx->subkey_type,
+				    &kc->kc_remote_subkey);
+			else
+				copy_lucid_key(&lctx->subkey_key,
+				    lctx->subkey_type,
+				    &kc->kc_local_subkey);
+			kc->kc_cksumtype = lctx->subkey_type;
+			kc->kc_keytype = lctx->subkey_type;
+			kc->kc_more_flags |= ACCEPTOR_SUBKEY;
+		} else {
+			if (lctx->initiate != 0)
+				copy_lucid_key(&lctx->ctx_key,
+				    lctx->ctx_type,
+				    &kc->kc_remote_subkey);
+			else
+				copy_lucid_key(&lctx->ctx_key,
+				    lctx->ctx_type,
+				    &kc->kc_local_subkey);
+			kc->kc_cksumtype = lctx->ctx_type;
+			kc->kc_keytype = lctx->ctx_type;
+		}
+	} else {
+		return (GSS_S_DEFECTIVE_TOKEN);
+	}
+	kc->kc_local_seqnumber = lctx->send_seq;
+	kc->kc_remote_seqnumber = lctx->recv_seq;
+	if (lctx->initiate != 0)
+		kc->kc_more_flags |= LOCAL;
+	kc->kc_lifetime = lctx->endtime;
+	kc->kc_msg_order.km_flags = 0;
+
+	res = get_keys(kc);
+	if (GSS_ERROR(res))
+		return (res);
+
+	/*
+	 * We don't need these anymore.
+	 */
+	delete_keyblock(&kc->kc_keyblock);
+	delete_keyblock(&kc->kc_local_subkey);
+	delete_keyblock(&kc->kc_remote_subkey);
+
+	return (GSS_S_COMPLETE);
+}
+
+static OM_uint32
 krb5_import(gss_ctx_id_t ctx,
     enum sec_context_format format,
     const gss_buffer_t context_token)
@@ -412,7 +488,11 @@ krb5_import(gss_ctx_id_t ctx,
 	size_t len = context_token->length;
 	uint32_t flags;
 	int i;
-	
+
+	/* For MIT, just call krb5_lucid_import(). */
+	if (format == MIT_V1)
+		return (krb5_lucid_import(ctx, format, context_token));
+
 	/*
 	 * We support heimdal 0.6 and heimdal 1.1
 	 */
@@ -897,7 +977,7 @@ krb5_get_mic_old(struct krb5_context *kc, struct mbuf *m,
 	mic->m_next = NULL;
 	mlast->m_next = NULL;
 	m_free(tm);
-	
+
 	/*
 	 * SND_SEQ:
 	 *
@@ -1043,7 +1123,7 @@ krb5_verify_mic_old(struct krb5_context *kc, struct mbuf *m, struct mbuf *mic,
 {
 	struct mbuf *mlast, *tm;
 	uint8_t *p, *tp, dir;
-	size_t mlen, tlen, elen, miclen;
+	size_t mlen, tlen, elen;
 	size_t cklen;
 	uint32_t seq;
 
@@ -1080,7 +1160,6 @@ krb5_verify_mic_old(struct krb5_context *kc, struct mbuf *m, struct mbuf *mic,
 	 * message.
 	 */
 	cklen = kc->kc_checksumkey->ks_class->ec_checksumlen;
-	miclen = mic->m_len;
 	mic->m_len = p - (uint8_t *) mic->m_data;
 	mic->m_next = m;
 	MGET(tm, M_WAITOK, MT_DATA);
@@ -1339,7 +1418,7 @@ krb5_wrap_old(struct krb5_context *kc, int conf_req_flag,
 	 * SND_SEQ:
 	 *
 	 * Take the four bytes of the sequence number least
-	 * significant first (most signficant first for ARCFOUR)
+	 * significant first (most significant first for ARCFOUR)
 	 * followed by four bytes of direction marker (zero for
 	 * initiator and 0xff for acceptor). Encrypt that data using
 	 * the SGN_CKSUM as IV.
@@ -1604,14 +1683,14 @@ krb5_unwrap_old(struct krb5_context *kc, struct mbuf **mp, int *conf_state,
 	OM_uint32 res;
 	struct mbuf *m, *mlast, *hm, *cm, *n;
 	uint8_t *p, dir;
-	size_t mlen, tlen, elen, datalen, padlen;
+	size_t tlen, elen, datalen, padlen;
 	size_t cklen;
 	uint8_t buf[32];
 	uint32_t seq;
 	int i, conf;
 
 	m = *mp;
-	mlen = m_length(m, &mlast);
+	m_length(m, &mlast);
 
 	tlen = token_length(kc->kc_tokenkey);
 	cklen = kc->kc_tokenkey->ks_class->ec_checksumlen;
@@ -1781,7 +1860,7 @@ krb5_unwrap_new(struct krb5_context *kc, struct mbuf **mp, int *conf_state)
 	struct krb5_key_state *Kc = kc->kc_recv_seal_Kc;
 	const struct krb5_encryption_class *ec = Ke->ks_class;
 	struct mbuf *m, *mlast, *hm, *cm;
-	uint8_t *p, *pp;
+	uint8_t *p;
 	int sealed, flags, EC, RRC;
 	size_t blen, cklen, ctlen, mlen, plen, tlen;
 	char buf[32], buf2[32];
@@ -1900,7 +1979,6 @@ krb5_unwrap_new(struct krb5_context *kc, struct mbuf **mp, int *conf_state)
 		 * plaintext starts after the confounder.
 		 */
 		plen = ctlen - blen - 16 - EC;
-		pp = p + 16 + blen;
 
 		/*
 		 * Checksum the padded plaintext.
@@ -2111,7 +2189,6 @@ kgssapi_krb5_modevent(module_t mod, int type, void *data)
 		kgss_uninstall_mech(&krb5_mech_oid);
 		break;
 	}
-
 
 	return (0);
 }

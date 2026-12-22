@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright 1996-1998 John D. Polstra.
  * All rights reserved.
  *
@@ -21,23 +23,50 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
+#include <sys/param.h>
+#include <machine/cpu.h>
+#include <machine/cpufunc.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "rtld.h"
 #include "rtld_printf.h"
+#include "rtld_malloc.h"
+#include "rtld_libc.h"
+
+static int rtld_malloc_spinlock;
+
+/*
+ * Almost always the rtld malloc is called under the write-locked rtld
+ * bind lock.  Due to this, xlock() would need a single CAS to take
+ * the spinlock.  But some places only own read-locked rtld bind lock,
+ * and then the spinlock protects the malloc structures from the
+ * parallel updates.
+ */
+static void
+xlock(void)
+{
+	while (atomic_cmpset_acq_int(&rtld_malloc_spinlock, 0, 1) == 0)
+		cpu_spinwait();
+}
+
+static void
+xunlock(void)
+{
+	atomic_store_rel_int(&rtld_malloc_spinlock, 0);
+}
 
 void *
 xcalloc(size_t number, size_t size)
 {
 	void *p;
 
-	p = calloc(number, size);
+	xlock();
+	p = __crt_calloc(number, size);
+	xunlock();
 	if (p == NULL) {
 		rtld_fdputstr(STDERR_FILENO, "Out of memory\n");
 		_exit(1);
@@ -48,12 +77,16 @@ xcalloc(size_t number, size_t size)
 void *
 xmalloc(size_t size)
 {
-    void *p = malloc(size);
-    if (p == NULL) {
-	rtld_fdputstr(STDERR_FILENO, "Out of memory\n");
-	_exit(1);
-    }
-    return p;
+	void *p;
+
+	xlock();
+	p = __crt_malloc(size);
+	xunlock();
+	if (p == NULL) {
+		rtld_fdputstr(STDERR_FILENO, "Out of memory\n");
+		_exit(1);
+	}
+	return (p);
 }
 
 char *
@@ -69,29 +102,61 @@ xstrdup(const char *str)
 }
 
 void *
-malloc_aligned(size_t size, size_t align)
+xmalloc_aligned(size_t size, size_t align, size_t offset)
 {
-	void *mem, *res;
+	void *res;
 
+	offset &= align - 1;
 	if (align < sizeof(void *))
 		align = sizeof(void *);
 
-	mem = xmalloc(size + sizeof(void *) + align - 1);
-	res = (void *)round((uintptr_t)mem + sizeof(void *), align);
-	*(void **)((uintptr_t)res - sizeof(void *)) = mem;
+	xlock();
+	res = __crt_aligned_alloc_offset(align, size, offset);
+	xunlock();
+	if (res == NULL) {
+		rtld_fdputstr(STDERR_FILENO, "Out of memory\n");
+		_exit(1);
+	}
 	return (res);
 }
 
-void
-free_aligned(void *ptr)
+void *
+malloc(size_t size)
 {
-	void *mem;
-	uintptr_t x;
+	void *p;
 
-	if (ptr == NULL)
-		return;
-	x = (uintptr_t)ptr;
-	x -= sizeof(void *);
-	mem = *(void **)x;
-	free(mem);
+	xlock();
+	p = __crt_malloc(size);
+	xunlock();
+	return (p);
+}
+
+void *
+calloc(size_t num, size_t size)
+{
+	void *p;
+
+	xlock();
+	p = __crt_calloc(num, size);
+	xunlock();
+	return (p);
+}
+
+void
+free(void *cp)
+{
+	xlock();
+	__crt_free(cp);
+	xunlock();
+}
+
+void *
+realloc(void *cp, size_t nbytes)
+{
+	void *p;
+
+	xlock();
+	p = __crt_realloc(cp, nbytes);
+	xunlock();
+	return (p);
 }

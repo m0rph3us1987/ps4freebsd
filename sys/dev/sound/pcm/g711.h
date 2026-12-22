@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008-2009 Ariff Abdullah <ariff@FreeBSD.org>
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _SND_G711_H_
@@ -171,55 +171,9 @@
 	  171,  171,  171,  171,  170,  170,  170,  170,		\
 	}
 
-
 #define _G711_TO_INTPCM(t, v)	((intpcm_t)				\
 				 ((int8_t)((t)[(uint8_t)(v)] ^ 0x80)))
 
 #define _INTPCM_TO_G711(t, v)	((t)[(uint8_t)((v) ^ 0x80)])
-
-
-#define G711_DECLARE_TABLE(t)						\
-static const struct {							\
-	const uint8_t ulaw_to_u8[G711_TABLE_SIZE];			\
-	const uint8_t alaw_to_u8[G711_TABLE_SIZE];			\
-	const uint8_t u8_to_ulaw[G711_TABLE_SIZE];			\
-	const uint8_t u8_to_alaw[G711_TABLE_SIZE];			\
-} t = {									\
-	ULAW_TO_U8, ALAW_TO_U8,						\
-	U8_TO_ULAW, U8_TO_ALAW						\
-}
-
-#define G711_DECLARE_OP(t)						\
-static __inline intpcm_t						\
-pcm_read_ulaw(uint8_t v)						\
-{									\
-									\
-	return (_G711_TO_INTPCM((t).ulaw_to_u8, v));			\
-}									\
-									\
-static __inline intpcm_t						\
-pcm_read_alaw(uint8_t v)						\
-{									\
-									\
-	return (_G711_TO_INTPCM((t).alaw_to_u8, v));			\
-}									\
-									\
-static __inline void							\
-pcm_write_ulaw(uint8_t *dst, intpcm_t v)				\
-{									\
-									\
-	*dst = _INTPCM_TO_G711((t).u8_to_ulaw, v);			\
-}									\
-									\
-static __inline void							\
-pcm_write_alaw(uint8_t *dst, intpcm_t v)				\
-{									\
-									\
-	*dst = _INTPCM_TO_G711((t).u8_to_alaw, v);			\
-}
-
-#define G711_DECLARE(t)							\
-	G711_DECLARE_TABLE(t);						\
-	G711_DECLARE_OP(t)
 
 #endif	/* !_SND_G711_H_ */

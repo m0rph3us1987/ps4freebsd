@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Konstantin Dimitrov <kosio.dimitrov@gmail.com>
  * Copyright (c) 2001 Katsurajima Naoto <raven@katsurajima.seya.yokohama.jp>
  * All rights reserved.
@@ -51,8 +53,6 @@
 
 #include "mixer_if.h"
 
-SND_DECLARE_FILE("$FreeBSD$");
-
 static MALLOC_DEFINE(M_ENVY24HT, "envy24ht", "envy24ht audio");
 
 /* -------------------------------------------------------------------- */
@@ -72,7 +72,7 @@ struct sc_info;
 #define ENVY24HT_NAMELEN 32
 
 struct envy24ht_sample {
-        volatile u_int32_t buffer;
+        volatile uint32_t buffer;
 };
 
 typedef struct envy24ht_sample sample32_t;
@@ -86,12 +86,12 @@ struct sc_chinfo {
 	unsigned		num; /* hw channel number */
 
 	/* channel information */
-	u_int32_t		format;
-	u_int32_t		speed;
-	u_int32_t		blk; /* hw block size(dword) */
+	uint32_t		format;
+	uint32_t		speed;
+	uint32_t		blk; /* hw block size(dword) */
 
 	/* format conversion structure */
-	u_int8_t		*data;
+	uint8_t		*data;
 	unsigned int		size; /* data buffer size(byte) */
 	int			unit; /* sample size(byte) */
 	unsigned int		offset; /* samples number offset */
@@ -114,18 +114,18 @@ struct codec_entry {
 /* system configuration information */
 struct cfg_info {
 	char *name;
-	u_int16_t subvendor, subdevice;
-	u_int8_t scfg, acl, i2s, spdif;
-	u_int32_t gpiomask, gpiostate, gpiodir;
-	u_int32_t cdti, cclk, cs;
-	u_int8_t cif, type, free;
+	uint16_t subvendor, subdevice;
+	uint8_t scfg, acl, i2s, spdif;
+	uint32_t gpiomask, gpiostate, gpiodir;
+	uint32_t cdti, cclk, cs;
+	uint8_t cif, type, free;
 	struct codec_entry *codec;
 };
 
 /* device private data */
 struct sc_info {
 	device_t	dev;
-	struct mtx	*lock;
+	struct mtx	lock;
 
 	/* Control/Status registor */
 	struct resource *cs;
@@ -152,25 +152,25 @@ struct sc_info {
 	void		*adc[4], *dac[4];
 
 	/* mixer control data */
-	u_int32_t	src;
-	u_int8_t	left[ENVY24HT_CHAN_NUM];
-	u_int8_t	right[ENVY24HT_CHAN_NUM];
+	uint32_t	src;
+	uint8_t	left[ENVY24HT_CHAN_NUM];
+	uint8_t	right[ENVY24HT_CHAN_NUM];
 
 	/* Play/Record DMA fifo */
 	sample32_t	*pbuf;
 	sample32_t	*rbuf;
-	u_int32_t	psize, rsize; /* DMA buffer size(byte) */
-	u_int16_t	blk[2]; /* transfer check blocksize(dword) */
+	uint32_t	psize, rsize; /* DMA buffer size(byte) */
+	uint16_t	blk[2]; /* transfer check blocksize(dword) */
 	bus_dmamap_t	pmap, rmap;
+	bus_addr_t	paddr, raddr;
 
 	/* current status */
-	u_int32_t	speed;
+	uint32_t	speed;
 	int		run[2];
-	u_int16_t	intr[2];
+	uint16_t	intr[2];
 	struct pcmchan_caps	caps[2];
 
 	/* channel info table */
-	unsigned	chnum;
 	struct sc_chinfo chan[11];
 };
 
@@ -189,11 +189,11 @@ static void envy24ht_r32sl(struct sc_chinfo *);
 
 /* channel interface */
 static void *envy24htchan_init(kobj_t, void *, struct snd_dbuf *, struct pcm_channel *, int);
-static int envy24htchan_setformat(kobj_t, void *, u_int32_t);
-static u_int32_t envy24htchan_setspeed(kobj_t, void *, u_int32_t);
-static u_int32_t envy24htchan_setblocksize(kobj_t, void *, u_int32_t);
+static int envy24htchan_setformat(kobj_t, void *, uint32_t);
+static uint32_t envy24htchan_setspeed(kobj_t, void *, uint32_t);
+static uint32_t envy24htchan_setblocksize(kobj_t, void *, uint32_t);
 static int envy24htchan_trigger(kobj_t, void *, int);
-static u_int32_t envy24htchan_getptr(kobj_t, void *);
+static uint32_t envy24htchan_getptr(kobj_t, void *);
 static struct pcmchan_caps *envy24htchan_getcaps(kobj_t, void *);
 
 /* mixer interface */
@@ -201,7 +201,7 @@ static int envy24htmixer_init(struct snd_mixer *);
 static int envy24htmixer_reinit(struct snd_mixer *);
 static int envy24htmixer_uninit(struct snd_mixer *);
 static int envy24htmixer_set(struct snd_mixer *, unsigned, unsigned, unsigned);
-static u_int32_t envy24htmixer_setrecsrc(struct snd_mixer *, u_int32_t);
+static uint32_t envy24htmixer_setrecsrc(struct snd_mixer *, uint32_t);
 
 /* SPI codec access interface */
 static void *envy24ht_spi_create(device_t, void *, int, int);
@@ -261,7 +261,7 @@ static int envy24ht_mixmap[] = {
 };
 
 /* variable rate audio */
-static u_int32_t envy24ht_speed[] = {
+static uint32_t envy24ht_speed[] = {
     192000, 176400, 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000,
     12000, 11025, 9600, 8000, 0
 };
@@ -414,14 +414,14 @@ static struct cfg_info cfg_table[] = {
 	}
 };
 
-static u_int32_t envy24ht_recfmt[] = {
+static uint32_t envy24ht_recfmt[] = {
 	SND_FORMAT(AFMT_S16_LE, 2, 0),
 	SND_FORMAT(AFMT_S32_LE, 2, 0),
 	0
 };
 static struct pcmchan_caps envy24ht_reccaps = {8000, 96000, envy24ht_recfmt, 0};
 
-static u_int32_t envy24ht_playfmt[] = {
+static uint32_t envy24ht_playfmt[] = {
 	SND_FORMAT(AFMT_U8, 2, 0),
 	SND_FORMAT(AFMT_S16_LE, 2, 0),
 	SND_FORMAT(AFMT_S32_LE, 2, 0),
@@ -431,7 +431,7 @@ static u_int32_t envy24ht_playfmt[] = {
 static struct pcmchan_caps envy24ht_playcaps = {8000, 192000, envy24ht_playfmt, 0};
 
 struct envy24ht_emldma {
-	u_int32_t	format;
+	uint32_t	format;
 	void		(*emldma)(struct sc_chinfo *);
 	int		unit;
 };
@@ -452,7 +452,7 @@ static struct envy24ht_emldma envy24ht_remltab[] = {
 /* -------------------------------------------------------------------- */
 
 /* common routines */
-static u_int32_t
+static uint32_t
 envy24ht_rdcs(struct sc_info *sc, int regno, int size)
 {
 	switch (size) {
@@ -468,7 +468,7 @@ envy24ht_rdcs(struct sc_info *sc, int regno, int size)
 }
 
 static void
-envy24ht_wrcs(struct sc_info *sc, int regno, u_int32_t data, int size)
+envy24ht_wrcs(struct sc_info *sc, int regno, uint32_t data, int size)
 {
 	switch (size) {
 	case 1:
@@ -483,7 +483,7 @@ envy24ht_wrcs(struct sc_info *sc, int regno, u_int32_t data, int size)
 	}
 }
 
-static u_int32_t
+static uint32_t
 envy24ht_rdmt(struct sc_info *sc, int regno, int size)
 {
 	switch (size) {
@@ -499,7 +499,7 @@ envy24ht_rdmt(struct sc_info *sc, int regno, int size)
 }
 
 static void
-envy24ht_wrmt(struct sc_info *sc, int regno, u_int32_t data, int size)
+envy24ht_wrmt(struct sc_info *sc, int regno, uint32_t data, int size)
 {
 	switch (size) {
 	case 1:
@@ -519,9 +519,9 @@ envy24ht_wrmt(struct sc_info *sc, int regno, u_int32_t data, int size)
 /* I2C port/E2PROM access routines */
 
 static int
-envy24ht_rdi2c(struct sc_info *sc, u_int32_t dev, u_int32_t addr)
+envy24ht_rdi2c(struct sc_info *sc, uint32_t dev, uint32_t addr)
 {
-	u_int32_t data;
+	uint32_t data;
 	int i;
 
 #if(0)
@@ -557,9 +557,9 @@ envy24ht_rdi2c(struct sc_info *sc, u_int32_t dev, u_int32_t addr)
 }
 
 static int
-envy24ht_wri2c(struct sc_info *sc, u_int32_t dev, u_int32_t addr, u_int32_t data)
+envy24ht_wri2c(struct sc_info *sc, uint32_t dev, uint32_t addr, uint32_t data)
 {
-	u_int32_t tmp;
+	uint32_t tmp;
 	int i;
 
 #if(0)
@@ -592,9 +592,9 @@ envy24ht_wri2c(struct sc_info *sc, u_int32_t dev, u_int32_t addr, u_int32_t data
 }
 
 static int
-envy24ht_rdrom(struct sc_info *sc, u_int32_t addr)
+envy24ht_rdrom(struct sc_info *sc, uint32_t addr)
 {
-	u_int32_t data;
+	uint32_t data;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_rdrom(sc, 0x%02x)\n", addr);
@@ -719,7 +719,7 @@ envy24ht_cfgfree(struct cfg_info *cfg) {
 static int
 envy24ht_coldcd(struct sc_info *sc)
 {
-	u_int32_t data;
+	uint32_t data;
 	int i;
 
 #if(0)
@@ -742,7 +742,7 @@ envy24ht_coldcd(struct sc_info *sc)
 static int
 envy24ht_slavecd(struct sc_info *sc)
 {
-	u_int32_t data;
+	uint32_t data;
 	int i;
 
 #if(0)
@@ -767,13 +767,13 @@ static int
 envy24ht_rdcd(kobj_t obj, void *devinfo, int regno)
 {
 	struct sc_info *sc = (struct sc_info *)devinfo;
-	u_int32_t data;
+	uint32_t data;
 	int i;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_rdcd(obj, sc, 0x%02x)\n", regno);
 #endif
-	envy24ht_wrmt(sc, ENVY24HT_MT_AC97IDX, (u_int32_t)regno, 1);
+	envy24ht_wrmt(sc, ENVY24HT_MT_AC97IDX, (uint32_t)regno, 1);
 	envy24ht_wrmt(sc, ENVY24HT_MT_AC97CMD, ENVY24HT_MT_AC97CMD_RD, 1);
 	for (i = 0; i < ENVY24HT_TIMEOUT; i++) {
 		data = envy24ht_rdmt(sc, ENVY24HT_MT_AC97CMD, 1);
@@ -789,17 +789,17 @@ envy24ht_rdcd(kobj_t obj, void *devinfo, int regno)
 }
 
 static int
-envy24ht_wrcd(kobj_t obj, void *devinfo, int regno, u_int16_t data)
+envy24ht_wrcd(kobj_t obj, void *devinfo, int regno, uint16_t data)
 {
 	struct sc_info *sc = (struct sc_info *)devinfo;
-	u_int32_t cmd;
+	uint32_t cmd;
 	int i;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_wrcd(obj, sc, 0x%02x, 0x%04x)\n", regno, data);
 #endif
-	envy24ht_wrmt(sc, ENVY24HT_MT_AC97IDX, (u_int32_t)regno, 1);
-	envy24ht_wrmt(sc, ENVY24HT_MT_AC97DLO, (u_int32_t)data, 2);
+	envy24ht_wrmt(sc, ENVY24HT_MT_AC97IDX, (uint32_t)regno, 1);
+	envy24ht_wrmt(sc, ENVY24HT_MT_AC97DLO, (uint32_t)data, 2);
 	envy24ht_wrmt(sc, ENVY24HT_MT_AC97CMD, ENVY24HT_MT_AC97CMD_WR, 1);
 	for (i = 0; i < ENVY24HT_TIMEOUT; i++) {
 		cmd = envy24ht_rdmt(sc, ENVY24HT_MT_AC97CMD, 1);
@@ -822,7 +822,7 @@ AC97_DECLARE(envy24ht_ac97);
 
 /* GPIO access routines */
 
-static u_int32_t
+static uint32_t
 envy24ht_gpiord(struct sc_info *sc)
 {
 	if (sc->cfg->subvendor == 0x153b  && sc->cfg->subdevice == 0x1150) 
@@ -832,7 +832,7 @@ envy24ht_gpiord(struct sc_info *sc)
 }
 
 static void
-envy24ht_gpiowr(struct sc_info *sc, u_int32_t data)
+envy24ht_gpiowr(struct sc_info *sc, uint32_t data)
 {
 #if(0)
 	device_printf(sc->dev, "envy24ht_gpiowr(sc, 0x%02x)\n", data & 0x7FFFFF);
@@ -845,7 +845,7 @@ envy24ht_gpiowr(struct sc_info *sc, u_int32_t data)
 }
 
 #if 0
-static u_int32_t
+static uint32_t
 envy24ht_gpiogetmask(struct sc_info *sc)
 {
 	return (envy24ht_rdcs(sc, ENVY24HT_CCS_GPIO_HMASK, 1) << 16 | envy24ht_rdcs(sc, ENVY24HT_CCS_GPIO_LMASK, 2));
@@ -853,7 +853,7 @@ envy24ht_gpiogetmask(struct sc_info *sc)
 #endif
 
 static void
-envy24ht_gpiosetmask(struct sc_info *sc, u_int32_t mask)
+envy24ht_gpiosetmask(struct sc_info *sc, uint32_t mask)
 {
         envy24ht_wrcs(sc, ENVY24HT_CCS_GPIO_LMASK, mask, 2);
 	if (sc->cfg->subdevice != 0x1150)
@@ -862,7 +862,7 @@ envy24ht_gpiosetmask(struct sc_info *sc, u_int32_t mask)
 }
 
 #if 0
-static u_int32_t
+static uint32_t
 envy24ht_gpiogetdir(struct sc_info *sc)
 {
 	return envy24ht_rdcs(sc, ENVY24HT_CCS_GPIO_CTLDIR, 4);
@@ -870,7 +870,7 @@ envy24ht_gpiogetdir(struct sc_info *sc)
 #endif
 
 static void
-envy24ht_gpiosetdir(struct sc_info *sc, u_int32_t dir)
+envy24ht_gpiosetdir(struct sc_info *sc, uint32_t dir)
 {
 	if (sc->cfg->subvendor == 0x153b  && sc->cfg->subdevice == 0x1150)
 	envy24ht_wrcs(sc, ENVY24HT_CCS_GPIO_CTLDIR, dir, 2);
@@ -894,7 +894,7 @@ struct envy24ht_spi_codec {
 static void
 envy24ht_spi_ctl(void *codec, unsigned int cs, unsigned int cclk, unsigned int cdti)
 {
-	u_int32_t data = 0;
+	uint32_t data = 0;
 	struct envy24ht_spi_codec *ptr = codec;
 
 #if(0)
@@ -918,7 +918,7 @@ envy24ht_spi_create(device_t dev, void *info, int dir, int num)
 #if(0)
 	device_printf(sc->dev, "envy24ht_spi_create(dev, sc, %d, %d)\n", dir, num);
 #endif
-	
+
 	buff = malloc(sizeof(*buff), M_ENVY24HT, M_NOWAIT);
 	if (buff == NULL)
 		return NULL;
@@ -1020,8 +1020,8 @@ envy24ht_spi_setvolume(void *codec, int dir, unsigned int left, unsigned int rig
 /* hardware access routeines */
 
 static struct {
-	u_int32_t speed;
-	u_int32_t code;
+	uint32_t speed;
+	uint32_t code;
 } envy24ht_speedtab[] = {
 	{48000, ENVY24HT_MT_RATE_48000},
 	{24000, ENVY24HT_MT_RATE_24000},
@@ -1041,9 +1041,9 @@ static struct {
 	{0, 0x10}
 };
 
-static u_int32_t
-envy24ht_setspeed(struct sc_info *sc, u_int32_t speed) {
-	u_int32_t code, i2sfmt;
+static uint32_t
+envy24ht_setspeed(struct sc_info *sc, uint32_t speed) {
+	uint32_t code, i2sfmt;
 	int i = 0;
 
 #if(0)
@@ -1109,7 +1109,7 @@ static void
 envy24ht_mutevolume(struct sc_info *sc, unsigned ch)
 {
 #if 0
-	u_int32_t vol;
+	uint32_t vol;
 
 	device_printf(sc->dev, "envy24ht_mutevolume(sc, %d)\n", ch);
 	vol = ENVY24HT_VOL_MUTE << 8 | ENVY24HT_VOL_MUTE;
@@ -1120,11 +1120,11 @@ envy24ht_mutevolume(struct sc_info *sc, unsigned ch)
 #endif
 }
 
-static u_int32_t
+static uint32_t
 envy24ht_gethwptr(struct sc_info *sc, int dir)
 {
 	int unit, regno;
-	u_int32_t ptr, rtn;
+	uint32_t ptr, rtn;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_gethwptr(sc, %d)\n", dir);
@@ -1153,38 +1153,28 @@ envy24ht_gethwptr(struct sc_info *sc, int dir)
 static void
 envy24ht_updintr(struct sc_info *sc, int dir)
 {
-	int regptr, regintr;
-	u_int32_t mask, intr;
-	u_int32_t ptr, size, cnt;
-	u_int16_t blk;
+	int regintr;
+	uint32_t mask, intr;
+	uint32_t cnt;
+	uint16_t blk;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_updintr(sc, %d)\n", dir);
 #endif
 	if (dir == PCMDIR_PLAY) {
 		blk = sc->blk[0];
-		size = sc->psize / 4;
-		regptr = ENVY24HT_MT_PCNT;
 		regintr = ENVY24HT_MT_PTERM;
 		mask = ~ENVY24HT_MT_INT_PMASK;
 	}
 	else {
 		blk = sc->blk[1];
-		size = sc->rsize / 4;
-		regptr = ENVY24HT_MT_RCNT;
 		regintr = ENVY24HT_MT_RTERM;
 		mask = ~ENVY24HT_MT_INT_RMASK;
 	}
 
-	ptr = size - envy24ht_rdmt(sc, regptr, 2) - 1;
-	/*
-	cnt = blk - ptr % blk - 1;
-	if (cnt == 0)
-		cnt = blk - 1;
-	*/
 	cnt = blk - 1;
 #if(0)
-	device_printf(sc->dev, "envy24ht_updintr():ptr = %d, blk = %d, cnt = %d\n", ptr, blk, cnt);
+	device_printf(sc->dev, "envy24ht_updintr():blk = %d, cnt = %d\n", blk, cnt);
 #endif
 	envy24ht_wrmt(sc, regintr, cnt, 2);
 	intr = envy24ht_rdmt(sc, ENVY24HT_MT_INT_MASK, 1);
@@ -1204,7 +1194,7 @@ envy24ht_updintr(struct sc_info *sc, int dir)
 static void
 envy24ht_maskintr(struct sc_info *sc, int dir)
 {
-	u_int32_t mask, intr;
+	uint32_t mask, intr;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_maskintr(sc, %d)\n", dir);
@@ -1223,7 +1213,7 @@ envy24ht_maskintr(struct sc_info *sc, int dir)
 static int
 envy24ht_checkintr(struct sc_info *sc, int dir)
 {
-	u_int32_t mask, stat, intr, rtn;
+	uint32_t mask, stat, intr, rtn;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_checkintr(sc, %d)\n", dir);
@@ -1256,7 +1246,7 @@ envy24ht_checkintr(struct sc_info *sc, int dir)
 static void
 envy24ht_start(struct sc_info *sc, int dir)
 {
-	u_int32_t stat, sw;
+	uint32_t stat, sw;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_start(sc, %d)\n", dir);
@@ -1280,7 +1270,7 @@ envy24ht_start(struct sc_info *sc, int dir)
 static void
 envy24ht_stop(struct sc_info *sc, int dir)
 {
-	u_int32_t stat, sw;
+	uint32_t stat, sw;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_stop(sc, %d)\n", dir);
@@ -1312,13 +1302,13 @@ envy24ht_p32sl(struct sc_chinfo *ch)
 {
 	int length;
 	sample32_t *dmabuf;
-	u_int32_t *data;
+	uint32_t *data;
 	int src, dst, ssize, dsize, slot;
 	int i;
 
 	length = sndbuf_getready(ch->buffer) / 8;
 	dmabuf = ch->parent->pbuf;
-	data = (u_int32_t *)ch->data;
+	data = (uint32_t *)ch->data;
 	src = sndbuf_getreadyptr(ch->buffer) / 4;
 	dst = src / 2 + ch->offset;
 	ssize = ch->size / 4;
@@ -1333,7 +1323,7 @@ envy24ht_p32sl(struct sc_chinfo *ch)
 		src += 2;
 		src %= ssize;
 	}
-	
+
 	return;
 }
 
@@ -1342,7 +1332,7 @@ envy24ht_p16sl(struct sc_chinfo *ch)
 {
 	int length;
 	sample32_t *dmabuf;
-	u_int16_t *data;
+	uint16_t *data;
 	int src, dst, ssize, dsize, slot;
 	int i;
 
@@ -1351,7 +1341,7 @@ envy24ht_p16sl(struct sc_chinfo *ch)
 #endif
 	length = sndbuf_getready(ch->buffer) / 4;
 	dmabuf = ch->parent->pbuf;
-	data = (u_int16_t *)ch->data;
+	data = (uint16_t *)ch->data;
 	src = sndbuf_getreadyptr(ch->buffer) / 2;
 	dst = src / 2 + ch->offset;
 	ssize = ch->size / 2;
@@ -1360,10 +1350,10 @@ envy24ht_p16sl(struct sc_chinfo *ch)
 #if(0)
 	device_printf(ch->parent->dev, "envy24ht_p16sl():%lu-->%lu(%lu)\n", src, dst, length);
 #endif
-	
+
 	for (i = 0; i < length; i++) {
-		dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot].buffer = (u_int32_t)data[src] << 16;
-		dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot + 1].buffer = (u_int32_t)data[src + 1] << 16;
+		dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot].buffer = (uint32_t)data[src] << 16;
+		dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot + 1].buffer = (uint32_t)data[src + 1] << 16;
 #if(0)
 		if (i < 16) {
 			printf("%08x", dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot]);
@@ -1378,7 +1368,7 @@ envy24ht_p16sl(struct sc_chinfo *ch)
 #if(0)
 	printf("\n");
 #endif
-	
+
 	return;
 }
 
@@ -1387,28 +1377,28 @@ envy24ht_p8u(struct sc_chinfo *ch)
 {
 	int length;
 	sample32_t *dmabuf;
-	u_int8_t *data;
+	uint8_t *data;
 	int src, dst, ssize, dsize, slot;
 	int i;
 
 	length = sndbuf_getready(ch->buffer) / 2;
 	dmabuf = ch->parent->pbuf;
-	data = (u_int8_t *)ch->data;
+	data = (uint8_t *)ch->data;
 	src = sndbuf_getreadyptr(ch->buffer);
 	dst = src / 2 + ch->offset;
 	ssize = ch->size;
 	dsize = ch->size / 4;
 	slot = ch->num * 2;
-	
+
 	for (i = 0; i < length; i++) {
-		dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot].buffer = ((u_int32_t)data[src] ^ 0x80) << 24;
-		dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot + 1].buffer = ((u_int32_t)data[src + 1] ^ 0x80) << 24;
+		dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot].buffer = ((uint32_t)data[src] ^ 0x80) << 24;
+		dmabuf[dst * ENVY24HT_PLAY_CHNUM + slot + 1].buffer = ((uint32_t)data[src + 1] ^ 0x80) << 24;
 		dst++;
 		dst %= dsize;
 		src += 2;
 		src %= ssize;
 	}
-	
+
 	return;
 }
 
@@ -1417,13 +1407,13 @@ envy24ht_r32sl(struct sc_chinfo *ch)
 {
 	int length;
 	sample32_t *dmabuf;
-	u_int32_t *data;
+	uint32_t *data;
 	int src, dst, ssize, dsize, slot;
 	int i;
 
 	length = sndbuf_getfree(ch->buffer) / 8;
 	dmabuf = ch->parent->rbuf;
-	data = (u_int32_t *)ch->data;
+	data = (uint32_t *)ch->data;
 	dst = sndbuf_getfreeptr(ch->buffer) / 4;
 	src = dst / 2 + ch->offset;
 	dsize = ch->size / 4;
@@ -1438,7 +1428,7 @@ envy24ht_r32sl(struct sc_chinfo *ch)
 		src++;
 		src %= ssize;
 	}
-	
+
 	return;
 }
 
@@ -1447,17 +1437,17 @@ envy24ht_r16sl(struct sc_chinfo *ch)
 {
 	int length;
 	sample32_t *dmabuf;
-	u_int16_t *data;
+	uint16_t *data;
 	int src, dst, ssize, dsize, slot;
 	int i;
 
 	length = sndbuf_getfree(ch->buffer) / 4;
 	dmabuf = ch->parent->rbuf;
-	data = (u_int16_t *)ch->data;
+	data = (uint16_t *)ch->data;
 	dst = sndbuf_getfreeptr(ch->buffer) / 2;
 	src = dst / 2 + ch->offset;
 	dsize = ch->size / 2;
-	ssize = ch->size / 8;
+	ssize = ch->size / 4;
 	slot = (ch->num - ENVY24HT_CHAN_REC_ADC1) * 2;
 
 	for (i = 0; i < length; i++) {
@@ -1468,7 +1458,7 @@ envy24ht_r16sl(struct sc_chinfo *ch)
 		src++;
 		src %= ssize;
 	}
-	
+
 	return;
 }
 
@@ -1485,15 +1475,14 @@ envy24htchan_init(kobj_t obj, void *devinfo, struct snd_dbuf *b, struct pcm_chan
 #if(0)
 	device_printf(sc->dev, "envy24htchan_init(obj, devinfo, b, c, %d)\n", dir);
 #endif
-	snd_mtxlock(sc->lock);
-#if 0
-	if ((sc->chnum > ENVY24HT_CHAN_PLAY_SPDIF && dir != PCMDIR_REC) ||
-	    (sc->chnum < ENVY24HT_CHAN_REC_ADC1 && dir != PCMDIR_PLAY)) {
-		snd_mtxunlock(sc->lock);
-		return NULL;
-	}
-#endif
-	num = sc->chnum;
+	mtx_lock(&sc->lock);
+	/*
+	 * Only 1 channel per direction is registered at the moment (see
+	 * pcm_addchan() calls in envy24ht_pci_attach()), so only the first
+	 * pair of slots in each frame is used.
+	 */
+	num = dir == PCMDIR_PLAY ? ENVY24HT_CHAN_PLAY_DAC1 :
+	    ENVY24HT_CHAN_REC_ADC1;
 
 	ch = &sc->chan[num];
 	ch->size = 8 * ENVY24HT_SAMPLE_NUM;
@@ -1507,16 +1496,15 @@ envy24htchan_init(kobj_t obj, void *devinfo, struct snd_dbuf *b, struct pcm_chan
 		ch->channel = c;
 		ch->parent = sc;
 		ch->dir = dir;
-		/* set channel map */
-		ch->num = envy24ht_chanmap[num];
-		snd_mtxunlock(sc->lock);
+		ch->num = num;
+		mtx_unlock(&sc->lock);
 		sndbuf_setup(ch->buffer, ch->data, ch->size);
-		snd_mtxlock(sc->lock);
+		mtx_lock(&sc->lock);
 		/* these 2 values are dummy */
 		ch->unit = 4;
 		ch->blk = 10240;
 	}
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 	return ch;
 }
@@ -1530,18 +1518,16 @@ envy24htchan_free(kobj_t obj, void *data)
 #if(0)
 	device_printf(sc->dev, "envy24htchan_free()\n");
 #endif
-	snd_mtxlock(sc->lock);
-	if (ch->data != NULL) {
-		free(ch->data, M_ENVY24HT);
-		ch->data = NULL;
-	}
-	snd_mtxunlock(sc->lock);
+	mtx_lock(&sc->lock);
+	free(ch->data, M_ENVY24HT);
+	ch->data = NULL;
+	mtx_unlock(&sc->lock);
 
 	return 0;
 }
 
 static int
-envy24htchan_setformat(kobj_t obj, void *data, u_int32_t format)
+envy24htchan_setformat(kobj_t obj, void *data, uint32_t format)
 {
 	struct sc_chinfo *ch = data;
 	struct sc_info *sc = ch->parent;
@@ -1552,21 +1538,21 @@ envy24htchan_setformat(kobj_t obj, void *data, u_int32_t format)
 #if(0)
 	device_printf(sc->dev, "envy24htchan_setformat(obj, data, 0x%08x)\n", format);
 #endif
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	/* check and get format related information */
 	if (ch->dir == PCMDIR_PLAY)
 		emltab = envy24ht_pemltab;
 	else
 		emltab = envy24ht_remltab;
 	if (emltab == NULL) {
-		snd_mtxunlock(sc->lock);
+		mtx_unlock(&sc->lock);
 		return -1;
 	}
 	for (i = 0; emltab[i].format != 0; i++)
 		if (emltab[i].format == format)
 			break;
 	if (emltab[i].format == 0) {
-		snd_mtxunlock(sc->lock);
+		mtx_unlock(&sc->lock);
 		return -1;
 	}
 
@@ -1590,7 +1576,7 @@ envy24htchan_setformat(kobj_t obj, void *data, u_int32_t format)
 	bcnt = ch->size / bsize;
 	sndbuf_resize(ch->buffer, bcnt, bsize);
 #endif
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 #if(0)
 	device_printf(sc->dev, "envy24htchan_setformat(): return 0x%08x\n", 0);
@@ -1606,11 +1592,11 @@ envy24htchan_setformat(kobj_t obj, void *data, u_int32_t format)
   start triggerd, some other channel is running, and that channel's
   speed isn't same with, then trigger function will fail.
 */
-static u_int32_t
-envy24htchan_setspeed(kobj_t obj, void *data, u_int32_t speed)
+static uint32_t
+envy24htchan_setspeed(kobj_t obj, void *data, uint32_t speed)
 {
 	struct sc_chinfo *ch = data;
-	u_int32_t val, prev;
+	uint32_t val, prev;
 	int i;
 
 #if(0)
@@ -1624,26 +1610,26 @@ envy24htchan_setspeed(kobj_t obj, void *data, u_int32_t speed)
 			break;
 	}
 	ch->speed = prev;
-	
+
 #if(0)
 	device_printf(ch->parent->dev, "envy24htchan_setspeed(): return %d\n", ch->speed);
 #endif
 	return ch->speed;
 }
 
-static u_int32_t
-envy24htchan_setblocksize(kobj_t obj, void *data, u_int32_t blocksize)
+static uint32_t
+envy24htchan_setblocksize(kobj_t obj, void *data, uint32_t blocksize)
 {
 	struct sc_chinfo *ch = data;
 	/* struct sc_info *sc = ch->parent; */
-	u_int32_t size, prev;
+	uint32_t blk, size, prev;
 	unsigned int bcnt, bsize;
 
 #if(0)
 	device_printf(sc->dev, "envy24htchan_setblocksize(obj, data, %d)\n", blocksize);
 #endif
 	prev = 0x7fffffff;
-	/* snd_mtxlock(sc->lock); */
+	/* mtx_lock(&sc->lock); */
 	for (size = ch->size / 2; size > 0; size /= 2) {
 		if (abs(size - blocksize) < abs(prev - blocksize))
 			prev = size;
@@ -1651,21 +1637,23 @@ envy24htchan_setblocksize(kobj_t obj, void *data, u_int32_t blocksize)
 			break;
 	}
 
-	ch->blk = prev / ch->unit;
+	blk = prev / ch->unit;
 	if (ch->dir == PCMDIR_PLAY)
-		ch->blk *= ENVY24HT_PLAY_BUFUNIT / 4;
+		blk *= ENVY24HT_PLAY_BUFUNIT / 4;
 	else
-		ch->blk *= ENVY24HT_REC_BUFUNIT / 4;
+		blk *= ENVY24HT_REC_BUFUNIT / 4;
         /* set channel buffer information */
         /* ch->size = ch->unit * ENVY24HT_SAMPLE_NUM; */
         if (ch->dir == PCMDIR_PLAY)
-                bsize = ch->blk * 4 / ENVY24HT_PLAY_BUFUNIT;
+                bsize = blk * 4 / ENVY24HT_PLAY_BUFUNIT;
         else
-                bsize = ch->blk * 4 / ENVY24HT_REC_BUFUNIT;
+                bsize = blk * 4 / ENVY24HT_REC_BUFUNIT;
         bsize *= ch->unit;
         bcnt = ch->size / bsize;
-        sndbuf_resize(ch->buffer, bcnt, bsize);
-	/* snd_mtxunlock(sc->lock); */
+        if (sndbuf_resize(ch->buffer, bcnt, bsize) != 0)
+		return 0;
+	ch->blk = blk;
+	/* mtx_unlock(&sc->lock); */
 
 #if(0)
 	device_printf(sc->dev, "envy24htchan_setblocksize(): return %d\n", prev);
@@ -1679,7 +1667,7 @@ envy24htchan_trigger(kobj_t obj, void *data, int go)
 {
 	struct sc_chinfo *ch = data;
 	struct sc_info *sc = ch->parent;
-	u_int32_t ptr;
+	uint32_t ptr;
 	int slot;
 	int error = 0;
 #if 0
@@ -1687,7 +1675,7 @@ envy24htchan_trigger(kobj_t obj, void *data, int go)
 
 	device_printf(sc->dev, "envy24htchan_trigger(obj, data, %d)\n", go);
 #endif
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	if (ch->dir == PCMDIR_PLAY)
 		slot = 0;
 	else
@@ -1780,24 +1768,24 @@ envy24htchan_trigger(kobj_t obj, void *data, int go)
 		break;
 	}
 fail:
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 	return (error);
 }
 
-static u_int32_t
+static uint32_t
 envy24htchan_getptr(kobj_t obj, void *data)
 {
 	struct sc_chinfo *ch = data;
 	struct sc_info *sc = ch->parent;
-	u_int32_t ptr, rtn;
+	uint32_t ptr, rtn;
 
 #if(0)
 	device_printf(sc->dev, "envy24htchan_getptr()\n");
 #endif
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	ptr = envy24ht_gethwptr(sc, ch->dir);
 	rtn = ptr * ch->unit;
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 #if(0)
 	device_printf(sc->dev, "envy24htchan_getptr(): return %d\n",
@@ -1816,7 +1804,7 @@ envy24htchan_getcaps(kobj_t obj, void *data)
 #if(0)
 	device_printf(sc->dev, "envy24htchan_getcaps()\n");
 #endif
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	if (ch->dir == PCMDIR_PLAY) {
 		if (sc->run[0] == 0)
 			rtn = &envy24ht_playcaps;
@@ -1829,7 +1817,7 @@ envy24htchan_getcaps(kobj_t obj, void *data)
 		else
 			rtn = &sc->caps[1];
 	}
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 	return rtn;
 }
@@ -1863,7 +1851,7 @@ envy24htmixer_init(struct snd_mixer *m)
 		return -1;
 
 	/* set volume control rate */
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 #if 0
 	envy24ht_wrmt(sc, ENVY24HT_MT_VOLRATE, 0x30, 1); /* 0x30 is default value */
 #endif
@@ -1872,8 +1860,8 @@ envy24htmixer_init(struct snd_mixer *m)
 
 	mix_setdevs(m, ENVY24HT_MIX_MASK);
 	mix_setrecdevs(m, ENVY24HT_MIX_REC_MASK);
-	
-	snd_mtxunlock(sc->lock);
+
+	mtx_unlock(&sc->lock);
 
 	return 0;
 }
@@ -1926,7 +1914,7 @@ envy24htmixer_set(struct snd_mixer *m, unsigned dev, unsigned left, unsigned rig
 	    dev, left, right);
 #endif
 
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	if (dev == 0) {
 		for (i = 0; i < sc->dacn; i++) {
 			sc->cfg->codec->setvolume(sc->dac[i], PCMDIR_PLAY, left, right);
@@ -1943,13 +1931,13 @@ envy24htmixer_set(struct snd_mixer *m, unsigned dev, unsigned left, unsigned rig
 		if (hwch > ENVY24HT_CHAN_PLAY_SPDIF || sc->chan[ch].run)
 			envy24ht_setvolume(sc, hwch);
 	}
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 	return right << 8 | left;
 }
 
-static u_int32_t
-envy24htmixer_setrecsrc(struct snd_mixer *m, u_int32_t src)
+static uint32_t
+envy24htmixer_setrecsrc(struct snd_mixer *m, uint32_t src)
 {
 	struct sc_info *sc = mix_getdevinfo(m);
 	int ch = envy24ht_mixmap[src];
@@ -1980,13 +1968,13 @@ envy24ht_intr(void *p)
 {
 	struct sc_info *sc = (struct sc_info *)p;
 	struct sc_chinfo *ch;
-	u_int32_t ptr, dsize, feed;
+	uint32_t ptr, dsize, feed;
 	int i;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_intr()\n");
 #endif
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	if (envy24ht_checkintr(sc, PCMDIR_PLAY)) {
 #if(0)
 		device_printf(sc->dev, "envy24ht_intr(): play\n");
@@ -2008,9 +1996,9 @@ envy24ht_intr(void *p)
 				device_printf(sc->dev, "envy24ht_intr(): chan[%d].blk = %d\n", i, ch->blk);
 #endif
 			if (ch->run && ch->blk <= feed) {
-				snd_mtxunlock(sc->lock);
+				mtx_unlock(&sc->lock);
 				chn_intr(ch->channel);
-				snd_mtxlock(sc->lock);
+				mtx_lock(&sc->lock);
 			}
 		}
 		sc->intr[0] = ptr;
@@ -2027,15 +2015,15 @@ envy24ht_intr(void *p)
 		for (i = ENVY24HT_CHAN_REC_ADC1; i <= ENVY24HT_CHAN_REC_SPDIF; i++) {
 			ch = &sc->chan[i];
 			if (ch->run && ch->blk <= feed) {
-				snd_mtxunlock(sc->lock);
+				mtx_unlock(&sc->lock);
 				chn_intr(ch->channel);
-				snd_mtxlock(sc->lock);
+				mtx_lock(&sc->lock);
 			}
 		}
 		sc->intr[1] = ptr;
 		envy24ht_updintr(sc, PCMDIR_REC);
 	}
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 	return;
 }
@@ -2047,7 +2035,7 @@ envy24ht_intr(void *p)
 static int
 envy24ht_pci_probe(device_t dev)
 {
-	u_int16_t sv, sd;
+	uint16_t sv, sd;
 	int i;
 
 #if(0)
@@ -2082,6 +2070,7 @@ envy24ht_dmapsetmap(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 {
 	struct sc_info *sc = arg;
 
+	sc->paddr = segs->ds_addr;
 #if(0)
 	device_printf(sc->dev, "envy24ht_dmapsetmap()\n");
 	if (bootverbose) {
@@ -2099,6 +2088,7 @@ envy24ht_dmarsetmap(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 {
 	struct sc_info *sc = arg;
 
+	sc->raddr = segs->ds_addr;
 #if(0)
 	device_printf(sc->dev, "envy24ht_dmarsetmap()\n");
 	if (bootverbose) {
@@ -2116,19 +2106,17 @@ envy24ht_dmafree(struct sc_info *sc)
 {
 #if(0)
 	device_printf(sc->dev, "envy24ht_dmafree():");
-	if (sc->rmap) printf(" sc->rmap(0x%08x)", (u_int32_t)sc->rmap);
-	else printf(" sc->rmap(null)");
-	if (sc->pmap) printf(" sc->pmap(0x%08x)", (u_int32_t)sc->pmap);
-	else printf(" sc->pmap(null)");
-	if (sc->rbuf) printf(" sc->rbuf(0x%08x)", (u_int32_t)sc->rbuf);
+	printf(" sc->raddr(0x%08x)", (uint32_t)sc->raddr);
+	printf(" sc->paddr(0x%08x)", (uint32_t)sc->paddr);
+	if (sc->rbuf) printf(" sc->rbuf(0x%08x)", (uint32_t)sc->rbuf);
 	else printf(" sc->rbuf(null)");
-	if (sc->pbuf) printf(" sc->pbuf(0x%08x)\n", (u_int32_t)sc->pbuf);
+	if (sc->pbuf) printf(" sc->pbuf(0x%08x)\n", (uint32_t)sc->pbuf);
 	else printf(" sc->pbuf(null)\n");
 #endif
 #if(0)
-	if (sc->rmap)
+	if (sc->raddr)
 		bus_dmamap_unload(sc->dmat, sc->rmap);
-	if (sc->pmap)
+	if (sc->paddr)
 		bus_dmamap_unload(sc->dmat, sc->pmap);
 	if (sc->rbuf)
 		bus_dmamem_free(sc->dmat, sc->rbuf, sc->rmap);
@@ -2141,7 +2129,7 @@ envy24ht_dmafree(struct sc_info *sc)
 	bus_dmamem_free(sc->dmat, sc->pbuf, sc->pmap);
 #endif
 
-	sc->rmap = sc->pmap = NULL;
+	sc->raddr = sc->paddr = 0;
 	sc->pbuf = NULL;
 	sc->rbuf = NULL;
 
@@ -2160,7 +2148,7 @@ envy24ht_dmainit(struct sc_info *sc)
 	sc->rsize = ENVY24HT_REC_BUFUNIT * ENVY24HT_SAMPLE_NUM;
 	sc->pbuf = NULL;
 	sc->rbuf = NULL;
-	sc->pmap = sc->rmap = NULL;
+	sc->paddr = sc->raddr = 0;
 	sc->blk[0] = sc->blk[1] = 0;
 
 	/* allocate DMA buffer */
@@ -2211,7 +2199,7 @@ envy24ht_putcfg(struct sc_info *sc)
 		printf("reserved\n");
 		break;
 	default:
-		printf("illeagal system setting\n");
+		printf("illegal system setting\n");
 	}
 	printf("  MPU-401 UART(s) #: ");
 	if (sc->cfg->scfg & ENVY24HT_CCSM_SCFG_MPU)
@@ -2288,13 +2276,12 @@ envy24ht_putcfg(struct sc_info *sc)
 static int
 envy24ht_init(struct sc_info *sc)
 {
-	u_int32_t data;
+	uint32_t data;
 #if(0)
 	int rtn;
 #endif
 	int i;
-	u_int32_t sv, sd;
-
+	uint32_t sv, sd;
 
 #if(0)
 	device_printf(sc->dev, "envy24ht_init()\n");
@@ -2352,7 +2339,7 @@ envy24ht_init(struct sc_info *sc)
 		envy24ht_wri2c(sc, 0x22, 0x04, 0x5f | 0x80);
 		envy24ht_wri2c(sc, 0x22, 0x05, 0x5f | 0x80);
 	}
-	
+
 	for (i = 0; i < sc->adcn; i++) {
 		sc->adc[i] = sc->cfg->codec->create(sc->dev, sc, PCMDIR_REC, i);
 		sc->cfg->codec->init(sc->adc[i]);
@@ -2399,11 +2386,11 @@ envy24ht_alloc_resource(struct sc_info *sc)
 {
 	/* allocate I/O port resource */
 	sc->csid = PCIR_CCS;
-	sc->cs = bus_alloc_resource(sc->dev, SYS_RES_IOPORT,
-	    &sc->csid, 0, ~0, 1, RF_ACTIVE);
+	sc->cs = bus_alloc_resource_any(sc->dev, SYS_RES_IOPORT,
+	    &sc->csid, RF_ACTIVE);
 	sc->mtid = ENVY24HT_PCIR_MT;
-	sc->mt = bus_alloc_resource(sc->dev, SYS_RES_IOPORT,
-	    &sc->mtid, 0, ~0, 1, RF_ACTIVE);
+	sc->mt = bus_alloc_resource_any(sc->dev, SYS_RES_IOPORT,
+	    &sc->mtid, RF_ACTIVE);
 	if (!sc->cs || !sc->mt) {
 		device_printf(sc->dev, "unable to map IO port space\n");
 		return ENXIO;
@@ -2421,8 +2408,8 @@ envy24ht_alloc_resource(struct sc_info *sc)
 
 	/* allocate interrupt resource */
 	sc->irqid = 0;
-	sc->irq = bus_alloc_resource(sc->dev, SYS_RES_IRQ, &sc->irqid,
-				 0, ~0, 1, RF_ACTIVE | RF_SHAREABLE);
+	sc->irq = bus_alloc_resource_any(sc->dev, SYS_RES_IRQ, &sc->irqid,
+				 RF_ACTIVE | RF_SHAREABLE);
 	if (!sc->irq ||
 	    snd_setup_intr(sc->dev, sc->irq, INTR_MPSAFE, envy24ht_intr, sc, &sc->ih)) {
 		device_printf(sc->dev, "unable to map interrupt\n");
@@ -2465,8 +2452,8 @@ envy24ht_pci_attach(device_t dev)
 	}
 
 	bzero(sc, sizeof(*sc));
-	sc->lock = snd_mtxcreate(device_get_nameunit(dev),
-	    "snd_envy24ht softc");
+	mtx_init(&sc->lock, device_get_nameunit(dev), "snd_eny24ht softc",
+	    MTX_DEF);
 	sc->dev = dev;
 
 	/* initialize PCI interface */
@@ -2486,33 +2473,25 @@ envy24ht_pci_attach(device_t dev)
 		goto bad;
 	}
 
+	pcm_init(dev, sc);
+
 	/* set multi track mixer */
 	mixer_init(dev, &envy24htmixer_class, sc);
 
-	/* set channel information */
-	/* err = pcm_register(dev, sc, 5, 2 + sc->adcn); */
-	err = pcm_register(dev, sc, 1, 2 + sc->adcn);
-	if (err)
-		goto bad;
-	sc->chnum = 0;
-	/* for (i = 0; i < 5; i++) { */
-		pcm_addchan(dev, PCMDIR_PLAY, &envy24htchan_class, sc);
-		sc->chnum++;
-	/* } */
-	for (i = 0; i < 2 + sc->adcn; i++) {
-		pcm_addchan(dev, PCMDIR_REC, &envy24htchan_class, sc);
-		sc->chnum++;
-	}
+	pcm_addchan(dev, PCMDIR_PLAY, &envy24htchan_class, sc);
+	pcm_addchan(dev, PCMDIR_REC, &envy24htchan_class, sc);
 
 	/* set status iformation */
 	snprintf(status, SND_STATUSLEN,
-	    "at io 0x%lx:%ld,0x%lx:%ld irq %ld",
+	    "port 0x%jx:%jd,0x%jx:%jd irq %jd on %s",
 	    rman_get_start(sc->cs),
 	    rman_get_end(sc->cs) - rman_get_start(sc->cs) + 1,
 	    rman_get_start(sc->mt),
 	    rman_get_end(sc->mt) - rman_get_start(sc->mt) + 1,
-	    rman_get_start(sc->irq));
-	pcm_setstatus(dev, status);
+	    rman_get_start(sc->irq),
+	    device_get_nameunit(device_get_parent(dev)));
+	if (pcm_register(dev, status))
+		goto bad;
 
 	return 0;
 
@@ -2535,8 +2514,7 @@ bad:
 		bus_release_resource(dev, SYS_RES_IOPORT, sc->csid, sc->cs);
 	if (sc->mt)
 		bus_release_resource(dev, SYS_RES_IOPORT, sc->mtid, sc->mt);
-	if (sc->lock)
-		snd_mtxfree(sc->lock);
+	mtx_destroy(&sc->lock);
 	free(sc, M_ENVY24HT);
 	return err;
 }
@@ -2571,7 +2549,7 @@ envy24ht_pci_detach(device_t dev)
 	bus_release_resource(dev, SYS_RES_IRQ, sc->irqid, sc->irq);
 	bus_release_resource(dev, SYS_RES_IOPORT, sc->csid, sc->cs);
 	bus_release_resource(dev, SYS_RES_IOPORT, sc->mtid, sc->mt);
-	snd_mtxfree(sc->lock);
+	mtx_destroy(&sc->lock);
 	free(sc, M_ENVY24HT);
 	return 0;
 }
@@ -2581,20 +2559,16 @@ static device_method_t envy24ht_methods[] = {
 	DEVMETHOD(device_probe,		envy24ht_pci_probe),
 	DEVMETHOD(device_attach,	envy24ht_pci_attach),
 	DEVMETHOD(device_detach,	envy24ht_pci_detach),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t envy24ht_driver = {
 	"pcm",
 	envy24ht_methods,
-#if __FreeBSD_version > 500000
 	PCM_SOFTC_SIZE,
-#else
-	sizeof(struct snddev_info),
-#endif
 };
 
-DRIVER_MODULE(snd_envy24ht, pci, envy24ht_driver, pcm_devclass, 0, 0);
+DRIVER_MODULE(snd_envy24ht, pci, envy24ht_driver, 0, 0);
 MODULE_DEPEND(snd_envy24ht, sound, SOUND_MINVER, SOUND_PREFVER, SOUND_MAXVER);
 MODULE_DEPEND(snd_envy24ht, snd_spicds, 1, 1, 1);
 MODULE_VERSION(snd_envy24ht, 1);

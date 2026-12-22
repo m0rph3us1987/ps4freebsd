@@ -1,7 +1,8 @@
-/* $FreeBSD$ */
-/*	$NetBSD: citrus_iconv_std.c,v 1.15 2006/11/13 19:08:19 tnozaki Exp $	*/
+/*	$NetBSD: citrus_iconv_std.c,v 1.16 2012/02/12 13:51:29 wiz Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c)2003 Citrus Project,
  * All rights reserved.
  *
@@ -470,7 +471,7 @@ _citrus_iconv_std_iconv_convert(struct _citrus_iconv * __restrict cv,
 	_csid_t csid;
 	_index_t idx;
 	char *tmpin;
-	size_t inval, szrin, szrout;
+	size_t inval, in_mb_cur_min, szrin, szrout;
 	int ret, state = 0;
 
 	inval = 0;
@@ -502,6 +503,8 @@ _citrus_iconv_std_iconv_convert(struct _citrus_iconv * __restrict cv,
 		return (0);
 	}
 
+	in_mb_cur_min = _stdenc_get_mb_cur_min(is->is_src_encoding);
+
 	/* normal case */
 	for (;;) {
 		if (*inbytes == 0) {
@@ -520,8 +523,20 @@ _citrus_iconv_std_iconv_convert(struct _citrus_iconv * __restrict cv,
 		szrin = szrout = 0;
 		ret = mbtocsx(&sc->sc_src_encoding, &csid, &idx, &tmpin,
 		    *inbytes, &szrin, cv->cv_shared->ci_hooks);
-		if (ret)
+		if (ret != 0 && (ret != EILSEQ ||
+		    !cv->cv_shared->ci_discard_ilseq)) {
 			goto err;
+		} else if (ret == EILSEQ) {
+			/*
+			 * If //IGNORE was specified, we'll just keep crunching
+			 * through invalid characters.
+			 */
+			*in += in_mb_cur_min;
+			*inbytes -= in_mb_cur_min;
+			restore_encoding_state(&sc->sc_src_encoding);
+			restore_encoding_state(&sc->sc_dst_encoding);
+			continue;
+		}
 
 		if (szrin == (size_t)-2) {
 			/* incompleted character */
@@ -543,6 +558,16 @@ _citrus_iconv_std_iconv_convert(struct _citrus_iconv * __restrict cv,
 		ret = do_conv(is, &csid, &idx);
 		if (ret) {
 			if (ret == E_NO_CORRESPONDING_CHAR) {
+				/*
+				 * GNU iconv returns EILSEQ when no
+				 * corresponding character in the output.
+				 * Some software depends on this behavior
+				 * though this is against POSIX specification.
+				 */
+				if (cv->cv_shared->ci_ilseq_invalid != 0) {
+					ret = EILSEQ;
+					goto err;
+				}
 				inval++;
 				szrout = 0;
 				if ((((flags & _CITRUS_ICONV_F_HIDE_INVALID) == 0) &&

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009, Fabien Thomas
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef	_PMCSTAT_PL_CALLTREE_H_
@@ -35,7 +35,7 @@ void pmcpl_ct_shutdown(FILE *mf);
 void pmcpl_ct_process(
     struct pmcstat_process *pp, struct pmcstat_pmcrecord *pmcr,
     uint32_t nsamples, uintfptr_t *cc, int usermode, uint32_t cpu);
-int pmcpl_ct_topkeypress(int c, WINDOW *w);
+int pmcpl_ct_topkeypress(int c, void *w);
 void pmcpl_ct_topdisplay(void);
 int pmcpl_ct_configure(char *opt);
 

@@ -23,7 +23,6 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 # THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
-# $FreeBSD$
 
 #include <sys/param.h>
 #include <sys/lock.h>
@@ -48,8 +47,36 @@ CODE {
 	{
 		char buf[32];
 
-		sbuf_printf(sb, "%s%s", pfx,
+		sbuf_printf(sb, "%s%s%s", pfx, g_part_separator,
 		    G_PART_NAME(table, entry, buf, sizeof(buf)));
+	}
+
+	static struct g_provider *
+	default_new_provider(struct g_part_table *table, struct g_geom *gp,
+	    struct g_part_entry *entry, const char *pfx)
+	{
+		struct g_provider *ret;
+		struct sbuf *sb;
+
+		sb = sbuf_new_auto();
+		G_PART_FULLNAME(table, entry, sb, pfx);
+		sbuf_finish(sb);
+		ret = g_new_providerf(gp, "%s", sbuf_data(sb));
+		sbuf_delete(sb);
+		return (ret);
+	}
+
+	static void
+	default_add_alias(struct g_part_table *table, struct g_provider *pp,
+	    struct g_part_entry *entry, const char *pfx)
+	{
+		struct sbuf *sb;
+
+		sb = sbuf_new_auto();
+		G_PART_FULLNAME(table, entry, sb, pfx);
+		sbuf_finish(sb);
+		g_provider_add_alias(pp, "%s", sbuf_data(sb));
+		sbuf_delete(sb);
 	}
 
 	static int
@@ -71,6 +98,21 @@ CODE {
 	{
 		return (ENOSYS);
 	}
+
+	static int
+	default_ioctl(struct g_part_table *table __unused, struct g_provider *pp __unused,
+	    u_long cmd __unused, void *data __unused, int fflag __unused,
+	    struct thread *td __unused)
+	{
+		return (ENOIOCTL);
+	}
+
+	static int
+	default_getattr(struct g_part_table *table __unused,
+	    struct g_part_entry *entry __unused, struct bio *bp __unused)
+	{
+		return (ENOIOCTL);
+	}
 };
 
 # add() - scheme specific processing for the add verb.
@@ -79,6 +121,15 @@ METHOD int add {
 	struct g_part_entry *entry;
 	struct g_part_parms *gpp;
 };
+
+# add_alias() - Create aliases for the partition's provider with the given
+# alias prefixes.
+METHOD void add_alias {
+	struct g_part_table *table;
+	struct g_provider *pp;
+	struct g_part_entry *entry;
+	const char *pfx;
+} DEFAULT default_add_alias;
 
 # bootcode() - scheme specific processing for the bootcode verb.
 METHOD int bootcode {
@@ -106,7 +157,7 @@ METHOD void dumpconf {
 	const char *indent;
 };
 
-# dumpto() - return whether the partiton can be used for kernel dumps.
+# dumpto() - return whether the partition can be used for kernel dumps.
 METHOD int dumpto {
 	struct g_part_table *table;
 	struct g_part_entry *entry;
@@ -120,12 +171,30 @@ METHOD void fullname {
 	const char *pfx;
 } DEFAULT default_fullname;
 
+# ioctl() - implement historic ioctls, perhaps.
+METHOD int ioctl {
+	struct g_part_table *table;
+	struct g_provider *pp;
+	u_long cmd;
+	void *data;
+	int fflag;
+	struct thread *td;
+} DEFAULT default_ioctl;
+
 # modify() - scheme specific processing for the modify verb.
 METHOD int modify {
 	struct g_part_table *table;
 	struct g_part_entry *entry;
 	struct g_part_parms *gpp;
 };
+
+# new_provider() - Create the partition's provider(s).
+METHOD struct g_provider * new_provider {
+	struct g_part_table *table;
+	struct g_geom *gp;
+	struct g_part_entry *entry;
+	const char *pfx;
+} DEFAULT default_new_provider;
 
 # resize() - scheme specific processing for the resize verb.
 METHOD int resize {
@@ -183,7 +252,7 @@ METHOD int setunset {
 };
 
 # type() - return a string representation of the partition type.
-# Preferrably, the alias names.
+# Preferably, the alias names.
 METHOD const char * type {
         struct g_part_table *table;
         struct g_part_entry *entry;
@@ -196,3 +265,10 @@ METHOD int write {
 	struct g_part_table *table;
 	struct g_consumer *cp;
 };
+
+# getattr() - get the specified attribute, if any
+METHOD int getattr {
+	struct g_part_table *table;
+	struct g_part_entry *entry;
+	struct bio *bp;
+} DEFAULT default_getattr;

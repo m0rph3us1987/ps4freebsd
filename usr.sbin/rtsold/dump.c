@@ -1,6 +1,8 @@
 /*	$KAME: dump.c,v 1.13 2003/10/05 00:09:36 itojun Exp $	*/
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (C) 1999 WIDE Project.
  * All rights reserved.
  * 
@@ -27,12 +29,10 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/types.h>
-#include <sys/time.h>
+#include <sys/capsicum.h>
 #include <sys/socket.h>
 #include <sys/queue.h>
 
@@ -41,31 +41,34 @@
 #include <netinet/icmp6.h>
 #include <arpa/inet.h>
 
-#include <syslog.h>
-#include <time.h>
+#include <capsicum_helpers.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
-#include <errno.h>
+#include <syslog.h>
+#include <time.h>
 
 #include "rtsold.h"
 
-static FILE *fp;
+static const char * const ifstatstr[] =
+    { "IDLE", "DELAY", "PROBE", "DOWN", "TENTATIVE" };
 
-extern struct ifinfo *iflist;
-
-static void dump_interface_status(void);
-static const char * const ifstatstr[] = {"IDLE", "DELAY", "PROBE", "DOWN", "TENTATIVE"};
-
-static void
-dump_interface_status(void)
+void
+rtsold_dump(FILE *fp)
 {
 	struct ifinfo *ifi;
 	struct rainfo *rai;
 	struct ra_opt *rao;
-	struct timeval now;
+	struct timespec now;
 	char ntopbuf[INET6_ADDRSTRLEN];
 
-	gettimeofday(&now, NULL);
+	if (fseek(fp, 0, SEEK_SET) != 0) {
+		warnmsg(LOG_ERR, __func__, "fseek(): %s", strerror(errno));
+		return;
+	}
+	(void)ftruncate(fileno(fp), 0);
+
+	(void)clock_gettime(CLOCK_MONOTONIC_FAST, &now);
 
 	TAILQ_FOREACH(ifi, &ifinfo_head, ifi_next) {
 		fprintf(fp, "Interface %s\n", ifi->ifname);
@@ -79,6 +82,8 @@ dump_interface_status(void)
 		}
 		fprintf(fp, "  interface status: %s\n",
 		    ifi->active > 0 ? "active" : "inactive");
+		fprintf(fp, "  managed config: %s\n",
+		    ifi->managedconfig ? "on" : "off");
 		fprintf(fp, "  other config: %s\n",
 		    ifi->otherconfig ? "on" : "off");
 		fprintf(fp, "  rtsold status: %s\n", ifstatstr[ifi->state]);
@@ -87,12 +92,12 @@ dump_interface_status(void)
 		fprintf(fp, "  probes: %d, dadcount = %d\n",
 		    ifi->probes, ifi->dadcount);
 		if (ifi->timer.tv_sec == tm_max.tv_sec &&
-		    ifi->timer.tv_usec == tm_max.tv_usec)
+		    ifi->timer.tv_nsec == tm_max.tv_nsec)
 			fprintf(fp, "  no timer\n");
 		else {
 			fprintf(fp, "  timer: interval=%d:%d, expire=%s\n",
 			    (int)ifi->timer.tv_sec,
-			    (int)ifi->timer.tv_usec,
+			    (int)ifi->timer.tv_nsec / 1000,
 			    (ifi->expire.tv_sec < now.tv_sec) ? "expired"
 			    : sec2str(&ifi->expire));
 		}
@@ -122,22 +127,33 @@ dump_interface_status(void)
 			fprintf(fp, "\n");
 		}
 	}
+	fflush(fp);
 }
 
-void
-rtsold_dump_file(const char *dumpfile)
+FILE *
+rtsold_init_dumpfile(const char *dumpfile)
 {
+	cap_rights_t rights;
+	FILE *fp;
+
 	if ((fp = fopen(dumpfile, "w")) == NULL) {
-		warnmsg(LOG_WARNING, __func__, "open a dump file(%s): %s",
+		warnmsg(LOG_WARNING, __func__, "opening a dump file(%s): %s",
 		    dumpfile, strerror(errno));
-		return;
+		return (NULL);
 	}
-	dump_interface_status();
-	fclose(fp);
+
+	cap_rights_init(&rights, CAP_FSTAT, CAP_FTRUNCATE, CAP_SEEK, CAP_WRITE);
+	if (caph_rights_limit(fileno(fp), &rights) != 0) {
+		warnmsg(LOG_WARNING, __func__, "caph_rights_limit(%s): %s",
+		    dumpfile, strerror(errno));
+		(void)fclose(fp);
+		return (NULL);
+	}
+	return (fp);
 }
 
 const char *
-sec2str(const struct timeval *total)
+sec2str(const struct timespec *total)
 {
 	static char result[256];
 	int days, hours, mins, secs;
@@ -145,14 +161,14 @@ sec2str(const struct timeval *total)
 	char *p = result;
 	char *ep = &result[sizeof(result)];
 	int n;
-	struct timeval now;
+	struct timespec now;
 	time_t tsec;
 
-	gettimeofday(&now, NULL);
+	clock_gettime(CLOCK_MONOTONIC_FAST, &now);
 	tsec  = total->tv_sec;
-	tsec += total->tv_usec / 1000000;
+	tsec += total->tv_nsec / 1000 / 1000000;
 	tsec -= now.tv_sec;
-	tsec -= now.tv_usec / 1000000;
+	tsec -= now.tv_nsec / 1000 / 1000000;
 
 	days = tsec / 3600 / 24;
 	hours = (tsec / 3600) % 24;

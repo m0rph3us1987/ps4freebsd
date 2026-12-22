@@ -1,5 +1,4 @@
 /*
- * $FreeBSD$
  */
 
 /* 7.0-CURRENT */
@@ -89,7 +88,6 @@ FBSD_1.0 {
 	exp2f;
 	expm1;
 	expm1f;
-	fabs;
 	fabsf;
 	fabsl;
 	fdim;
@@ -227,4 +225,138 @@ FBSD_1.2 {
 	cexpf;
 	log2;
 	log2f;
+};
+
+/* First added in 10.0-CURRENT */
+FBSD_1.3 {
+	feclearexcept;
+	fegetexceptflag;
+	fetestexcept;
+	fegetround;
+	fesetround;
+	fesetenv;
+	acoshl;
+	asinhl;
+	atanhl;
+	cacos;
+	cacosf;
+	cacosh;
+	cacoshf;
+	casin;
+	casinf;
+	casinh;
+	casinhf;
+	catan;
+	catanf;
+	catanh;
+	catanhf;
+	csin;
+	csinf;
+	csinh;
+	csinhf;
+	ccos;
+	ccosf;
+	ccosh;
+	ccoshf;
+	coshl;
+	ctan;
+	ctanf;
+	ctanh;
+	ctanhf;
+	erfcl;
+	erfl;
+	expl;
+	expm1l;
+	lgammal;
+	log10l;
+	log1pl;
+	log2l;
+	logl;
+	powl;
+	sinhl;
+	tanhl;
+	/* Implemented as weak aliases for imprecise versions */
+	tgammal;
+};
+
+/* First added in 11.0-CURRENT */
+FBSD_1.4 {
+	lgammal_r;
+};
+
+/* First added in 12.0-CURRENT */
+FBSD_1.5 {
+	cacoshl;
+	cacosl;
+	casinhl;
+	casinl;
+	catanl;
+	catanhl;
+	clog;
+	clogf;
+	clogl;
+	cpow;
+	cpowf;
+	cpowl;
+	sincos;
+	sincosf;
+	sincosl;
+};
+
+/* First added in 14.0-CURRENT */
+FBSD_1.7 {
+	cexpl;
+	cospi;
+	cospif;
+	cospil;
+	sinpi;
+	sinpif;
+	sinpil;
+	tanpi;
+	tanpif;
+	tanpil;
+};
+
+/* First added in 16.0-CURRENT */
+
+FBSD_1.9 {
+	acospi;
+	acospif;
+	acospil;
+	asinpi;
+	asinpif;
+	asinpil;
+	atanpi;
+	atanpif;
+	atanpil;
+	__fe_dfl_mode;
+	fegetmode;
+	fesetmode;
+	fmaximum;
+	fmaximumf;
+	fmaximuml;
+	fmaximum_mag;
+	fmaximum_magf;
+	fmaximum_magl;
+	fmaximum_mag_num;
+	fmaximum_mag_numf;
+	fmaximum_mag_numl;
+	fmaximum_num;
+	fmaximum_numf;
+	fmaximum_numl;
+	fminimum;
+	fminimumf;
+	fminimuml;
+	fminimum_mag;
+	fminimum_magf;
+	fminimum_magl;
+	fminimum_num;
+	fminimum_numf;
+	fminimum_numl;
+	fminimum_mag_num;
+	fminimum_mag_numf;
+	fminimum_mag_numl;
+	rsqrt;
+	rsqrtf;
+	rsqrtl;
 };

@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * Copyright (c) 2004, 2005 Topspin Communications.  All rights reserved.
  * Copyright (c) 2005 Sun Microsystems, Inc. All rights reserved.
  * Copyright (c) 2004 Voltaire, Inc. All rights reserved.
@@ -32,6 +34,7 @@
  * SOFTWARE.
  */
 
+#include <sys/cdefs.h>
 #include "ipoib.h"
 
 #include <linux/delay.h>
@@ -58,7 +61,7 @@ struct ipoib_mcast_iter {
 
 static void ipoib_mcast_free(struct ipoib_mcast *mcast)
 {
-	struct ifnet *dev = mcast->priv->dev;
+	if_t dev = mcast->priv->dev;
 	int tx_dropped = 0;
 
 	ipoib_dbg_mcast(mcast->priv, "deleting multicast group %16D\n",
@@ -70,7 +73,7 @@ static void ipoib_mcast_free(struct ipoib_mcast *mcast)
 	tx_dropped = mcast->pkt_queue.ifq_len;
 	_IF_DRAIN(&mcast->pkt_queue);	/* XXX Locking. */
 
-	dev->if_oerrors += tx_dropped;
+	if_inc_counter(dev, IFCOUNTER_OERRORS, tx_dropped);
 
 	kfree(mcast);
 }
@@ -150,15 +153,16 @@ static int ipoib_mcast_join_finish(struct ipoib_mcast *mcast,
 				   struct ib_sa_mcmember_rec *mcmember)
 {
 	struct ipoib_dev_priv *priv = mcast->priv;
-	struct ifnet *dev = priv->dev;
+	if_t dev = priv->dev;
 	struct ipoib_ah *ah;
+	struct epoch_tracker et;
 	int ret;
 	int set_qkey = 0;
 
 	mcast->mcmember = *mcmember;
 
 	/* Set the cached Q_Key before we attach if it's the broadcast group */
-	if (!memcmp(mcast->mcmember.mgid.raw, dev->if_broadcastaddr + 4,
+	if (!memcmp(mcast->mcmember.mgid.raw, if_getbroadcastaddr(dev) + 4,
 		    sizeof (union ib_gid))) {
 		spin_lock_irq(&priv->lock);
 		if (!priv->broadcast) {
@@ -167,7 +171,7 @@ static int ipoib_mcast_join_finish(struct ipoib_mcast *mcast,
 		}
 		priv->qkey = be32_to_cpu(priv->broadcast->mcmember.qkey);
 		spin_unlock_irq(&priv->lock);
-		priv->tx_wr.wr.ud.remote_qkey = priv->qkey;
+		priv->tx_wr.remote_qkey = priv->qkey;
 		set_qkey = 1;
 	}
 
@@ -222,16 +226,19 @@ static int ipoib_mcast_join_finish(struct ipoib_mcast *mcast,
 		}
 	}
 
+	NET_EPOCH_ENTER(et);
+
 	/* actually send any queued packets */
 	while (mcast->pkt_queue.ifq_len) {
 		struct mbuf *mb;
 		_IF_DEQUEUE(&mcast->pkt_queue, mb);
 		mb->m_pkthdr.rcvif = dev;
 
-		if (dev->if_transmit(dev, mb))
+		if (if_transmit(dev, mb))
 			ipoib_warn(priv, "dev_queue_xmit failed to requeue packet\n");
 	}
 
+	NET_EPOCH_EXIT(et);
 	return 0;
 }
 
@@ -255,7 +262,7 @@ ipoib_mcast_sendonly_join_complete(int status,
 					mcast->mcmember.mgid.raw, ":", status);
 
 		/* Flush out any queued packets */
-		priv->dev->if_oerrors += mcast->pkt_queue.ifq_len;
+		if_inc_counter(priv->dev, IFCOUNTER_OERRORS, mcast->pkt_queue.ifq_len);
 		_IF_DRAIN(&mcast->pkt_queue);
 
 		/* Clear the busy flag so we try again */
@@ -465,17 +472,25 @@ void ipoib_mcast_join_task(struct work_struct *work)
 {
 	struct ipoib_dev_priv *priv =
 		container_of(work, struct ipoib_dev_priv, mcast_task.work);
-	struct ifnet *dev = priv->dev;
+	if_t dev = priv->dev;
+	struct ib_port_attr attr;
 
 	ipoib_dbg_mcast(priv, "Running join task. flags 0x%lX\n", priv->flags);
 
 	if (!test_bit(IPOIB_MCAST_RUN, &priv->flags))
 		return;
 
-	if (ib_query_gid(priv->ca, priv->port, 0, &priv->local_gid))
+	if (ib_query_port(priv->ca, priv->port, &attr) ||
+            attr.state != IB_PORT_ACTIVE) {
+		ipoib_dbg(priv, "%s: port state is not ACTIVE (state = %d) suspend task.\n",
+                          __func__, attr.state);
+		return;
+	}
+
+	if (ib_query_gid(priv->ca, priv->port, 0, &priv->local_gid, NULL))
 		ipoib_warn(priv, "ib_query_gid() failed\n");
 	else
-		memcpy(IF_LLADDR(dev) + 4, priv->local_gid.raw, sizeof (union ib_gid));
+		memcpy(if_getlladdr(dev) + 4, priv->local_gid.raw, sizeof (union ib_gid));
 
 	{
 		struct ib_port_attr attr;
@@ -504,7 +519,7 @@ void ipoib_mcast_join_task(struct work_struct *work)
 		}
 
 		spin_lock_irq(&priv->lock);
-		memcpy(broadcast->mcmember.mgid.raw, dev->if_broadcastaddr + 4,
+		memcpy(broadcast->mcmember.mgid.raw, if_getbroadcastaddr(dev) + 4,
 		       sizeof (union ib_gid));
 		priv->broadcast = broadcast;
 
@@ -551,7 +566,8 @@ void ipoib_mcast_join_task(struct work_struct *work)
 	spin_unlock_irq(&priv->lock);
 
 	if (!ipoib_cm_admin_enabled(priv))
-		ipoib_change_mtu(priv, min(priv->mcast_mtu, priv->admin_mtu));
+		ipoib_change_mtu(priv, min(priv->mcast_mtu, priv->admin_mtu),
+		    true);
 
 	ipoib_dbg_mcast(priv, "successfully joined all multicast groups\n");
 
@@ -611,13 +627,13 @@ static int ipoib_mcast_leave(struct ipoib_dev_priv *priv, struct ipoib_mcast *mc
 void
 ipoib_mcast_send(struct ipoib_dev_priv *priv, void *mgid, struct mbuf *mb)
 {
-	struct ifnet *dev = priv->dev;
+	if_t dev = priv->dev;
 	struct ipoib_mcast *mcast;
 
 	if (!test_bit(IPOIB_FLAG_OPER_UP, &priv->flags)		||
 	    !priv->broadcast					||
 	    !test_bit(IPOIB_MCAST_FLAG_ATTACHED, &priv->broadcast->flags)) {
-		++dev->if_oerrors;
+		if_inc_counter(dev, IFCOUNTER_OERRORS, 1);
 		m_freem(mb);
 		return;
 	}
@@ -632,7 +648,7 @@ ipoib_mcast_send(struct ipoib_dev_priv *priv, void *mgid, struct mbuf *mb)
 		if (!mcast) {
 			ipoib_warn(priv, "unable to allocate memory for "
 				   "multicast structure\n");
-			++dev->if_oerrors;
+			if_inc_counter(dev, IFCOUNTER_OERRORS, 1);
 			m_freem(mb);
 			goto out;
 		}
@@ -647,7 +663,7 @@ ipoib_mcast_send(struct ipoib_dev_priv *priv, void *mgid, struct mbuf *mb)
 		if (mcast->pkt_queue.ifq_len < IPOIB_MAX_MCAST_QUEUE) {
 			_IF_ENQUEUE(&mcast->pkt_queue, mb);
 		} else {
-			++dev->if_oerrors;
+			if_inc_counter(dev, IFCOUNTER_OERRORS, 1);
 			m_freem(mb);
 		}
 
@@ -720,21 +736,87 @@ void ipoib_mcast_restart_task(struct work_struct *work)
 	ipoib_mcast_restart(priv);
 }
 
+struct ipoib_mcast_ctx {
+	struct ipoib_dev_priv *priv;
+	struct list_head remove_list;
+};
+
+static u_int
+ipoib_process_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
+{
+	struct ipoib_mcast_ctx *ctx = arg;
+	struct ipoib_dev_priv *priv = ctx->priv;
+	struct ipoib_mcast *mcast;
+	struct ib_sa_mcmember_rec rec;
+	union ib_gid mgid;
+	uint8_t *addr;
+	int addrlen;
+
+	addr = LLADDR(sdl);
+	addrlen = sdl->sdl_alen;
+	if (!ipoib_mcast_addr_is_valid(addr, addrlen,
+	    if_getbroadcastaddr(priv->dev)))
+		return (0);
+
+	memcpy(mgid.raw, addr + 4, sizeof mgid);
+
+	mcast = __ipoib_mcast_find(priv, &mgid);
+	if (!mcast || test_bit(IPOIB_MCAST_FLAG_SENDONLY, &mcast->flags)) {
+		struct ipoib_mcast *nmcast;
+
+		/* ignore group which is directly joined by userspace */
+		if (test_bit(IPOIB_FLAG_UMCAST, &priv->flags) &&
+		    !ib_sa_get_mcmember_rec(priv->ca, priv->port, &mgid, &rec)) {
+			ipoib_dbg_mcast(priv, "ignoring multicast entry for mgid %16D\n",
+					mgid.raw, ":");
+			return (0);
+		}
+
+		/* Not found or send-only group, let's add a new entry */
+		ipoib_dbg_mcast(priv, "adding multicast entry for mgid %16D\n",
+				mgid.raw, ":");
+
+		nmcast = ipoib_mcast_alloc(priv, 0);
+		if (!nmcast) {
+			ipoib_warn(priv, "unable to allocate memory for multicast structure\n");
+			return (0);
+		}
+
+		set_bit(IPOIB_MCAST_FLAG_FOUND, &nmcast->flags);
+
+		nmcast->mcmember.mgid = mgid;
+
+		if (mcast) {
+			/* Destroy the send only entry */
+			list_move_tail(&mcast->list, &ctx->remove_list);
+
+			rb_replace_node(&mcast->rb_node,
+					&nmcast->rb_node,
+					&priv->multicast_tree);
+		} else
+			__ipoib_mcast_add(priv, nmcast);
+
+		list_add_tail(&nmcast->list, &priv->multicast_list);
+	}
+
+	if (mcast)
+		set_bit(IPOIB_MCAST_FLAG_FOUND, &mcast->flags);
+
+	return (1);
+}
+
 void ipoib_mcast_restart(struct ipoib_dev_priv *priv)
 {
-	struct ifnet *dev = priv->dev;
-	struct ifmultiaddr *ifma;
+	struct ipoib_mcast_ctx ctx = { priv,
+	    { &ctx.remove_list, &ctx.remove_list }};
+	if_t dev = priv->dev;
 	struct ipoib_mcast *mcast, *tmcast;
-	LIST_HEAD(remove_list);
-	struct ib_sa_mcmember_rec rec;
-	int addrlen;
 
 	ipoib_dbg_mcast(priv, "restarting multicast task flags 0x%lX\n",
 	    priv->flags);
 
 	ipoib_mcast_stop_thread(priv, 0);
 
-	if_maddr_rlock(dev);
 	spin_lock(&priv->lock);
 
 	/*
@@ -748,64 +830,8 @@ void ipoib_mcast_restart(struct ipoib_dev_priv *priv)
 		clear_bit(IPOIB_MCAST_FLAG_FOUND, &mcast->flags);
 
 	/* Mark all of the entries that are found or don't exist */
-
-
-	TAILQ_FOREACH(ifma, &dev->if_multiaddrs, ifma_link) {
-		union ib_gid mgid;
-		uint8_t *addr;
-
-		if (ifma->ifma_addr->sa_family != AF_LINK)
-			continue;
-		addr = LLADDR((struct sockaddr_dl *)ifma->ifma_addr);
-		addrlen = ((struct sockaddr_dl *)ifma->ifma_addr)->sdl_alen;
-		if (!ipoib_mcast_addr_is_valid(addr, addrlen,
-					       dev->if_broadcastaddr))
-			continue;
-
-		memcpy(mgid.raw, addr + 4, sizeof mgid);
-
-		mcast = __ipoib_mcast_find(priv, &mgid);
-		if (!mcast || test_bit(IPOIB_MCAST_FLAG_SENDONLY, &mcast->flags)) {
-			struct ipoib_mcast *nmcast;
-
-			/* ignore group which is directly joined by userspace */
-			if (test_bit(IPOIB_FLAG_UMCAST, &priv->flags) &&
-			    !ib_sa_get_mcmember_rec(priv->ca, priv->port, &mgid, &rec)) {
-				ipoib_dbg_mcast(priv, "ignoring multicast entry for mgid %16D\n",
-						mgid.raw, ":");
-				continue;
-			}
-
-			/* Not found or send-only group, let's add a new entry */
-			ipoib_dbg_mcast(priv, "adding multicast entry for mgid %16D\n",
-					mgid.raw, ":");
-
-			nmcast = ipoib_mcast_alloc(priv, 0);
-			if (!nmcast) {
-				ipoib_warn(priv, "unable to allocate memory for multicast structure\n");
-				continue;
-			}
-
-			set_bit(IPOIB_MCAST_FLAG_FOUND, &nmcast->flags);
-
-			nmcast->mcmember.mgid = mgid;
-
-			if (mcast) {
-				/* Destroy the send only entry */
-				list_move_tail(&mcast->list, &remove_list);
-
-				rb_replace_node(&mcast->rb_node,
-						&nmcast->rb_node,
-						&priv->multicast_tree);
-			} else
-				__ipoib_mcast_add(priv, nmcast);
-
-			list_add_tail(&nmcast->list, &priv->multicast_list);
-		}
-
-		if (mcast)
-			set_bit(IPOIB_MCAST_FLAG_FOUND, &mcast->flags);
-	}
+	ctx.priv = priv;
+	if_foreach_llmaddr(dev, ipoib_process_maddr, &ctx);
 
 	/* Remove all of the entries don't exist anymore */
 	list_for_each_entry_safe(mcast, tmcast, &priv->multicast_list, list) {
@@ -817,15 +843,14 @@ void ipoib_mcast_restart(struct ipoib_dev_priv *priv)
 			rb_erase(&mcast->rb_node, &priv->multicast_tree);
 
 			/* Move to the remove list */
-			list_move_tail(&mcast->list, &remove_list);
+			list_move_tail(&mcast->list, &ctx.remove_list);
 		}
 	}
 
 	spin_unlock(&priv->lock);
-	if_maddr_runlock(dev);
 
 	/* We have to cancel outside of the spinlock */
-	list_for_each_entry_safe(mcast, tmcast, &remove_list, list) {
+	list_for_each_entry_safe(mcast, tmcast, &ctx.remove_list, list) {
 		ipoib_mcast_leave(mcast->priv, mcast);
 		ipoib_mcast_free(mcast);
 	}

@@ -1,4 +1,5 @@
 /**************************************************************************
+SPDX-License-Identifier: BSD-3-Clause
 
 Copyright (c) 2007-2010, Chelsio Inc.
 All rights reserved.
@@ -32,8 +33,6 @@ POSSIBILITY OF SUCH DAMAGE.
 
 ***************************************************************************/
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -52,7 +51,6 @@ __FBSDID("$FreeBSD$");
 #include <arpa/inet.h>
 
 #include <net/if.h>
-#include <net/if_var.h>
 #include <net/if_types.h>
 #include <sys/endian.h>
 

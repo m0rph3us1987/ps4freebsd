@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1997, 1998, 1999
  *	Bill Paul <wpaul@ctr.columbia.edu>.  All rights reserved.
  * Copyright (c) 2006 Bernd Walter.  All rights reserved.
@@ -32,8 +34,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * driver for RealTek 8305 pseudo PHYs
  */
@@ -44,6 +44,7 @@ __FBSDID("$FreeBSD$");
 #include <sys/module.h>
 #include <sys/socket.h>
 #include <sys/bus.h>
+#include <sys/taskqueue.h>	/* XXXGL: if_rlreg.h contamination */
 
 #include <net/if.h>
 #include <net/if_arp.h>
@@ -73,15 +74,13 @@ static device_method_t rlswitch_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t rlswitch_devclass;
-
 static driver_t rlswitch_driver = {
 	"rlswitch",
 	rlswitch_methods,
 	sizeof(struct mii_softc)
 };
 
-DRIVER_MODULE(rlswitch, miibus, rlswitch_driver, rlswitch_devclass, 0, 0);
+DRIVER_MODULE(rlswitch, miibus, rlswitch_driver, 0, 0);
 
 static int	rlswitch_service(struct mii_softc *, struct mii_data *, int);
 static void	rlswitch_status(struct mii_softc *);
@@ -133,7 +132,7 @@ rlswitch_attach(device_t dev)
 #ifdef RL_DEBUG
 	rlswitch_phydump(dev);
 #endif
-	
+
 #ifdef RL_VLAN
 	int val;
 
@@ -353,11 +352,6 @@ rlswitch_service(struct mii_softc *sc, struct mii_data *mii, int cmd)
 		break;
 
 	case MII_TICK:
-		/*
-		 * Is the interface even up?
-		 */
-		if ((mii->mii_ifp->if_flags & IFF_UP) == 0)
-			return (0);
 		break;
 	}
 

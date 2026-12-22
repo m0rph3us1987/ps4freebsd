@@ -17,9 +17,7 @@
 .\" 5. Modifications may be freely made to this file providing the above
 .\"    conditions are met.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd December 29, 1996
+.Dd May 10, 2020
 .Dt LOGIN_AUTH 3
 .Os
 .Sh NAME
@@ -60,8 +58,8 @@
 .\" .Ft int
 .\" .Fn auth_timesok "login_cap_t *lc" "time_t now"
 .Sh DESCRIPTION
-This set of functions support the login class authorisation style interface provided
-by
+This set of functions support the login class authorisation style
+interface provided by
 .Xr login.conf 5 .
 .\" .Sh RETURN VALUES
 .Sh SEE ALSO
@@ -70,3 +68,10 @@ by
 .Xr login_class 3 ,
 .Xr login.conf 5 ,
 .Xr termcap 5
+.Sh HISTORY
+The functions
+.Fn auth_checknologin
+and
+.Fn auth_cat
+first appeared in
+.Fx 2.1.5 .

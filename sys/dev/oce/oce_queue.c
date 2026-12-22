@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (C) 2013 Emulex
  * All rights reserved.
  *
@@ -36,7 +38,6 @@
  * Costa Mesa, CA 92626
  */
 
-/* $FreeBSD$ */
 
 #include "oce_if.h"
 
@@ -66,7 +67,7 @@ static struct oce_mq *oce_mq_create(POCE_SOFTC sc,
 				    struct oce_eq *eq, uint32_t q_len);
 static void oce_mq_free(struct oce_mq *mq);
 static int oce_destroy_q(POCE_SOFTC sc, struct oce_mbx
-			 *mbx, size_t req_size, enum qtype qtype);
+			 *mbx, size_t req_size, enum qtype qtype, int version);
 struct oce_cq *oce_cq_create(POCE_SOFTC sc,
 			     struct oce_eq *eq,
 			     uint32_t q_len,
@@ -75,8 +76,6 @@ struct oce_cq *oce_cq_create(POCE_SOFTC sc,
 			     uint32_t is_eventable,
 			     uint32_t nodelay, uint32_t ncoalesce);
 static void oce_cq_del(POCE_SOFTC sc, struct oce_cq *cq);
-
-
 
 /**
  * @brief	Create and initialize all the queues on the board
@@ -121,8 +120,9 @@ oce_queue_init_all(POCE_SOFTC sc)
 		aic->et_eqd = OCE_MIN_EQD;
 		aic->enable = TRUE;
 
-		sc->eq[vector] = oce_eq_create(sc, EQ_LEN_1024, EQE_SIZE_4,
-						 0, vector);
+		sc->eq[vector] = oce_eq_create(sc, sc->enable_hwlro ? EQ_LEN_2048 : EQ_LEN_1024,
+						EQE_SIZE_4,0, vector);	
+
 		if (!sc->eq[vector])
 			goto error;
 	}
@@ -155,8 +155,6 @@ error:
 	return 1;
 }
 
-
-
 /**
  * @brief Releases all mailbox queues created
  * @param sc		software handle to the device
@@ -168,6 +166,10 @@ oce_queue_release_all(POCE_SOFTC sc)
 	struct oce_wq *wq;
 	struct oce_rq *rq;
 	struct oce_eq *eq;
+
+	/* before deleting lro queues, we have to disable hwlro	*/
+	if(sc->enable_hwlro)
+		oce_mbox_nic_set_iface_lro_config(sc, 0);
 
 	for_all_rq_queues(sc, rq, i) {
 		if (rq) {
@@ -191,8 +193,6 @@ oce_queue_release_all(POCE_SOFTC sc)
 			oce_eq_del(sc->eq[i]);
 	}
 }
-
-
 
 /**
  * @brief 		Function to create a WQ for NIC Tx
@@ -241,7 +241,6 @@ oce_wq *oce_wq_init(POCE_SOFTC sc, uint32_t q_len, uint32_t wq_type)
 	if (rc)
 		goto free_wq;
 
-
 	for (i = 0; i < OCE_WQ_PACKET_ARRAY_SIZE; i++) {
 		rc = bus_dmamap_create(wq->tag, 0, &wq->pckts[i].map);
 		if (rc) 
@@ -252,26 +251,21 @@ oce_wq *oce_wq_init(POCE_SOFTC sc, uint32_t q_len, uint32_t wq_type)
 	if (!wq->ring)
 		goto free_wq;
 
-
 	LOCK_CREATE(&wq->tx_lock, "TX_lock");
-	
-#if __FreeBSD_version >= 800000
+	LOCK_CREATE(&wq->tx_compl_lock, "WQ_HANDLER_LOCK");
+
 	/* Allocate buf ring for multiqueue*/
 	wq->br = buf_ring_alloc(4096, M_DEVBUF,
 			M_WAITOK, &wq->tx_lock.mutex);
 	if (!wq->br)
 		goto free_wq;
-#endif
 	return wq;
-
 
 free_wq:
 	device_printf(sc->dev, "Create WQ failed\n");
 	oce_wq_free(wq);
 	return NULL;
 }
-
-
 
 /**
  * @brief 		Frees the work queue
@@ -304,10 +298,9 @@ oce_wq_free(struct oce_wq *wq)
 		buf_ring_free(wq->br, M_DEVBUF);
 
 	LOCK_DESTROY(&wq->tx_lock);
+	LOCK_DESTROY(&wq->tx_compl_lock);
 	free(wq, M_DEVBUF);
 }
-
-
 
 /**
  * @brief 		Create a work queue
@@ -328,7 +321,6 @@ oce_wq_create(struct oce_wq *wq, struct oce_eq *eq)
 			   sizeof(struct oce_nic_tx_cqe), 0, 1, 0, 3);
 	if (!cq)
 		return ENXIO;
-
 
 	wq->cq = cq;
 
@@ -354,9 +346,6 @@ error:
 	return rc;
 }
 
-
-
-
 /**
  * @brief 		Delete a work queue
  * @param wq		pointer to work queue
@@ -374,7 +363,7 @@ oce_wq_del(struct oce_wq *wq)
 		fwcmd = (struct mbx_delete_nic_wq *)&mbx.payload;
 		fwcmd->params.req.wq_id = wq->wq_id;
 		(void)oce_destroy_q(sc, &mbx,
-				sizeof(struct mbx_delete_nic_wq), QTYPE_WQ);
+				sizeof(struct mbx_delete_nic_wq), QTYPE_WQ, 0);
 		wq->qstate = QDELETED;
 	}
 
@@ -383,8 +372,6 @@ oce_wq_del(struct oce_wq *wq)
 		wq->cq = NULL;
 	}
 }
-
-
 
 /**
  * @brief 		function to allocate receive queue resources
@@ -406,7 +393,7 @@ oce_rq *oce_rq_init(POCE_SOFTC sc,
 
 	if (OCE_LOG2(frag_size) <= 0)
 		return NULL;
-	
+
 	if ((q_len == 0) || (q_len > 1024))
 		return NULL;
 
@@ -415,27 +402,23 @@ oce_rq *oce_rq_init(POCE_SOFTC sc,
 	if (!rq) 
 		return NULL;
 
-	
 	rq->cfg.q_len = q_len;
 	rq->cfg.frag_size = frag_size;
 	rq->cfg.mtu = mtu;
 	rq->cfg.eqd = 0;
 	rq->lro_pkts_queued = 0;
 	rq->cfg.is_rss_queue = rss;
-	rq->packets_in = 0;
-        rq->packets_out = 0;
         rq->pending = 0;
 
 	rq->parent = (void *)sc;
 
 	rc = bus_dma_tag_create(bus_get_dma_tag(sc->dev),
-				1, 0,
-				BUS_SPACE_MAXADDR,
-				BUS_SPACE_MAXADDR,
-				NULL, NULL,
-				OCE_MAX_RX_SIZE,
-				1, PAGE_SIZE, 0, NULL, NULL, &rq->tag);
-
+			1, 0,
+			BUS_SPACE_MAXADDR,
+			BUS_SPACE_MAXADDR,
+			NULL, NULL,
+			oce_rq_buf_size,
+			1, oce_rq_buf_size, 0, NULL, NULL, &rq->tag);
 	if (rc)
 		goto free_rq;
 
@@ -460,9 +443,6 @@ free_rq:
 	oce_rq_free(rq);
 	return NULL;
 }
-
-
-
 
 /**
  * @brief 		Free a receive queue
@@ -497,9 +477,6 @@ oce_rq_free(struct oce_rq *rq)
 	free(rq, M_DEVBUF);
 }
 
-
-
-
 /**
  * @brief 		Create a receive queue
  * @param rq 		receive queue
@@ -512,10 +489,10 @@ oce_rq_create(struct oce_rq *rq, uint32_t if_id, struct oce_eq *eq)
 	POCE_SOFTC sc = rq->parent;
 	struct oce_cq *cq;
 
-	cq = oce_cq_create(sc,
-			   eq,
-			   CQ_LEN_1024,
-			   sizeof(struct oce_nic_rx_cqe), 0, 1, 0, 3);
+	cq = oce_cq_create(sc, eq,
+		       	sc->enable_hwlro ? CQ_LEN_2048 : CQ_LEN_1024,
+			sizeof(struct oce_nic_rx_cqe), 0, 1, 0, 3);		
+			
 	if (!cq)
 		return ENXIO;
 
@@ -535,9 +512,6 @@ oce_rq_create(struct oce_rq *rq, uint32_t if_id, struct oce_eq *eq)
 
 }
 
-
-
-
 /**
  * @brief 		Delete a receive queue
  * @param rq		receive queue
@@ -548,14 +522,20 @@ oce_rq_del(struct oce_rq *rq)
 	POCE_SOFTC sc = (POCE_SOFTC) rq->parent;
 	struct oce_mbx mbx;
 	struct mbx_delete_nic_rq *fwcmd;
+	struct mbx_delete_nic_rq_v1 *fwcmd1;
 
 	if (rq->qstate == QCREATED) {
 		bzero(&mbx, sizeof(mbx));
-
-		fwcmd = (struct mbx_delete_nic_rq *)&mbx.payload;
-		fwcmd->params.req.rq_id = rq->rq_id;
-		(void)oce_destroy_q(sc, &mbx,
-				sizeof(struct mbx_delete_nic_rq), QTYPE_RQ);
+		if(!rq->islro) {
+			fwcmd = (struct mbx_delete_nic_rq *)&mbx.payload;
+			fwcmd->params.req.rq_id = rq->rq_id;
+			(void)oce_destroy_q(sc, &mbx, sizeof(struct mbx_delete_nic_rq), QTYPE_RQ, 0);
+		}else {
+			fwcmd1 = (struct mbx_delete_nic_rq_v1 *)&mbx.payload;
+			fwcmd1->params.req.rq_id = rq->rq_id;
+			fwcmd1->params.req.rq_flags = (NIC_RQ_FLAGS_RSS | NIC_RQ_FLAGS_LRO);
+			(void)oce_destroy_q(sc, &mbx, sizeof(struct mbx_delete_nic_rq_v1), QTYPE_RQ, 1);
+		}
 		rq->qstate = QDELETED;
 	}
 
@@ -564,8 +544,6 @@ oce_rq_del(struct oce_rq *rq)
 		rq->cq = NULL;
 	}
 }
-
-
 
 /**
  * @brief		function to create an event queue
@@ -595,7 +573,7 @@ oce_eq *oce_eq_create(POCE_SOFTC sc, uint32_t q_len,
 	eq->ring = oce_create_ring_buffer(sc, q_len, item_size);
 	if (!eq->ring)
 		goto free_eq;
-	
+
 	eq->eq_cfg.q_len = q_len;
 	eq->eq_cfg.item_size = item_size;
 	eq->eq_cfg.cur_eqd = (uint8_t) eq_delay;
@@ -613,9 +591,6 @@ free_eq:
 	return NULL;
 }
 
-
-
-
 /**
  * @brief 		Function to delete an event queue
  * @param eq		pointer to an event queue
@@ -632,7 +607,7 @@ oce_eq_del(struct oce_eq *eq)
 		fwcmd = (struct mbx_destroy_common_eq *)&mbx.payload;
 		fwcmd->params.req.id = eq->eq_id;
 		(void)oce_destroy_q(sc, &mbx,
-			sizeof(struct mbx_destroy_common_eq), QTYPE_EQ);
+			sizeof(struct mbx_destroy_common_eq), QTYPE_EQ, 0);
 	}
 
 	if (eq->ring != NULL) {
@@ -643,9 +618,6 @@ oce_eq_del(struct oce_eq *eq)
 	free(eq, M_DEVBUF);
 
 }
-
-
-
 
 /**
  * @brief		Function to create an MQ
@@ -664,7 +636,6 @@ oce_mq_create(POCE_SOFTC sc, struct oce_eq *eq, uint32_t q_len)
 	struct oce_cq *cq;
 	oce_mq_ext_ctx_t *ctx;
 	uint32_t num_pages;
-	uint32_t page_size;
 	int version;
 
 	cq = oce_cq_create(sc, eq, CQ_LEN_256,
@@ -697,7 +668,6 @@ oce_mq_create(POCE_SOFTC sc, struct oce_eq *eq, uint32_t q_len)
 				version);
 
 	num_pages = oce_page_list(mq->ring, &fwcmd->params.req.pages[0]);
-	page_size = mq->ring->num_items * mq->ring->item_size;
 
 	ctx = &fwcmd->params.req.context;
 
@@ -756,10 +726,6 @@ error:
 	return mq;
 }
 
-
-
-
-
 /**
  * @brief		Function to free a mailbox queue
  * @param mq		pointer to a mailbox queue
@@ -783,7 +749,7 @@ oce_mq_free(struct oce_mq *mq)
 			fwcmd->params.req.id = mq->mq_id;
 			(void) oce_destroy_q(sc, &mbx,
 				sizeof (struct mbx_destroy_common_mq),
-				QTYPE_MQ);
+				QTYPE_MQ, 0);
 		}
 		mq->qstate = QDELETED;
 	}
@@ -797,8 +763,6 @@ oce_mq_free(struct oce_mq *mq)
 	mq = NULL;
 }
 
-
-
 /**
  * @brief		Function to delete a EQ, CQ, MQ, WQ or RQ
  * @param sc		sofware handle to the device
@@ -810,7 +774,7 @@ oce_mq_free(struct oce_mq *mq)
  */
 static int
 oce_destroy_q(POCE_SOFTC sc, struct oce_mbx *mbx, size_t req_size,
-		enum qtype qtype)
+		enum qtype qtype, int version)
 {
 	struct mbx_hdr *hdr = (struct mbx_hdr *)&mbx->payload;
 	int opcode;
@@ -844,7 +808,7 @@ oce_destroy_q(POCE_SOFTC sc, struct oce_mbx *mbx, size_t req_size,
 
 	mbx_common_req_hdr_init(hdr, 0, 0, subsys,
 				opcode, MBX_TIMEOUT_SEC, req_size,
-				OCE_MBX_VER_V0);
+				version);
 
 	mbx->u0.s.embedded = 1;
 	mbx->payload_length = (uint32_t) req_size;
@@ -858,8 +822,6 @@ oce_destroy_q(POCE_SOFTC sc, struct oce_mbx *mbx, size_t req_size,
 			      __FUNCTION__, rc);
 	return rc;
 }
-
-
 
 /**
  * @brief		Function to create a completion queue
@@ -891,7 +853,7 @@ oce_cq_create(POCE_SOFTC sc, struct oce_eq *eq,
 	cq->ring = oce_create_ring_buffer(sc, q_len, item_size);
 	if (!cq->ring)
 		goto error;
-	
+
 	cq->parent = sc;
 	cq->eq = eq;
 	cq->cq_cfg.q_len = q_len;
@@ -912,8 +874,6 @@ error:
 	return NULL;
 }
 
-
-
 /**
  * @brief		Deletes the completion queue
  * @param sc		software handle to the device
@@ -926,13 +886,12 @@ oce_cq_del(POCE_SOFTC sc, struct oce_cq *cq)
 	struct mbx_destroy_common_cq *fwcmd;
 
 	if (cq->ring != NULL) {
-
 		bzero(&mbx, sizeof(struct oce_mbx));
 		/* now fill the command */
 		fwcmd = (struct mbx_destroy_common_cq *)&mbx.payload;
 		fwcmd->params.req.id = cq->cq_id;
 		(void)oce_destroy_q(sc, &mbx,
-			sizeof(struct mbx_destroy_common_cq), QTYPE_CQ);
+			sizeof(struct mbx_destroy_common_cq), QTYPE_CQ, 0);
 		/*NOW destroy the ring */
 		oce_destroy_ring_buffer(sc, cq->ring);
 		cq->ring = NULL;
@@ -942,8 +901,6 @@ oce_cq_del(POCE_SOFTC sc, struct oce_cq *cq)
 	cq = NULL;
 }
 
-
-
 /**
  * @brief		Start a receive queue
  * @param rq		pointer to a receive queue
@@ -951,16 +908,19 @@ oce_cq_del(POCE_SOFTC sc, struct oce_cq *cq)
 int
 oce_start_rq(struct oce_rq *rq)
 {
+	POCE_SOFTC sc = (POCE_SOFTC) rq->parent;
 	int rc;
 
-	rc = oce_alloc_rx_bufs(rq, rq->cfg.q_len);
+	if(sc->enable_hwlro)
+		rc = oce_alloc_rx_bufs(rq, 960);
+	else
+		rc = oce_alloc_rx_bufs(rq, rq->cfg.q_len - 1);
 
 	if (rc == 0)
 		oce_arm_cq(rq->parent, rq->cq->cq_id, 0, TRUE);
+
 	return rc;
 }
-
-
 
 /**
  * @brief		Start a work queue
@@ -973,8 +933,6 @@ oce_start_wq(struct oce_wq *wq)
 	return 0;
 }
 
-
-
 /**
  * @brief		Start a mailbox queue
  * @param mq		pointer to a mailbox queue
@@ -985,8 +943,6 @@ oce_start_mq(struct oce_mq *mq)
 	oce_arm_cq(mq->parent, mq->cq->cq_id, 0, TRUE);
 	return 0;
 }
-
-
 
 /**
  * @brief		Function to arm an EQ so that it can generate events
@@ -1012,9 +968,6 @@ oce_arm_eq(POCE_SOFTC sc,
 
 }
 
-
-
-
 /**
  * @brief		Function to arm a CQ with CQEs
  * @param sc		software handle to the device
@@ -1033,9 +986,6 @@ void oce_arm_cq(POCE_SOFTC sc, int16_t qid, int npopped, uint32_t rearm)
 	OCE_WRITE_REG32(sc, db, PD_CQ_DB, cq_db.dw0);
 
 }
-
-
-
 
 /*
  * @brief		function to cleanup the eqs used during stop
@@ -1063,10 +1013,8 @@ oce_drain_eq(struct oce_eq *eq)
 	} while (TRUE);
 
 	oce_arm_eq(sc, eq->eq_id, num_eqe, FALSE, TRUE);
-	
+
 }
-
-
 
 void
 oce_drain_wq_cq(struct oce_wq *wq)
@@ -1095,7 +1043,6 @@ oce_drain_wq_cq(struct oce_wq *wq)
 
 }
 
-
 /*
  * @brief		function to drain a MCQ and process its CQEs
  * @param dev		software handle to the device
@@ -1108,8 +1055,6 @@ oce_drain_mq_cq(void *arg)
 	/* TODO: additional code. */
 	return;
 }
-
-
 
 /**
  * @brief		function to process a Recieve queue
@@ -1140,15 +1085,13 @@ oce_drain_rq_cq(struct oce_rq *rq)
 	return;
 }
 
-
 void
 oce_free_posted_rxbuf(struct oce_rq *rq)
 {
 	struct oce_packet_desc *pd;
-	
-	while (rq->pending) {
 
-		pd = &rq->pckts[rq->packets_out];
+	while (rq->pending) {
+		pd = &rq->pckts[rq->ring->cidx];
 		bus_dmamap_sync(rq->tag, pd->map, BUS_DMASYNC_POSTWRITE);
 		bus_dmamap_unload(rq->tag, pd->map);
 		if (pd->mbuf != NULL) {
@@ -1156,85 +1099,229 @@ oce_free_posted_rxbuf(struct oce_rq *rq)
 			pd->mbuf = NULL;
 		}
 
-		if ((rq->packets_out + 1) == OCE_RQ_PACKET_ARRAY_SIZE)
-			rq->packets_out = 0;
-		else
-			rq->packets_out++;
-
+		RING_GET(rq->ring,1);
                 rq->pending--;
 	}
 
 }
 
 void
-oce_stop_rx(POCE_SOFTC sc)
+oce_rx_cq_clean_hwlro(struct oce_rq *rq)
 {
-	struct oce_mbx mbx;
-	struct mbx_delete_nic_rq *fwcmd;
-	struct oce_rq *rq;
-	int i = 0;
+        struct oce_cq *cq = rq->cq;
+        POCE_SOFTC sc = rq->parent;
+        struct nic_hwlro_singleton_cqe *cqe;
+        struct nic_hwlro_cqe_part2 *cqe2;
+        int flush_wait = 0;
+        int flush_compl = 0;
+	int num_frags = 0;
 
-	for_all_rq_queues(sc, rq, i) {
-		if (rq->qstate == QCREATED) {
-			/* Delete rxq in firmware */
+        for (;;) {
+                bus_dmamap_sync(cq->ring->dma.tag,cq->ring->dma.map, BUS_DMASYNC_POSTWRITE);
+                cqe = RING_GET_CONSUMER_ITEM_VA(cq->ring, struct nic_hwlro_singleton_cqe);
+                if(cqe->valid) {
+                        if(cqe->cqe_type == 0) { /* singleton cqe */
+                                /* we should not get singleton cqe after cqe1 on same rq */
+                                if(rq->cqe_firstpart != NULL) {
+                                        device_printf(sc->dev, "Got singleton cqe after cqe1 \n");
+                                        goto exit_rx_cq_clean_hwlro;
+                                }
+				num_frags = cqe->pkt_size / rq->cfg.frag_size;
+				if(cqe->pkt_size % rq->cfg.frag_size)
+					num_frags++;
+                                oce_discard_rx_comp(rq, num_frags);
+                                /* Check if CQE is flush completion */
+                                if(!cqe->pkt_size) 
+                                        flush_compl = 1;
+                                cqe->valid = 0;
+                                RING_GET(cq->ring, 1);
+                        }else if(cqe->cqe_type == 0x1) { /* first part */
+                                /* we should not get cqe1 after cqe1 on same rq */
+                                if(rq->cqe_firstpart != NULL) {
+                                        device_printf(sc->dev, "Got cqe1 after cqe1 \n");
+                                        goto exit_rx_cq_clean_hwlro;
+                                }
+                                rq->cqe_firstpart = (struct nic_hwlro_cqe_part1 *)cqe;
+                                RING_GET(cq->ring, 1);
+                        }else if(cqe->cqe_type == 0x2) { /* second part */
+                                cqe2 = (struct nic_hwlro_cqe_part2 *)cqe;
+                                /* We should not get cqe2 without cqe1 */
+                                if(rq->cqe_firstpart == NULL) {
+                                        device_printf(sc->dev, "Got cqe2 without cqe1 \n");
+                                        goto exit_rx_cq_clean_hwlro;
+                                }
+				num_frags = cqe2->coalesced_size / rq->cfg.frag_size;
+				if(cqe2->coalesced_size % rq->cfg.frag_size)
+					num_frags++;
+				
+				/* Flush completion will always come in singleton CQE */
+                                oce_discard_rx_comp(rq, num_frags);
 
-			bzero(&mbx, sizeof(mbx));
-			fwcmd = (struct mbx_delete_nic_rq *)&mbx.payload;
-			fwcmd->params.req.rq_id = rq->rq_id;
+                                rq->cqe_firstpart->valid = 0;
+                                cqe2->valid = 0;
+                                rq->cqe_firstpart = NULL;
+                                RING_GET(cq->ring, 1);
+                        }
+                        oce_arm_cq(sc, cq->cq_id, 1, FALSE);
+                        if(flush_compl)
+                                break;
+                }else {
+                        if (flush_wait++ > 100) {
+                                device_printf(sc->dev, "did not receive hwlro flush compl\n");
+                                break;
+                        }
+                        oce_arm_cq(sc, cq->cq_id, 0, TRUE);
+                        DELAY(1000);
+                }
+        }
 
-			(void)oce_destroy_q(sc, &mbx, 
-				sizeof(struct mbx_delete_nic_rq), QTYPE_RQ);
+        /* After cleanup, leave the CQ in unarmed state */
+        oce_arm_cq(sc, cq->cq_id, 0, FALSE);
 
-			rq->qstate = QDELETED;
-
-			DELAY(1);
-
-			/* Free posted RX buffers that are not used */
-			oce_free_posted_rxbuf(rq);
-			
-		}
-	}
+exit_rx_cq_clean_hwlro:
+	return;
 }
 
+void
+oce_rx_cq_clean(struct oce_rq *rq)
+{
+	struct oce_nic_rx_cqe *cqe;
+        struct oce_cq  *cq;
+        POCE_SOFTC sc;
+	int flush_wait = 0;
+	int flush_compl = 0;
+        sc = rq->parent;
+        cq = rq->cq;
 
+	for (;;) {
+		bus_dmamap_sync(cq->ring->dma.tag,
+			cq->ring->dma.map, BUS_DMASYNC_POSTWRITE);
+        	cqe = RING_GET_CONSUMER_ITEM_VA(cq->ring, struct oce_nic_rx_cqe);
+		if(RQ_CQE_VALID(cqe)) {
+			DW_SWAP((uint32_t *) cqe, sizeof(oce_rq_cqe));
+                        oce_discard_rx_comp(rq, cqe->u0.s.num_fragments);
+                        /* Check if CQE is flush completion */
+                        if((cqe->u0.s.num_fragments==0)&&(cqe->u0.s.pkt_size == 0)&&(cqe->u0.s.error == 0)) 
+				flush_compl = 1;
+                        
+                        RQ_CQE_INVALIDATE(cqe);
+                        RING_GET(cq->ring, 1);
+#if defined(INET6) || defined(INET)
+		        if (IF_LRO_ENABLED(sc))
+                		oce_rx_flush_lro(rq);
+#endif
+                        oce_arm_cq(sc, cq->cq_id, 1, FALSE);
+			if(flush_compl)
+				break;
+		}else {
+			if (flush_wait++ > 100) {
+				device_printf(sc->dev, "did not receive flush compl\n");
+				break;
+			}
+			oce_arm_cq(sc, cq->cq_id, 0, TRUE);
+			DELAY(1000);
+                } 
+        }
+
+	/* After cleanup, leave the CQ in unarmed state */
+	oce_arm_cq(sc, cq->cq_id, 0, FALSE);
+}
+
+void
+oce_stop_rx(POCE_SOFTC sc)
+{
+        struct epoch_tracker et;
+        struct oce_mbx mbx;
+        struct mbx_delete_nic_rq *fwcmd;
+        struct mbx_delete_nic_rq_v1 *fwcmd1;
+        struct oce_rq *rq;
+        int i = 0;
+
+        NET_EPOCH_ENTER(et);
+        /* before deleting disable hwlro */
+	if(sc->enable_hwlro)
+        	oce_mbox_nic_set_iface_lro_config(sc, 0);
+
+        for_all_rq_queues(sc, rq, i) {
+                if (rq->qstate == QCREATED) {
+                        /* Delete rxq in firmware */
+			LOCK(&rq->rx_lock);
+
+                        bzero(&mbx, sizeof(mbx));
+                	if(!rq->islro) {
+                        	fwcmd = (struct mbx_delete_nic_rq *)&mbx.payload;
+                        	fwcmd->params.req.rq_id = rq->rq_id;
+                        	(void)oce_destroy_q(sc, &mbx, sizeof(struct mbx_delete_nic_rq), QTYPE_RQ, 0);
+                	}else {
+                        	fwcmd1 = (struct mbx_delete_nic_rq_v1 *)&mbx.payload;
+                        	fwcmd1->params.req.rq_id = rq->rq_id;
+                               	fwcmd1->params.req.rq_flags = (NIC_RQ_FLAGS_RSS | NIC_RQ_FLAGS_LRO);
+
+                        	(void)oce_destroy_q(sc,&mbx,sizeof(struct mbx_delete_nic_rq_v1),QTYPE_RQ,1);
+                	}
+                        rq->qstate = QDELETED;
+
+                        DELAY(1000);
+			
+			if(!rq->islro)
+				oce_rx_cq_clean(rq);
+			else
+				oce_rx_cq_clean_hwlro(rq);
+
+                        /* Free posted RX buffers that are not used */
+                        oce_free_posted_rxbuf(rq);
+			UNLOCK(&rq->rx_lock);
+                }
+        }
+        NET_EPOCH_EXIT(et);
+}
 
 int
 oce_start_rx(POCE_SOFTC sc)
 {
 	struct oce_rq *rq;
 	int rc = 0, i;
-	
+
 	for_all_rq_queues(sc, rq, i) {
 		if (rq->qstate == QCREATED)
 			continue;
-		rc = oce_mbox_create_rq(rq);
+		if((i == 0) || (!sc->enable_hwlro)) {
+        	        rc = oce_mbox_create_rq(rq);
+                        if (rc)
+                                goto error;
+			rq->islro = 0;
+		}else {
+			rc = oce_mbox_create_rq_v2(rq);
+                        if (rc)
+                                goto error;
+                        rq->islro = 1;
+		}
+                /* reset queue pointers */
+                rq->qstate       = QCREATED;
+                rq->pending      = 0;
+                rq->ring->cidx   = 0;
+                rq->ring->pidx   = 0;
+	}
+
+	if(sc->enable_hwlro) {
+		rc = oce_mbox_nic_set_iface_lro_config(sc, 1);
 		if (rc)
 			goto error;
-		/* reset queue pointers */
-		rq->qstate 	 = QCREATED;
-		rq->pending	 = 0;
-		rq->ring->cidx	 = 0;
-		rq->ring->pidx	 = 0;
-		rq->packets_in	 = 0;
-		rq->packets_out	 = 0;
 	}
 
 	DELAY(1);
-	
+
 	/* RSS config */
 	if (is_rss_enabled(sc)) {
 		rc = oce_config_nic_rss(sc, (uint8_t) sc->if_id, RSS_ENABLE);
 		if (rc)
 			goto error;
-
 	}
 
+	DELAY(1);
 	return rc;
 error:
 	device_printf(sc->dev, "Start RX failed\n");
 	return rc;
 
 }
-
-
-

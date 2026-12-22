@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2008 Doug Rabson
  * All rights reserved.
  *
@@ -62,12 +64,10 @@
   $Id: auth_gss.c,v 1.32 2002/01/15 15:43:00 andros Exp $
 */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/hash.h>
+#include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/kobj.h>
 #include <sys/lock.h>
@@ -82,6 +82,8 @@ __FBSDID("$FreeBSD$");
 #include <rpc/rpc.h>
 #include <rpc/rpcsec_gss.h>
 
+#include <kgssapi/krb5/kcrypto.h>
+
 #include "rpcsec_gss_int.h"
 
 static void	rpc_gss_nextverf(AUTH*);
@@ -93,12 +95,12 @@ static bool_t	rpc_gss_validate(AUTH *, uint32_t, struct opaque_auth *,
 static void	rpc_gss_destroy(AUTH *);
 static void	rpc_gss_destroy_context(AUTH *, bool_t);
 
-static struct auth_ops rpc_gss_ops = {
-	rpc_gss_nextverf,
-	rpc_gss_marshal,
-	rpc_gss_validate,
-	rpc_gss_refresh,
-	rpc_gss_destroy,
+static const struct auth_ops rpc_gss_ops = {
+	.ah_nextverf =	rpc_gss_nextverf,
+	.ah_marshal =	rpc_gss_marshal,
+	.ah_validate =	rpc_gss_validate,
+	.ah_refresh =	rpc_gss_refresh,
+	.ah_destroy =	rpc_gss_destroy,
 };
 
 enum rpcsec_gss_state {
@@ -122,10 +124,11 @@ struct rpc_gss_data {
 	AUTH			*gd_auth;	/* link back to AUTH */
 	struct ucred		*gd_ucred;	/* matching local cred */
 	char			*gd_principal;	/* server principal name */
+	char			*gd_clntprincipal; /* client principal name */
 	rpc_gss_options_req_t	gd_options;	/* GSS context options */
 	enum rpcsec_gss_state	gd_state;	/* connection state */
 	gss_buffer_desc		gd_verf;	/* save GSS_S_COMPLETE
-						 * NULL RPC verfier to
+						 * NULL RPC verifier to
 						 * process at end of
 						 * context negotiation */
 	CLIENT			*gd_clnt;	/* client handle */
@@ -147,26 +150,42 @@ static struct timeval AUTH_TIMEOUT = { 25, 0 };
 
 #define RPC_GSS_HASH_SIZE	11
 #define RPC_GSS_MAX		256
-static struct rpc_gss_data_list rpc_gss_cache[RPC_GSS_HASH_SIZE];
-static struct rpc_gss_data_list rpc_gss_all;
-static struct sx rpc_gss_lock;
-static int rpc_gss_count;
+
+VNET_DEFINE_STATIC(struct rpc_gss_data_list *, rpc_gss_cache);
+VNET_DEFINE_STATIC(struct rpc_gss_data_list, rpc_gss_all);
+VNET_DEFINE_STATIC(struct sx, rpc_gss_lock);
+VNET_DEFINE_STATIC(int, rpc_gss_count);
 
 static AUTH *rpc_gss_seccreate_int(CLIENT *, struct ucred *, const char *,
-    gss_OID, rpc_gss_service_t, u_int, rpc_gss_options_req_t *,
+    const char *, gss_OID, rpc_gss_service_t, u_int, rpc_gss_options_req_t *,
     rpc_gss_options_ret_t *);
 
 static void
-rpc_gss_hashinit(void *dummy)
+rpc_gss_hashinit(void *dummy __unused)
 {
 	int i;
 
+	VNET(rpc_gss_cache) = mem_alloc(sizeof(struct rpc_gss_data_list) *
+	    RPC_GSS_HASH_SIZE);
 	for (i = 0; i < RPC_GSS_HASH_SIZE; i++)
-		TAILQ_INIT(&rpc_gss_cache[i]);
-	TAILQ_INIT(&rpc_gss_all);
-	sx_init(&rpc_gss_lock, "rpc_gss_lock");
+		TAILQ_INIT(&VNET(rpc_gss_cache)[i]);
+	TAILQ_INIT(&VNET(rpc_gss_all));
+	sx_init(&VNET(rpc_gss_lock), "rpc_gss_lock");
 }
-SYSINIT(rpc_gss_hashinit, SI_SUB_KMEM, SI_ORDER_ANY, rpc_gss_hashinit, NULL);
+VNET_SYSINIT(rpc_gss_hashinit, SI_SUB_VNET_DONE, SI_ORDER_ANY,
+    rpc_gss_hashinit, NULL);
+
+static void
+rpc_gss_hashinit_cleanup(void *dummy __unused)
+{
+
+	rpc_gss_secpurge(NULL);
+	mem_free(VNET(rpc_gss_cache), sizeof(struct rpc_gss_data_list) *
+	    RPC_GSS_HASH_SIZE);
+	sx_destroy(&VNET(rpc_gss_lock));
+}
+VNET_SYSUNINIT(rpc_gss_hashinit_cleanup, SI_SUB_VNET_DONE, SI_ORDER_ANY,
+    rpc_gss_hashinit_cleanup, NULL);
 
 static uint32_t
 rpc_gss_hash(const char *principal, gss_OID mech,
@@ -195,15 +214,16 @@ rpc_gss_secfind(CLIENT *clnt, struct ucred *cred, const char *principal,
 	struct rpc_gss_data	*gd, *tgd;
 	rpc_gss_options_ret_t	options;
 
-	if (rpc_gss_count > RPC_GSS_MAX) {
-		while (rpc_gss_count > RPC_GSS_MAX) {
-			sx_xlock(&rpc_gss_lock);
-			tgd = TAILQ_FIRST(&rpc_gss_all);
+	CURVNET_ASSERT_SET();
+	if (VNET(rpc_gss_count) > RPC_GSS_MAX) {
+		while (VNET(rpc_gss_count) > RPC_GSS_MAX) {
+			sx_xlock(&VNET(rpc_gss_lock));
+			tgd = TAILQ_FIRST(&VNET(rpc_gss_all));
 			th = tgd->gd_hash;
-			TAILQ_REMOVE(&rpc_gss_cache[th], tgd, gd_link);
-			TAILQ_REMOVE(&rpc_gss_all, tgd, gd_alllink);
-			rpc_gss_count--;
-			sx_xunlock(&rpc_gss_lock);
+			TAILQ_REMOVE(&VNET(rpc_gss_cache)[th], tgd, gd_link);
+			TAILQ_REMOVE(&VNET(rpc_gss_all), tgd, gd_alllink);
+			VNET(rpc_gss_count)--;
+			sx_xunlock(&VNET(rpc_gss_lock));
 			AUTH_DESTROY(tgd->gd_auth);
 		}
 	}
@@ -214,23 +234,24 @@ rpc_gss_secfind(CLIENT *clnt, struct ucred *cred, const char *principal,
 	h = rpc_gss_hash(principal, mech_oid, cred, service);
 
 again:
-	sx_slock(&rpc_gss_lock);
-	TAILQ_FOREACH(gd, &rpc_gss_cache[h], gd_link) {
+	sx_slock(&VNET(rpc_gss_lock));
+	TAILQ_FOREACH(gd, &VNET(rpc_gss_cache)[h], gd_link) {
 		if (gd->gd_ucred->cr_uid == cred->cr_uid
 		    && !strcmp(gd->gd_principal, principal)
 		    && gd->gd_mech == mech_oid
 		    && gd->gd_cred.gc_svc == service) {
 			refcount_acquire(&gd->gd_refs);
-			if (sx_try_upgrade(&rpc_gss_lock)) {
+			if (sx_try_upgrade(&VNET(rpc_gss_lock))) {
 				/*
 				 * Keep rpc_gss_all LRU sorted.
 				 */
-				TAILQ_REMOVE(&rpc_gss_all, gd, gd_alllink);
-				TAILQ_INSERT_TAIL(&rpc_gss_all, gd,
+				TAILQ_REMOVE(&VNET(rpc_gss_all), gd,
 				    gd_alllink);
-				sx_xunlock(&rpc_gss_lock);
+				TAILQ_INSERT_TAIL(&VNET(rpc_gss_all), gd,
+				    gd_alllink);
+				sx_xunlock(&VNET(rpc_gss_lock));
 			} else {
-				sx_sunlock(&rpc_gss_lock);
+				sx_sunlock(&VNET(rpc_gss_lock));
 			}
 
 			/*
@@ -246,21 +267,21 @@ again:
 			return (gd->gd_auth);
 		}
 	}
-	sx_sunlock(&rpc_gss_lock);
+	sx_sunlock(&VNET(rpc_gss_lock));
 
 	/*
 	 * We missed in the cache - create a new association.
 	 */
-	auth = rpc_gss_seccreate_int(clnt, cred, principal, mech_oid, service,
-	    GSS_C_QOP_DEFAULT, NULL, NULL);
+	auth = rpc_gss_seccreate_int(clnt, cred, NULL, principal, mech_oid,
+	    service, GSS_C_QOP_DEFAULT, NULL, NULL);
 	if (!auth)
 		return (NULL);
 
 	gd = AUTH_PRIVATE(auth);
 	gd->gd_hash = h;
 	
-	sx_xlock(&rpc_gss_lock);
-	TAILQ_FOREACH(tgd, &rpc_gss_cache[h], gd_link) {
+	sx_xlock(&VNET(rpc_gss_lock));
+	TAILQ_FOREACH(tgd, &VNET(rpc_gss_cache)[h], gd_link) {
 		if (tgd->gd_ucred->cr_uid == cred->cr_uid
 		    && !strcmp(tgd->gd_principal, principal)
 		    && tgd->gd_mech == mech_oid
@@ -269,17 +290,17 @@ again:
 			 * We lost a race to create the AUTH that
 			 * matches this cred.
 			 */
-			sx_xunlock(&rpc_gss_lock);
+			sx_xunlock(&VNET(rpc_gss_lock));
 			AUTH_DESTROY(auth);
 			goto again;
 		}
 	}
 
-	rpc_gss_count++;
-	TAILQ_INSERT_TAIL(&rpc_gss_cache[h], gd, gd_link);
-	TAILQ_INSERT_TAIL(&rpc_gss_all, gd, gd_alllink);
+	VNET(rpc_gss_count)++;
+	TAILQ_INSERT_TAIL(&VNET(rpc_gss_cache)[h], gd, gd_link);
+	TAILQ_INSERT_TAIL(&VNET(rpc_gss_all), gd, gd_alllink);
 	refcount_acquire(&gd->gd_refs);	/* one for the cache, one for user */
-	sx_xunlock(&rpc_gss_lock);
+	sx_xunlock(&VNET(rpc_gss_lock));
 
 	return (auth);
 }
@@ -290,23 +311,25 @@ rpc_gss_secpurge(CLIENT *clnt)
 	uint32_t		h;
 	struct rpc_gss_data	*gd, *tgd;
 
-	TAILQ_FOREACH_SAFE(gd, &rpc_gss_all, gd_alllink, tgd) {
-		if (gd->gd_clnt == clnt) {
-			sx_xlock(&rpc_gss_lock);
+	CURVNET_ASSERT_SET();
+	TAILQ_FOREACH_SAFE(gd, &VNET(rpc_gss_all), gd_alllink, tgd) {
+		if (clnt == NULL || gd->gd_clnt == clnt) {
+			sx_xlock(&VNET(rpc_gss_lock));
 			h = gd->gd_hash;
-			TAILQ_REMOVE(&rpc_gss_cache[h], gd, gd_link);
-			TAILQ_REMOVE(&rpc_gss_all, gd, gd_alllink);
-			rpc_gss_count--;
-			sx_xunlock(&rpc_gss_lock);
+			TAILQ_REMOVE(&VNET(rpc_gss_cache)[h], gd, gd_link);
+			TAILQ_REMOVE(&VNET(rpc_gss_all), gd, gd_alllink);
+			VNET(rpc_gss_count)--;
+			sx_xunlock(&VNET(rpc_gss_lock));
 			AUTH_DESTROY(gd->gd_auth);
 		}
 	}
 }
 
 AUTH *
-rpc_gss_seccreate(CLIENT *clnt, struct ucred *cred, const char *principal,
-    const char *mechanism, rpc_gss_service_t service, const char *qop,
-    rpc_gss_options_req_t *options_req, rpc_gss_options_ret_t *options_ret)
+rpc_gss_seccreate(CLIENT *clnt, struct ucred *cred, const char *clnt_principal,
+    const char *principal, const char *mechanism, rpc_gss_service_t service,
+    const char *qop, rpc_gss_options_req_t *options_req,
+    rpc_gss_options_ret_t *options_ret)
 {
 	gss_OID			oid;
 	u_int			qop_num;
@@ -324,13 +347,33 @@ rpc_gss_seccreate(CLIENT *clnt, struct ucred *cred, const char *principal,
 		qop_num = GSS_C_QOP_DEFAULT;
 	}
 
-	return (rpc_gss_seccreate_int(clnt, cred, principal, oid, service,
-		qop_num, options_req, options_ret));
+	return (rpc_gss_seccreate_int(clnt, cred, clnt_principal, principal,
+		oid, service, qop_num, options_req, options_ret));
+}
+
+void
+rpc_gss_refresh_auth(AUTH *auth)
+{
+	struct rpc_gss_data	*gd;
+	rpc_gss_options_ret_t	options;
+
+	gd = AUTH_PRIVATE(auth);
+	/*
+	 * If the state != ESTABLISHED, try and initialize
+	 * the authenticator again. This will happen if the
+	 * user's credentials have expired. It may succeed now,
+	 * if they have done a kinit or similar.
+	 */
+	if (gd->gd_state != RPCSEC_GSS_ESTABLISHED) {
+		memset(&options, 0, sizeof (options));
+		(void) rpc_gss_init(auth, &options);
+	}
 }
 
 static AUTH *
-rpc_gss_seccreate_int(CLIENT *clnt, struct ucred *cred, const char *principal,
-    gss_OID mech_oid, rpc_gss_service_t service, u_int qop_num,
+rpc_gss_seccreate_int(CLIENT *clnt, struct ucred *cred,
+    const char *clnt_principal, const char *principal, gss_OID mech_oid,
+    rpc_gss_service_t service, u_int qop_num,
     rpc_gss_options_req_t *options_req, rpc_gss_options_ret_t *options_ret)
 {
 	AUTH			*auth;
@@ -379,6 +422,10 @@ rpc_gss_seccreate_int(CLIENT *clnt, struct ucred *cred, const char *principal,
 	gd->gd_auth = auth;
 	gd->gd_ucred = crdup(cred);
 	gd->gd_principal = strdup(principal, M_RPC);
+	if (clnt_principal != NULL)
+		gd->gd_clntprincipal = strdup(clnt_principal, M_RPC);
+	else
+		gd->gd_clntprincipal = NULL;
 
 
 	if (options_req) {
@@ -520,8 +567,7 @@ rpc_gss_marshal(AUTH *auth, uint32_t xid, XDR *xdrs, struct mbuf *args)
 			_rpc_gss_set_error(RPC_GSS_ER_SYSTEMERROR, ENOMEM);
 			return (FALSE);
 		}
-		xdrmbuf_append(xdrs, args);
-		return (TRUE);
+		return (xdr_putmbuf(xdrs, args));
 	} else {
 		/*
 		 * Keep track of this XID + seq pair so that we can do
@@ -569,15 +615,13 @@ rpc_gss_marshal(AUTH *auth, uint32_t xid, XDR *xdrs, struct mbuf *args)
 		}
 		if (gd->gd_state != RPCSEC_GSS_ESTABLISHED ||
 		    gd->gd_cred.gc_svc == rpc_gss_svc_none) {
-			xdrmbuf_append(xdrs, args);
-			return (TRUE);
+			return (xdr_putmbuf(xdrs, args));
 		} else {
 			if (!xdr_rpc_gss_wrap_data(&args,
 				gd->gd_ctx, gd->gd_qop, gd->gd_cred.gc_svc,
 				seq))
 				return (FALSE);
-			xdrmbuf_append(xdrs, args);
-			return (TRUE);
+			return (xdr_putmbuf(xdrs, args));
 		}
 	}
 
@@ -719,7 +763,11 @@ rpc_gss_init(AUTH *auth, rpc_gss_options_ret_t *options_ret)
 	OM_uint32		 maj_stat, min_stat, call_stat;
 	const char		*mech;
 	struct rpc_callextra	 ext;
+	gss_OID			mech_oid;
+	gss_OID_set		mechlist;
+	static enum krb_imp	my_krb_imp = KRBIMP_UNKNOWN;
 
+	CURVNET_ASSERT_SET();
 	rpc_gss_log_debug("in rpc_gss_refresh()");
 	
 	gd = AUTH_PRIVATE(auth);
@@ -745,6 +793,65 @@ rpc_gss_init(AUTH *auth, rpc_gss_options_ret_t *options_ret)
 	gd->gd_cred.gc_proc = RPCSEC_GSS_INIT;
 	gd->gd_cred.gc_seq = 0;
 
+	/*
+	 * For KerberosV, if there is a client principal name, that implies
+	 * that this is a host based initiator credential in the default
+	 * keytab file. For this case, it is necessary to do a
+	 * gss_acquire_cred(). When this is done, the gssd daemon will
+	 * do the equivalent of "kinit -k" to put a TGT for the name in
+	 * the credential cache file for the gssd daemon.
+	 */
+	if (gd->gd_clntprincipal != NULL &&
+	    rpc_gss_mech_to_oid("kerberosv5", &mech_oid) &&
+	    gd->gd_mech == mech_oid) {
+		/* Get rid of any old credential. */
+		if (gd->gd_options.my_cred != GSS_C_NO_CREDENTIAL) {
+			gss_release_cred(&min_stat, &gd->gd_options.my_cred);
+			gd->gd_options.my_cred = GSS_C_NO_CREDENTIAL;
+		}
+	
+		/*
+		 * The mechanism must be set to KerberosV for acquisition
+		 * of credentials to work reliably.
+		 */
+		maj_stat = gss_create_empty_oid_set(&min_stat, &mechlist);
+		if (maj_stat != GSS_S_COMPLETE) {
+			options_ret->major_status = maj_stat;
+			options_ret->minor_status = min_stat;
+			goto out;
+		}
+		maj_stat = gss_add_oid_set_member(&min_stat, gd->gd_mech,
+		    &mechlist);
+		if (maj_stat != GSS_S_COMPLETE) {
+			options_ret->major_status = maj_stat;
+			options_ret->minor_status = min_stat;
+			gss_release_oid_set(&min_stat, &mechlist);
+			goto out;
+		}
+	
+		principal_desc.value = (void *)gd->gd_clntprincipal;
+		principal_desc.length = strlen(gd->gd_clntprincipal);
+		maj_stat = gss_import_name(&min_stat, &principal_desc,
+		    GSS_C_NT_HOSTBASED_SERVICE, &name);
+		if (maj_stat != GSS_S_COMPLETE) {
+			options_ret->major_status = maj_stat;
+			options_ret->minor_status = min_stat;
+			gss_release_oid_set(&min_stat, &mechlist);
+			goto out;
+		}
+		/* Acquire the credentials. */
+		maj_stat = gss_acquire_cred(&min_stat, name, 0,
+		    mechlist, GSS_C_INITIATE,
+		    &gd->gd_options.my_cred, NULL, NULL);
+		gss_release_name(&min_stat, &name);
+		gss_release_oid_set(&min_stat, &mechlist);
+		if (maj_stat != GSS_S_COMPLETE) {
+			options_ret->major_status = maj_stat;
+			options_ret->minor_status = min_stat;
+			goto out;
+		}
+	}
+
 	principal_desc.value = (void *)gd->gd_principal;
 	principal_desc.length = strlen(gd->gd_principal);
 	maj_stat = gss_import_name(&min_stat, &principal_desc,
@@ -753,6 +860,14 @@ rpc_gss_init(AUTH *auth, rpc_gss_options_ret_t *options_ret)
 		options_ret->major_status = maj_stat;
 		options_ret->minor_status = min_stat;
 		goto out;
+	}
+
+	if (my_krb_imp == KRBIMP_UNKNOWN) {
+		maj_stat = gss_supports_lucid(&min_stat, NULL);
+		if (maj_stat == GSS_S_COMPLETE)
+			my_krb_imp = KRBIMP_MIT;
+		else
+			my_krb_imp = KRBIMP_HEIMDALV1;
 	}
 
 	/* GSS context establishment loop. */
@@ -765,19 +880,34 @@ rpc_gss_init(AUTH *auth, rpc_gss_options_ret_t *options_ret)
 	for (;;) {
 		crsave = td->td_ucred;
 		td->td_ucred = gd->gd_ucred;
-		maj_stat = gss_init_sec_context(&min_stat,
-		    gd->gd_options.my_cred,
-		    &gd->gd_ctx,
-		    name,
-		    gd->gd_mech,
-		    gd->gd_options.req_flags,
-		    gd->gd_options.time_req,
-		    gd->gd_options.input_channel_bindings,
-		    recv_tokenp,
-		    &gd->gd_mech,	/* used mech */
-		    &send_token,
-		    &options_ret->ret_flags,
-		    &options_ret->time_req);
+		if (my_krb_imp == KRBIMP_MIT)
+			maj_stat = gss_init_sec_context_lucid_v1(&min_stat,
+			    gd->gd_options.my_cred,
+			    &gd->gd_ctx,
+			    name,
+			    gd->gd_mech,
+			    gd->gd_options.req_flags,
+			    gd->gd_options.time_req,
+			    gd->gd_options.input_channel_bindings,
+			    recv_tokenp,
+			    &gd->gd_mech,	/* used mech */
+			    &send_token,
+			    &options_ret->ret_flags,
+			    &options_ret->time_req);
+		else
+			maj_stat = gss_init_sec_context(&min_stat,
+			    gd->gd_options.my_cred,
+			    &gd->gd_ctx,
+			    name,
+			    gd->gd_mech,
+			    gd->gd_options.req_flags,
+			    gd->gd_options.time_req,
+			    gd->gd_options.input_channel_bindings,
+			    recv_tokenp,
+			    &gd->gd_mech,	/* used mech */
+			    &send_token,
+			    &options_ret->ret_flags,
+			    &options_ret->time_req);
 		td->td_ucred = crsave;
 		
 		/*
@@ -1036,6 +1166,8 @@ rpc_gss_destroy(AUTH *auth)
 	CLNT_RELEASE(gd->gd_clnt);
 	crfree(gd->gd_ucred);
 	free(gd->gd_principal, M_RPC);
+	if (gd->gd_clntprincipal != NULL)
+		free(gd->gd_clntprincipal, M_RPC);
 	if (gd->gd_verf.value)
 		xdr_free((xdrproc_t) xdr_gss_buffer_desc,
 		    (char *) &gd->gd_verf);

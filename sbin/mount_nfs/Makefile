@@ -1,19 +1,12 @@
-#	@(#)Makefile	8.2 (Berkeley) 3/27/94
-#
-# $FreeBSD$
-
+PACKAGE=nfs
 PROG=	mount_nfs
-SRCS=	mount_nfs.c getmntopts.c mounttab.c
+SRCS=	mount_nfs.c mounttab.c
 MAN=	mount_nfs.8
-MLINKS=	mount_nfs.8 mount_oldnfs.8
+LIBADD=	util
 
-MOUNT=	${.CURDIR}/../mount
-UMNTALL= ${.CURDIR}/../../usr.sbin/rpc.umntall
-CFLAGS+= -DNFS -I${MOUNT} -I${UMNTALL}
-WARNS?=	3
+UMNTALL= ${SRCTOP}/usr.sbin/rpc.umntall
+CFLAGS+= -DNFS -I${UMNTALL}
 
-LINKS=	${BINDIR}/mount_nfs ${BINDIR}/mount_oldnfs
-
-.PATH: ${MOUNT} ${UMNTALL}
+.PATH: ${UMNTALL}
 
 .include <bsd.prog.mk>

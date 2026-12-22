@@ -1,10 +1,6 @@
-# $FreeBSD$
-
-SRCDIR=		${.CURDIR}/../../../../contrib/llvm/tools/clang
+SRCDIR=		${SRCTOP}/contrib/llvm-project/clang
 
 .PATH: ${SRCDIR}
-
-NO_OBJ=
 
 FILESGROUPS=	TOP
 TOP=		LICENSE.TXT

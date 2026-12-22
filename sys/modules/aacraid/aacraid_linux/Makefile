@@ -1,6 +1,4 @@
-# $FreeBSD$
-
-.PATH: ${.CURDIR}/../../../dev/aacraid
+.PATH: ${SRCTOP}/sys/dev/aacraid
 
 KMOD=	aacraid_linux
 SRCS=	aacraid_linux.c

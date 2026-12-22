@@ -1,5 +1,7 @@
-/*
- * Copyright © 2002, Jörg Wunsch
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright Â© 2002, JÃ¶rg Wunsch
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -31,9 +33,6 @@
  */
 
 #include <sys/types.h>
-
-__FBSDID("$FreeBSD$");
-
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 
@@ -56,18 +55,18 @@ __FBSDID("$FreeBSD$");
 
 typedef const char *ccharp;
 
-int opt_a, opt_b, opt_m, opt_q, opt_s, opt_u, opt_x;
-ccharp *bindirs, *mandirs, *sourcedirs;
-char **query;
+static int opt_a, opt_b, opt_m, opt_q, opt_s, opt_u, opt_x;
+static ccharp *bindirs, *mandirs, *sourcedirs;
+static char **query;
 
-const char *sourcepath = PATH_SOURCES;
+static const char *sourcepath = PATH_SOURCES;
 
-char	*colonify(ccharp *);
-int	 contains(ccharp *, const char *);
-void	 decolonify(char *, ccharp **, int *);
-void	 defaults(void);
-void	 scanopts(int, char **);
-void	 usage(void);
+static char	*colonify(ccharp *);
+static int	 contains(ccharp *, const char *);
+static void	 decolonify(char *, ccharp **, int *);
+static void	 defaults(void);
+static void	 scanopts(int, char **);
+static void	 usage(void);
 
 /*
  * Throughout this program, a number of strings are dynamically
@@ -85,7 +84,7 @@ void	 usage(void);
  * abort(3) in case of an allocation failure.
  */
 
-void
+static void
 usage(void)
 {
 	(void)fprintf(stderr,
@@ -99,7 +98,7 @@ usage(void)
  * Note that the -B/-M/-S options expect a list of directory
  * names that must be terminated with -f.
  */
-void
+static void
 scanopts(int argc, char **argv)
 {
 	int c, i;
@@ -174,7 +173,7 @@ scanopts(int argc, char **argv)
 /*
  * Find out whether string `s' is contained in list `cpp'.
  */
-int
+static int
 contains(ccharp *cpp, const char *s)
 {
 	ccharp cp;
@@ -197,7 +196,7 @@ contains(ccharp *cpp, const char *s)
  * partial string is only added if it has a length greater than 0, and
  * if it's not already contained in the string list.
  */
-void
+static void
 decolonify(char *s, ccharp **cppp, int *ip)
 {
 	char *cp;
@@ -207,7 +206,7 @@ decolonify(char *s, ccharp **cppp, int *ip)
 			*cp = '\0';
 		if (strlen(s) && !contains(*cppp, s)) {
 			*cppp = realloc(*cppp, (*ip + 2) * sizeof(char *));
-			if (cppp == NULL)
+			if (*cppp == NULL)
 				abort();
 			(*cppp)[*ip] = s;
 			(*cppp)[*ip + 1] = NULL;
@@ -223,7 +222,7 @@ decolonify(char *s, ccharp **cppp, int *ip)
 /*
  * Join string list `cpp' into a colon-separated string.
  */
-char *
+static char *
 colonify(ccharp *cpp)
 {
 	size_t s;
@@ -249,7 +248,7 @@ colonify(ccharp *cpp)
 /*
  * Provide defaults for all options and directory lists.
  */
-void
+static void
 defaults(void)
 {
 	size_t s;
@@ -259,34 +258,33 @@ defaults(void)
 	DIR *dir;
 	struct stat sb;
 	struct dirent *dirp;
+	const int oid[2] = {CTL_USER, USER_CS_PATH};
 
 	/* default to -bms if none has been specified */
 	if (!opt_b && !opt_m && !opt_s)
 		opt_b = opt_m = opt_s = 1;
 
 	/* -b defaults to default path + /usr/libexec +
-	 * /usr/games + user's path */
+	 * user's path */
 	if (!bindirs) {
-		if (sysctlbyname("user.cs_path", (void *)NULL, &s,
-				 (void *)NULL, 0) == -1)
-			err(EX_OSERR, "sysctlbyname(\"user.cs_path\")");
+		if (sysctl(oid, 2, NULL, &s, NULL, 0) == -1)
+			err(EX_OSERR, "sysctl(\"user.cs_path\")");
 		if ((b = malloc(s + 1)) == NULL)
 			abort();
-		if (sysctlbyname("user.cs_path", b, &s, (void *)NULL, 0) == -1)
-			err(EX_OSERR, "sysctlbyname(\"user.cs_path\")");
+		if (sysctl(oid, 2, b, &s, NULL, 0) == -1)
+			err(EX_OSERR, "sysctl(\"user.cs_path\")");
 		nele = 0;
 		decolonify(b, &bindirs, &nele);
-		bindirs = realloc(bindirs, (nele + 3) * sizeof(char *));
+		bindirs = realloc(bindirs, (nele + 2) * sizeof(char *));
 		if (bindirs == NULL)
 			abort();
 		bindirs[nele++] = PATH_LIBEXEC;
-		bindirs[nele++] = PATH_GAMES;
 		bindirs[nele] = NULL;
 		if ((cp = getenv("PATH")) != NULL) {
 			/* don't destroy the original environment... */
-			if ((b = malloc(strlen(cp) + 1)) == NULL)
+			b = strdup(cp);
+			if (b == NULL)
 				abort();
-			strcpy(b, cp);
 			decolonify(b, &bindirs, &nele);
 		}
 	}
@@ -300,18 +298,18 @@ defaults(void)
 			err(EX_OSERR, "error processing manpath results");
 		if ((b = strchr(buf, '\n')) != NULL)
 			*b = '\0';
-		if ((b = malloc(strlen(buf) + 1)) == NULL)
+		b = strdup(buf);
+		if (b == NULL)
 			abort();
-		strcpy(b, buf);
 		nele = 0;
 		decolonify(b, &mandirs, &nele);
 	}
 
 	/* -s defaults to precompiled list, plus subdirs of /usr/ports */
 	if (!sourcedirs) {
-		if ((b = malloc(strlen(sourcepath) + 1)) == NULL)
+		b = strdup(sourcepath);
+		if (b == NULL)
 			abort();
-		strcpy(b, sourcepath);
 		nele = 0;
 		decolonify(b, &sourcedirs, &nele);
 
@@ -462,7 +460,7 @@ main(int argc, char **argv)
 						nlen = strlen(cp);
 						bin = realloc(bin, 
 							      olen + nlen + 2);
-						if (bin == 0)
+						if (bin == NULL)
 							abort();
 						strcat(bin, " ");
 						strcat(bin, cp);
@@ -506,7 +504,7 @@ main(int argc, char **argv)
 					    (rlen = matches[1].rm_eo - 
 					     matches[1].rm_so) > 0) {
 						/*
-						 * man -w found formated
+						 * man -w found formatted
 						 * page, need to pick up
 						 * source page name.
 						 */
@@ -522,11 +520,9 @@ main(int argc, char **argv)
 						 * man -w found plain source
 						 * page, use it.
 						 */
-						s = strlen(buf);
-						cp2 = malloc(s + 1);
+						cp2 = strdup(buf);
 						if (cp2 == NULL)
 							abort();
-						strcpy(cp2, buf);
 					}
 
 					if (man == NULL) {
@@ -536,7 +532,7 @@ main(int argc, char **argv)
 						nlen = strlen(cp2);
 						man = realloc(man, 
 							      olen + nlen + 2);
-						if (man == 0)
+						if (man == NULL)
 							abort();
 						strcat(man, " ");
 						strcat(man, cp2);
@@ -575,7 +571,7 @@ main(int argc, char **argv)
 						nlen = strlen(cp);
 						src = realloc(src, 
 							      olen + nlen + 2);
-						if (src == 0)
+						if (src == NULL)
 							abort();
 						strcat(src, " ");
 						strcat(src, cp);
@@ -644,7 +640,7 @@ main(int argc, char **argv)
 							src = realloc(src, 
 								      olen + 
 								      nlen + 2);
-							if (src == 0)
+							if (src == NULL)
 								abort();
 							strcat(src, " ");
 							strcat(src, buf);

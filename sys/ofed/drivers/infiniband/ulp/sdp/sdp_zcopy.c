@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * Copyright (c) 2006 Mellanox Technologies Ltd.  All rights reserved.
  *
  * This software is available to you under a choice of one of two
@@ -239,7 +241,7 @@ static int sdp_wait_rdmardcompl(struct sdp_sock *ssk, long *timeo_p,
 static void sdp_wait_rdma_wr_finished(struct sdp_sock *ssk)
 {
 	struct socket *sk = ssk->socket;
-	long timeo = HZ * 5; /* Timeout for for RDMA read */
+	long timeo = HZ * 5; /* Timeout for RDMA read */
 	DEFINE_WAIT(wait);
 
 	sdp_dbg_data(sk, "Sleep till RDMA wr finished.\n");

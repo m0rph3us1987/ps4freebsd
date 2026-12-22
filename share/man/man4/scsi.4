@@ -22,14 +22,12 @@
 .\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
-.\"
-.\" $FreeBSD$
-.Dd June 7, 2012
+.Dd December 11, 2023
 .Dt CAM 4
 .Os
 .Sh NAME
 .Nm CAM
-.Nd Common Access Method SCSI/ATA subsystem
+.Nd Common Access Method Storage subsystem
 .Sh SYNOPSIS
 .Cd "device scbus"
 .Cd "device ada"
@@ -54,15 +52,19 @@ The
 .Nm
 subsystem provides a uniform and modular system for the implementation
 of drivers to control various
-.Tn SCSI
+.Tn SCSI ,
+.Tn ATA ,
+.Tn NVMe ,
 and
-.Tn ATA
+.Tn MMC / SD
 devices, and to utilize different
-.Tn SCSI
+.Tn SCSI ,
+.Tn ATA ,
+.Tn NVMe ,
 and
-.Tn ATA
+.Tn MMC / SD
 host adapters through host adapter drivers.
-When the system probes busses, it attaches any devices it finds to the
+When the system probes buses, it attaches any devices it finds to the
 appropriate drivers.
 The
 .Xr pass 4
@@ -72,6 +74,17 @@ There are a number of generic kernel configuration options for the
 .Nm
 subsystem:
 .Bl -tag -width SCSI_NO_SENSE_STRINGS
+.It Dv CAM_BOOT_DELAY
+Additional time to wait after the static parts of the kernel have run to allow
+for discovery of additional devices which may take time to connect,
+such as USB attached storage.
+.It Dv CAM_IOSCHED_DYNAMIC
+Enable dynamic decisions in the I/O scheduler based on hints and the current
+performance of the storage devices.
+.It Dv CAM_IO_STATS
+Enable collection of statistics for periph devices.
+.It Dv CAM_TEST_FAILURE
+Enable ability to simulate I/O failures.
 .It Dv CAMDEBUG
 This option compiles in all the
 .Nm
@@ -150,7 +163,7 @@ In that case, the
 will be reset to 100ms.
 .El
 .Pp
-All devices and busses support dynamic allocation so that
+All devices and buses support dynamic allocation so that
 an upper number of devices and controllers does not need to be configured;
 .Cd "device da"
 will suffice for any number of disk drivers.
@@ -177,30 +190,30 @@ Individual
 bus numbers can be wired down to specific controllers with
 a config line similar to the following:
 .Bd -literal -offset indent
-hint.scbus.0.at="ahd1"
+hint.scbus.0.at="mpr1"
 .Ed
 .Pp
 This assigns
 .Nm
 bus number 0 to the
-.Em ahd1
+.Em mpr1
 driver instance.
 For controllers supporting more than one bus, a particular bus can be assigned
 as follows:
 .Bd -literal -offset indent
-hint.scbus.0.at="ahc1"
+hint.scbus.0.at="ahci1"
 hint.scbus.0.bus="1"
 .Ed
 .Pp
 This assigns
 .Nm
 bus 0 to the bus 1 instance on
-.Em ahc1 .
+.Em ahci1 .
 Peripheral drivers can be wired to a specific bus, target, and lun as so:
 .Bd -literal -offset indent
 hint.da.0.at="scbus0"
 hint.da.0.target="0"
-hint.da.0.unit="0"
+hint.da.0.lun="0"
 .Ed
 .Pp
 This assigns
@@ -213,25 +226,60 @@ and use the first respective counted instances.
 These examples can be combined together to allow a peripheral device to be
 wired to any particular controller, bus, target, and/or unit instance.
 .Pp
-When you have a mixture of wired down and counted devices then the
-counting begins with the first non-wired down unit for a particular
-type.
-That is, if you have a disk wired down as
-.Em "device da1" ,
-then the first non-wired disk shall come on line as
-.Em da2 .
+This also works with
+.Xr nvme 4
+drives.
+.Bd -literal -offset indent
+hint.nvme.4.at="pci7:0:0"
+hint.scbus.10.at="nvme4"
+hint.nda.10.at="scbus10"
+hint.nda.10.target="1"
+hint.nda.10.lun="12"
+hint.nda.11.at="scbus10"
+hint.nda.11.target="1"
+hint.nda.11.lun="2"
+.Ed
+.Pp
+This assigns the NVMe card at PCI bus 7 slot 0 function 1 to scbus 10.
+The target for
+.Xr nda 4
+devices is always 1.
+The unit is the namespace identifier from the drive.
+The namespace id 1 is exported as
+.Em nda10
+and namespace id 2 is exported as
+.Em nda11 .
+.Pp
+For devices that provide a serial number, units may be wired to that serial
+number without regard where the drive is attached:
+.Bd -literal -offset indent
+hint.nda.3.sn="CY0AN07101120B12P"
+hint.da.44.sn="143282400011"
+hint.ada.2.sn="A065D591"
+.Ed
+wires
+.Em nda3 ,
+.Em da44 ,
+and
+.Em ada2
+to drives with the specified serial numbers.
+One need not specify an
+.Em at
+line when serial numbers are used.
 .Sh ADAPTERS
 The system allows common device drivers to work through many different
 types of adapters.
 The adapters take requests from the upper layers and do
 all IO between the
-.Tn SCSI
+.Tn SCSI ,
+.Tn ATA ,
+.Tn NVMe ,
 or
-.Tn ATA
+.Tn MMC / SD
 bus and the system.
 The maximum size of a transfer is governed by the
 adapter.
-Most adapters can transfer 64KB in a single operation, however
+Most adapters can transfer 1MB in a single operation, however
 many can transfer larger amounts.
 .Sh TARGET MODE
 Some adapters support
@@ -243,6 +291,83 @@ some adapters, but is not yet complete for this version of the
 .Nm
 .Tn SCSI
 subsystem.
+.Sh ARCHITECTURE
+The
+.Nm
+subsystem glues together the upper layers of the system to the storage devices.
+PERIPH devices accept storage requests from GEOM and other upper layers of the
+system and translates them into protocol requests.
+XPT (transport) dispatches these protocol requests to a SIM driver.
+A SIM driver takes protocol requests and translates them into hardware commands
+the host adapter understands to transfer the protocol requests, and data (if
+any) to the storage device.
+The CCB transports these requests around as messages.
+.Ss CAM
+The Common Access Method was a standard defined in the 1990s to talk to disk
+drives.
+.Fx
+is one of the few operating systems to fully implement this model.
+The interface between different parts of CAM is the CCB (or CAM Control Block).
+Each CCB has a standard header, which contains the type of request and dispatch
+information, and a command specific portion.
+A CAM Periph generates requests.
+The XPT layer dispatches these requests to the appropriate SIM.
+Some CCBs are sent directly to the SIM for immediate processing, while others
+are queued and complete when the I/O has finished.
+A SIM takes CCBs and translates them into hardware specific commands to push the
+SCSI CDB or other protocol control block to the peripheral, along with setting
+up the DMA for the associated data.
+.Ss Periph Devices
+A periph driver knows how to translate standard requests into protocol messages
+that a SIM can deliver to hardware.
+These requests can come from any upper layer source, but primarily come in via
+GEOM as a bio request.
+They can also come in directly from character device requests for tapes and pass
+through commands.
+.Pp
+Disk devices, or direct access (da) in CAM, are one type of peripheral.
+These devices present themselves to the kernel a device ending in
+.Dq da .
+Each protocol has a unique device name:
+.Bl -tag -width 4
+.It Xr da 4
+SCSI or SAS device, or devices that accept SCSI CDBs for I/O.
+.It Xr ada 4
+ATA or SATA device
+.It Xr nda 4
+NVME device
+.It Xr sdda 4
+An SD or MMC block storage device.
+.El
+.Pp
+Tape devices are called serial access
+.Po
+.Xr sa 4
+.Pc
+in CAM.
+They interface to the system via a character device and provide
+.Xr ioctl 2
+control for tape drives.
+.Pp
+The
+.Xr pass 4
+device will pass through CCB requests from userland to the SIM directly.
+The device is used to send commands other than read, write, trim or flush to a
+device.
+The
+.Xr camcontrol 8
+command uses this device.
+.Ss XPT drivers
+The transport driver connects the periph to the SIM.
+It is not configured separately.
+It is also responsible for device discovery for those SIM drivers that do not
+enumerate themselves.
+.Ss SIM driver
+SIM used to stand for SCSI Interface Module.
+Now it is just SIM because it understands protocols other than SCSI.
+There are two types of SIM drivers: virtual and physical.
+Physical SIMs are typically called host bus adapters (HBA), but not universally.
+Virtual SIM drivers are for communicating with network or virtual machine hosts.
 .Sh FILES
 see other
 .Nm
@@ -256,8 +381,7 @@ There are currently seven debugging flags that may be compiled in and used:
 This flag enables general informational printfs for the device
 or devices in question.
 .It Dv CAM_DEBUG_TRACE
-This flag enables function-level command flow tracing.
-i.e.\&
+This flag enables function-level command flow tracing i.e.,
 kernel printfs will happen at the entrance and exit of various functions.
 .It Dv CAM_DEBUG_SUBTRACE
 This flag enables debugging output internal to various functions.
@@ -289,15 +413,15 @@ This builds into the kernel all possible
 .Nm
 debugging.
 .It Dv CAM_DEBUG_COMPILE
-This allows to specify support for which debugging flags described above
+This specifies support for which debugging flags described above
 should be built into the kernel.
 Flags may be ORed together if the user wishes to
 see printfs for multiple debugging levels.
 .It Dv CAM_DEBUG_FLAGS
-This allows to set the various debugging flags from a kernel config file.
+This sets the various debugging flags from a kernel config file.
 .It Dv CAM_DEBUG_BUS
 Specify a bus to debug.
-To debug all busses, set this to -1.
+To debug all buses, set this to -1.
 .It Dv CAM_DEBUG_TARGET
 Specify a target to debug.
 To debug all targets, set this to -1.
@@ -313,21 +437,64 @@ See
 .Xr camcontrol 8
 for details.
 .Sh SEE ALSO
+.Bl -tag -width 20
+.It Sy Commands:
+.Xr camcontrol 8 ,
+.Xr camdd 8
+.It Sy Libraries:
+.Xr cam 3
+.It Sy Periph Drivers:
 .Xr ada 4 ,
-.Xr aha 4 ,
-.Xr ahb 4 ,
+.Xr da 4 ,
+.Xr nda 4 ,
+.\" .Xr sdda 4 ,
+.Xr pass 4 ,
+.Xr sa 4
+.It Sy SIM Devices:
+.Xr aac 4 ,
+.Xr aacraid 4 ,
 .Xr ahc 4 ,
 .Xr ahci 4 ,
 .Xr ata 4 ,
-.Xr bt 4 ,
-.Xr cd 4 ,
-.Xr ch 4 ,
-.Xr da 4 ,
-.Xr pass 4 ,
-.Xr pt 4 ,
-.Xr sa 4 ,
-.Xr xpt 4 ,
-.Xr camcontrol 8
+.Xr aw_mmc 4 ,
+.Xr ciss 4 ,
+.Xr hv_storvsc 4 ,
+.Xr isci 4 ,
+.Xr iscsi 4 ,
+.Xr isp 4 ,
+.\" .Xr mmcnull 4 ,
+.Xr mpr 4 ,
+.Xr mps 4 ,
+.Xr mpt 4 ,
+.Xr mrsas 4 ,
+.Xr mvs 4 ,
+.Xr nvme 4 ,
+.Xr pms 4 ,
+.Xr pvscsi 4 ,
+.Xr sdhci 4 ,
+.Xr smartpqi 4 ,
+.Xr sym 4 ,
+.Xr tws 4 ,
+.Xr umass 4 ,
+.Xr virtio_scsi 4
+.It Sy Deprecated or Poorly Supported SIM Devices:
+.Xr ahd 4 ,
+.Xr amr 4 ,
+.Xr arcmsr 4 ,
+.Xr esp 4 ,
+.\" .Xr fslsata 4 ,
+.Xr hpt27xx 4 ,
+.Xr hptiop 4 ,
+.Xr hptmv 4 ,
+.Xr hptnr 4 ,
+.\" .Xr htprr 4 ,
+.Xr iir 4
+.Xr mfi 4 ,
+.\" .Xr osc 4 ,
+.\" .Xr ps3cdrom 4 ,
+.Xr sbp 4 ,
+.Xr twa 4
+.El
 .Sh HISTORY
 The
 .Nm
@@ -351,4 +518,9 @@ The
 .Nm
 .Tn ATA
 support was added by
-.An Alexander Motin Aq mav@FreeBSD.org .
+.An Alexander Motin Aq Mt mav@FreeBSD.org .
+The
+.Nm
+.Tn NVMe
+support was added by
+.An Warner Losh Aq Mt imp@FreeBSD.org .

@@ -23,7 +23,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 #include "test.h"
-__FBSDID("$FreeBSD$");
 
 static int
 is_null(const char *p, size_t l)
@@ -76,9 +75,12 @@ DEFINE_TEST(test_write_format_tar_ustar)
 
 	/* Create a new archive in memory. */
 	assert((a = archive_write_new()) != NULL);
-	assertEqualIntA(a, 0, archive_write_set_format_ustar(a));
-	assertEqualIntA(a, 0, archive_write_set_compression_none(a));
-	assertEqualIntA(a, 0, archive_write_open_memory(a, buff, buffsize, &used));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_format_ustar(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, buffsize, &used));
 
 	/*
 	 * Add various files to it.
@@ -96,7 +98,8 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	archive_entry_set_dev(entry, 12);
 	archive_entry_set_ino(entry, 89);
 	archive_entry_set_nlink(entry, 2);
-	assertEqualIntA(a, 0, archive_write_header(a, entry));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_header(a, entry));
 	archive_entry_free(entry);
 	assertEqualIntA(a, 10, archive_write_data(a, "1234567890", 10));
 
@@ -112,7 +115,8 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	archive_entry_set_dev(entry, 12);
 	archive_entry_set_ino(entry, 89);
 	archive_entry_set_nlink(entry, 2);
-	assertEqualIntA(a, 0, archive_write_header(a, entry));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_header(a, entry));
 	archive_entry_free(entry);
 	/* Write of data to dir should fail == zero bytes get written. */
 	assertEqualIntA(a, 0, archive_write_data(a, "1234567890", 10));
@@ -124,7 +128,8 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	archive_entry_set_mode(entry, S_IFDIR | 0775);
 	archive_entry_set_size(entry, 10);
 	archive_entry_set_nlink(entry, 2);
-	assertEqualIntA(a, 0, archive_write_header(a, entry));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_header(a, entry));
 	archive_entry_free(entry);
 	/* Write of data to dir should fail == zero bytes get written. */
 	assertEqualIntA(a, 0, archive_write_data(a, "1234567890", 10));
@@ -142,7 +147,8 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	archive_entry_set_dev(entry, 12);
 	archive_entry_set_ino(entry, 90);
 	archive_entry_set_nlink(entry, 1);
-	assertEqualIntA(a, 0, archive_write_header(a, entry));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_header(a, entry));
 	archive_entry_free(entry);
 	/* Write of data to symlink should fail == zero bytes get written. */
 	assertEqualIntA(a, 0, archive_write_data(a, "1234567890", 10));
@@ -158,7 +164,8 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	archive_entry_set_dev(entry, 102);
 	archive_entry_set_ino(entry, 7);
 	archive_entry_set_nlink(entry, 1);
-	assertEqualIntA(a, 0, archive_write_header(a, entry));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_header(a, entry));
 	archive_entry_free(entry);
 
 	/* file with 100-char filename. */
@@ -172,7 +179,8 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	archive_entry_set_dev(entry, 102);
 	archive_entry_set_ino(entry, 7);
 	archive_entry_set_nlink(entry, 1);
-	assertEqualIntA(a, 0, archive_write_header(a, entry));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_header(a, entry));
 	archive_entry_free(entry);
 
 	/* file with 256-char filename. */
@@ -186,14 +194,12 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	archive_entry_set_dev(entry, 102);
 	archive_entry_set_ino(entry, 7);
 	archive_entry_set_nlink(entry, 1);
-	assertEqualIntA(a, 0, archive_write_header(a, entry));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_header(a, entry));
 	archive_entry_free(entry);
 
-#if ARCHIVE_VERSION_NUMBER < 2000000
-	archive_write_finish(a);
-#else
-	assert(0 == archive_write_finish(a));
-#endif
+	/* Close out the archive. */
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 
 	/*
 	 * Verify the archive format.
@@ -210,7 +216,7 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	myAssertEqualMem(e + 148, "010034\0 ", 8); /* checksum */
 	myAssertEqualMem(e + 156, "0", 1); /* linkflag */
 	myAssertEqualMem(e + 157, "", 1); /* linkname */
-	myAssertEqualMem(e + 257, "ustar\000000", 8); /* signature/version */
+	myAssertEqualMem(e + 257, "ustar\00000", 8); /* signature/version */
 	myAssertEqualMem(e + 265, "", 1); /* uname */
 	myAssertEqualMem(e + 297, "", 1); /* gname */
 	myAssertEqualMem(e + 329, "000000 ", 8); /* devmajor */
@@ -231,7 +237,7 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	myAssertEqualMem(e + 148, "010707\0 ", 8); /* checksum */
 	myAssertEqualMem(e + 156, "0", 1); /* linkflag */
 	myAssertEqualMem(e + 157, "", 1); /* linkname */
-	myAssertEqualMem(e + 257, "ustar\000000", 8); /* signature/version */
+	myAssertEqualMem(e + 257, "ustar\00000", 8); /* signature/version */
 	myAssertEqualMem(e + 265, "", 1); /* uname */
 	myAssertEqualMem(e + 297, "", 1); /* gname */
 	myAssertEqualMem(e + 329, "000000 ", 8); /* devmajor */
@@ -250,7 +256,7 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	myAssertEqualMem(e + 148, "007747\0 ", 8); /* checksum */
 	myAssertEqualMem(e + 156, "5", 1); /* typeflag */
 	myAssertEqualMem(e + 157, "", 1); /* linkname */
-	myAssertEqualMem(e + 257, "ustar\000000", 8); /* signature/version */
+	myAssertEqualMem(e + 257, "ustar\00000", 8); /* signature/version */
 	myAssertEqualMem(e + 265, "", 1); /* uname */
 	myAssertEqualMem(e + 297, "", 1); /* gname */
 	myAssertEqualMem(e + 329, "000000 ", 8); /* devmajor */
@@ -269,7 +275,7 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	myAssertEqualMem(e + 148, "011446\0 ", 8); /* checksum */
 	myAssertEqualMem(e + 156, "2", 1); /* linkflag */
 	myAssertEqualMem(e + 157, "file", 5); /* linkname */
-	myAssertEqualMem(e + 257, "ustar\000000", 8); /* signature/version */
+	myAssertEqualMem(e + 257, "ustar\00000", 8); /* signature/version */
 	myAssertEqualMem(e + 265, "", 1); /* uname */
 	myAssertEqualMem(e + 297, "", 1); /* gname */
 	myAssertEqualMem(e + 329, "000000 ", 8); /* devmajor */
@@ -288,7 +294,7 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	myAssertEqualMem(e + 148, "034242\0 ", 8); /* checksum */
 	myAssertEqualMem(e + 156, "0", 1); /* linkflag */
 	myAssertEqualMem(e + 157, "", 1); /* linkname */
-	myAssertEqualMem(e + 257, "ustar\000000", 8); /* signature/version */
+	myAssertEqualMem(e + 257, "ustar\00000", 8); /* signature/version */
 	myAssertEqualMem(e + 265, "", 1); /* uname */
 	myAssertEqualMem(e + 297, "", 1); /* gname */
 	myAssertEqualMem(e + 329, "000000 ", 8); /* devmajor */
@@ -307,7 +313,7 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	myAssertEqualMem(e + 148, "026230\0 ", 8); /* checksum */
 	myAssertEqualMem(e + 156, "0", 1); /* linkflag */
 	myAssertEqualMem(e + 157, "", 1); /* linkname */
-	myAssertEqualMem(e + 257, "ustar\000000", 8); /* signature/version */
+	myAssertEqualMem(e + 257, "ustar\00000", 8); /* signature/version */
 	myAssertEqualMem(e + 265, "", 1); /* uname */
 	myAssertEqualMem(e + 297, "", 1); /* gname */
 	myAssertEqualMem(e + 329, "000000 ", 8); /* devmajor */
@@ -326,7 +332,7 @@ DEFINE_TEST(test_write_format_tar_ustar)
 	myAssertEqualMem(e + 148, "055570\0 ", 8); /* checksum */
 	myAssertEqualMem(e + 156, "0", 1); /* linkflag */
 	myAssertEqualMem(e + 157, "", 1); /* linkname */
-	myAssertEqualMem(e + 257, "ustar\000000", 8); /* signature/version */
+	myAssertEqualMem(e + 257, "ustar\00000", 8); /* signature/version */
 	myAssertEqualMem(e + 265, "", 1); /* uname */
 	myAssertEqualMem(e + 297, "", 1); /* gname */
 	myAssertEqualMem(e + 329, "000000 ", 8); /* devmajor */

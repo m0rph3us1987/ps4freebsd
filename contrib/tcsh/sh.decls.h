@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/sh.decls.h,v 3.62 2011/02/25 23:58:34 christos Exp $ */
 /*
  * sh.decls.h	 External declarations from sh*.c
  */
@@ -38,7 +37,7 @@
  */
 extern	Char	 	 *gethdir	(const Char *);
 extern	void		  dosource	(Char **, struct command *);
-extern	void		  exitstat	(void);
+extern	void		  exitstat	(void) __attribute__((__noreturn__));
 extern	void		  goodbye	(Char **, struct command *);
 extern	void		  importpath	(Char *);
 extern	void		  initdesc	(void);
@@ -78,6 +77,7 @@ extern	void		  loaddirs	(Char *);
 extern	void		  Dfix		(struct command *);
 extern	Char		 *Dfix1		(Char *);
 extern	void		  heredoc	(Char *);
+extern  Char		 *randsuf	(void);
 
 /*
  * sh.err.c
@@ -184,6 +184,7 @@ extern	void		  unalias	(Char **, struct command *);
 extern	void		  wfree		(void);
 extern	void		  dobuiltins	(Char **, struct command *);
 extern	void		  reexecute	(struct command *);
+extern  int		  getYN		(const char *);
 
 /*
  * sh.glob.c
@@ -221,6 +222,7 @@ extern	char		 *fmthist	(int, ptr_t);
 extern	void		  rechist	(Char *, int);
 extern	void		  loadhist	(Char *, int);
 extern	void		  displayHistStats(const char *);
+extern	void		  sethistory	(int);
 
 /*
  * sh.init.c
@@ -236,6 +238,7 @@ extern	void		  btell		(struct Ain *);
 extern	void		  btoeof	(void);
 extern	void		  copylex	(struct wordent *, struct wordent *);
 extern	Char		 *domod		(Char *, Char);
+extern	void		  initlex	(struct wordent *);
 extern	void		  freelex	(struct wordent *);
 extern	int		  lex		(struct wordent *);
 extern	void		  lex_cleanup	(void *);
@@ -243,6 +246,7 @@ extern	void		  prlex		(struct wordent *);
 extern	eChar		  readc		(int);
 extern	void		  settell	(void);
 extern	void		  unreadc	(Char);
+extern	ssize_t		  wide_read	(int, Char *, size_t, int);
 
 
 /*
@@ -397,6 +401,7 @@ extern	void		  autoset_dspmbyte	(const Char *);
 #if defined(AUTOSET_KANJI)
 extern	void		  autoset_kanji	(void);
 #endif
+extern	void		  update_wordchars	(void);
 
 /*
  * sh.time.c
@@ -405,31 +410,31 @@ extern	void		  donice	(Char **, struct command *);
 extern	void		  dotime	(Char **, struct command *);
 #ifdef BSDTIMES
 extern	void		  prusage	(struct sysrusage *,
-					 struct sysrusage *, 
+					 struct sysrusage *,
 					 timeval_t *, timeval_t *);
 extern	void		  ruadd		(struct sysrusage *,
 					 struct sysrusage *);
 #else /* BSDTIMES */
 # ifdef _SEQUENT_
 extern	void		  prusage	(struct process_stats *,
-					 struct process_stats *, 
+					 struct process_stats *,
 					 timeval_t *, timeval_t *);
 extern	void		  ruadd		(struct process_stats *,
 					 struct process_stats *);
 # else /* !_SEQUENT_ */
 #  ifdef POSIX
-extern	void		  prusage	(struct tms *, struct tms *, 
+extern	void		  prusage	(struct tms *, struct tms *,
 					 clock_t, clock_t);
 #  else	/* !POSIX */
-extern	void		  prusage	(struct tms *, struct tms *, 
+extern	void		  prusage	(struct tms *, struct tms *,
 					 time_t, time_t);
 #  endif /* !POSIX */
 # endif	/* !_SEQUENT_ */
 #endif /* BSDTIMES */
 extern	void		  settimes	(void);
 #if defined(BSDTIMES) || defined(_SEQUENT_)
-extern	void		  tvsub		(struct timeval *, 
-					 struct timeval *, 
+extern	void		  tvsub		(struct timeval *,
+					 struct timeval *,
 					 struct timeval *);
 #endif /* BSDTIMES || _SEQUENT_ */
 

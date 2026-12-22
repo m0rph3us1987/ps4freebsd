@@ -1,6 +1,8 @@
 /*	$KAME: ip6addrctl.c,v 1.3 2003/12/16 08:14:28 suz Exp $	*/
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (C) 2001 WIDE Project.
  * All rights reserved.
  *
@@ -27,8 +29,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/types.h>
@@ -36,22 +36,30 @@
 #include <sys/queue.h>
 #include <sys/param.h>
 #include <sys/ioctl.h>
+#ifdef JAIL
+#include <sys/jail.h>
+#endif
 #include <sys/sysctl.h>
 
 #include <net/if.h>
-#include <net/if_var.h>
 
 #include <netinet/in.h>
 #include <netinet6/in6_var.h>
 
 #include <stdlib.h>
 #include <netdb.h>
+#ifdef JAIL
+#include <jail.h>
+#endif
 #include <stdio.h>
 #include <unistd.h>
 #include <limits.h>
 #include <string.h>
 #include <err.h>
 
+#ifdef JAIL
+static char *jailname;
+#endif
 static char *configfile;
 
 struct policyqueue {
@@ -59,9 +67,10 @@ struct policyqueue {
 	struct in6_addrpolicy pc_policy;
 };
 TAILQ_HEAD(policyhead, policyqueue);
-struct policyhead policyhead;
+static struct policyhead policyhead = TAILQ_HEAD_INITIALIZER(policyhead);
 
-static void usage(void);
+static void usage(void) __dead2;
+static void attach_jail(void);
 static void get_policy(void);
 static void dump_policy(void);
 static int mask2plen(struct sockaddr_in6 *);
@@ -76,32 +85,73 @@ static void flush_policy(void);
 int
 main(int argc, char *argv[])
 {
-	TAILQ_INIT(&policyhead);
+	int ch;
 
-	if (argc == 1 || strcasecmp(argv[1], "show") == 0) {
+	while ((ch = getopt(argc, argv, "j:")) != -1) {
+		switch (ch) {
+		case 'j':
+#ifdef JAIL
+			if ((jailname = optarg) == NULL)
+				usage();
+#else
+			errx(1, "not built with jail support");
+#endif
+			break;
+		default:
+			usage();
+		}
+	}
+	argc -= optind;
+	argv += optind;
+
+	if (argc == 0 || (argc == 1 && strcasecmp(argv[0], "show") == 0)) {
+		attach_jail();
 		get_policy();
 		dump_policy();
-	} else if (strcasecmp(argv[1], "add") == 0) {
-		if (argc < 5)
+	} else if (strcasecmp(argv[0], "add") == 0) {
+		if (argc != 4)
 			usage();
-		add_policy(argv[2], argv[3], argv[4]);
-	} else if (strcasecmp(argv[1], "delete") == 0) {
-		if (argc < 3)
+		attach_jail();
+		add_policy(argv[1], argv[2], argv[3]);
+	} else if (strcasecmp(argv[0], "delete") == 0) {
+		if (argc != 2)
 			usage();
-		delete_policy(argv[2]);
-	} else if (strcasecmp(argv[1], "flush") == 0) {
+		attach_jail();
+		delete_policy(argv[1]);
+	} else if (strcasecmp(argv[0], "flush") == 0) {
+		if (argc != 1)
+			usage();
+		attach_jail();
 		get_policy();
 		flush_policy();
-	} else if (strcasecmp(argv[1], "install") == 0) {
-		if (argc < 3)
+	} else if (strcasecmp(argv[0], "install") == 0) {
+		if (argc != 2)
 			usage();
-		configfile = argv[2];
+		configfile = argv[1];
 		make_policy_fromfile(configfile);
+		attach_jail();
 		set_policy();
 	} else
 		usage();
 
 	exit(0);
+}
+
+static void
+attach_jail(void)
+{
+#ifdef JAIL
+	int jid;
+
+	if (jailname == NULL)
+		return;
+
+	jid = jail_getid(jailname);
+	if (jid == -1)
+		errx(1, "jail not found");
+	if (jail_attach(jid) != 0)
+		errx(1, "cannot attach to jail");
+#endif
 }
 
 static void
@@ -112,7 +162,7 @@ get_policy(void)
 	struct in6_addrpolicy *buf;
 	struct in6_addrpolicy *pol, *ep;
 
-	if (sysctl(mib, sizeof(mib) / sizeof(mib[0]), NULL, &l, NULL, 0) < 0) {
+	if (sysctl(mib, nitems(mib), NULL, &l, NULL, 0) < 0) {
 		err(1, "sysctl(IPV6CTL_ADDRCTLPOLICY)");
 		/* NOTREACHED */
 	}
@@ -124,7 +174,7 @@ get_policy(void)
 		errx(1, "malloc failed");
 		/* NOTREACHED */
 	}
-	if (sysctl(mib, sizeof(mib) / sizeof(mib[0]), buf, &l, NULL, 0) < 0) {
+	if (sysctl(mib, nitems(mib), buf, &l, NULL, 0) < 0) {
 		err(1, "sysctl(IPV6CTL_ADDRCTLPOLICY)");
 		/* NOTREACHED */
 	}
@@ -446,12 +496,12 @@ flush_policy(void)
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: ip6addrctl [show]\n");
-	fprintf(stderr, "       ip6addrctl add "
+	fprintf(stderr, "usage: ip6addrctl [-j jail] [show]\n");
+	fprintf(stderr, "       ip6addrctl [-j jail] add "
 		"<prefix> <precedence> <label>\n");
-	fprintf(stderr, "       ip6addrctl delete <prefix>\n");
-	fprintf(stderr, "       ip6addrctl flush\n");
-	fprintf(stderr, "       ip6addrctl install <configfile>\n");
+	fprintf(stderr, "       ip6addrctl [-j jail] delete <prefix>\n");
+	fprintf(stderr, "       ip6addrctl [-j jail] flush\n");
+	fprintf(stderr, "       ip6addrctl [-j jail] install <configfile>\n");
 
 	exit(1);
 }

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1997, 1998, 1999 Nicolas Souchu
  * All rights reserved.
  *
@@ -27,7 +29,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 #include "opt_ppb_1284.h"
 
 #include <sys/param.h>
@@ -50,7 +51,6 @@ __FBSDID("$FreeBSD$");
 #define DEVTOSOFTC(dev) ((struct ppb_data *)device_get_softc(dev))
 
 static MALLOC_DEFINE(M_PPBUSDEV, "ppbusdev", "Parallel Port bus device");
-
 
 static int	ppbus_intr(void *arg);
 
@@ -172,7 +172,7 @@ static char *pnp_classes[] = {
 /*
  * search_token()
  *
- * Search the first occurence of a token within a string
+ * Search the first occurrence of a token within a string
  */
 static char *
 search_token(char *str, int slen, char *token)
@@ -206,7 +206,7 @@ search_token(char *str, int slen, char *token)
 static int
 ppb_pnp_detect(device_t bus)
 {
-	char *token, *class = 0;
+	char *token, *class = NULL;
 	int i, len, error;
 	int class_id = -1;
 	char str[PPB_PnP_STRING_SIZE+1];
@@ -404,7 +404,7 @@ ppbus_attach(device_t dev)
 	}
 
 	/* Locate our children */
-	bus_generic_probe(dev);
+	bus_identify_children(dev);
 
 #ifndef DONTPROBE_1284
 	/* detect IEEE1284 compliant devices */
@@ -414,22 +414,7 @@ ppbus_attach(device_t dev)
 #endif /* !DONTPROBE_1284 */
 
 	/* launch attachment of the added children */
-	bus_generic_attach(dev);
-
-	return (0);
-}
-
-static int
-ppbus_detach(device_t dev)
-{
-	int error;
-
-	error = bus_generic_detach(dev);
-	if (error)
-		return (error);
-
-	/* detach & delete all children */
-	device_delete_children(dev);
+	bus_attach_children(dev);
 
 	return (0);
 }
@@ -531,7 +516,7 @@ ppb_request_bus(device_t bus, device_t dev, int how)
 
 			/* restore the context of the device
 			 * The first time, ctx.valid is certainly false
-			 * then do not change anything. This is usefull for
+			 * then do not change anything. This is useful for
 			 * drivers that do not set there operating mode
 			 * during attachement
 			 */
@@ -574,13 +559,11 @@ ppb_release_bus(device_t bus, device_t dev)
 	return (0);
 }
 
-static devclass_t ppbus_devclass;
-
 static device_method_t ppbus_methods[] = {
 	/* device interface */
 	DEVMETHOD(device_probe,		ppbus_probe),
 	DEVMETHOD(device_attach,	ppbus_attach),
-	DEVMETHOD(device_detach,	ppbus_detach),
+	DEVMETHOD(device_detach,	bus_generic_detach),
 
 	/* bus interface */
 	DEVMETHOD(bus_add_child,	ppbus_add_child),
@@ -591,8 +574,7 @@ static device_method_t ppbus_methods[] = {
 	DEVMETHOD(bus_teardown_intr,	ppbus_teardown_intr),
 	DEVMETHOD(bus_alloc_resource,	bus_generic_alloc_resource),
 	DEVMETHOD(bus_release_resource,	bus_generic_release_resource),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t ppbus_driver = {
@@ -600,4 +582,5 @@ static driver_t ppbus_driver = {
 	ppbus_methods,
 	sizeof(struct ppb_data),
 };
-DRIVER_MODULE(ppbus, ppc, ppbus_driver, ppbus_devclass, 0, 0);
+
+DRIVER_MODULE(ppbus, ppc, ppbus_driver, 0, 0);

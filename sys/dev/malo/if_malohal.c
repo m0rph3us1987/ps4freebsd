@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2007 Marvell Semiconductor, Inc.
  * Copyright (c) 2007 Sam Leffler, Errno Consulting
  * Copyright (c) 2008 Weongyo Jeong <weongyo@freebsd.org>
@@ -29,15 +31,11 @@
  * THE POSSIBILITY OF SUCH DAMAGES.
  */
 
-#include <sys/cdefs.h>
-#ifdef __FreeBSD__
-__FBSDID("$FreeBSD$");
-#endif
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/endian.h>
 #include <sys/kernel.h>
+#include <sys/malloc.h>
 #include <sys/firmware.h>
 #include <sys/socket.h>
 
@@ -45,8 +43,10 @@ __FBSDID("$FreeBSD$");
 #include <sys/bus.h>
 
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_dl.h>
 #include <net/if_media.h>
+#include <net/ethernet.h>
 
 #include <net80211/ieee80211_var.h>
 
@@ -134,13 +134,6 @@ malo_hal_attach(device_t dev, uint16_t devid,
 	}
 
 	/* allocate descriptors */
-	error = bus_dmamap_create(mh->mh_dmat, BUS_DMA_NOWAIT, &mh->mh_dmamap);
-	if (error != 0) {
-		device_printf(dev, "unable to create dmamap for cmd buffers, "
-			"error %u\n", error);
-		goto fail;
-	}
-
 	error = bus_dmamem_alloc(mh->mh_dmat, (void**) &mh->mh_cmdbuf,
 				 BUS_DMA_NOWAIT | BUS_DMA_COHERENT, 
 				 &mh->mh_dmamap);
@@ -163,13 +156,9 @@ malo_hal_attach(device_t dev, uint16_t devid,
 	return (mh);
 
 fail:
-	if (mh->mh_dmamap != NULL) {
-		bus_dmamap_unload(mh->mh_dmat, mh->mh_dmamap);
-		if (mh->mh_cmdbuf != NULL)
-			bus_dmamem_free(mh->mh_dmat, mh->mh_cmdbuf,
-			    mh->mh_dmamap);
-		bus_dmamap_destroy(mh->mh_dmat, mh->mh_dmamap);
-	}
+	if (mh->mh_cmdbuf != NULL)
+		bus_dmamem_free(mh->mh_dmat, mh->mh_cmdbuf,
+		    mh->mh_dmamap);
 	if (mh->mh_dmat)
 		bus_dma_tag_destroy(mh->mh_dmat);
 	free(mh, M_DEVBUF);
@@ -184,13 +173,12 @@ fail:
 static void
 malo_hal_send_cmd(struct malo_hal *mh)
 {
-	uint32_t dummy;
 
 	bus_dmamap_sync(mh->mh_dmat, mh->mh_dmamap,
 	    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
 
 	malo_hal_write4(mh, MALO_REG_GEN_PTR, mh->mh_cmdaddr);
-	dummy = malo_hal_read4(mh, MALO_REG_INT_CODE);
+	malo_hal_read4(mh, MALO_REG_INT_CODE);
 
 	malo_hal_write4(mh, MALO_REG_H2A_INTERRUPT_EVENTS,
 	    MALO_H2ARIC_BIT_DOOR_BELL);
@@ -315,19 +303,18 @@ malo_hal_fw_reset(struct malo_hal *mh)
 static void
 malo_hal_trigger_pcicmd(struct malo_hal *mh)
 {
-	uint32_t dummy;
 
 	bus_dmamap_sync(mh->mh_dmat, mh->mh_dmamap, BUS_DMASYNC_PREWRITE);
 
 	malo_hal_write4(mh, MALO_REG_GEN_PTR, mh->mh_cmdaddr);
-	dummy = malo_hal_read4(mh, MALO_REG_INT_CODE);
+	malo_hal_read4(mh, MALO_REG_INT_CODE);
 
 	malo_hal_write4(mh, MALO_REG_INT_CODE, 0x00);
-	dummy = malo_hal_read4(mh, MALO_REG_INT_CODE);
+	malo_hal_read4(mh, MALO_REG_INT_CODE);
 
 	malo_hal_write4(mh, MALO_REG_H2A_INTERRUPT_EVENTS,
 	    MALO_H2ARIC_BIT_DOOR_BELL);
-	dummy = malo_hal_read4(mh, MALO_REG_INT_CODE);
+	malo_hal_read4(mh, MALO_REG_INT_CODE);
 }
 
 static int
@@ -589,7 +576,6 @@ malo_hal_detach(struct malo_hal *mh)
 {
 
 	bus_dmamem_free(mh->mh_dmat, mh->mh_cmdbuf, mh->mh_dmamap);
-	bus_dmamap_destroy(mh->mh_dmat, mh->mh_dmamap);
 	bus_dma_tag_destroy(mh->mh_dmat);
 	mtx_destroy(&mh->mh_mtx);
 	free(mh, M_DEVBUF);

@@ -2,11 +2,8 @@
  * This file is freeware. You are free to use it and add your own
  * license.
  *
- * $FreeBSD$
- *
  */
 
-#include <sys/cdefs.h>
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/conf.h>
@@ -39,16 +36,16 @@ static dtrace_pattr_t prototype_attr = {
 };
 
 static dtrace_pops_t prototype_pops = {
-	prototype_provide,
-	NULL,
-	prototype_enable,
-	prototype_disable,
-	NULL,
-	NULL,
-	prototype_getargdesc,
-	NULL,
-	NULL,
-	prototype_destroy
+	.dtps_provide =		prototype_provide,
+	.dtps_provide_module =	NULL,
+	.dtps_enable =		prototype_enable,
+	.dtps_disable =		prototype_disable,
+	.dtps_suspend =		NULL,
+	.dtps_resume =		NULL,
+	.dtps_getargdesc =	prototype_getargdesc,
+	.dtps_getargval =	NULL,
+	.dtps_usermode =	NULL,
+	.dtps_destroy =		prototype_destroy
 };
 
 static struct cdev		*prototype_cdev;
@@ -82,7 +79,10 @@ prototype_disable(void *arg, dtrace_id_t id, void *parg)
 static void
 prototype_load(void *dummy)
 {
-	/* Create the /dev/dtrace/prototype entry. */
+	/*
+	 * Create the /dev/dtrace/prototype entry.
+	 * XXX: Remove this if the provider does not need any customs ioctls.
+	 */
 	prototype_cdev = make_dev(&prototype_cdevsw, 0, UID_ROOT, GID_WHEEL, 0600,
 	    "dtrace/prototype");
 
@@ -93,7 +93,7 @@ prototype_load(void *dummy)
 
 
 static int
-prototype_unload()
+prototype_unload(void)
 {
 	int error = 0;
 

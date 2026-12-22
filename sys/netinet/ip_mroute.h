@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1989 Stephen Deering.
  * Copyright (c) 1992, 1993
  *	The Regents of the University of California.  All rights reserved.
@@ -14,7 +16,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -29,9 +31,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- *	@(#)ip_mroute.h	8.1 (Berkeley) 6/10/93
- * $FreeBSD$
  */
 
 #ifndef _NETINET_IP_MROUTE_H_
@@ -197,7 +196,7 @@ struct bw_upcall {
 };
 
 /* max. number of upcalls to deliver together */
-#define BW_UPCALLS_MAX				128
+#define BW_UPCALLS_MAX				1024
 /* min. threshold time interval for bandwidth measurement */
 #define BW_UPCALL_THRESHOLD_INTERVAL_MIN_SEC	3
 #define BW_UPCALL_THRESHOLD_INTERVAL_MIN_USEC	0
@@ -206,23 +205,24 @@ struct bw_upcall {
  * The kernel's multicast routing statistics.
  */
 struct mrtstat {
-    u_long	mrts_mfc_lookups;	/* # forw. cache hash table hits   */
-    u_long	mrts_mfc_misses;	/* # forw. cache hash table misses */
-    u_long	mrts_upcalls;		/* # calls to multicast routing daemon */
-    u_long	mrts_no_route;		/* no route for packet's origin    */
-    u_long	mrts_bad_tunnel;	/* malformed tunnel options        */
-    u_long	mrts_cant_tunnel;	/* no room for tunnel options      */
-    u_long	mrts_wrong_if;		/* arrived on wrong interface	   */
-    u_long	mrts_upq_ovflw;		/* upcall Q overflow		   */
-    u_long	mrts_cache_cleanups;	/* # entries with no upcalls	   */
-    u_long	mrts_drop_sel;		/* pkts dropped selectively        */
-    u_long	mrts_q_overflow;	/* pkts dropped - Q overflow       */
-    u_long	mrts_pkt2large;		/* pkts dropped - size > BKT SIZE  */
-    u_long	mrts_upq_sockfull;	/* upcalls dropped - socket full */
+	uint64_t mrts_mfc_lookups;    /* # forw. cache hash table hits   */
+	uint64_t mrts_mfc_misses;     /* # forw. cache hash table misses */
+	uint64_t mrts_upcalls;	      /* # calls to multicast routing daemon */
+	uint64_t mrts_no_route;	      /* no route for packet's origin    */
+	uint64_t mrts_bad_tunnel;     /* malformed tunnel options        */
+	uint64_t mrts_cant_tunnel;    /* no room for tunnel options      */
+	uint64_t mrts_wrong_if;	      /* arrived on wrong interface	 */
+	uint64_t mrts_upq_ovflw;      /* upcall Q overflow		 */
+	uint64_t mrts_cache_cleanups; /* # entries with no upcalls	 */
+	uint64_t mrts_drop_sel;	      /* pkts dropped selectively        */
+	uint64_t mrts_q_overflow;     /* pkts dropped - Q overflow       */
+	uint64_t mrts_pkt2large;      /* pkts dropped - size > BKT SIZE  */
+	uint64_t mrts_upq_sockfull;   /* upcalls dropped - socket full   */
 };
 
 #ifdef _KERNEL
-#define	MRTSTAT_ADD(name, val)	V_mrtstat.name += (val)
+#define	MRTSTAT_ADD(name, val)	\
+    VNET_PCPUSTAT_ADD(struct mrtstat, mrtstat, name, (val))
 #define	MRTSTAT_INC(name)	MRTSTAT_ADD(name, 1)
 #endif
 
@@ -248,7 +248,6 @@ struct sioc_vif_req {
     u_long obytes;		/* Output byte count on vif		*/
 };
 
-
 /*
  * The kernel's virtual-interface structure.
  */
@@ -262,9 +261,14 @@ struct vif {
     u_long		v_pkt_out;	/* # pkts out on interface           */
     u_long		v_bytes_in;	/* # bytes in on interface	     */
     u_long		v_bytes_out;	/* # bytes out on interface	     */
+#ifdef _KERNEL
+#define	MROUTE_VIF_SYSCTL_LEN	__offsetof(struct vif, v_mtx)
+    struct mtx		v_mtx;		/* mutex for pkt stats               */
+    char		v_mtx_name[32];
+#endif
 };
 
-#ifdef _KERNEL
+#if defined(_KERNEL) || defined (_NETSTAT)
 /*
  * The kernel's multicast forwarding cache entry structure
  */
@@ -281,9 +285,11 @@ struct mfc {
 	struct timeval	mfc_last_assert;	/* last time I sent an assert*/
 	uint8_t		mfc_flags[MAXVIFS];	/* the MRT_MFC_FLAGS_* flags */
 	struct in_addr	mfc_rp;			/* the RP address	     */
-	struct bw_meter	*mfc_bw_meter;		/* list of bandwidth meters  */
-	u_long		mfc_nstall;		/* # of packets awaiting mfc */
-	TAILQ_HEAD(, rtdetq) mfc_stall;		/* q of packets awaiting mfc */
+	struct bw_meter	*mfc_bw_meter_leq;	/* list of bandwidth meters
+						   for Lower-or-EQual case   */
+	struct bw_meter *mfc_bw_meter_geq;	/* list of bandwidth meters
+						   for Greater-or-EQual case */
+	struct buf_ring *mfc_stall_ring;	/* ring of awaiting mfc      */
 };
 #endif /* _KERNEL */
 
@@ -325,7 +331,6 @@ struct rtdetq {
 struct bw_meter {
 	struct bw_meter	*bm_mfc_next;		/* next bw meter (same mfc)  */
 	struct bw_meter	*bm_time_next;		/* next bw meter (same time) */
-	uint32_t	bm_time_hash;		/* the time hash value       */
 	struct mfc	*bm_mfc;		/* the corresponding mfc     */
 	uint32_t	bm_flags;		/* misc flags (see below)    */
 #define BW_METER_UNIT_PACKETS	(1 << 0)	/* threshold (in packets)    */
@@ -342,17 +347,39 @@ struct bw_meter {
 	struct bw_data	bm_threshold;		/* the upcall threshold	     */
 	struct bw_data	bm_measured;		/* the measured bw	     */
 	struct timeval	bm_start_time;		/* abs. time		     */
+#ifdef _KERNEL
+	struct mfctable *bm_mfctable;		/* Routing table             */
+	struct callout	bm_meter_callout;	/* Periodic callout          */
+	void*		arg;			/* custom argument           */
+	struct mtx 	bm_mtx;			/* meter lock                */
+	char		bm_mtx_name[32];
+#endif
 };
 
 #ifdef _KERNEL
+VNET_DECLARE(bool, ip_mrouting_enabled);
+#define	V_ip_mrouting_enabled	VNET(ip_mrouting_enabled)
 
+struct ifnet;
+struct ip;
+struct ip_moptions;
+struct mbuf;
+struct socket;
 struct sockopt;
 
-extern int	(*ip_mrouter_set)(struct socket *, struct sockopt *);
+extern u_long	(*ip_mcast_src)(int, int);
+extern int	(*ip_mforward)(struct ip *, struct ifnet *, struct mbuf *,
+		    struct ip_moptions *);
+extern void	(*ip_mrouter_done)(struct socket *);
 extern int	(*ip_mrouter_get)(struct socket *, struct sockopt *);
-extern int	(*ip_mrouter_done)(void);
-extern int	(*mrt_ioctl)(u_long, caddr_t, int);
+extern int	(*ip_mrouter_set)(struct socket *, struct sockopt *);
 
+extern void	(*ip_rsvp_force_done)(struct socket *);
+extern int	(*ip_rsvp_vif)(struct socket *, struct sockopt *);
+
+extern int	(*legal_vif_num)(int, int);
+extern int	(*mrt_ioctl)(u_long, caddr_t, int);
+extern int	(*rsvp_input_p)(struct mbuf **, int *, int);
 #endif /* _KERNEL */
 
 #endif /* _NETINET_IP_MROUTE_H_ */

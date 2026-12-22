@@ -6,10 +6,8 @@
 .\" this stuff is worth it, you can buy me a beer in return.   Poul-Henning Kamp
 .\" ----------------------------------------------------------------------------
 .\"
-.\" $FreeBSD$
 .\"
-.\"
-.Dd September 16, 1993
+.Dd November 16, 2025
 .Dt FDWRITE 1
 .Os
 .Sh NAME
@@ -21,6 +19,11 @@
 .Op Fl y
 .Op Fl f Ar inputfile
 .Op Fl d Ar device
+.Sh DEPRECATION NOTICE
+.Nm
+is deprecated and may not be present in
+.Fx 16.0
+and later.
 .Sh DESCRIPTION
 The
 .Nm
@@ -78,7 +81,7 @@ The parameters returned from
 .Ar device
 are used for formatting.
 If custom formatting is needed, please use
-.Xr fdformat 1
+.Xr fdformat 8
 instead.
 .Sh EXAMPLES
 The
@@ -87,7 +90,7 @@ utility
 was planned as a tool to make life easier when writing a set of floppies,
 one such use could be to write a tar-archive:
 .Pp
-.Dl "tar cf - . | gzip -9 | fdwrite -d /dev/fd0.1720 -v
+.Dl tar cf - . | gzip -9 | fdwrite -d /dev/fd0.1720 -v
 .Pp
 The main difference from using
 .Xr tar 1 Ns 's
@@ -95,16 +98,16 @@ multivolume facility is of course the formatting of the floppies, which
 here is done on the fly,
 thus reducing the amount of work for the floppy-jockey.
 .Sh SEE ALSO
-.Xr fdformat 1
+.Xr fdformat 8
 .Sh HISTORY
 The
 .Nm
 utility was written while waiting for ``make world'' to complete.
 Some of the code was taken from
-.Xr fdformat 1 .
+.Xr fdformat 8 .
 .Sh AUTHORS
 The program has been contributed by
-.An Poul-Henning Kamp Aq phk@FreeBSD.org .
+.An Poul-Henning Kamp Aq Mt phk@FreeBSD.org .
 .Sh BUGS
 Diagnostics are less than complete at present.
 .Pp

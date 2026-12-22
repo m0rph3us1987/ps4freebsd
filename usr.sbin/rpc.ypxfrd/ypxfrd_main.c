@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1995, 1996
  *	Bill Paul <wpaul@ctr.columbia.edu>.  All rights reserved.
  *
@@ -31,8 +33,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "ypxfrd.h"
 #include <err.h>
 #include <fcntl.h>
@@ -75,6 +75,8 @@ static int _rpcfdtype;
 #define	_SERVING 2
 
 extern int _rpcsvcstate;	 /* Set when a request is serviced */
+
+int debug;
 
 char *progname = "rpc.ypxfrd";
 char *yp_dir = "/var/yp/";
@@ -180,7 +182,6 @@ static void reaper(int sig)
 	}
 
 	errno = saved_errno;
-	return;
 }
 
 void

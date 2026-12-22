@@ -24,8 +24,6 @@
  * BUT NOT LIMITED TO ANY WARRANTY THAT THE USE OF THE INFORMATION
  * HEREIN WILL NOT INFRINGE ANY RIGHTS OR ANY IMPLIED WARRANTIES OF
  * MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
- *
- * $FreeBSD$
  */
 
 #ifndef _KGSSAPI_GSSAPI_H_
@@ -249,7 +247,6 @@ extern gss_OID GSS_C_NT_HOSTBASED_SERVICE;
  */
 extern gss_OID GSS_C_NT_ANONYMOUS;
 
-
 /*
  * The implementation must reserve static storage for a
  * gss_OID_desc object containing the value
@@ -375,6 +372,18 @@ extern gss_OID GSS_KRB5_NT_STRING_UID_NAME;
 #define GSS_S_GAP_TOKEN \
 	 (1ul << (GSS_C_SUPPLEMENTARY_OFFSET + 4))
 
+/*
+ * NI_MAXSERV and NI_MAXHOST.  The srv_principal argument for
+ * rpc_gss_ip_to_srv_principal should point to at least
+ * NI_MAXSERV + NI_MAXHOST + 1 bytes of storage. The "+ 1" is for the '@'.
+ * The NI_MAXHOST limit is checked for gss_ip_to_dns().
+ * These should be set to the same value as they are in <netdb.h>.
+ */
+#ifndef NI_MAXHOST
+#define	NI_MAXSERV	32
+#define	NI_MAXHOST	1025
+#endif
+
 __BEGIN_DECLS
 
 /*
@@ -413,6 +422,28 @@ OM_uint32 gss_init_sec_context
 	       OM_uint32 *             /* time_rec */
 	      );
 
+OM_uint32 gss_init_sec_context_lucid_v1
+	      (OM_uint32 *,            /* minor_status */
+	       const gss_cred_id_t,    /* initiator_cred_handle */
+	       gss_ctx_id_t *,         /* context_handle */
+	       const gss_name_t,       /* target_name */
+	       const gss_OID,          /* mech_type */
+	       OM_uint32,              /* req_flags */
+	       OM_uint32,              /* time_req */
+	       const gss_channel_bindings_t,
+				       /* input_chan_bindings */
+	       const gss_buffer_t,     /* input_token */
+	       gss_OID *,              /* actual_mech_type */
+	       gss_buffer_t,           /* output_token */
+	       OM_uint32 *,            /* ret_flags */
+	       OM_uint32 *             /* time_rec */
+	      );
+
+OM_uint32 gss_supports_lucid
+	      (OM_uint32 *,            /* minor_status */
+	       OM_uint32 *             /* vers */
+	      );
+
 OM_uint32 gss_accept_sec_context
 	      (OM_uint32 *,            /* minor_status */
 	       gss_ctx_id_t *,         /* context_handle */
@@ -426,6 +457,26 @@ OM_uint32 gss_accept_sec_context
 	       OM_uint32 *,            /* ret_flags */
 	       OM_uint32 *,            /* time_rec */
 	       gss_cred_id_t *         /* delegated_cred_handle */
+	      );
+
+OM_uint32 gss_accept_sec_context_lucid_v1
+	      (OM_uint32 *,            /* minor_status */
+	       gss_ctx_id_t *,         /* context_handle */
+	       const gss_cred_id_t,    /* acceptor_cred_handle */
+	       const gss_buffer_t,     /* input_token_buffer */
+	       const gss_channel_bindings_t,
+				       /* input_chan_bindings */
+	       gss_name_t *,           /* src_name */
+	       gss_OID *,              /* mech_type */
+	       gss_buffer_t,           /* output_token */
+	       OM_uint32 *,            /* ret_flags */
+	       OM_uint32 *,            /* time_rec */
+	       gss_cred_id_t *,        /* delegated_cred_handle */
+	       gss_buffer_t,           /* exported_name */
+	       uid_t *,                /* Unix cred */
+	       gid_t *,
+	       int *,                  /* Number of groups */
+	       gid_t *                 /* groups list */
 	      );
 
 OM_uint32 gss_delete_sec_context
@@ -569,6 +620,12 @@ OM_uint32 gss_pname_to_unix_cred
 	       gid_t *gidp,		/* pointer to GID for result */
 	       int *numgroups,		/* number of groups */
 	       gid_t *groups		/* pointer to group list */
+	      );
+
+OM_uint32 gss_ip_to_dns
+	      (OM_uint32 *,		/* minor status */
+	       char *ip_addr,	/* IP host address string */
+	       char *dns_name		/* pointer to dns_name for result */
 	      );
 
 /*

@@ -1,7 +1,7 @@
 #!/bin/sh
 #-
 # Copyright (c) 2012 Ron McDowell
-# Copyright (c) 2012-2014 Devin Teske
+# Copyright (c) 2012-2021 Devin Teske
 # All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
@@ -25,7 +25,6 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-# $FreeBSD$
 #
 ############################################################ INCLUDES
 
@@ -131,8 +130,8 @@ usage()
 	# determine if we can use more than one column to display commands.
 	#
 	local x=$longest_cmd ncols=1
-	x=$(( $x + 8 )) # Accomodate leading tab character
-	x=$(( $x + 3 + $longest_cmd )) # Preload end of next column
+	x=$(( $x + 8 )) # Accommodate leading tab character
+	x=$(( $x + 3 + $longest_cmd )) # Pre-load end of next column
 	while [ $x -lt $max_width ]; do
 		ncols=$(( $ncols + 1 ))
 		x=$(( $x + 3 + $longest_cmd ))
@@ -176,7 +175,7 @@ usage()
 	        "PROGRAM_NAME" "$pgm" \
 	        "COMMAND_LIST" "$cmd_list"
 
-	# Never reached
+	# NOTREACHED
 }
 
 # dialog_menu_main
@@ -212,7 +211,7 @@ dialog_menu_main()
 		 *) menu_program="$menuitem/$menu_program"
 		esac
 
-		tag=$( f_substr "$DIALOG_MENU_TAGS" $index 1 )
+		f_substr -v tag "$DIALOG_MENU_TAGS" $index 1
 		setvar "menu_program$tag" "$menu_program"
 
 		f_shell_escape "$menu_title" menu_title
@@ -256,7 +255,7 @@ dialog_menu_main()
 		 *) menu_program="$BSDCFG_LOCAL_LIBE/$menuitem/$menu_program"
 		esac
 
-		tag=$( f_substr "$DIALOG_MENU_TAGS" $index 1 )
+		f_substr -v tag "$DIALOG_MENU_TAGS" $index 1
 		setvar "menu_program$tag" "$menu_program"
 
 		f_shell_escape "$menu_title" menu_title
@@ -365,7 +364,7 @@ if [ "$1" ]; then
 	#
 	case "$1" in -help|--help|-\?)
 		usage
-		# Not reached
+		# NOTREACHED
 	esac
 
 	#
@@ -375,16 +374,16 @@ if [ "$1" ]; then
 	if ! { indexfile=$( f_index_file "$1" ) &&
 	       cmd=$( f_index_menusel_command "$indexfile" "$1" )
 	}; then
-		# no matches, display usage (which shows valid keywords)
+		# No matches, display usage (which shows valid keywords)
 		f_err "%s: %s: $msg_not_found\n" "$pgm" "$1"
 		usage
-		# Not reached
+		# NOTREACHED
 	fi
 
 	f_dprintf "cmd=[%s] *=[%s]" "$cmd" "$*"
 	shift
 	exec $cmd ${USE_XDIALOG:+-X} "$@" || exit 1
-	# Not reached
+	# NOTREACHED
 fi
 
 #

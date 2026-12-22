@@ -44,17 +44,6 @@
 # include <unistd.h>
 # include <sys/time.h>
 
-/*
- * There happens to be linuxes which read siginfo.h when including
- * signal.h, which, for no appearent reason, defines these symbols.
- */
-# ifdef POLL_IN
-#  undef POLL_IN
-# endif
-# ifdef POLL_OUT
-#  undef POLL_OUT
-# endif
-
 # include "rpoll.h"
 
 /*
@@ -296,8 +285,8 @@ poll_register(int fd, poll_f func, void *arg, int mask)
 	poll_unblocksig();
 
 	if(rpoll_trace)
-		fprintf(stderr, "poll_register(%d, %p, %p, %#x)->%tu",
-			fd, (void *)func, (void *)arg, mask, p - regs);
+		fprintf(stderr, "%s(%d, %p, %p, %#x)->%tu\n", __func__, fd,
+		    (void *)func, (void *)arg, mask, p - regs);
 	return p - regs;
 }
 
@@ -308,7 +297,7 @@ void
 poll_unregister(int handle)
 {
 	if(rpoll_trace)
-		fprintf(stderr, "poll_unregister(%d)", handle);
+		fprintf(stderr, "%s(%d)\n", __func__, handle);
 
 	poll_blocksig();
 
@@ -339,11 +328,11 @@ poll_build(void)
 		if(p->fd >= 0) {
 			f->fd = p->fd;
 			f->events = 0;
-			if(p->mask & POLL_IN)
+			if(p->mask & RPOLL_IN)
 				f->events |= poll_in;
-			if(p->mask & POLL_OUT)
+			if(p->mask & RPOLL_OUT)
 				f->events |= poll_out;
-			if(p->mask & POLL_EXCEPT)
+			if(p->mask & RPOLL_EXCEPT)
 				f->events |= poll_except;
 			f->revents = 0;
 			p->pfd = f++;
@@ -360,11 +349,11 @@ poll_build(void)
 		if(p->fd >= 0) {
 			if(p->fd > maxfd)
 				maxfd = p->fd;
-			if(p->mask & POLL_IN)
+			if(p->mask & RPOLL_IN)
 				FD_SET(p->fd, &rset);
-			if(p->mask & POLL_OUT)
+			if(p->mask & RPOLL_OUT)
 				FD_SET(p->fd, &wset);
-			if(p->mask & POLL_EXCEPT)
+			if(p->mask & RPOLL_EXCEPT)
 				FD_SET(p->fd, &xset);
 		}
 # endif
@@ -410,8 +399,8 @@ poll_start_utimer(unsigned long long usecs, int repeat, timer_f func, void *arg)
 	resort = 1;
 
 	if(rpoll_trace)
-		fprintf(stderr, "poll_start_utimer(%llu, %d, %p, %p)->%tu",
-			usecs, repeat, (void *)func, (void *)arg, p - tims);
+		fprintf(stderr, "%s(%llu, %d, %p, %p)->%tu\n", __func__, usecs,
+		    repeat, (void *)func, (void *)arg, p - tims);
 
 	return p - tims;
 }
@@ -429,7 +418,7 @@ poll_stop_timer(int handle)
 	u_int i;
 
 	if(rpoll_trace)
-		fprintf(stderr, "poll_stop_timer(%d)", handle);
+		fprintf(stderr, "%s(%d)\n", __func__, handle);
 
 	tims[handle].func = NULL;
 	tims_used--;
@@ -582,35 +571,36 @@ poll_dispatch(int wait)
 
 # ifdef USE_POLL
 				if(regs[idx].pfd) {
-					if ((regs[idx].mask & POLL_IN) &&
+					if ((regs[idx].mask & RPOLL_IN) &&
 					    (regs[idx].pfd->revents & poll_in))
-						mask |= POLL_IN;
-					if ((regs[idx].mask & POLL_OUT) &&
+						mask |= RPOLL_IN;
+					if ((regs[idx].mask & RPOLL_OUT) &&
 					    (regs[idx].pfd->revents & poll_out))
-						mask |= POLL_OUT;
-					if((regs[idx].mask & POLL_EXCEPT) &&
+						mask |= RPOLL_OUT;
+					if((regs[idx].mask & RPOLL_EXCEPT) &&
 					    (regs[idx].pfd->revents & poll_except))
-						mask |= POLL_EXCEPT;
+						mask |= RPOLL_EXCEPT;
 				}
 # endif
 # ifdef USE_SELECT
-				if ((regs[idx].mask & POLL_IN) &&
+				if ((regs[idx].mask & RPOLL_IN) &&
 				    FD_ISSET(regs[idx].fd, &nrset))
-					mask |= POLL_IN;
-				if ((regs[idx].mask & POLL_OUT) &&
+					mask |= RPOLL_IN;
+				if ((regs[idx].mask & RPOLL_OUT) &&
 				    FD_ISSET(regs[idx].fd, &nwset))
-					mask |= POLL_OUT;
-				if ((regs[idx].mask & POLL_EXCEPT) &&
+					mask |= RPOLL_OUT;
+				if ((regs[idx].mask & RPOLL_EXCEPT) &&
 				    FD_ISSET(regs[idx].fd, &nxset))
-					mask |= POLL_EXCEPT;
+					mask |= RPOLL_EXCEPT;
 # endif
 				assert(idx < regs_alloc);
 
 				if(mask) {
 					if(rpoll_trace)
-						fprintf(stderr, "poll_dispatch() -- "
-						    "file %d/%d %x",
-						    regs[idx].fd, idx, mask);
+						fprintf(stderr,
+						    "%s() -- file %d/%d %x\n",
+						    __func__, regs[idx].fd,
+						    idx, mask);
 					(*regs[idx].func)(regs[idx].fd, mask, regs[idx].arg);
 				}
 			}
@@ -628,7 +618,8 @@ poll_dispatch(int wait)
 			if(tims[tfd[i]].when > now)
 				break;
 			if(rpoll_trace)
-				fprintf(stderr, "rpoll_dispatch() -- timeout %d",tfd[i]);
+				fprintf(stderr, "%s() -- timeout %d\n",
+				    __func__, tfd[i]);
 			(*tims[tfd[i]].func)(tfd[i], tims[tfd[i]].arg);
 			if(tfd[i] < 0)
 				continue;
@@ -723,7 +714,7 @@ main(int argc, char *argv[])
 {
 	argv = argv;
 	gettimeofday(&start, NULL);
-	poll_register(0, infunc, NULL, POLL_IN);
+	poll_register(0, infunc, NULL, RPOLL_IN);
 
 	if (argc < 2) {
 		t0 = poll_start_timer(1000, 1, tfunc0, "1 second");

@@ -32,14 +32,12 @@
 .\"
 .\" Author: Archie Cobbs <archie@FreeBSD.org>
 .\"
-.\" $FreeBSD$
-.\"
-.Dd January 09, 2012
+.Dd September 13, 2026
 .Dt NG_KSOCKET 4
 .Os
 .Sh NAME
 .Nm ng_ksocket
-.Nd kernel socket netgraph node type
+.Nd kernel socket netgraph node
 .Sh SYNOPSIS
 .In sys/types.h
 .In netgraph/ng_ksocket.h
@@ -111,28 +109,28 @@ to sender.
 .Sh CONTROL MESSAGES
 This node type supports the generic control messages, plus the following:
 .Bl -tag -width foo
-.It Dv NGM_KSOCKET_BIND
+.It Dv NGM_KSOCKET_BIND Pq Ic bind
 This functions exactly like the
 .Xr bind 2
 system call.
 The
 .Vt "struct sockaddr"
 socket address parameter should be supplied as an argument.
-.It Dv NGM_KSOCKET_LISTEN
+.It Dv NGM_KSOCKET_LISTEN Pq Ic listen
 This functions exactly like the
 .Xr listen 2
 system call.
 The backlog parameter (a single 32 bit
 .Dv int )
 should be supplied as an argument.
-.It Dv NGM_KSOCKET_CONNECT
+.It Dv NGM_KSOCKET_CONNECT Pq Ic connect
 This functions exactly like the
 .Xr connect 2
 system call.
 The
 .Vt "struct sockaddr"
 destination address parameter should be supplied as an argument.
-.It Dv NGM_KSOCKET_ACCEPT
+.It Dv NGM_KSOCKET_ACCEPT Pq Ic accept
 Equivalent to the
 .Xr accept 2
 system call on a non-blocking socket.
@@ -148,26 +146,26 @@ when a connection is established.
 A cloned node supports a single hook with an arbitrary name.
 If not connected, a node disappears when its parent node is destroyed.
 Once connected, it becomes an independent node.
-.It Dv NGM_KSOCKET_GETNAME
+.It Dv NGM_KSOCKET_GETNAME Pq Ic getname
 Equivalent to the
 .Xr getsockname 2
 system call.
 The name is returned as a
 .Vt "struct sockaddr"
 in the arguments field of the reply.
-.It Dv NGM_KSOCKET_GETPEERNAME
+.It Dv NGM_KSOCKET_GETPEERNAME Pq Ic getpeername
 Equivalent to the
 .Xr getpeername 2
 system call.
 The name is returned as a
 .Vt "struct sockaddr"
 in the arguments field of the reply.
-.It Dv NGM_KSOCKET_SETOPT
+.It Dv NGM_KSOCKET_SETOPT Pq Ic setopt
 Equivalent to the
 .Xr setsockopt 2
 system call, except that the option name, level, and value are passed in a
 .Vt "struct ng_ksocket_sockopt" .
-.It Dv NGM_KSOCKET_GETOPT
+.It Dv NGM_KSOCKET_GETOPT Pq Ic getopt
 Equivalent to the
 .Xr getsockopt 2
 system call, except that the option is passed in a
@@ -185,7 +183,8 @@ in the argument field, the normal
 equivalent of the C structure
 is an acceptable form.
 For the
-.Dv PF_INET
+.Dv PF_INET ,
+.Dv PF_INET6
 and
 .Dv PF_LOCAL
 address families, a more convenient form is also used, which is
@@ -193,7 +192,11 @@ the protocol family name, followed by a slash, followed by the actual
 address.
 For
 .Dv PF_INET ,
-the address is an IP address followed by an optional colon and port number.
+the address is an IPv4 address followed by an optional colon and port number.
+For
+.Dv PF_INET6 ,
+the address is an IPv6 address enclosed in square brackets followed
+by an optional colon and port number.
 For
 .Dv PF_LOCAL ,
 the address is the pathname as a doubly quoted string.
@@ -204,6 +207,8 @@ Examples:
 local/"/tmp/foo.socket"
 .It Dv PF_INET
 inet/192.168.1.1:1234
+.It Dv PF_INET6
+inet6/[2001::1]:1234
 .It Other
 .Dv "\&{ family=16 len=16 data=[0x70 0x00 0x01 0x23] \&}"
 .El
@@ -239,4 +244,4 @@ The
 node type was implemented in
 .Fx 4.0 .
 .Sh AUTHORS
-.An Archie Cobbs Aq archie@FreeBSD.org
+.An Archie Cobbs Aq Mt archie@FreeBSD.org

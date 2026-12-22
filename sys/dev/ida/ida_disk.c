@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999,2000 Jonathan Lemon
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -39,6 +39,8 @@
 #include <sys/bus.h>
 #include <sys/conf.h>
 #include <sys/cons.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
 
 #include <machine/bus.h>
 #include <sys/rman.h>
@@ -60,13 +62,11 @@ static int idad_detach(device_t dev);
 static	d_strategy_t	idad_strategy;
 static	dumper_t	idad_dump;
 
-static devclass_t	idad_devclass;
-
 static device_method_t idad_methods[] = {
 	DEVMETHOD(device_probe,		idad_probe),
 	DEVMETHOD(device_attach,	idad_attach),
 	DEVMETHOD(device_detach,	idad_detach),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t idad_driver = {
@@ -75,7 +75,7 @@ static driver_t idad_driver = {
 	sizeof(struct idad_softc)
 };
 
-DRIVER_MODULE(idad, ida, idad_driver, idad_devclass, 0, 0);
+DRIVER_MODULE(idad, ida, idad_driver, 0, 0);
 
 /*
  * Read/write routine for a buffer.  Finds the proper unit, range checks
@@ -87,7 +87,6 @@ static void
 idad_strategy(struct bio *bp)
 {
 	struct idad_softc *drv;
-	int s;
 
 	drv = bp->bio_disk->d_drv1;
 	if (drv == NULL) {
@@ -103,10 +102,13 @@ idad_strategy(struct bio *bp)
 		goto bad;
 	}
 
+	if ((bp->bio_cmd != BIO_READ) && (bp->bio_cmd != BIO_WRITE)) {
+		bp->bio_error = EOPNOTSUPP;
+		goto bad;
+	}
+
 	bp->bio_driver1 = drv;
-	s = splbio();
 	ida_submit_buf(drv->controller, bp);
-	splx(s);
 	return;
 
 bad:
@@ -121,7 +123,7 @@ bad:
 }
 
 static int
-idad_dump(void *arg, void *virtual, vm_offset_t physical, off_t offset, size_t length)
+idad_dump(void *arg, void *virtual, off_t offset, size_t length)
 {
 
 	struct idad_softc *drv;
@@ -146,9 +148,6 @@ idad_dump(void *arg, void *virtual, vm_offset_t physical, off_t offset, size_t l
 void
 idad_intr(struct bio *bp)
 {
-	struct idad_softc *drv;
-
-	drv = bp->bio_disk->d_drv1;
 
 	if (bp->bio_flags & BIO_ERROR)
 		bp->bio_error = EIO;
@@ -179,11 +178,12 @@ idad_attach(device_t dev)
 	drv->dev = dev;
 	drv->controller = (struct ida_softc *)device_get_softc(parent);
 	drv->unit = device_get_unit(dev);
-	drv->drive = drv->controller->num_drives;
-	drv->controller->num_drives++;
+	drv->drive = (intptr_t)device_get_ivars(dev);
 
+	mtx_lock(&drv->controller->lock);
 	error = ida_command(drv->controller, CMD_GET_LOG_DRV_INFO,
 	    &dinfo, sizeof(dinfo), drv->drive, 0, DMA_DATA_IN);
+	mtx_unlock(&drv->controller->lock);
 	if (error) {
 		device_printf(dev, "CMD_GET_LOG_DRV_INFO failed\n");
 		return (ENXIO);
@@ -213,7 +213,6 @@ idad_attach(device_t dev)
 	drv->disk->d_drv1 = drv;
 	drv->disk->d_maxsize = DFLTPHYS;		/* XXX guess? */
 	drv->disk->d_unit = drv->unit;
-	drv->disk->d_flags = DISKFLAG_NEEDSGIANT;
 	disk_create(drv->disk, DISK_VERSION);
 
 	return (0);

@@ -22,8 +22,6 @@
 .\" ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd January 26, 2008
 .Dt DCONS 4
 .Os
@@ -84,7 +82,7 @@ signal to
 using
 .Xr kill 1 .
 .Bd -literal -offset indent
-dcons	"/usr/libexec/getty std.9600"	vt100	on  secure
+dcons	"/usr/libexec/getty std.115200"	vt100	on  secure
 .Ed
 .Pp
 Once the
@@ -100,9 +98,9 @@ See
 for more details.
 .Pp
 If you want to use
-.Xr dcons 4
+.Nm
 as a
-.Xr gdb 1
+.Xr gdb 1 Pq Pa ports/devel/gdb
 port, add the following line into
 .Xr loader.conf 5 :
 .Bd -literal -offset indent
@@ -119,7 +117,7 @@ dcons_gdb="1"
 .Xr dconschat 8 ,
 .Xr fwcontrol 8
 .Sh AUTHORS
-.An Hidetoshi Shimokawa Aq simokawa@FreeBSD.org
+.An Hidetoshi Shimokawa Aq Mt simokawa@FreeBSD.org
 .Sh BUGS
 This driver is
 .Ud

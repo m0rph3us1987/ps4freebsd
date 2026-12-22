@@ -64,9 +64,10 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-#	$FreeBSD$
 #
 
-SUBDIR=	cdev dyn_sysctl firmware khelp syscall
+PACKAGE=examples
+FILESDIR=${SHAREDIR}/examples/kld
+SUBDIR=	cdev dyn_sysctl firmware khelp random_adaptor syscall
 
 .include <bsd.subdir.mk>

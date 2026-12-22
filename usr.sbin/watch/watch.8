@@ -1,6 +1,4 @@
 .\"
-.\" $FreeBSD$
-.\"
 .Dd November 24, 2001
 .Dt WATCH 8
 .Os
@@ -30,7 +28,7 @@ The
 utility writes to standard output.
 .Pp
 The options are as follows:
-.Bl -tag -width indent
+.Bl -tag -width "-f snpdev"
 .It Fl c
 Reconnect on close.
 If the tty observed by
@@ -105,7 +103,6 @@ control-X is passed to the terminal as with other control characters.
 .El
 .Sh SEE ALSO
 .Xr pty 4 ,
-.Xr sio 4 ,
 .Xr snp 4 ,
 .Xr kldload 8
 .Sh HISTORY
@@ -114,7 +111,7 @@ The
 utility first appeared in
 .Fx 2.1 .
 .Sh AUTHORS
-.An Ugen J.S. Antsilevich Aq ugen@NetVision.net.il
+.An Ugen J.S. Antsilevich Aq Mt ugen@NetVision.net.il
 .Sh BUGS
 No terminal emulation is performed.
 All user output is reproduced as-is.

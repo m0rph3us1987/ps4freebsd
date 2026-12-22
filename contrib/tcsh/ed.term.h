@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/ed.term.h,v 1.18 2007/07/05 14:13:06 christos Exp $ */
 /*
  * ed.term.h: Local terminal header
  */
@@ -182,10 +181,10 @@
 # undef  CKILL
 # undef  CEOF
 # undef  CEOL
-# undef  CEOL2	
-# undef  CSWTCH	
+# undef  CEOL2
+# undef  CSWTCH
 # define CSWTCH		TO_CONTROL('z')
-# undef  CDSWTCH 
+# undef  CDSWTCH
 # undef  CERASE2
 # undef  CSTART
 # undef  CSTOP
@@ -300,10 +299,18 @@
 # endif /* masscomp */
 #endif /* CBRK */
 #ifndef CMIN
-# define CMIN		CEOF
+# if VMIN == VEOF
+#  define CMIN		CEOF
+# else
+#  define CMIN		1
+# endif
 #endif /* CMIN */
 #ifndef CTIME
-# define CTIME		CEOL
+# if VTIME == VEOL
+#  define CTIME		CEOL
+# else
+#  define CTIME		0
+# endif
 #endif /* CTIME */
 
 /*

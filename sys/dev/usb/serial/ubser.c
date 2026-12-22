@@ -8,6 +8,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2001-2002, Shunsuke Akiyama <akiyama@jp.FreeBSD.org>.
  * All rights reserved.
  *
@@ -62,9 +64,6 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * BWCT serial adapter driver
  */
@@ -109,8 +108,9 @@ __FBSDID("$FreeBSD$");
 #ifdef USB_DEBUG
 static int ubser_debug = 0;
 
-static SYSCTL_NODE(_hw_usb, OID_AUTO, ubser, CTLFLAG_RW, 0, "USB ubser");
-SYSCTL_INT(_hw_usb_ubser, OID_AUTO, debug, CTLFLAG_RW,
+static SYSCTL_NODE(_hw_usb, OID_AUTO, ubser, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "USB ubser");
+SYSCTL_INT(_hw_usb_ubser, OID_AUTO, debug, CTLFLAG_RWTUN,
     &ubser_debug, 0, "ubser debug level");
 #endif
 
@@ -158,7 +158,6 @@ static void	ubser_stop_write(struct ucom_softc *);
 static void	ubser_poll(struct ucom_softc *ucom);
 
 static const struct usb_config ubser_config[UBSER_N_TRANSFER] = {
-
 	[UBSER_BULK_DT_WR] = {
 		.type = UE_BULK,
 		.endpoint = UE_ADDR_ANY,
@@ -197,15 +196,13 @@ static device_method_t ubser_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t ubser_devclass;
-
 static driver_t ubser_driver = {
 	.name = "ubser",
 	.methods = ubser_methods,
 	.size = sizeof(struct ubser_softc),
 };
 
-DRIVER_MODULE(ubser, uhub, ubser_driver, ubser_devclass, NULL, 0);
+DRIVER_MODULE(ubser, uhub, ubser_driver, NULL, NULL);
 MODULE_DEPEND(ubser, ucom, 1, 1, 1);
 MODULE_DEPEND(ubser, usb, 1, 1, 1);
 MODULE_VERSION(ubser, 1);
@@ -413,7 +410,6 @@ tr_setup:
 			if (ucom_get_data(sc->sc_ucom + sc->sc_curr_tx_unit,
 			    pc, 1, sc->sc_tx_size - 1,
 			    &actlen)) {
-
 				buf[0] = sc->sc_curr_tx_unit;
 
 				usbd_copy_in(pc, 0, buf, 1);
@@ -438,7 +434,6 @@ tr_setup:
 			goto tr_setup;
 		}
 		return;
-
 	}
 }
 
@@ -480,7 +475,6 @@ tr_setup:
 			goto tr_setup;
 		}
 		return;
-
 	}
 }
 
@@ -493,7 +487,6 @@ ubser_cfg_set_break(struct ucom_softc *ucom, uint8_t onoff)
 	usb_error_t err;
 
 	if (onoff) {
-
 		req.bmRequestType = UT_READ_VENDOR_INTERFACE;
 		req.bRequest = VENDOR_SET_BREAK;
 		req.wValue[0] = x;

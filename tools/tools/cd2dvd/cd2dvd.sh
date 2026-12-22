@@ -25,7 +25,6 @@
 #
 # Merges FreeBSD's several CD installation medias to the single DVD disk.
 #
-# $FreeBSD$
 
 ## Helper functions
 usage () {
@@ -229,7 +228,7 @@ then
 	echo "Error: less than two CD images specified."
 fi
 
-## Some usefull variables
+## Some useful variables
 pwd=`pwd`
 tmpdirin="${pwd}/tmp-$$-in"
 tmpdirout="${pwd}/tmp-$$-out"
@@ -259,7 +258,7 @@ rm "${tmpdirout}"/cdrom.inf~ || exit 1
 
 mkisofs -b boot/cdboot -no-emul-boot -r -J \
 	-V "FreeBSD_Install" \
-	-publisher "The FreeBSD Project.  http://www.freebsd.org/" \
+	-publisher "The FreeBSD Project.  https://www.freebsd.org/" \
 	-o ${DVDIMAGE} "${tmpdirout}" \
 	|| exit 1 
 

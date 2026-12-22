@@ -7,6 +7,8 @@
 #include <rpc/key_prot.h>
 #include "un-namespace.h"
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2009, Sun Microsystems, Inc.
  * All rights reserved.
  *
@@ -34,10 +36,6 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 /* Copyright (c)  1990, 1991 Sun Microsystems, Inc. */
-
-/* #pragma ident	"@(#)key_prot.x	1.7	94/04/29 SMI" */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 /* 
  * Compiled from key_prot.x using rpcgen.

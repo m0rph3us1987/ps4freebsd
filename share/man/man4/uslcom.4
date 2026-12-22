@@ -14,9 +14,7 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd August 4, 2012
+.Dd December 9, 2019
 .Dt USLCOM 4
 .Os
 .Sh NAME
@@ -27,6 +25,8 @@ To compile this driver into the kernel,
 place the following lines in your
 kernel configuration file:
 .Bd -ragged -offset indent
+.Cd "device usb"
+.Cd "device ucom"
 .Cd "device uslcom"
 .Ed
 .Pp
@@ -41,6 +41,11 @@ The
 .Nm
 driver supports Silicon Laboratories CP2101/CP2102/CP2103/CP2104/CP2105
 based USB serial adapters.
+.Pp
+The datasheets for the CP2101/CP2102/CP2103 list the maximum
+supported baud rate as 921,600.
+Empirical testing has shown that the rates 1,228,800 and 1,843,200 also work,
+at least on some hardware, so the driver allows setting those rates.
 .Sh HARDWARE
 The following devices should work with the
 .Nm
@@ -190,6 +195,20 @@ WMR RIGblaster Plug&Play and RIGtalk RT1
 .It
 Zephyr Bioharness
 .El
+.Sh FILES
+.Bl -tag -width "/dev/ttyU*.init" -compact
+.It Pa /dev/ttyU*
+for callin ports
+.It Pa /dev/ttyU*.init
+.It Pa /dev/ttyU*.lock
+corresponding callin initial-state and lock-state devices
+.Pp
+.It Pa /dev/cuaU*
+for callout ports
+.It Pa /dev/cuaU*.init
+.It Pa /dev/cuaU*.lock
+corresponding callout initial-state and lock-state devices
+.El
 .Sh SEE ALSO
 .Xr tty 4 ,
 .Xr ucom 4 ,
@@ -207,4 +226,4 @@ release to include it was
 The
 .Nm
 driver was written by
-.An Jonathan Gray Aq jsg@openbsd.org .
+.An Jonathan Gray Aq Mt jsg@openbsd.org .

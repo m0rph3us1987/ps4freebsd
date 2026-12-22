@@ -16,23 +16,30 @@
 
 SM_RCSID("@(#)$Id: queue.c,v 8.1000 2013-11-22 20:51:56 ca Exp $")
 
+#include <sm/sendmail.h>
 #include <dirent.h>
+#if _FFR_DMTRIGGER
+# include <sm/notify.h>
+#endif
+#if USE_EAI
+# include <sm/ixlen.h>
+#endif
 
-# define RELEASE_QUEUE	(void) 0
-# define ST_INODE(st)	(st).st_ino
+#define RELEASE_QUEUE	(void) 0
+#define ST_INODE(st)	(st).st_ino
 
-#  define sm_file_exists(errno) ((errno) == EEXIST)
+#define sm_file_exists(errno) ((errno) == EEXIST)
 
-# if HASFLOCK && defined(O_EXLOCK)
-#   define SM_OPEN_EXLOCK 1
-#   define TF_OPEN_FLAGS (O_CREAT|O_WRONLY|O_EXCL|O_EXLOCK)
-# else /* HASFLOCK && defined(O_EXLOCK) */
-#  define TF_OPEN_FLAGS (O_CREAT|O_WRONLY|O_EXCL)
-# endif /* HASFLOCK && defined(O_EXLOCK) */
+#if HASFLOCK && defined(O_EXLOCK)
+# define SM_OPEN_EXLOCK 1
+# define TF_OPEN_FLAGS (O_CREAT|O_WRONLY|O_EXCL|O_EXLOCK)
+#else
+# define TF_OPEN_FLAGS (O_CREAT|O_WRONLY|O_EXCL)
+#endif
 
 #ifndef SM_OPEN_EXLOCK
 # define SM_OPEN_EXLOCK 0
-#endif /* ! SM_OPEN_EXLOCK */
+#endif
 
 /*
 **  Historical notes:
@@ -43,6 +50,7 @@ SM_RCSID("@(#)$Id: queue.c,v 8.1000 2013-11-22 20:51:56 ca Exp $")
 **	QF_VERSION == 8 is  sendmail 8.13
 */
 
+/* XREF: op.me: QUEUE FILE FORMAT: V */
 #define QF_VERSION	8	/* version number of this queue format */
 
 static char	queue_letter __P((ENVELOPE *, int));
@@ -123,7 +131,7 @@ static WORKGRP	volatile WorkGrp[MAXWORKGROUPS + 1];	/* work groups */
 #if SM_HEAP_CHECK
 static SM_DEBUG_T DebugLeakQ = SM_DEBUG_INITIALIZER("leak_q",
 	"@(#)$Debug: leak_q - trace memory leaks during queue processing $");
-#endif /* SM_HEAP_CHECK */
+#endif
 
 static void	grow_wlist __P((int, int));
 static int	multiqueue_cache __P((char *, int, QUEUEGRP *, int, unsigned int *));
@@ -139,31 +147,25 @@ static ADDRESS	*setctluser __P((char *, int, ENVELOPE *));
 #if _FFR_RHS
 static int	sm_strshufflecmp __P((char *, char *));
 static void	init_shuffle_alphabet __P(());
-#endif /* _FFR_RHS */
+#endif
 
-/*
-**  Note: workcmpf?() don't use a prototype because it will cause a conflict
-**  with the qsort() call (which expects something like
-**  int (*compar)(const void *, const void *), not (WORK *, WORK *))
-*/
-
-static int	workcmpf0();
-static int	workcmpf1();
-static int	workcmpf2();
-static int	workcmpf3();
-static int	workcmpf4();
+static int	workcmpf0 __P((const void *, const void *));
+static int	workcmpf1 __P((const void *, const void *));
+static int	workcmpf2 __P((const void *, const void *));
+static int	workcmpf3 __P((const void *, const void *));
+static int	workcmpf4 __P((const void *, const void *));
 static int	randi = 3;	/* index for workcmpf5() */
-static int	workcmpf5();
-static int	workcmpf6();
+static int	workcmpf5 __P((const void *, const void *));
+static int	workcmpf6 __P((const void *, const void *));
 #if _FFR_RHS
-static int	workcmpf7();
-#endif /* _FFR_RHS */
+static int	workcmpf7 __P((const void *, const void *));
+#endif
 
 #if RANDOMSHIFT
 # define get_rand_mod(m)	((get_random() >> RANDOMSHIFT) % (m))
-#else /* RANDOMSHIFT */
+#else
 # define get_rand_mod(m)	(get_random() % (m))
-#endif /* RANDOMSHIFT */
+#endif
 
 /*
 **  File system definition.
@@ -185,6 +187,7 @@ static FILESYS	FileSys[MAXFILESYS];	/* queue file systems */
 static const char *FSPath[MAXFILESYS];	/* pathnames for file systems */
 
 #if SM_CONF_SHM
+# include <ratectrl.h>
 
 /*
 **  Shared memory data
@@ -198,7 +201,9 @@ static const char *FSPath[MAXFILESYS];	/* pathnames for file systems */
 **	NumFileSys -- number of file systems.
 **	FileSys -- (array of) structure for used file systems.
 **	RSATmpCnt -- counter for number of uses of ephemeral RSA key.
+**	[OCC -- ...]
 **	QShm -- (array of) structure for information about queue directories.
+**		this must be last as the size is depending on the config.
 */
 
 /*
@@ -236,13 +241,21 @@ static size_t shms;
 # define OFF_RSA_TMP_CNT(p) (((char *) (p)) + SHM_OFF_HEAD + sizeof(FileSys) + sizeof(int))
 int	*PRSATmpCnt;
 
+# if _FFR_OCC
+#  define OFF_OCC_SHM(p) (((char *) (p)) + SHM_OFF_HEAD + sizeof(FileSys) + sizeof(int) * 2)
+#  define OCC_SIZE (sizeof(CHash_T) * CPMHSIZE)
+static CHash_T *occ = NULL;
+# else
+#  define OCC_SIZE 0
+# endif
+
 /* offset for queue_shm */
-# define OFF_QUEUE_SHM(p) (((char *) (p)) + SHM_OFF_HEAD + sizeof(FileSys) + sizeof(int) * 2)
+# define OFF_QUEUE_SHM(p) (((char *) (p)) + SHM_OFF_HEAD + sizeof(FileSys) + sizeof(int) * 2 + OCC_SIZE)
 
 # define QSHM_ENTRIES(i)	QShm[i].qs_entries
 
 /* basic size of shared memory segment */
-# define SM_T_SIZE	(SHM_OFF_HEAD + sizeof(FileSys) + sizeof(int) * 2)
+# define SM_T_SIZE	(SHM_OFF_HEAD + sizeof(FileSys) + sizeof(int) * 2 + OCC_SIZE)
 
 static unsigned int	hash_q __P((char *, unsigned int));
 
@@ -275,7 +288,6 @@ hash_q(p, h)
 	return h;
 }
 
-
 #else /* SM_CONF_SHM */
 # define FILE_SYS(i)	FileSys[i]
 #endif /* SM_CONF_SHM */
@@ -286,18 +298,16 @@ hash_q(p, h)
 #define FILE_SYS_BLKSIZE(i)	FILE_SYS(i).fs_blksize
 #define FILE_SYS_DEV(i)	FILE_SYS(i).fs_dev
 
-
 /*
 **  Current qf file field assignments:
 **
 **	A	AUTH= parameter
 **	B	body type
 **	C	controlling user
-**	D	data file name
+**	D	data file name (obsolete)
 **	d	data file directory name (added in 8.12)
 **	E	error recipient
 **	F	flag bits
-**	G	free
 **	H	header
 **	I	data file's inode number
 **	K	time of last delivery attempt
@@ -313,7 +323,6 @@ hash_q(p, h)
 **	T	init time
 **	V	queue file version
 **	X	free (was: character set if _FFR_SAVE_CHARSET)
-**	Y	free
 **	Z	original envelope id from ESMTP
 **	!	deliver by (added in 8.12)
 **	$	define macro
@@ -325,8 +334,10 @@ hash_q(p, h)
 **
 **	Parameters:
 **		e -- the envelope to queue up.
-**		announce -- if true, tell when you are queueing up.
-**		msync -- if true, then fsync() if SuperSafe interactive mode.
+**		flags -- QUP_FL_*:
+**			QUP_FL_ANNOUNCE -- tell when queueing up.
+**			QUP_FL_MSYNC -- fsync() if SuperSafe interactive mode.
+**			QUP_FL_UNLOCK -- invoke unlockqueue().
 **
 **	Returns:
 **		none.
@@ -337,10 +348,9 @@ hash_q(p, h)
 */
 
 void
-queueup(e, announce, msync)
+queueup(e, flags)
 	register ENVELOPE *e;
-	bool announce;
-	bool msync;
+	unsigned int flags;
 {
 	register SM_FILE_T *tfp;
 	register HDR *h;
@@ -370,7 +380,9 @@ queueup(e, announce, msync)
 			if (bitset(S_IWGRP, QueueFileMode))		\
 				(void) umask(oldumask);			\
 		} while (0)
-
+#define QUP_ANNOUNCE bitset(QUP_FL_ANNOUNCE, flags)
+#define QUP_MSYNC bitset(QUP_FL_MSYNC, flags)
+#define QUP_UNLOCK bitset(QUP_FL_UNLOCK, flags)
 
 	newid = (e->e_id == NULL) || !bitset(EF_INQUEUE, e->e_flags);
 	(void) sm_strlcpy(tf, queuename(e, NEWQFL_LETTER), sizeof(tf));
@@ -388,7 +400,7 @@ queueup(e, announce, msync)
 		if (tfd < 0 ||
 #if !SM_OPEN_EXLOCK
 		    !lockfile(tfd, tf, NULL, LOCK_EX|LOCK_NB) ||
-#endif /* !SM_OPEN_EXLOCK */
+#endif
 		    (tfp = sm_io_open(SmFtStdiofd, SM_TIME_DEFAULT,
 					 (void *) &tfd, SM_IO_WRONLY,
 					 NULL)) == NULL)
@@ -398,7 +410,7 @@ queueup(e, announce, msync)
 			printopenfds(true);
 			errno = save_errno;
 			syserr("!queueup: cannot create queue file %s, euid=%ld, fd=%d, fp=%p",
-				tf, (long) geteuid(), tfd, tfp);
+				tf, (long) geteuid(), tfd, (void *)tfp);
 			/* NOTREACHED */
 		}
 		e->e_lockfp = tfp;
@@ -427,18 +439,18 @@ queueup(e, announce, msync)
 #if SM_OPEN_EXLOCK
 				else
 					break;
-#endif /* SM_OPEN_EXLOCK */
+#endif
 			}
 			if (tfd >= 0)
 			{
 #if SM_OPEN_EXLOCK
 				/* file is locked by open() */
 				break;
-#else /* SM_OPEN_EXLOCK */
+#else
 				if (lockfile(tfd, tf, NULL, LOCK_EX|LOCK_NB))
 					break;
 				else
-#endif /* SM_OPEN_EXLOCK */
+#endif
 				if (LogLevel > 0 && (i % 32) == 0)
 					sm_syslog(LOG_ALERT, e->e_id,
 						  "queueup: cannot lock %s: %s",
@@ -515,7 +527,7 @@ queueup(e, announce, msync)
 			       queuename(e, DATAFL_LETTER), (long) geteuid());
 		}
 		if (e->e_dfp != NULL &&
-		    SuperSafe == SAFE_INTERACTIVE && msync)
+		    SuperSafe == SAFE_INTERACTIVE && QUP_MSYNC)
 		{
 			if (tTd(40,32))
 				sm_syslog(LOG_INFO, e->e_id,
@@ -570,7 +582,8 @@ queueup(e, announce, msync)
 
 		if (SuperSafe == SAFE_REALLY ||
 		    SuperSafe == SAFE_REALLY_POSTMILTER ||
-		    (SuperSafe == SAFE_INTERACTIVE && msync))
+		    (SuperSafe == SAFE_INTERACTIVE &&
+		     QUP_MSYNC))
 		{
 			if (tTd(40,32))
 				sm_syslog(LOG_INFO, e->e_id,
@@ -665,6 +678,10 @@ queueup(e, announce, msync)
 		*p++ = 'n';
 	if (bitset(EF_SPLIT, e->e_flags))
 		*p++ = 's';
+#if USE_EAI
+	if (e->e_smtputf8)
+		*p++ = 'e';
+#endif
 	*p++ = '\0';
 	if (buf[0] != '\0')
 		(void) sm_io_fprintf(tfp, SM_TIME_DEFAULT, "F%s\n", buf);
@@ -697,6 +714,7 @@ queueup(e, announce, msync)
 	printctladdr(NULL, NULL);
 	for (q = e->e_sendqueue; q != NULL; q = q->q_next)
 	{
+		q->q_flags &= ~QQUEUED;
 		if (!QS_IS_UNDELIVERED(q->q_state))
 			continue;
 
@@ -728,6 +746,8 @@ queueup(e, announce, msync)
 			(void) sm_io_putc(tfp, SM_TIME_DEFAULT, 'D');
 		if (bitset(QINTBCC, q->q_flags))
 			(void) sm_io_putc(tfp, SM_TIME_DEFAULT, 'B');
+		if (bitset(QMXSECURE, q->q_flags))
+			(void) sm_io_putc(tfp, SM_TIME_DEFAULT, 'X');
 		if (q->q_alias != NULL &&
 		    bitset(QALIAS, q->q_alias->q_flags))
 			(void) sm_io_putc(tfp, SM_TIME_DEFAULT, 'A');
@@ -738,7 +758,7 @@ queueup(e, announce, msync)
 		(void) sm_io_putc(tfp, SM_TIME_DEFAULT, ':');
 		(void) sm_io_fprintf(tfp, SM_TIME_DEFAULT, "%s\n",
 				     denlstring(q->q_paddr, true, false));
-		if (announce)
+		if (QUP_ANNOUNCE)
 		{
 			char *tag = "queued";
 
@@ -752,6 +772,14 @@ queueup(e, announce, msync)
 					    tag, NULL, (time_t) 0, e, q, EX_OK);
 			e->e_to = NULL;
 		}
+
+		/*
+		**  This is only "valid" when the msg is safely in the queue,
+		**  i.e., EF_INQUEUE needs to be set.
+		*/
+
+		q->q_flags |= QQUEUED;
+
 		if (tTd(40, 1))
 		{
 			sm_dprintf("queueing ");
@@ -869,7 +897,7 @@ queueup(e, announce, msync)
 	if (sm_io_flush(tfp, SM_TIME_DEFAULT) != 0 ||
 	    ((SuperSafe == SAFE_REALLY ||
 	      SuperSafe == SAFE_REALLY_POSTMILTER ||
-	      (SuperSafe == SAFE_INTERACTIVE && msync)) &&
+	      (SuperSafe == SAFE_INTERACTIVE && QUP_MSYNC)) &&
 	     fsync(sm_io_getinfo(tfp, SM_IO_WHAT_FD, NULL)) < 0) ||
 	    sm_io_error(tfp))
 	{
@@ -959,7 +987,35 @@ queueup(e, announce, msync)
 
 	if (tTd(40, 1))
 		sm_dprintf("<<<<< done queueing %s <<<<<\n\n", e->e_id);
+#if _FFR_DMTRIGGER
+	if (SM_TRIGGER == e->e_sendmode && !SM_IS_EMPTY(e->e_id))
+	{
+		char buf[64];
+
+		if (QUP_UNLOCK)
+			unlockqueue(e);
+		(void) sm_snprintf(buf, sizeof(buf), "N:%d:%d:%s",
+			e->e_qgrp, e->e_qdir, e->e_id);
+		i = sm_notify_snd(buf, strlen(buf));
+		sm_syslog(LOG_DEBUG, e->e_id, "queueup: mode=%c, id=%s, unlock=%d, snd=%d",
+			e->e_sendmode, e->e_id, QUP_UNLOCK, i);
+		if (i < 0)
+		{
+			/*
+			**  What to do about this?
+			**  Notify caller (change return type)?
+			**  A queue runner will eventually pick it up.
+			*/
+
+			sm_syslog(LOG_ERR, e->e_id, "queueup: notify_snd=%d",
+				i);
+		}
+	}
+#endif /* _FFR_DMTRIGGER */
 	return;
+#undef QUP_ANNOUNCE
+#undef QUP_MSYNC
+#undef QUP_UNLOCK
 }
 
 /*
@@ -1288,7 +1344,7 @@ schedule_queue_runs(runall, wgrp, didit)
 #if _FFR_QUEUE_SCHED_DBG
 	time_t lastsched;
 	bool sched;
-#endif /* _FFR_QUEUE_SCHED_DBG */
+#endif
 	time_t now;
 	time_t minqintvl;
 
@@ -1307,7 +1363,7 @@ schedule_queue_runs(runall, wgrp, didit)
 #if _FFR_QUEUE_SCHED_DBG
 		lastsched = 0;
 		sched = false;
-#endif /* _FFR_QUEUE_SCHED_DBG */
+#endif
 		qgrp = WorkGrp[wgrp].wg_qgs[cgrp]->qg_index;
 		if (Queue[qgrp]->qg_queueintvl > 0)
 			qintvl = Queue[qgrp]->qg_queueintvl;
@@ -1317,12 +1373,12 @@ schedule_queue_runs(runall, wgrp, didit)
 			qintvl = (time_t) 0;
 #if _FFR_QUEUE_SCHED_DBG
 		lastsched = Queue[qgrp]->qg_nextrun;
-#endif /* _FFR_QUEUE_SCHED_DBG */
+#endif
 		if ((runall || Queue[qgrp]->qg_nextrun <= now) && qintvl > 0)
 		{
 #if _FFR_QUEUE_SCHED_DBG
 			sched = true;
-#endif /* _FFR_QUEUE_SCHED_DBG */
+#endif
 			if (minqintvl == 0 || qintvl < minqintvl)
 				minqintvl = qintvl;
 
@@ -1340,9 +1396,10 @@ schedule_queue_runs(runall, wgrp, didit)
 		if (tTd(69, 10))
 			sm_syslog(LOG_INFO, NOQID,
 				"sqr: wgrp=%d, cgrp=%d, qgrp=%d, intvl=%ld, QI=%ld, runall=%d, lastrun=%ld, nextrun=%ld, sched=%d",
-				wgrp, cgrp, qgrp, Queue[qgrp]->qg_queueintvl,
-				QueueIntvl, runall, lastsched,
-				Queue[qgrp]->qg_nextrun, sched);
+				wgrp, cgrp, qgrp,
+				(long) Queue[qgrp]->qg_queueintvl,
+				(long) QueueIntvl, runall, (long) lastsched,
+				(long) Queue[qgrp]->qg_nextrun, sched);
 #endif /* _FFR_QUEUE_SCHED_DBG */
 		INCR_MOD(cgrp, WorkGrp[wgrp].wg_numqgrp);
 	} while (endgrp != cgrp);
@@ -1394,7 +1451,7 @@ checkqueuerunner()
 					"checkqueuerunner: queue %d should have been run at %s, queue interval %ld",
 					qgrp,
 					arpadate(ctime(&Queue[qgrp]->qg_nextrun)),
-					qintvl);
+					(long) qintvl);
 		}
 	}
 	if (minqintvl > 0)
@@ -1495,7 +1552,7 @@ runqueue(forkflag, verbose, persistent, runall)
 		int wasblocked;
 
 		/*
-		**  If MaxQueueChildren active then test whether the start
+		**  If MaxQueueChildren is active then test whether the start
 		**  of the next queue group's additional queue runners (maximum)
 		**  will result in MaxQueueChildren being exceeded.
 		**
@@ -1507,9 +1564,13 @@ runqueue(forkflag, verbose, persistent, runall)
 #if _FFR_QUEUE_SCHED_DBG
 		if (tTd(69, 10))
 			sm_syslog(LOG_INFO, NOQID,
-				"rq: curnum=%d, MaxQueueChildren=%d, CurRunners=%d, WorkGrp[curnum].wg_maxact=%d",
-				curnum, MaxQueueChildren, CurRunners,
-				WorkGrp[curnum].wg_maxact);
+				"rq: i=%d, curnum=%d, MaxQueueChildren=%d, CurRunners=%d, WorkGrp[curnum].wg_maxact=%d, skip=%d",
+				i, curnum, MaxQueueChildren, CurRunners,
+				WorkGrp[curnum].wg_maxact,
+				MaxQueueChildren > 0 &&
+				CurRunners + WorkGrp[curnum].wg_maxact >
+					MaxQueueChildren
+				);
 #endif /* _FFR_QUEUE_SCHED_DBG */
 		if (MaxQueueChildren > 0 &&
 		    CurRunners + WorkGrp[curnum].wg_maxact > MaxQueueChildren)
@@ -1580,11 +1641,10 @@ runqueue(forkflag, verbose, persistent, runall)
 		}
 	}
 
-
 #if SM_HEAP_CHECK
 	if (sm_debug_active(&DebugLeakQ, 1))
 		sm_heap_setgroup(oldgroup);
-#endif /* SM_HEAP_CHECK */
+#endif
 	return ret;
 }
 
@@ -1619,8 +1679,8 @@ skip_domains(skip)
 			if (WorkQ->w_host != NULL &&
 			    WorkQ->w_next->w_host != NULL)
 			{
-				if (sm_strcasecmp(WorkQ->w_host,
-						WorkQ->w_next->w_host) != 0)
+				if (!SM_STRCASEEQ(WorkQ->w_host,
+						WorkQ->w_next->w_host))
 					n++;
 			}
 			else
@@ -1641,7 +1701,7 @@ skip_domains(skip)
 /*
 **  RUNNER_WORK -- have a queue runner do its work
 **
-**  Have a queue runner do its work a list of entries.
+**  Have a queue runner do its work on a list of entries (WorkQ).
 **  When work isn't directly being done then this process can take a signal
 **  and terminate immediately (in a clean fashion of course).
 **  When work is directly being done, it's not to be interrupted
@@ -1696,7 +1756,7 @@ runner_work(e, sequenceno, didfork, skip, njobs)
 		{
 			oldgroup = sm_heap_group();
 			sm_heap_newgroup();
-			sm_dprintf("run_queue_group() heap group #%d\n",
+			sm_dprintf("runner_work(): heap group #%d\n",
 				sm_heap_group());
 		}
 #endif /* SM_HEAP_CHECK */
@@ -1722,7 +1782,7 @@ runner_work(e, sequenceno, didfork, skip, njobs)
 #if _FFR_SKIP_DOMAINS
 		**  In the case of the BYHOST Queue Sort Order, the 'item'
 		**  is a domain, so we work on every 'skip'th (N-th) domain.
-#endif * _FFR_SKIP_DOMAINS *
+#endif
 		*/
 
 #if _FFR_SKIP_DOMAINS
@@ -1734,9 +1794,8 @@ runner_work(e, sequenceno, didfork, skip, njobs)
 				if (WorkQ->w_host != NULL &&
 				    WorkQ->w_next->w_host != NULL)
 				{
-					if (sm_strcasecmp(WorkQ->w_host,
-							WorkQ->w_next->w_host)
-								!= 0)
+					if (!SM_STRCASEEQ(WorkQ->w_host,
+							WorkQ->w_next->w_host))
 						seqjump = skip_domains(skip);
 					else
 						WorkQ = WorkQ->w_next;
@@ -1757,6 +1816,7 @@ runner_work(e, sequenceno, didfork, skip, njobs)
 		}
 		else
 #endif /* _FFR_SKIP_DOMAINS */
+		/* "else" in #if code above */
 		{
 			for (n = 0; n < skip && WorkQ != NULL; n++)
 				WorkQ = WorkQ->w_next;
@@ -1824,9 +1884,9 @@ runner_work(e, sequenceno, didfork, skip, njobs)
 			}
 			if (tTd(63, 100))
 				sm_syslog(LOG_DEBUG, NOQID,
-					  "runqueue %s dowork(%s)",
+					  "runqueue %s dowork(%s) pid=%d",
 					  qid_printqueue(w->w_qgrp, w->w_qdir),
-					  w->w_name + 2);
+					  w->w_name + 2, (int) CurrentPid);
 
 			(void) dowork(w->w_qgrp, w->w_qdir, w->w_name + 2,
 				      ForkQueueRuns, false, e);
@@ -1840,7 +1900,17 @@ runner_work(e, sequenceno, didfork, skip, njobs)
 #if SM_HEAP_CHECK
 		if (sm_debug_active(&DebugLeakQ, 1))
 			sm_heap_setgroup(oldgroup);
-#endif /* SM_HEAP_CHECK */
+#endif
+#if _FFR_TESTS
+		if (tTd(76, 101))
+		{
+			int sl;
+
+			sl = tTdlevel(76) - 100;
+			sm_dprintf("runner_work(): sleep=%d\n", sl);
+			sleep(sl);
+		}
+#endif
 	}
 
 	BlockOldsh = false;
@@ -2046,7 +2116,7 @@ run_work_group(wgrp, flags)
 
 	/*
 	**  Here is where we choose the queue group from the work group.
-	**  The caller of the "domorework" label must setup a new envelope.
+	**  The caller of the "domorework" label must set up a new envelope.
 	*/
 
 	endgrp = WorkGrp[wgrp].wg_curqgrp; /* to not spin endlessly */
@@ -2095,7 +2165,7 @@ run_work_group(wgrp, flags)
 	/* tweak niceness of queue runs */
 	if (Queue[qgrp]->qg_nice > 0)
 		(void) nice(Queue[qgrp]->qg_nice);
-#endif /* HASNICE */
+#endif
 
 	/* XXX running queue group... */
 	sm_setproctitle(true, CurEnv, "running queue: %s",
@@ -2111,7 +2181,6 @@ run_work_group(wgrp, flags)
 	**  Start making passes through the queue.
 	**	First, read and sort the entire queue.
 	**	Then, process the work in that order.
-	**		But if you take too long, start over.
 	*/
 
 	for (i = 0; i < Queue[qgrp]->qg_numqueues; i++)
@@ -2120,7 +2189,7 @@ run_work_group(wgrp, flags)
 #if SM_CONF_SHM
 		if (ShmId != SM_SHM_NO_ID)
 			QSHM_ENTRIES(Queue[qgrp]->qg_qpaths[qdir].qp_idx) = h;
-#endif /* SM_CONF_SHM */
+#endif
 		/* If there are no more items in this queue advance */
 		if (!more)
 		{
@@ -2137,7 +2206,6 @@ run_work_group(wgrp, flags)
 	/* order the existing work requests */
 	njobs = sortq(Queue[qgrp]->qg_maxlist);
 	Queue[qgrp]->qg_curnum = qdir; /* update */
-
 
 	if (!Verbose && bitnset(QD_FORK, Queue[qgrp]->qg_flags))
 	{
@@ -2192,11 +2260,10 @@ run_work_group(wgrp, flags)
 				mci_flush(false, NULL);
 #if _FFR_SKIP_DOMAINS
 				if (QueueSortOrder == QSO_BYHOST)
-				{
 					sequenceno += skip_domains(1);
-				}
 				else
 #endif /* _FFR_SKIP_DOMAINS */
+				/* "else" in #if code above */
 				{
 					/* for the skip */
 					WorkQ = WorkQ->w_next;
@@ -2297,6 +2364,7 @@ run_work_group(wgrp, flags)
 	/* free memory allocated by newenvelope() above */
 	sm_rpool_free(rpool);
 	QueueEnvelope.e_rpool = NULL;
+	QueueEnvelope.e_id = NULL; /* might be allocated from rpool */
 
 	/* Are there still more queues in the work group to process? */
 	if (endgrp != WorkGrp[wgrp].wg_curqgrp)
@@ -2332,12 +2400,12 @@ run_work_group(wgrp, flags)
 		/* Update MX records for FallbackMX. */
 		if (FallbackMX != NULL)
 			(void) getfallbackmxrr(FallbackMX);
-#endif /* NAMED_BIND */
+#endif
 
 #if USERDB
 		/* close UserDatabase */
 		_udbx_close();
-#endif /* USERDB */
+#endif
 
 #if SM_HEAP_CHECK
 		if (sm_debug_active(&SmHeapCheck, 2)
@@ -2441,7 +2509,7 @@ runqueueevent(ignore)
 #if _FFR_QUEUE_SCHED_DBG
 	if (tTd(69, 10))
 		sm_syslog(LOG_INFO, NOQID, "rqe: done");
-#endif /* _FFR_QUEUE_SCHED_DBG */
+#endif
 
 	errno = save_errno;
 	if (errno == EINTR)
@@ -2460,7 +2528,7 @@ runqueueevent(ignore)
 **		full -- (optional) to be set 'true' if WorkList is full
 **		more -- (optional) to be set 'true' if there are still more
 **			messages in this queue not added to WorkList
-**		pnentries -- (optional) total nuber of entries in queue
+**		pnentries -- (optional) total number of entries in queue
 **
 **	Returns:
 **		The number of request in the queue (not necessarily
@@ -2514,7 +2582,7 @@ gatherq(qgrp, qdir, doall, full, more, pnentries)
 
 	if (tTd(41, 1))
 	{
-		sm_dprintf("gatherq:\n");
+		sm_dprintf("gatherq: %s\n", qd);
 
 		check = QueueLimitId;
 		while (check != NULL)
@@ -2577,7 +2645,7 @@ gatherq(qgrp, qdir, doall, full, more, pnentries)
 	{
 		SM_FILE_T *cf;
 		int qfver = 0;
-		char lbuf[MAXNAME + 1];
+		char lbuf[MAXNAME_I + 1];
 		struct stat sbuf;
 
 		if (tTd(41, 50))
@@ -2729,7 +2797,7 @@ gatherq(qgrp, qdir, doall, full, more, pnentries)
 		if (QueueSortOrder == QSO_BYHOST
 #if _FFR_RHS
 		    || QueueSortOrder == QSO_BYSHUFFLE
-#endif /* _FFR_RHS */
+#endif
 		   )
 		{
 			/* need w_host set for host sort order */
@@ -2812,13 +2880,15 @@ gatherq(qgrp, qdir, doall, full, more, pnentries)
 				if (w->w_host == NULL &&
 				    (p = strrchr(&lbuf[1], '@')) != NULL)
 				{
+					char *str;
 #if _FFR_RHS
 					if (QueueSortOrder == QSO_BYSHUFFLE)
 						w->w_host = newstr(&p[1]);
 					else
-#endif /* _FFR_RHS */
+#endif
 						w->w_host = strrev(&p[1]);
-					makelower(w->w_host);
+					str = makelower_a(&w->w_host, NULL);
+					ASSIGN_IFDIFF(w->w_host, str);
 					i &= ~NEED_H;
 				}
 				if (QueueLimitRecipient == NULL)
@@ -2928,6 +2998,8 @@ gatherq(qgrp, qdir, doall, full, more, pnentries)
 
 	if (pnentries != NULL)
 		*pnentries = nentries;
+	if (tTd(41, 2))
+		sm_dprintf("gatherq: %s=%d\n", qd, i);
 	return i;
 }
 /*
@@ -3014,8 +3086,8 @@ sortq(max)
 					WorkList[i].w_lock = true;
 				else if (WorkList[i].w_host != NULL &&
 					 w->w_host != NULL &&
-					 sm_strcasecmp(WorkList[i].w_host,
-						       w->w_host) == 0)
+					 SM_STRCASEEQ(WorkList[i].w_host,
+						       w->w_host))
 					WorkList[i].w_lock = true;
 				else
 					break;
@@ -3205,23 +3277,22 @@ grow_wlist(qgrp, qdir)
 **  WORKCMPF0 -- simple priority-only compare function.
 **
 **	Parameters:
-**		a -- the first argument.
-**		b -- the second argument.
+**		av -- the first argument.
+**		bv -- the second argument.
 **
 **	Returns:
-**		-1 if a < b
-**		 0 if a == b
-**		+1 if a > b
-**
+**		-1 if av < bv
+**		 0 if av == bv
+**		+1 if av > bv
 */
 
 static int
-workcmpf0(a, b)
-	register WORK *a;
-	register WORK *b;
+workcmpf0(av, bv)
+	const void *av;
+	const void *bv;
 {
-	long pa = a->w_pri;
-	long pb = b->w_pri;
+	long pa = ((WORK *)av)->w_pri;
+	long pb = ((WORK *)bv)->w_pri;
 
 	if (pa == pb)
 		return 0;
@@ -3236,22 +3307,23 @@ workcmpf0(a, b)
 **	Sorts on host name, lock status, and priority in that order.
 **
 **	Parameters:
-**		a -- the first argument.
-**		b -- the second argument.
+**		av -- the first argument.
+**		bv -- the second argument.
 **
 **	Returns:
-**		<0 if a < b
-**		 0 if a == b
-**		>0 if a > b
-**
+**		<0 if av < bv
+**		 0 if av == bv
+**		>0 if av > bv
 */
 
 static int
-workcmpf1(a, b)
-	register WORK *a;
-	register WORK *b;
+workcmpf1(av, bv)
+	const void *av;
+	const void *bv;
 {
 	int i;
+	WORK *a = (WORK *)av;
+	WORK *b = (WORK *)bv;
 
 	/* host name */
 	if (a->w_host != NULL && b->w_host == NULL)
@@ -3275,22 +3347,23 @@ workcmpf1(a, b)
 **	Sorts on lock status, host name, and priority in that order.
 **
 **	Parameters:
-**		a -- the first argument.
-**		b -- the second argument.
+**		av -- the first argument.
+**		bv -- the second argument.
 **
 **	Returns:
-**		<0 if a < b
-**		 0 if a == b
-**		>0 if a > b
-**
+**		<0 if av < bv
+**		 0 if av == bv
+**		>0 if av > bv
 */
 
 static int
-workcmpf2(a, b)
-	register WORK *a;
-	register WORK *b;
+workcmpf2(av, bv)
+	const void *av;
+	const void *bv;
 {
 	int i;
+	WORK *a = (WORK *)av;
+	WORK *b = (WORK *)bv;
 
 	/* lock status */
 	if (a->w_lock != b->w_lock)
@@ -3312,21 +3385,23 @@ workcmpf2(a, b)
 **  WORKCMPF3 -- simple submission-time-only compare function.
 **
 **	Parameters:
-**		a -- the first argument.
-**		b -- the second argument.
+**		av -- the first argument.
+**		bv -- the second argument.
 **
 **	Returns:
-**		-1 if a < b
-**		 0 if a == b
-**		+1 if a > b
-**
+**		-1 if av < bv
+**		 0 if av == bv
+**		+1 if av > bv
 */
 
 static int
-workcmpf3(a, b)
-	register WORK *a;
-	register WORK *b;
+workcmpf3(av, bv)
+	const void *av;
+	const void *bv;
 {
+	WORK *a = (WORK *)av;
+	WORK *b = (WORK *)bv;
+
 	if (a->w_ctime > b->w_ctime)
 		return 1;
 	else if (a->w_ctime < b->w_ctime)
@@ -3338,29 +3413,31 @@ workcmpf3(a, b)
 **  WORKCMPF4 -- compare based on file name
 **
 **	Parameters:
-**		a -- the first argument.
-**		b -- the second argument.
+**		av -- the first argument.
+**		bv -- the second argument.
 **
 **	Returns:
-**		-1 if a < b
-**		 0 if a == b
-**		+1 if a > b
-**
+**		-1 if av < bv
+**		 0 if av == bv
+**		+1 if av > bv
 */
 
 static int
-workcmpf4(a, b)
-	register WORK *a;
-	register WORK *b;
+workcmpf4(av, bv)
+	const void *av;
+	const void *bv;
 {
+	WORK *a = (WORK *)av;
+	WORK *b = (WORK *)bv;
+
 	return strcmp(a->w_name, b->w_name);
 }
 /*
 **  WORKCMPF5 -- compare based on assigned random number
 **
 **	Parameters:
-**		a -- the first argument.
-**		b -- the second argument.
+**		av -- the first argument.
+**		bv -- the second argument.
 **
 **	Returns:
 **		randomly 1/-1
@@ -3368,10 +3445,13 @@ workcmpf4(a, b)
 
 /* ARGSUSED0 */
 static int
-workcmpf5(a, b)
-	register WORK *a;
-	register WORK *b;
+workcmpf5(av, bv)
+	const void *av;
+	const void *bv;
 {
+	WORK *a = (WORK *)av;
+	WORK *b = (WORK *)bv;
+
 	if (strlen(a->w_name) < randi || strlen(b->w_name) < randi)
 		return -1;
 	return a->w_name[randi] - b->w_name[randi];
@@ -3380,21 +3460,23 @@ workcmpf5(a, b)
 **  WORKCMPF6 -- simple modification-time-only compare function.
 **
 **	Parameters:
-**		a -- the first argument.
-**		b -- the second argument.
+**		av -- the first argument.
+**		bv -- the second argument.
 **
 **	Returns:
-**		-1 if a < b
-**		 0 if a == b
-**		+1 if a > b
-**
+**		-1 if av < bv
+**		 0 if av == bv
+**		+1 if av > bv
 */
 
 static int
-workcmpf6(a, b)
-	register WORK *a;
-	register WORK *b;
+workcmpf6(av, bv)
+	const void *av;
+	const void *bv;
 {
+	WORK *a = (WORK *)av;
+	WORK *b = (WORK *)bv;
+
 	if (a->w_mtime > b->w_mtime)
 		return 1;
 	else if (a->w_mtime < b->w_mtime)
@@ -3409,22 +3491,23 @@ workcmpf6(a, b)
 **	Sorts on lock status, host name, and priority in that order.
 **
 **	Parameters:
-**		a -- the first argument.
-**		b -- the second argument.
+**		av -- the first argument.
+**		bv -- the second argument.
 **
 **	Returns:
-**		<0 if a < b
-**		 0 if a == b
-**		>0 if a > b
-**
+**		<0 if av < bv
+**		 0 if av == bv
+**		>0 if av > bv
 */
 
 static int
-workcmpf7(a, b)
-	register WORK *a;
-	register WORK *b;
+workcmpf7(av, bv)
+	const void *av;
+	const void *bv;
 {
 	int i;
+	WORK *a = (WORK *)av;
+	WORK *b = (WORK *)bv;
 
 	/* lock status */
 	if (a->w_lock != b->w_lock)
@@ -3564,7 +3647,7 @@ dowork(qgrp, qdir, id, forkflag, requeueflag, e)
 	SM_RPOOL_T *rpool;
 
 	if (tTd(40, 1))
-		sm_dprintf("dowork(%s/%s)\n", qid_printqueue(qgrp, qdir), id);
+		sm_dprintf("dowork(%s/%s), forkflag=%d\n", qid_printqueue(qgrp, qdir), id, forkflag);
 
 	/*
 	**  Fork for work.
@@ -3628,6 +3711,7 @@ dowork(qgrp, qdir, id, forkflag, requeueflag, e)
 	else
 	{
 		pid = 0;
+		maps_reset_chged("dowork");
 	}
 
 	if (pid == 0)
@@ -3700,7 +3784,12 @@ dowork(qgrp, qdir, id, forkflag, requeueflag, e)
 		eatheader(e, requeueflag, true);
 
 		if (requeueflag)
-			queueup(e, false, false);
+			queueup(e, QUP_FL_NONE);
+
+		if (tTd(40, 9))
+			sm_dprintf("dowork(%s/%s), forkflag=%d, pid=%d, CurRunners=%d\n",
+				qid_printqueue(qgrp, qdir), id, forkflag,
+				(int) CurrentPid, CurRunners);
 
 		/* do the delivery */
 		sendall(e, SM_DELIVER);
@@ -3862,6 +3951,7 @@ doworklist(el, forkflag, requeueflag)
 			 ei->e_quarmsg != NULL)
 			continue;
 
+		maps_reset_chged("doworklist");
 		rpool = sm_rpool_new_x(NULL);
 		clearenvelope(&e, true, rpool);
 		e.e_flags |= EF_QUEUERUN|EF_GLOBALERRS;
@@ -3884,7 +3974,7 @@ doworklist(el, forkflag, requeueflag)
 			eatheader(&e, requeueflag, true);
 
 			if (requeueflag)
-				queueup(&e, false, false);
+				queueup(&e, QUP_FL_NONE);
 
 			/* do the delivery */
 			sendall(&e, SM_DELIVER);
@@ -3978,7 +4068,7 @@ readqf(e, openonly)
 		if (tTd(40, 8))
 			sm_dprintf("%s: locked\n", e->e_id);
 		if (LogLevel > 19)
-			sm_syslog(LOG_DEBUG, e->e_id, "locked");
+			sm_syslog(LOG_DEBUG, e->e_id, "queueup: locked");
 		(void) sm_io_close(qfp, SM_TIME_DEFAULT);
 		RELEASE_QUEUE;
 		return false;
@@ -4020,7 +4110,7 @@ readqf(e, openonly)
 	    ST_INODE(st) != ST_INODE(stf) ||
 #if HAS_ST_GEN && 0		/* AFS returns garbage in st_gen */
 	    st.st_gen != stf.st_gen ||
-#endif /* HAS_ST_GEN && 0 */
+#endif
 	    st.st_uid != stf.st_uid ||
 	    st.st_gid != stf.st_gid ||
 	    st.st_size != stf.st_size)
@@ -4163,7 +4253,7 @@ readqf(e, openonly)
 #if _FFR_QUEUE_MACRO
 	macdefine(&e->e_macro, A_TEMP, macid("{queue}"),
 		  qid_printqueue(e->e_qgrp, e->e_qdir));
-#endif /* _FFR_QUEUE_MACRO */
+#endif
 	e->e_dfino = -1;
 	e->e_msgsize = -1;
 	while (bufsize = sizeof(buf),
@@ -4217,7 +4307,7 @@ readqf(e, openonly)
 				/* forbid queue groups in MSP? */
 				if (UseMSP)
 					goto hackattack;
-#endif /* _FFR_MSP_PARANOIA */
+#endif
 				for (qgrp = 0;
 				     qgrp < NumQueue && Queue[qgrp] != NULL;
 				     ++qgrp)
@@ -4285,6 +4375,12 @@ readqf(e, openonly)
 				  case 'w':	/* warning sent */
 					e->e_flags |= EF_WARNING;
 					break;
+
+#if USE_EAI
+				  case 'e':	/* message requires EAI */
+					e->e_smtputf8 = true;
+					break;
+#endif /* USE_EAI */
 				}
 			}
 			break;
@@ -4418,6 +4514,10 @@ readqf(e, openonly)
 						qflags |= QINTBCC;
 						break;
 
+					  case 'X':
+						qflags |= QMXSECURE;
+						break;
+
 					  case QDYNMAILFLG:
 						qflags |= QDYNMAILER;
 						break;
@@ -4431,6 +4531,7 @@ readqf(e, openonly)
 				qflags |= QPRIMARY;
 			macdefine(&e->e_macro, A_PERM, macid("{addr_type}"),
 				((qflags & QINTBCC) != 0) ? "e b" : "e r");
+/* XXX p must be [i] */
 			if (*p != '\0')
 				q = parseaddr(++p, NULLADDR, RF_COPYALL, '\0',
 						NULL, e, true);
@@ -4493,14 +4594,11 @@ readqf(e, openonly)
 
 		  case '$':		/* define macro */
 			{
-				char *p;
-
-				/* XXX elimate p? */
 				r = macid_parse(&bp[1], &ep);
 				if (r == 0)
 					break;
-				p = sm_rpool_strdup_x(e->e_rpool, ep);
-				macdefine(&e->e_macro, A_PERM, r, p);
+				macdefine(&e->e_macro, A_PERM, r,
+					sm_rpool_strdup_x(e->e_rpool, ep));
 			}
 			break;
 
@@ -4626,11 +4724,13 @@ readqf(e, openonly)
 static void prtstr __P((char *, int));
 
 #if _FFR_BOUNCE_QUEUE
-# define SKIP_BOUNCE_QUEUE	\
-		if (i == BounceQueue)	\
+# define IS_BOUNCE_QUEUE(i) ((i) == BounceQueue)
+# define SKIP_BOUNCE_QUEUE(i)	\
+		if (IS_BOUNCE_QUEUE(i))	\
 			continue;
 #else
-# define SKIP_BOUNCE_QUEUE
+# define IS_BOUNCE_QUEUE(i) false
+# define SKIP_BOUNCE_QUEUE(i)
 #endif
 
 static void
@@ -4696,7 +4796,7 @@ printnqe(out, prefix)
 	{
 		int j;
 
-		SKIP_BOUNCE_QUEUE
+		SKIP_BOUNCE_QUEUE(i)
 		k++;
 		for (j = 0; j < Queue[i]->qg_numqueues; j++)
 		{
@@ -4796,6 +4896,28 @@ printqueue()
 **		Prints a listing of the mail queue on the standard output.
 */
 
+#if USE_EAI
+# define PRINTADDR(addr, len)	\
+	do	\
+	{	\
+		if (smtputf8)	\
+		{	\
+			char xbuf[MAXNAME];	\
+			(void) dequote_internal_chars(addr, xbuf, sizeof(xbuf));\
+			if (utf8_valid(xbuf, strlen(xbuf)))	\
+			{	\
+				(void) sm_io_fprintf(smioout,	\
+					SM_TIME_DEFAULT,	\
+					"%.*s ", len, xbuf);	\
+				break;	\
+			}	\
+		}	\
+		prtstr(addr, len);	\
+	} while (0)
+#else
+# define PRINTADDR(addr, len)	prtstr(addr, len)
+#endif /* USE_EAI */
+
 int
 print_single_queue(qgrp, qdir)
 	int qgrp;
@@ -4837,7 +4959,7 @@ print_single_queue(qgrp, qdir)
 #ifdef NGROUPS_MAX
 		int n;
 		extern GIDSET_T InitialGidSet[NGROUPS_MAX];
-#endif /* NGROUPS_MAX */
+#endif
 
 		if (stat(qd, &st) < 0)
 		{
@@ -4894,7 +5016,7 @@ print_single_queue(qgrp, qdir)
 		(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 			")\n-----Q-ID----- --Size-- -Priority- ---Q-Time--- --------Sender/Recipient--------\n");
 	else
-		(void) sm_io_fprintf(smioout,  SM_TIME_DEFAULT,
+		(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 			")\n-----Q-ID----- --Size-- -----Q-Time----- ------------Sender/Recipient-----------\n");
 	for (w = WorkQ; w != NULL; w = w->w_next)
 	{
@@ -4905,8 +5027,11 @@ print_single_queue(qgrp, qdir)
 		int qfver;
 		char quarmsg[MAXLINE];
 		char statmsg[MAXLINE];
-		char bodytype[MAXNAME + 1];
+		char bodytype[MAXNAME + 1];	/* EAI:ok */
 		char qf[MAXPATHLEN];
+#if USE_EAI
+		bool smtputf8 = false;
+#endif
 
 		if (StopRequest)
 			stop_sendmail();
@@ -4956,11 +5081,7 @@ print_single_queue(qgrp, qdir)
 				if (stat(df, &st) >= 0)
 					dfsize = st.st_size;
 			}
-			if (e.e_lockfp != NULL)
-			{
-				(void) sm_io_close(e.e_lockfp, SM_TIME_DEFAULT);
-				e.e_lockfp = NULL;
-			}
+			SM_CLOSE_FP(e.e_lockfp);
 			clearenvelope(&e, false, e.e_rpool);
 			sm_rpool_free(e.e_rpool);
 		}
@@ -5027,7 +5148,7 @@ print_single_queue(qgrp, qdir)
 						bitset(EF_WARNING, flags)
 							? '+' : ' ',
 						ctime(&submittime) + 4);
-					prtstr(&buf[1], 78);
+					PRINTADDR(buf+1, 78);
 				}
 				else
 				{
@@ -5036,7 +5157,7 @@ print_single_queue(qgrp, qdir)
 						"%8ld %.16s ",
 						dfsize,
 						ctime(&submittime));
-					prtstr(&buf[1], 39);
+					PRINTADDR(buf+1, 39);
 				}
 
 				if (quarmsg[0] != '\0')
@@ -5087,14 +5208,14 @@ print_single_queue(qgrp, qdir)
 					(void) sm_io_fprintf(smioout,
 							SM_TIME_DEFAULT,
 							"\n\t\t\t\t\t\t");
-					prtstr(p, 71);
+					PRINTADDR(p, 71);
 				}
 				else
 				{
 					(void) sm_io_fprintf(smioout,
 							SM_TIME_DEFAULT,
 							"\n\t\t\t\t\t ");
-					prtstr(p, 38);
+					PRINTADDR(p, 38);
 				}
 				if (Verbose && statmsg[0] != '\0')
 				{
@@ -5115,6 +5236,11 @@ print_single_queue(qgrp, qdir)
 				{
 					switch (*p)
 					{
+#if USE_EAI
+					  case 'e':
+						smtputf8 = true;
+						break;
+#endif /* USE_EAI */
 					  case 'w':
 						flags |= EF_WARNING;
 						break;
@@ -5432,8 +5558,12 @@ assign_queueid(e)
 	idbuf[5] = QueueIdChars[tm->tm_sec % QIC_LEN_R];
 	idbuf[6] = QueueIdChars[seq / QIC_LEN];
 	idbuf[7] = QueueIdChars[seq % QIC_LEN];
-	(void) sm_snprintf(&idbuf[8], sizeof(idbuf) - 8, "%06d",
-			   (int) LastQueuePid);
+	if (tTd(78, 100))
+		(void) sm_snprintf(&idbuf[8], sizeof(idbuf) - 8, "%07d",
+				   (int) LastQueuePid);
+	else
+		(void) sm_snprintf(&idbuf[8], sizeof(idbuf) - 8, "%06d",
+				   (int) LastQueuePid);
 	e->e_id = sm_rpool_strdup_x(e->e_rpool, idbuf);
 	macdefine(&e->e_macro, A_PERM, 'i', e->e_id);
 #if 0
@@ -5448,7 +5578,7 @@ assign_queueid(e)
 
 	if (tTd(7, 1))
 		sm_dprintf("assign_queueid: assigned id %s, e=%p\n",
-			e->e_id, e);
+			e->e_id, (void *)e);
 	if (LogLevel > 93)
 		sm_syslog(LOG_DEBUG, e->e_id, "assigned id");
 }
@@ -5502,11 +5632,8 @@ unlockqueue(e)
 		sm_dprintf("unlockqueue(%s)\n",
 			e->e_id == NULL ? "NOQUEUE" : e->e_id);
 
-
 	/* if there is a lock file in the envelope, close it */
-	if (e->e_lockfp != NULL)
-		(void) sm_io_close(e->e_lockfp, SM_TIME_DEFAULT);
-	e->e_lockfp = NULL;
+	SM_CLOSE_FP(e->e_lockfp);
 
 	/* don't create a queue id if we don't already have one */
 	if (e->e_id == NULL)
@@ -5549,7 +5676,7 @@ setctluser(user, qfver, e)
 	**  See if this clears our concept of controlling user.
 	*/
 
-	if (user == NULL || *user == '\0')
+	if (SM_IS_EMPTY(user))
 		return NULL;
 
 	/*
@@ -5633,7 +5760,7 @@ loseqfile(e, why)
 	if (sm_strlcpy(buf, p, sizeof(buf)) >= sizeof(buf))
 		return;
 	if (!bitset(EF_INQUEUE, e->e_flags))
-		queueup(e, false, true);
+		queueup(e, QUP_FL_MSYNC);
 	else if (QueueMode == QM_LOST)
 		loseit = false;
 
@@ -5648,11 +5775,7 @@ loseqfile(e, why)
 			sm_syslog(LOG_ALERT, e->e_id,
 				  "Losing %s: %s", buf, why);
 	}
-	if (e->e_dfp != NULL)
-	{
-		(void) sm_io_close(e->e_dfp, SM_TIME_DEFAULT);
-		e->e_dfp = NULL;
-	}
+	SM_CLOSE_FP(e->e_dfp);
 	e->e_flags &= ~EF_HAS_DF;
 }
 /*
@@ -5755,7 +5878,7 @@ qid_printqueue(qgrp, qdir)
 **		fsize -- file size in bytes
 **		e -- envelope, or NULL
 **
-**	Result:
+**	Returns:
 **		NOQDIR if no queue directory in qg has enough free space to
 **		hold a file of size 'fsize', otherwise the index of
 **		a randomly selected queue directory which resides on a
@@ -5787,7 +5910,7 @@ pickqdir(qg, fsize, e)
 #if _FFR_TESTS
 	if (tTd(4, 101))
 		return NOQDIR;
-#endif /* _FFR_TESTS */
+#endif
 	if (MinBlocksFree <= 0 && fsize <= 0)
 		return qdir;
 
@@ -5963,9 +6086,9 @@ chkqdir(name, sff)
 		return false;
 #if HASLSTAT
 	if (lstat(name, &statb) < 0)
-#else /* HASLSTAT */
+#else
 	if (stat(name, &statb) < 0)
-#endif /* HASLSTAT */
+#endif
 	{
 		if (tTd(41, 2))
 			sm_dprintf("chkqdir: stat(\"%s\"): %s\n",
@@ -6081,7 +6204,7 @@ multiqueue_cache(basedir, blen, qg, qn, phash)
 	sff |= SFF_SAFEDIRPATH|SFF_NOWWFILES;
 	if (!UseMSP)
 		sff |= SFF_NOGWFILES;
-#endif /* _FFR_CHK_QUEUE */
+#endif
 
 	if (!SM_IS_DIR_START(qg->qg_qdir))
 	{
@@ -6266,7 +6389,6 @@ multiqueue_cache(basedir, blen, qg, qn, phash)
 		qg->qg_qpaths[qg->qg_numqueues].qp_subdirs |= flag;	\
 	else
 
-
 			CHKRSUBDIR("qf", QP_SUBQF);
 			CHKRSUBDIR("df", QP_SUBDF);
 			CHKRSUBDIR("xf", QP_SUBXF);
@@ -6288,7 +6410,7 @@ multiqueue_cache(basedir, blen, qg, qn, phash)
 #if SM_CONF_SHM
 			qg->qg_qpaths[qg->qg_numqueues].qp_idx = qn;
 			*phash = hash_q(relpath, *phash);
-#endif /* SM_CONF_SHM */
+#endif
 			qg->qg_numqueues++;
 			++qn;
 			slotsleft--;
@@ -6345,7 +6467,7 @@ multiqueue_cache(basedir, blen, qg, qn, phash)
 #if SM_CONF_SHM
 		qg->qg_qpaths[0].qp_idx = qn;
 		*phash = hash_q(qg->qg_qpaths[0].qp_name, *phash);
-#endif /* SM_CONF_SHM */
+#endif
 		++qn;
 	}
 	return qn;
@@ -6625,12 +6747,25 @@ disk_status(out, prefix)
 **		none.
 */
 
-#if _FFR_USE_SEM_LOCKING
-#if SM_CONF_SEM
+# if _FFR_USE_SEM_LOCKING && SM_CONF_SEM
 static int SemId = -1;		/* Semaphore Id */
 int SemKey = SM_SEM_KEY;
-#endif /* SM_CONF_SEM */
-#endif /* _FFR_USE_SEM_LOCKING */
+#  define SEM_LOCK(r)	\
+	do	\
+	{	\
+		if (SemId >= 0)	\
+			r = sm_sem_acq(SemId, 0, 1);	\
+	} while (0)
+#  define SEM_UNLOCK(r)	\
+	do	\
+	{	\
+		if (SemId >= 0 && r >= 0)	\
+			r = sm_sem_rel(SemId, 0, 1);	\
+	} while (0)
+# else /* _FFR_USE_SEM_LOCKING && SM_CONF_SEM */
+#  define SEM_LOCK(r)
+#  define SEM_UNLOCK(r)
+# endif /* _FFR_USE_SEM_LOCKING && SM_CONF_SEM */
 
 static void init_sem __P((bool));
 
@@ -6638,8 +6773,8 @@ static void
 init_sem(owner)
 	bool owner;
 {
-#if _FFR_USE_SEM_LOCKING
-#if SM_CONF_SEM
+# if _FFR_USE_SEM_LOCKING
+#  if SM_CONF_SEM
 	SemId = sm_sem_start(SemKey, 1, 0, owner);
 	if (SemId < 0)
 	{
@@ -6658,8 +6793,8 @@ init_sem(owner)
 				"key=%ld, sm_semsetowner=%d, RunAsUid=%ld, RunAsGid=%ld",
 				(long) SemKey, r, (long) RunAsUid, (long) RunAsGid);
 	}
-#endif /* SM_CONF_SEM */
-#endif /* _FFR_USE_SEM_LOCKING */
+#  endif /* SM_CONF_SEM */
+# endif /* _FFR_USE_SEM_LOCKING */
 	return;
 }
 
@@ -6679,14 +6814,121 @@ static void
 stop_sem(owner)
 	bool owner;
 {
-#if _FFR_USE_SEM_LOCKING
-#if SM_CONF_SEM
+# if _FFR_USE_SEM_LOCKING
+#  if SM_CONF_SEM
 	if (owner && SemId >= 0)
 		sm_sem_stop(SemId);
-#endif /* SM_CONF_SEM */
-#endif /* _FFR_USE_SEM_LOCKING */
+#  endif
+# endif /* _FFR_USE_SEM_LOCKING */
 	return;
 }
+
+# if _FFR_OCC
+/*
+**  Todo: call occ_close()
+**  when closing a connection to decrease #open connections (and rate!)
+**  (currently done as hack in deliver())
+**  must also be done if connection couldn't be opened (see daemon.c: OCC_CLOSE)
+*/
+
+/*
+**  OCC_EXCEEDED -- is an outgoing connection limit exceeded?
+**
+**	Parameters:
+**		e -- envelope
+**		mci -- mail connection information
+**		host -- name of host
+**		addr -- address of host
+**
+**	Returns:
+**		true iff an outgoing connection limit is exceeded
+*/
+
+bool
+occ_exceeded(e, mci, host, addr)
+	ENVELOPE *e;
+	MCI *mci;
+	const char *host;
+	SOCKADDR *addr;
+{
+	time_t now;
+	bool exc;
+	int r, ratelimit, conclimit;
+	char *limit; /* allocated from e_rpool by rscheck(), no need to free() */
+
+/* if necessary, some error checking for a number could be done here */
+#define STR2INT(r, limit, val)	\
+	do \
+	{	\
+		if ((r) == EX_OK && (limit) != NULL)	\
+			(val) = atoi((limit));	\
+	} while (0);
+
+	if (occ == NULL || e == NULL)
+		return false;
+	ratelimit = conclimit = 0;
+	limit = NULL;
+	r = rscheck("oc_rate", host, anynet_ntoa(addr), e, RSF_ADDR,
+		12, NULL, NOQID, NULL, &limit);
+	STR2INT(r, limit, ratelimit);
+	limit = NULL;
+	r = rscheck("oc_conc", host, anynet_ntoa(addr), e, RSF_ADDR,
+		12, NULL, NOQID, NULL, &limit);
+	STR2INT(r, limit, conclimit);
+	now = curtime();
+
+	/* lock occ: lock entire shared memory segment */
+	SEM_LOCK(r);
+	exc = (bool) conn_limits(e, now, addr, SM_CLFL_EXC, occ, ratelimit,
+				conclimit);
+	SEM_UNLOCK(r);
+	if (!exc && mci != NULL)
+		mci->mci_flags |= MCIF_OCC_INCR;
+	return exc;
+}
+
+/*
+**  OCC_CLOSE -- "close" an outgoing connection: update connection status
+**
+**	Parameters:
+**		e -- envelope
+**		mci -- mail connection information
+**		host -- name of host
+**		addr -- address of host
+**
+**	Returns:
+**		true after successful update
+*/
+
+bool
+occ_close(e, mci, host, addr)
+	ENVELOPE *e;
+	MCI *mci;
+	const char *host;
+	SOCKADDR *addr;
+{
+	time_t now;
+#  if _FFR_USE_SEM_LOCKING && SM_CONF_SEM
+	int r;
+#  endif
+
+	if (occ == NULL || e == NULL)
+		return false;
+	if (mci == NULL || mci->mci_state == MCIS_CLOSED ||
+	    bitset(MCIF_CACHED, mci->mci_flags) ||
+	    !bitset(MCIF_OCC_INCR, mci->mci_flags))
+		return false;
+	mci->mci_flags &= ~MCIF_OCC_INCR;
+
+	now = curtime();
+
+	/* lock occ: lock entire shared memory segment */
+	SEM_LOCK(r);
+	(void) conn_limits(e, now, addr, SM_CLFL_EXC, occ, -1, -1);
+	SEM_UNLOCK(r);
+	return true;
+}
+# endif /* _FFR_OCC */
 
 /*
 **  UPD_QS -- update information about queue when adding/deleting an entry
@@ -6717,7 +6959,7 @@ upd_qs(e, count, space, where)
 	int idx;
 # if _FFR_USE_SEM_LOCKING
 	int r;
-# endif /* _FFR_USE_SEM_LOCKING */
+# endif
 	long s;
 
 	if (ShmId == SM_SHM_NO_ID || e == NULL)
@@ -6732,15 +6974,9 @@ upd_qs(e, count, space, where)
 	/* XXX in theory this needs to be protected with a mutex */
 	if (QSHM_ENTRIES(idx) >= 0 && count != 0)
 	{
-# if _FFR_USE_SEM_LOCKING
-		if (SemId >= 0)
-			r = sm_sem_acq(SemId, 0, 1);
-# endif /* _FFR_USE_SEM_LOCKING */
+		SEM_LOCK(r);
 		QSHM_ENTRIES(idx) += count;
-# if _FFR_USE_SEM_LOCKING
-		if (SemId >= 0 && r >= 0)
-			r = sm_sem_rel(SemId, 0, 1);
-# endif /* _FFR_USE_SEM_LOCKING */
+		SEM_UNLOCK(r);
 	}
 
 	fidx = Queue[e->e_qgrp]->qg_qpaths[e->e_qdir].qp_fsysidx;
@@ -6791,7 +7027,7 @@ write_key_file(keypath, key)
 	SM_FILE_T *keyf;
 
 	ok = false;
-	if (keypath == NULL || *keypath == '\0')
+	if (SM_IS_EMPTY(keypath))
 		return ok;
 	sff = SFF_NOLINK|SFF_ROOTOK|SFF_REGONLY|SFF_CREAT;
 	if (TrustedUid != 0 && RealUid == TrustedUid)
@@ -6806,7 +7042,7 @@ write_key_file(keypath, key)
 	{
 		if (geteuid() == 0 && RunAsUid != 0)
 		{
-#  if HASFCHOWN
+# if HASFCHOWN
 			int fd;
 
 			fd = keyf->f_file;
@@ -6818,7 +7054,7 @@ write_key_file(keypath, key)
 					  "ownership change on %s to %ld failed: %s",
 					  keypath, (long) RunAsUid, sm_errstring(err));
 			}
-#  endif /* HASFCHOWN */
+# endif /* HASFCHOWN */
 		}
 		ok = sm_io_fprintf(keyf, SM_TIME_DEFAULT, "%ld\n", key) !=
 		     SM_IO_EOF;
@@ -6847,7 +7083,7 @@ read_key_file(keypath, key)
 	long sff, n;
 	SM_FILE_T *keyf;
 
-	if (keypath == NULL || *keypath == '\0')
+	if (SM_IS_EMPTY(keypath))
 		return key;
 	sff = SFF_NOLINK|SFF_ROOTOK|SFF_REGONLY;
 	if (RealUid == 0 || (TrustedUid != 0 && RealUid == TrustedUid))
@@ -7007,12 +7243,18 @@ init_shm(qn, owner, hash)
 		QShm = (QUEUE_SHM_T *) OFF_QUEUE_SHM(Pshm);
 		PRSATmpCnt = (int *) OFF_RSA_TMP_CNT(Pshm);
 		*PRSATmpCnt = 0;
+# if _FFR_OCC
+		occ = (CHash_T *) OFF_OCC_SHM(Pshm);
+# endif
 		if (owner)
 		{
 			/* initialize values in shared memory */
 			NumFileSys = 0;
 			for (i = 0; i < qn; i++)
 				QShm[i].qs_entries = -1;
+# if _FFR_OCC
+			memset(occ, 0, OCC_SIZE);
+# endif
 		}
 		init_sem(owner);
 		return;
@@ -7027,7 +7269,6 @@ init_shm(qn, owner, hash)
 	}
 }
 #endif /* SM_CONF_SHM */
-
 
 /*
 **  SETUP_QUEUES -- set up all queue groups
@@ -7068,7 +7309,7 @@ setup_queues(owner)
 	/* Provide space for trailing '/' */
 	if (len >= sizeof(basedir) - 1)
 	{
-		syserr("QueueDirectory: path too long: %d,  max %d",
+		syserr("QueueDirectory: path too long: %d, max %d",
 			len, (int) sizeof(basedir) - 1);
 		ExitStat = EX_CONFIG;
 		return;
@@ -7120,14 +7361,13 @@ setup_queues(owner)
 	}
 #if SM_CONF_SHM
 	hashval = hash_q(basedir, hashval);
-#endif /* SM_CONF_SHM */
+#endif
 
 	/* initialize for queue runs */
 	DoQueueRun = false;
 	now = curtime();
 	for (i = 0; i < NumQueue && Queue[i] != NULL; i++)
 		Queue[i]->qg_nextrun = now;
-
 
 	if (UseMSP && OpMode != MD_TEST)
 	{
@@ -7163,7 +7403,7 @@ setup_queues(owner)
 #if _FFR_MSP_PARANOIA
 			syserr("dangerous permissions=%o on queue directory %s",
 				(unsigned int) st.st_mode, basedir);
-#else /* _FFR_MSP_PARANOIA */
+#else
 			if (LogLevel > 0)
 				sm_syslog(LOG_ERR, NOQID,
 					  "dangerous permissions=%o on queue directory %s",
@@ -7173,7 +7413,7 @@ setup_queues(owner)
 #if _FFR_MSP_PARANOIA
 		if (NumQueue > 1)
 			syserr("can not use multiple queues for MSP");
-#endif /* _FFR_MSP_PARANOIA */
+#endif
 	}
 
 	/* initial number of queue directories */
@@ -7279,7 +7519,7 @@ set_def_queueval(qg, all)
 		qg->qg_qdir = QueueDir;
 #if _FFR_QUEUE_GROUP_SORTORDER
 	qg->qg_sortorder = QueueSortOrder;
-#endif /* _FFR_QUEUE_GROUP_SORTORDER */
+#endif
 	qg->qg_maxqrun = all ? MaxRunnersPerQueue : -1;
 	qg->qg_nice = NiceQueueRun;
 }
@@ -7331,7 +7571,7 @@ makequeue(line, qdef)
 
 	/* collect the queue name */
 	for (p = line;
-	     *p != '\0' && *p != ',' && !(isascii(*p) && isspace(*p));
+	     *p != '\0' && *p != ',' && !(SM_ISSPACE(*p));
 	     p++)
 		continue;
 	if (*p != '\0')
@@ -7346,8 +7586,7 @@ makequeue(line, qdef)
 	{
 		auto char *delimptr;
 
-		while (*p != '\0' &&
-		       (*p == ',' || (isascii(*p) && isspace(*p))))
+		while (*p != '\0' && (*p == ',' || (SM_ISSPACE(*p))))
 			p++;
 
 		/* p now points to field code */
@@ -7359,7 +7598,7 @@ makequeue(line, qdef)
 			syserr("queue %s: `=' expected", qg->qg_name);
 			return;
 		}
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 
 		/* p now points to the field body */
@@ -7378,7 +7617,7 @@ makequeue(line, qdef)
 
 		  case 'F':		/* flags */
 			for (; *p != '\0'; p++)
-				if (!(isascii(*p) && isspace(*p)))
+				if (!(SM_ISSPACE(*p)))
 					setbitn(*p, qg->qg_flags);
 			break;
 
@@ -7500,7 +7739,7 @@ makequeue(line, qdef)
 
 	if (qg->qg_qdir == NULL)
 	{
-		if (QueueDir == NULL || *QueueDir == '\0')
+		if (SM_IS_EMPTY(QueueDir))
 		{
 			syserr("QueueDir must be defined before queue groups");
 			return;
@@ -7627,7 +7866,7 @@ cmpidx(a, b)
 **  result in more than one queue group per work group. In such a case
 **  the number of running queue groups in that work group will have no
 **  more than the work group maximum number of runners (a "fair" portion
-**  of MaxQueueRunners). All queue groups within a work group will get a
+**  of MaxQueueRun). All queue groups within a work group will get a
 **  chance at running.
 **
 **	Parameters:
@@ -7685,13 +7924,17 @@ makeworkgroups()
 	{
 		si[i].sg_maxqrun = Queue[i]->qg_maxqrun;
 		si[i].sg_idx = i;
+
+		/* Hack to make sure BounceQueue ends up last */
+		if (IS_BOUNCE_QUEUE(i))
+			si[i].sg_maxqrun = INT_MIN;
 	}
 	qsort(si, NumQueue, sizeof(si[0]), cmpidx);
 
 	NumWorkGroups = 0;
 	for (i = 0; i < NumQueue; i++)
 	{
-		SKIP_BOUNCE_QUEUE
+		SKIP_BOUNCE_QUEUE(i)
 		total_runners += si[i].sg_maxqrun;
 		if (MaxQueueChildren <= 0 || total_runners <= MaxQueueChildren)
 			NumWorkGroups++;
@@ -7717,7 +7960,11 @@ makeworkgroups()
 	dir = 1;
 	for (i = 0; i < NumQueue; i++)
 	{
-		SKIP_BOUNCE_QUEUE
+		h = si[i].sg_idx;
+		if (tTd(41, 49))
+			sm_dprintf("sortqg: i=%d, j=%d, h=%d, runners=%d, skip=%d\n",
+				i, j, h, Queue[h]->qg_maxqrun, IS_BOUNCE_QUEUE(h));
+		SKIP_BOUNCE_QUEUE(h);
 
 		/* a to-and-fro packing scheme, continue from last position */
 		if (j >= NumWorkGroups)
@@ -7745,7 +7992,6 @@ makeworkgroups()
 				      (WorkGrp[j].wg_numqgrp + 1)));
 		}
 
-		h = si[i].sg_idx;
 		WorkGrp[j].wg_qgs[WorkGrp[j].wg_numqgrp] = Queue[h];
 		WorkGrp[j].wg_numqgrp++;
 		WorkGrp[j].wg_runners += Queue[h]->qg_maxqrun;
@@ -7782,6 +8028,9 @@ makeworkgroups()
 				sm_dprintf("%s, ",
 					WorkGrp[i].wg_qgs[j]->qg_name);
 			}
+			if (tTd(41, 12))
+				sm_dprintf("lowqintvl=%d",
+					(int) WorkGrp[i].wg_lowqintvl);
 			sm_dprintf("\n");
 		}
 	}
@@ -7803,7 +8052,7 @@ makeworkgroups()
 **		old -- old envelope.
 **		new -- new envelope.
 **
-**	Results:
+**	Returns:
 **		Returns true on success, false on failure.
 **
 **	Side Effects:
@@ -7829,7 +8078,7 @@ dup_df(old, new)
 		**  and a bounce mail is sent that is split.
 		*/
 
-		queueup(old, false, true);
+		queueup(old, QUP_FL_MSYNC);
 	}
 	SM_REQUIRE(ISVALIDQGRP(old->e_qgrp) && ISVALIDQDIR(old->e_qdir));
 	SM_REQUIRE(ISVALIDQGRP(new->e_qgrp) && ISVALIDQDIR(new->e_qdir));
@@ -7905,7 +8154,7 @@ dup_df(old, new)
 **		qgrp -- index of queue group.
 **		qdir -- queue directory.
 **
-**	Results:
+**	Returns:
 **		new envelope.
 **
 */
@@ -7976,7 +8225,7 @@ split_env(e, sendqueue, qgrp, qdir)
 **	Parameters:
 **		e -- envelope.
 **
-**	Results:
+**	Returns:
 **		SM_SPLIT_FAIL on failure
 **		SM_SPLIT_NONE if no splitting occurred,
 **		or 1 + the number of additional envelopes created.
@@ -8143,7 +8392,7 @@ split_across_queue_groups(e)
 		es = splits[i];
 #if 0
 		es->e_qdir = pickqdir(Queue[es->e_qgrp], es->e_msgsize, es);
-#endif /* 0 */
+#endif
 		if (!setnewqueue(es))
 			goto failure;
 	}
@@ -8199,7 +8448,7 @@ split_across_queue_groups(e)
 **	Parameters:
 **		e -- envelope.
 **
-**	Results:
+**	Returns:
 **		SM_SPLIT_FAIL on failure
 **		SM_SPLIT_NONE if no splitting occurred,
 **		or 1 + the number of additional envelopes created.
@@ -8391,7 +8640,7 @@ split_within_queue(e)
 **	Parameters:
 **		e -- envelope.
 **
-**	Results:
+**	Returns:
 **		Returns true on success, false on failure.
 **
 **	Side Effects:
@@ -8433,6 +8682,7 @@ split_by_recipient(e)
 		if (split_within_queue(ee) == SM_SPLIT_FAIL)
 		{
 			e->e_sibling = firstsibling;
+			SM_FREE(lsplits);
 			return false;
 		}
 		ee->e_flags |= EF_SPLIT;
@@ -8447,8 +8697,7 @@ split_by_recipient(e)
 				if (p == NULL)
 				{
 					/* let's try to get this done */
-					sm_free(lsplits);
-					lsplits = NULL;
+					SM_FREE(lsplits);
 				}
 				else
 					lsplits = p;
@@ -8470,7 +8719,7 @@ split_by_recipient(e)
 	{
 		sm_syslog(LOG_NOTICE, e->e_id, "split: count=%d, id%s=%s",
 			  n - 1, n > 2 ? "s" : "", lsplits);
-		sm_free(lsplits);
+		SM_FREE(lsplits);
 	}
 	split = split_within_queue(e) != SM_SPLIT_FAIL;
 	if (split)
@@ -8489,7 +8738,7 @@ split_by_recipient(e)
 **		e -- envelope information for the item
 **		reason -- quarantine reason, NULL means unquarantine.
 **
-**	Results:
+**	Returns:
 **		true if item changed, false otherwise
 **
 **	Side Effects:
@@ -8722,7 +8971,6 @@ quarantine_queue_item(qgrp, qdir, e, reason)
 		failing = true;
 	}
 
-
 	/* Figure out the new filename */
 	newtype = (reason == NULL ? NORMQF_LETTER : QUARQF_LETTER);
 	if (oldtype == newtype)
@@ -8848,7 +9096,7 @@ quarantine_queue_item(qgrp, qdir, e, reason)
 **		reason -- quarantine reason, "." means unquarantine.
 **		qgrplimit -- limit to single queue group unless NOQGRP
 **
-**	Results:
+**	Returns:
 **		none.
 **
 **	Side Effects:
@@ -8869,7 +9117,7 @@ quarantine_queue(reason, qgrplimit)
 
 	if (reason != NULL)
 	{
-		/* clean it */
+		/* clean it; leak does not matter: one time invocation */
 		reason = newstr(denlstring(reason, true, true));
 	}
 
@@ -8916,7 +9164,7 @@ quarantine_queue(reason, qgrplimit)
 				if (StopRequest)
 					stop_sendmail();
 
-				/* setup envelope */
+				/* set up envelope */
 				clearenvelope(&e, true, sm_rpool_new_x(NULL));
 				e.e_id = WorkList[i].w_name + 2;
 				e.e_qgrp = qgrp;

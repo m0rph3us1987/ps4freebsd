@@ -25,9 +25,6 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/ioctl.h>
 #include <sys/linker.h>
@@ -66,12 +63,12 @@ __FBSDID("$FreeBSD$");
 /* Global defs */
 #ifdef DEBUG
 #define	syslog(e, s)	fprintf(stderr,(s))
-int	debug = 1;
+static int	debug = 1;
 #else
-int	debug = 0;
+static int	debug = 0;
 #endif
 
-pid_t children;
+static pid_t	children;
 
 static void	nonfs(int);
 static void	reapchild(int);
@@ -101,13 +98,14 @@ main(int argc, char *argv[])
 	struct nfsd_nfscbd_args nfscbdargs2;
 	struct sockaddr_in inetaddr, inetpeer;
 	fd_set ready, sockbits;
-	int ch, connect_type_cnt, len, maxsock, msgsock, error;
+	int ch, connect_type_cnt, maxsock, msgsock, error;
 	int nfssvc_flag, on, sock, tcpsock, ret, mustfreeai = 0;
 	char *cp, princname[128];
 	char myname[MAXHOSTNAMELEN], *myfqdnname = NULL;
 	struct addrinfo *aip, hints;
 	pid_t pid;
 	short myport = NFSV4_CBPORT;
+	socklen_t len;
 
 	if (modfind("nfscl") < 0) {
 		/* Not present in kernel, try loading it */
@@ -177,7 +175,7 @@ main(int argc, char *argv[])
 		default:
 		case '?':
 			usage();
-		};
+		}
 	argv += optind;
 	argc -= optind;
 

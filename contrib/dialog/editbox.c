@@ -1,12 +1,13 @@
 /*
- *  $Id: editbox.c,v 1.55 2011/06/21 00:10:46 tom Exp $
+ *  $Id: editbox.c,v 1.80 2020/11/23 00:27:21 tom Exp $
  *
  *  editbox.c -- implements the edit box
  *
- *  Copyright 2007-2010,2011 Thomas E. Dickey
+ *  Copyright 2007-2019,2020 Thomas E. Dickey
  *
  *  This program is free software; you can redistribute it and/or modify
  *  it under the terms of the GNU Lesser General Public License, version 2.1
+ *  as published by the Free Software Foundation.
  *
  *  This program is distributed in the hope that it will be useful, but
  *  WITHOUT ANY WARRANTY; without even the implied warranty of
@@ -43,9 +44,10 @@ grow_list(char ***list, int *have, int want)
 	(*list) = dlg_realloc(char *, need, *list);
 	if ((*list) == 0) {
 	    fail_list();
-	}
-	while (++last < need) {
-	    (*list)[last] = 0;
+	} else {
+	    while (++last < need) {
+		(*list)[last] = 0;
+	    }
 	}
     }
 }
@@ -53,11 +55,8 @@ grow_list(char ***list, int *have, int want)
 static void
 load_list(const char *file, char ***list, int *rows)
 {
-    FILE *fp;
     char *blob = 0;
     struct stat sb;
-    unsigned n, pass;
-    unsigned need;
     size_t size;
 
     *list = 0;
@@ -68,45 +67,59 @@ load_list(const char *file, char ***list, int *rows)
 	dlg_exiterr("Not a file: %s", file);
 
     size = (size_t) sb.st_size;
-    if ((blob = dlg_malloc(char, size + 1)) == 0)
-	  fail_list();
-    blob[size] = '\0';
+    if ((blob = dlg_malloc(char, size + 2)) == 0) {
+	fail_list();
+    } else {
+	FILE *fp;
+	unsigned n, pass;
 
-    if ((fp = fopen(file, "r")) == 0)
-	dlg_exiterr("Cannot open: %s", file);
-    size = fread(blob, sizeof(char), size, fp);
-    fclose(fp);
+	blob[size] = '\0';
 
-    for (pass = 0; pass < 2; ++pass) {
-	int first = TRUE;
-	need = 0;
-	for (n = 0; n < size; ++n) {
-	    if (first && pass) {
-		(*list)[need] = blob + n;
-		first = FALSE;
-	    }
-	    if (blob[n] == '\n') {
-		first = TRUE;
-		++need;
-		if (pass)
-		    blob[n] = '\0';
-	    }
+	if ((fp = fopen(file, "r")) == 0)
+	    dlg_exiterr("Cannot open: %s", file);
+	size = fread(blob, sizeof(char), size, fp);
+	fclose(fp);
+
+	/*
+	 * If the file is not empty, ensure that it ends with a newline.
+	 */
+	if (size != 0 && blob[size - 1] != '\n') {
+	    blob[++size - 1] = '\n';
+	    blob[size] = '\0';
 	}
-	if (pass) {
-	    if (need == 0) {
-		(*list)[0] = dlg_strclone("");
-		(*list)[1] = 0;
-	    } else {
-		for (n = 0; n < need; ++n) {
-		    (*list)[n] = dlg_strclone((*list)[n]);
+
+	for (pass = 0; pass < 2; ++pass) {
+	    int first = TRUE;
+	    unsigned need = 0;
+
+	    for (n = 0; n < size; ++n) {
+		if (first && pass) {
+		    (*list)[need] = blob + n;
+		    first = FALSE;
 		}
-		(*list)[need] = 0;
+		if (blob[n] == '\n') {
+		    first = TRUE;
+		    ++need;
+		    if (pass)
+			blob[n] = '\0';
+		}
 	    }
-	} else {
-	    grow_list(list, rows, (int) need + 1);
+	    if (pass) {
+		if (need == 0) {
+		    (*list)[0] = dlg_strclone("");
+		    (*list)[1] = 0;
+		} else {
+		    for (n = 0; n < need; ++n) {
+			(*list)[n] = dlg_strclone((*list)[n]);
+		    }
+		    (*list)[need] = 0;
+		}
+	    } else {
+		grow_list(list, rows, (int) need + 1);
+	    }
 	}
+	free(blob);
     }
-    free(blob);
 }
 
 static void
@@ -262,7 +275,8 @@ col_to_chr_offset(const char *text, int col)
     return result;
 }
 
-#define SCROLL_TO(target) show_all = scroll_to(pagesize, listsize, &base_row, &thisrow, target)
+#define Scroll_To(target) scroll_to(pagesize, listsize, &base_row, &thisrow, target)
+#define SCROLL_TO(target) show_all = Scroll_To(target)
 
 #define PREV_ROW (*list)[thisrow - 1]
 #define THIS_ROW (*list)[thisrow]
@@ -274,9 +288,10 @@ static int
 widest_line(char **list)
 {
     int result = MAX_LEN;
-    char *value;
 
     if (list != 0) {
+	char *value;
+
 	while ((value = *list++) != 0) {
 	    int check = (int) strlen(value);
 	    if (check > result)
@@ -315,6 +330,7 @@ dlg_editbox(const char *title,
 	HELPKEY_BINDINGS,
 	ENTERKEY_BINDINGS,
 	NAVIGATE_BINDINGS,
+	TOGGLEKEY_BINDINGS,
 	END_KEYS_BINDING
     };
     static DLG_KEYS_BINDING binding2[] = {
@@ -322,6 +338,7 @@ dlg_editbox(const char *title,
 	HELPKEY_BINDINGS,
 	ENTERKEY_BINDINGS,
 	NAVIGATE_BINDINGS,
+	/* no TOGGLEKEY_BINDINGS, since that includes space... */
 	END_KEYS_BINDING
     };
     /* *INDENT-ON* */
@@ -342,13 +359,20 @@ dlg_editbox(const char *title,
     int result = DLG_EXIT_UNKNOWN;
     int state;
     size_t max_len = (size_t) dlg_max_input(widest_line(*list));
-    char *input, *buffer;
-    bool show_all, show_one, was_mouse;
+    char *buffer;
+    bool show_all, show_one;
+    bool first_trace = TRUE;
     WINDOW *dialog;
     WINDOW *editing;
     DIALOG_VARS save_vars;
     const char **buttons = dlg_ok_labels();
     int mincols = (3 * COLS / 4);
+
+    DLG_TRACE(("# editbox args:\n"));
+    DLG_TRACE2S("title", title);
+    /* FIXME dump the rows & list */
+    DLG_TRACE2N("height", height);
+    DLG_TRACE2N("width", width);
 
     dlg_save_vars(&save_vars);
     dialog_vars.separate_output = TRUE;
@@ -364,8 +388,8 @@ dlg_editbox(const char *title,
   retry:
 #endif
     show_buttons = TRUE;
-    state = dialog_vars.defaultno ? dlg_defaultno_button() : sTEXT;
-    key = fkey = 0;
+    state = dialog_vars.default_button >= 0 ? dlg_default_button() : sTEXT;
+    fkey = 0;
 
     dlg_button_layout(buttons, &mincols);
     dlg_auto_size(title, "", &height, &width, 3 * LINES / 4, mincols);
@@ -381,11 +405,11 @@ dlg_editbox(const char *title,
 
     dlg_mouse_setbase(x, y);
 
-    dlg_draw_box(dialog, 0, 0, height, width, dialog_attr, border_attr);
-    dlg_draw_bottom_box(dialog);
+    dlg_draw_box2(dialog, 0, 0, height, width, dialog_attr, border_attr, border2_attr);
+    dlg_draw_bottom_box2(dialog, border_attr, border2_attr, dialog_attr);
     dlg_draw_title(dialog, title);
 
-    wattrset(dialog, dialog_attr);
+    dlg_attrset(dialog, dialog_attr);
 
     /* Draw the editing field in a box */
     box_y = MARGIN + 0;
@@ -398,7 +422,7 @@ dlg_editbox(const char *title,
 		 box_x,
 		 box_height,
 		 box_width,
-		 border_attr, dialog_attr);
+		 border_attr, border2_attr);
     dlg_mouse_mkbigregion(box_y + MARGIN,
 			  box_x + MARGIN,
 			  box_height - (2 * MARGIN),
@@ -409,14 +433,15 @@ dlg_editbox(const char *title,
 			     box_width - (2 * MARGIN),
 			     getbegy(dialog) + box_y + 1,
 			     getbegx(dialog) + box_x + 1);
-    dlg_register_window(editing, "editbox", binding2);
+    dlg_register_window(editing, "editbox2", binding2);
 
     show_all = TRUE;
     show_one = FALSE;
     pagesize = getmaxy(editing);
 
     while (result == DLG_EXIT_UNKNOWN) {
-	int edit = 0;
+	bool was_mouse;
+	char *input;
 
 	if (show_all) {
 	    display_all(editing, *list, thisrow, base_row, listsize, chr_offset);
@@ -444,7 +469,7 @@ dlg_editbox(const char *title,
 			       box_x + getmaxx(editing),
 			       box_y + 0,
 			       box_y + getmaxy(editing) + 1,
-			       dialog_attr,
+			       border2_attr,
 			       border_attr);
 	    wmove(editing, y, x);
 	    show_one = FALSE;
@@ -476,6 +501,11 @@ dlg_editbox(const char *title,
 	    }
 	}
 
+	if (first_trace) {
+	    first_trace = FALSE;
+	    dlg_trace_win(dialog);
+	}
+
 	key = dlg_mouse_wgetch((state == sTEXT) ? editing : dialog, &fkey);
 	if (key == ERR) {
 	    result = DLG_EXIT_ERROR;
@@ -485,8 +515,10 @@ dlg_editbox(const char *title,
 	    break;
 	}
 	if (state != sTEXT) {
-	    if (dlg_result_key(key, fkey, &result))
-		break;
+	    if (dlg_result_key(key, fkey, &result)) {
+		if (!dlg_button_key(result, &code, &key, &fkey))
+		    break;
+	    }
 	}
 
 	was_mouse = (fkey && is_DLGK_MOUSE(key));
@@ -508,13 +540,18 @@ dlg_editbox(const char *title,
 	    && (key >= KEY_MAX)) {
 	    int wide = getmaxx(editing);
 	    int cell = key - KEY_MAX;
-	    thisrow = (cell / wide) + base_row;
-	    col_offset = (cell % wide);
-	    chr_offset = col_to_chr_offset(THIS_ROW, col_offset);
-	    show_one = TRUE;
-	    if (state != sTEXT) {
-		state = sTEXT;
-		show_buttons = TRUE;
+	    int check = (cell / wide) + base_row;
+	    if (check < listsize) {
+		thisrow = check;
+		col_offset = (cell % wide);
+		chr_offset = col_to_chr_offset(THIS_ROW, col_offset);
+		show_one = TRUE;
+		if (state != sTEXT) {
+		    state = sTEXT;
+		    show_buttons = TRUE;
+		}
+	    } else {
+		beep();
 	    }
 	    continue;
 	} else if (was_mouse && key >= KEY_MIN) {
@@ -522,6 +559,8 @@ dlg_editbox(const char *title,
 	}
 
 	if (state == sTEXT) {	/* editing box selected */
+	    int edit = 0;
+
 	    /*
 	     * Intercept scrolling keys that dlg_edit_string() does not
 	     * understand.
@@ -578,7 +617,7 @@ dlg_editbox(const char *title,
 			    }
 			    --listsize;
 			    --thisrow;
-			    SCROLL_TO(thisrow);
+			    (void) Scroll_To(thisrow);
 
 			    show_all = TRUE;
 			}
@@ -628,10 +667,14 @@ dlg_editbox(const char *title,
 	/* handle functionkeys */
 	if (fkey) {
 	    switch (key) {
+	    case DLGK_GRID_UP:
+	    case DLGK_GRID_LEFT:
 	    case DLGK_FIELD_PREV:
 		show_buttons = TRUE;
 		state = dlg_prev_ok_buttonindex(state, sTEXT);
 		break;
+	    case DLGK_GRID_RIGHT:
+	    case DLGK_GRID_DOWN:
 	    case DLGK_FIELD_NEXT:
 		show_buttons = TRUE;
 		state = dlg_next_ok_buttonindex(state, sTEXT);
@@ -653,35 +696,41 @@ dlg_editbox(const char *title,
 		    chr_offset = 0;
 		    col_offset = 0;
 		    THIS_ROW = tmp;
-		    SCROLL_TO(thisrow);
+		    (void) Scroll_To(thisrow);
 		    show_all = TRUE;
 		} else {
-		    result = dlg_ok_buttoncode(state);
+		    result = dlg_enter_buttoncode(state);
 		}
+		break;
+	    case DLGK_LEAVE:
+		if (state >= 0)
+		    result = dlg_ok_buttoncode(state);
 		break;
 #ifdef KEY_RESIZE
 	    case KEY_RESIZE:
+		dlg_will_resize(dialog);
 		/* reset data */
 		height = old_height;
 		width = old_width;
 		/* repaint */
-		dlg_clear();
 		dlg_del_window(editing);
-		dlg_del_window(dialog);
-		refresh();
-		dlg_mouse_free_regions();
+		dlg_unregister_window(editing);
+		_dlg_resize_cleanup(dialog);
 		goto retry;
 #endif
+	    case DLGK_TOGGLE:
+		if (state != sTEXT) {
+		    result = dlg_ok_buttoncode(state);
+		} else {
+		    beep();
+		}
+		break;
 	    default:
 		beep();
 		break;
 	    }
-	} else {
-	    if ((key == ' ') && (state != sTEXT)) {
-		result = dlg_ok_buttoncode(state);
-	    } else {
-		beep();
-	    }
+	} else if (key > 0) {
+	    beep();
 	}
     }
 
@@ -701,6 +750,7 @@ dlg_editbox(const char *title,
 	    dlg_add_result((*list)[n]);
 	    dlg_add_separator();
 	}
+	dlg_add_last_key(-1);
     }
     free(buffer);
     dlg_restore_vars(&save_vars);

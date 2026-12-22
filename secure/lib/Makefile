@@ -1,13 +1,13 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
-
-SUBDIR= 
+SUBDIR= libpkgecc
 .if ${MK_OPENSSL} != "no"
 SUBDIR+=libcrypto libssl
 .if ${MK_OPENSSH} != "no"
 SUBDIR+=libssh
 .endif
 .endif
+
+SUBDIR.${MK_TESTS}+= tests
 
 .include <bsd.subdir.mk>

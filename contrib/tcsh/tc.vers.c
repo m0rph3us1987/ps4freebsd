@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/tc.vers.c,v 3.54 2006/03/02 18:46:45 christos Exp $ */
 /*
  * tc.vers.c: Version dependent stuff
  */
@@ -32,9 +31,6 @@
  */
 #include "sh.h"
 #include "tw.h"
-
-RCSID("$tcsh: tc.vers.c,v 3.54 2006/03/02 18:46:45 christos Exp $")
-
 #include "patchlevel.h"
 
 
@@ -51,57 +47,57 @@ fix_version(void)
 # define SSSTR "8b"
 #else
 # define SSSTR "7b"
-#endif 
+#endif
 #ifdef NLS
 # define NLSSTR ",nls"
 #else
 # define NLSSTR ""
-#endif 
+#endif
 #ifdef LOGINFIRST
 # define LFSTR ",lf"
 #else
 # define LFSTR ""
-#endif 
+#endif
 #ifdef DOTLAST
 # define DLSTR ",dl"
 #else
 # define DLSTR ""
-#endif 
+#endif
 #ifdef VIDEFAULT
 # define VISTR ",vi"
 #else
 # define VISTR ""
-#endif 
+#endif
 #ifdef TESLA
 # define DTRSTR ",dtr"
 #else
 # define DTRSTR ""
-#endif 
+#endif
 #ifdef KAI
 # define BYESTR ",bye"
 #else
 # define BYESTR ""
-#endif 
+#endif
 #ifdef AUTOLOGOUT
 # define ALSTR ",al"
 #else
 # define ALSTR ""
-#endif 
+#endif
 #ifdef KANJI
 # define KANSTR ",kan"
 #else
 # define KANSTR ""
-#endif 
+#endif
 #ifdef SYSMALLOC
 # define SMSTR	",sm"
 #else
 # define SMSTR  ""
-#endif 
+#endif
 #ifdef HASHBANG
 # define HBSTR	",hb"
 #else
 # define HBSTR  ""
-#endif 
+#endif
 #ifdef NEWGRP
 # define NGSTR	",ng"
 #else

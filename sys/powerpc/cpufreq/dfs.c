@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009 Nathan Whitehorn
  * All rights reserved.
  *
@@ -23,9 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -60,7 +59,6 @@ static device_method_t dfs_methods[] = {
 	DEVMETHOD(cpufreq_drv_get,	dfs_get),
 	DEVMETHOD(cpufreq_drv_type,	dfs_type),
 	DEVMETHOD(cpufreq_drv_settings,	dfs_settings),
-
 	{0, 0}
 };
 
@@ -70,8 +68,7 @@ static driver_t dfs_driver = {
 	sizeof(struct dfs_softc)
 };
 
-static devclass_t dfs_devclass;
-DRIVER_MODULE(dfs, cpu, dfs_driver, dfs_devclass, 0, 0);
+DRIVER_MODULE(dfs, cpu, dfs_driver, 0, 0);
 
 /*
  * Bits of the HID1 register to enable DFS. See page 2-24 of "MPC7450
@@ -97,14 +94,14 @@ dfs_identify(driver_t *driver, device_t parent)
 	}
 
 	/* Make sure we're not being doubly invoked. */
-	if (device_find_child(parent, "dfs", -1) != NULL)
+	if (device_find_child(parent, "dfs", DEVICE_UNIT_ANY) != NULL)
 		return;
 
 	/*
 	 * We attach a child for every CPU since settings need to
 	 * be performed on every CPU in the SMP case.
 	 */
-	if (BUS_ADD_CHILD(parent, 10, "dfs", -1) == NULL)
+	if (BUS_ADD_CHILD(parent, 10, "dfs", DEVICE_UNIT_ANY) == NULL)
 		device_printf(parent, "add dfs child failed\n");
 }
 
@@ -155,8 +152,10 @@ dfs_settings(device_t dev, struct cf_setting *sets, int *count)
 
 	sets[0].freq = 10000; sets[0].dev = dev;
 	sets[1].freq = 5000; sets[1].dev = dev;
-	if (sc->dfs4)
-		sets[2].freq = 2500; sets[2].dev = dev;
+	if (sc->dfs4) {
+		sets[2].freq = 2500;
+		sets[2].dev = dev;
+	}
 	*count = states;
 
 	return (0);
@@ -166,7 +165,7 @@ static int
 dfs_set(device_t dev, const struct cf_setting *set)
 {
 	register_t hid1;
-	
+
 	if (set == NULL)
 		return (EINVAL);
 
@@ -177,7 +176,7 @@ dfs_set(device_t dev, const struct cf_setting *set)
 		hid1 |= HID1_DFS2;
 	else if (set->freq == 2500)
 		hid1 |= HID1_DFS4;
-	
+
 	/*
 	 * Now set the HID1 register with new values. Calling sequence
 	 * taken from page 2-26 of the MPC7450 family CPU manual.
@@ -225,4 +224,3 @@ dfs_type(device_t dev, int *type)
 	*type = CPUFREQ_TYPE_RELATIVE;
 	return (0);
 }
-

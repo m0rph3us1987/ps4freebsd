@@ -14,59 +14,63 @@
 #include <sendmail.h>
 
 SM_RCSID("@(#)$Id: map.c,v 8.713 2013-11-22 20:51:55 ca Exp $")
+#include <sm/sendmail.h>
 
 #if LDAPMAP
 # include <sm/ldap.h>
-#endif /* LDAPMAP */
+#endif
 
 #if NDBM
 # include <ndbm.h>
 # ifdef R_FIRST
-  ERROR README:	You are running the Berkeley DB version of ndbm.h.  See
-  ERROR README:	the README file about tweaking Berkeley DB so it can
-  ERROR README:	coexist with NDBM, or delete -DNDBM from the Makefile
-  ERROR README: and use -DNEWDB instead.
+#  error "README: You are running the Berkeley DB version of ndbm.h.  See"
+#  error "README: the README file about tweaking Berkeley DB so it can"
+#  error "README: coexist with NDBM, or delete -DNDBM from the Makefile"
+#  error "README: and use -DNEWDB instead."
 # endif /* R_FIRST */
 #endif /* NDBM */
 #if NEWDB
 # include "sm/bdb.h"
-#endif /* NEWDB */
+#endif
 #if NIS
   struct dom_binding;	/* forward reference needed on IRIX */
 # include <rpcsvc/ypclnt.h>
 # if NDBM
 #  define NDBM_YP_COMPAT	/* create YP-compatible NDBM files */
-# endif /* NDBM */
+# endif
 #endif /* NIS */
+#if CDB
+# include <cdb.h>
+#endif
 
 #include "map.h"
 
 #if NEWDB
 # if DB_VERSION_MAJOR < 2
 static bool	db_map_open __P((MAP *, int, char *, DBTYPE, const void *));
-# endif /* DB_VERSION_MAJOR < 2 */
+# endif
 # if DB_VERSION_MAJOR == 2
 static bool	db_map_open __P((MAP *, int, char *, DBTYPE, DB_INFO *));
-# endif /* DB_VERSION_MAJOR == 2 */
+# endif
 # if DB_VERSION_MAJOR > 2
 static bool	db_map_open __P((MAP *, int, char *, DBTYPE, void **));
-# endif /* DB_VERSION_MAJOR > 2 */
+# endif
 #endif /* NEWDB */
 static bool	extract_canonname __P((char *, char *, char *, char[], int));
 static void	map_close __P((STAB *, int));
 static void	map_init __P((STAB *, int));
 #ifdef LDAPMAP
-static STAB *	ldapmap_findconn __P((SM_LDAP_STRUCT *));
-#endif /* LDAPMAP */
+static STAB	*ldapmap_findconn __P((SM_LDAP_STRUCT *));
+#endif
 #if NISPLUS
 static bool	nisplus_getcanonname __P((char *, int, int *));
-#endif /* NISPLUS */
+#endif
 #if NIS
 static bool	nis_getcanonname __P((char *, int, int *));
-#endif /* NIS */
+#endif
 #if NETINFO
 static bool	ni_getcanonname __P((char *, int, int *));
-#endif /* NETINFO */
+#endif
 static bool	text_getcanonname __P((char *, int, int *));
 #if SOCKETMAP
 static STAB	*socket_map_findconn __P((const char*));
@@ -81,10 +85,180 @@ static STAB	*socket_map_findconn __P((const char*));
 #else /* ENOSYS */
 # ifdef EFTYPE
 #  define SM_EMAPCANTWRITE	EFTYPE
-# else /* EFTYPE */
+# else
 #  define SM_EMAPCANTWRITE	ENXIO
-# endif /* EFTYPE */
+# endif
 #endif /* ENOSYS */
+
+/*
+**  MAP_HAS_CHGED -- check whether fd was updated or fn refers to a different file
+**
+**	Parameters:
+**		map -- map being checked
+**		fn -- (full) file name of map.
+**		fd -- fd of map.
+**
+**	Returns:
+**		true iff file referenced by fd was updated
+**		     or fn refers to a different file.
+*/
+
+static bool map_has_chged __P((MAP *, const char *, int));
+
+static bool
+map_has_chged(map, fn, fd)
+	MAP *map;
+	const char *fn;
+	int fd;
+{
+	struct stat stbuf;
+#if _FFR_MAP_CHK_FILE
+	struct stat nstbuf;
+#endif
+
+#if _FFR_MAP_CHK_FILE > 1
+	if (tTd(38, 8))
+		sm_dprintf("map_has_chged: fn=%s, fd=%d, checked=%d\n",
+			fn, fd, bitset(MF_CHKED_CHGD, map->map_mflags));
+	if (fd < 0)
+		return true;
+
+	/* XXX check can be disabled via -d38.101 for testing */
+	if (bitset(MF_CHKED_CHGD, map->map_mflags) && !tTd(38, 101))
+		return false;
+	map->map_mflags |= MF_CHKED_CHGD;
+#endif
+	if (fd < 0 || fstat(fd, &stbuf) < 0 || stbuf.st_mtime > map->map_mtime)
+	{
+		if (tTd(38, 4))
+			sm_dprintf("reopen map: name=%s, fd=%d\n", map->map_mname, fd);
+		return true;
+	}
+#if _FFR_MAP_CHK_FILE
+	if (stat(fn, &nstbuf) == 0 &&
+	    (nstbuf.st_dev != stbuf.st_dev || nstbuf.st_ino != stbuf.st_ino))
+	{
+		if (tTd(38, 4) && stat(fn, &nstbuf) == 0)
+			sm_dprintf("reopen map: fn=%s, ndev=%d, dev=%d, nino=%d, ino=%d\n",
+				fn, (int) nstbuf.st_dev, (int) stbuf.st_dev,
+				(int) nstbuf.st_ino, (int) stbuf.st_ino);
+		return true;
+	}
+#endif
+	return false;
+}
+
+#if _FFR_MAP_CHK_FILE > 1
+
+/*
+**  MAP_RESET_CHGD -- reset MF_CHKED_CHGD in a map
+**
+**	Parameters:
+**		s -- STAB entry: if map: reset MF_CHKED_CHGD
+**		unused -- unused variable
+**
+**	Returns:
+**		none.
+*/
+
+static void map_reset_chged __P((STAB *, int));
+
+/* ARGSUSED1 */
+static void
+map_reset_chged(s, unused)
+	STAB *s;
+	int unused;
+{
+	MAP *map;
+
+	/* has to be a map */
+	if (ST_MAP != s->s_symtype
+#if _FFR_DYN_CLASS
+	   && ST_DYNMAP != s->s_symtype
+#endif
+	   )
+		return;
+	map = &s->s_map;
+	if (!bitset(MF_VALID, map->map_mflags))
+		return;
+	if (tTd(38, 8))
+		sm_dprintf("map_reset_chged: name=%s, checked=%d\n",
+			map->map_mname, bitset(MF_CHKED_CHGD, map->map_mflags));
+	map->map_mflags &= ~MF_CHKED_CHGD;
+}
+
+/*
+**  MAPS_RESET_CHGD -- reset MF_CHKED_CHGD in all maps
+**
+**	Parameters:
+**		msg - caller (for debugging)
+**
+**	Returns:
+**		none.
+*/
+
+void
+maps_reset_chged(msg)
+	const char *msg;
+{
+	if (tTd(38, 16))
+		sm_dprintf("maps_reset_chged: msg=%s\n", msg);
+	stabapply(map_reset_chged, 0);
+}
+#endif /* _FFR_MAP_CHK_FILE > 1 */
+
+
+#if NEWDB || CDB || (NDBM && _FFR_MAP_CHK_FILE)
+static bool	smdb_add_extension __P((char *, int, char *, char *));
+
+/*
+**  SMDB_ADD_EXTENSION -- Adds an extension to a file name.
+**
+**	Just adds a . followed by a string to a db_name if there
+**	is room and the db_name does not already have that extension.
+**
+**	Parameters:
+**		full_name -- The final file name.
+**		max_full_name_len -- The max length for full_name.
+**		db_name -- The name of the db.
+**		extension -- The extension to add.
+**
+**	Returns:
+**		SMDBE_OK -- Success.
+**		Anything else is an error. Look up more info about the
+**		error in the comments for the specific open() used.
+*/
+
+static bool
+smdb_add_extension(full_name, max_full_name_len, db_name, extension)
+	char *full_name;
+	int max_full_name_len;
+	char *db_name;
+	char *extension;
+{
+	int extension_len;
+	int db_name_len;
+
+	if (full_name == NULL || db_name == NULL || extension == NULL)
+		return false; /* SMDBE_INVALID_PARAMETER; */
+
+	extension_len = strlen(extension);
+	db_name_len = strlen(db_name);
+
+	if (extension_len + db_name_len + 2 > max_full_name_len)
+		return false; /* SMDBE_DB_NAME_TOO_LONG; */
+
+	if (db_name_len < extension_len + 1 ||
+	    db_name[db_name_len - extension_len - 1] != '.' ||
+	    strcmp(&db_name[db_name_len - extension_len], extension) != 0)
+		(void) sm_snprintf(full_name, max_full_name_len, "%s.%s",
+				   db_name, extension);
+	else
+		(void) sm_strlcpy(full_name, db_name, max_full_name_len);
+
+	return true;
+}
+#endif /* NEWDB || CDB || (NDBM && _FFR_MAP_CHK_FILE) */
 
 /*
 **  MAP.C -- implementations for various map classes.
@@ -126,11 +300,12 @@ static STAB	*socket_map_findconn __P((const char*));
 **	to be more properly integrated into the map structure.
 */
 
+/* XREF: conf.c must use the same expression */
 #if O_EXLOCK && HASFLOCK && !BOGUS_O_EXCL
 # define LOCK_ON_OPEN	1	/* we can open/create a locked file */
-#else /* O_EXLOCK && HASFLOCK && !BOGUS_O_EXCL */
+#else
 # define LOCK_ON_OPEN	0	/* no such luck -- bend over backwards */
-#endif /* O_EXLOCK && HASFLOCK && !BOGUS_O_EXCL */
+#endif
 
 /*
 **  MAP_PARSEARGS -- parse config line arguments for database lookup
@@ -165,43 +340,22 @@ map_parseargs(map, ap)
 	map->map_spacesub = SpaceSub;	/* default value */
 	for (;;)
 	{
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p != '-')
 			break;
 		switch (*++p)
 		{
-		  case 'N':
-			map->map_mflags |= MF_INCLNULL;
-			map->map_mflags &= ~MF_TRY0NULL;
-			break;
-
-		  case 'O':
-			map->map_mflags &= ~MF_TRY1NULL;
-			break;
-
-		  case 'o':
-			map->map_mflags |= MF_OPTIONAL;
-			break;
-
-		  case 'f':
-			map->map_mflags |= MF_NOFOLDCASE;
-			break;
-
-		  case 'm':
-			map->map_mflags |= MF_MATCHONLY;
-			break;
-
 		  case 'A':
 			map->map_mflags |= MF_APPEND;
 			break;
 
-		  case 'q':
-			map->map_mflags |= MF_KEEPQUOTES;
-			break;
-
 		  case 'a':
 			map->map_app = ++p;
+			break;
+
+		  case 'D':
+			map->map_mflags |= MF_DEFER;
 			break;
 
 		  case 'd':
@@ -218,14 +372,47 @@ map_parseargs(map, ap)
 			}
 			break;
 
-		  case 'T':
-			map->map_tapp = ++p;
+		  case 'f':
+			map->map_mflags |= MF_NOFOLDCASE;
 			break;
 
 		  case 'k':
 			while (isascii(*++p) && isspace(*p))
 				continue;
 			map->map_keycolnm = p;
+			break;
+
+		  case 'm':
+			map->map_mflags |= MF_MATCHONLY;
+			break;
+
+		  case 'N':
+			map->map_mflags |= MF_INCLNULL;
+			map->map_mflags &= ~MF_TRY0NULL;
+			break;
+
+		  case 'O':
+			map->map_mflags &= ~MF_TRY1NULL;
+			break;
+
+		  case 'o':
+			map->map_mflags |= MF_OPTIONAL;
+			break;
+
+		  case 'q':
+			map->map_mflags |= MF_KEEPQUOTES;
+			break;
+
+		  case 'S':
+			map->map_spacesub = *++p;
+			break;
+
+		  case 'T':
+			map->map_tapp = ++p;
+			break;
+
+		  case 't':
+			map->map_mflags |= MF_NODEFER;
 			break;
 
 		  case 'v':
@@ -255,24 +442,11 @@ map_parseargs(map, ap)
 			}
 			break;
 
-		  case 't':
-			map->map_mflags |= MF_NODEFER;
-			break;
-
-
-		  case 'S':
-			map->map_spacesub = *++p;
-			break;
-
-		  case 'D':
-			map->map_mflags |= MF_DEFER;
-			break;
-
 		  default:
 			syserr("Illegal option %c map %s", *p, map->map_mname);
 			break;
 		}
-		while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+		while (*p != '\0' && !(SM_ISSPACE(*p)))
 			p++;
 		if (*p != '\0')
 			*p++ = '\0';
@@ -289,14 +463,14 @@ map_parseargs(map, ap)
 	if (*p != '\0')
 	{
 		map->map_file = p;
-		while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+		while (*p != '\0' && !(SM_ISSPACE(*p)))
 			p++;
 		if (*p != '\0')
 			*p++ = '\0';
 		map->map_file = newstr(map->map_file);
 	}
 
-	while (*p != '\0' && isascii(*p) && isspace(*p))
+	while (*p != '\0' && SM_ISSPACE(*p))
 		p++;
 	if (*p != '\0')
 		map->map_rebuild = newstr(p);
@@ -384,8 +558,7 @@ map_rewrite(map, s, slen, av)
 	{
 		/* need to malloc additional space */
 		buflen = len;
-		if (buf != NULL)
-			sm_free(buf);
+		SM_FREE(buf);
 		buf = sm_pmalloc_x(buflen);
 	}
 
@@ -435,10 +608,74 @@ map_rewrite(map, s, slen, av)
 		(void) sm_strlcpy(bp, map->map_app, len);
 	else
 		*bp = '\0';
+#if _FFR_8BITENVADDR
+	if (!bitset(MF_KEEPXFMT, map->map_mflags))
+	{
+		int newlen;
+		char *quoted;
+
+		newlen = 0;
+		quoted = quote_internal_chars(buf, NULL, &newlen, NULL);
+		if (newlen > buflen)
+		{
+			buflen = newlen;
+			SM_FREE(buf);
+			buf = sm_pmalloc_x(buflen);
+		}
+		(void) sm_strlcpy(buf, quoted, buflen);
+		SM_FREE(quoted);
+	}
+#endif
 	if (tTd(39, 1))
 		sm_dprintf("map_rewrite => %s\n", buf);
 	return buf;
 }
+
+/*
+**  MAPCHOWN -- if available fchown() the fds to TrustedUid
+**
+**	Parameters:
+**		mapname - name of map (for error reporting)
+**		fd0 - first fd (must be valid)
+**		fd1 - second fd (<0: do not use)
+**		filename - name of file (for error reporting)
+**
+**	Returns:
+**		none.
+*/
+
+static void mapchown __P((const char *, int, int, const char *));
+
+static void
+mapchown(mapname, fd0, fd1, filename)
+	const char *mapname;
+	int fd0;
+	int fd1;
+	const char *filename;
+{
+	if (!(geteuid() == 0 && TrustedUid != 0))
+		return;
+#if HASFCHOWN
+	if (fchown(fd0, TrustedUid, -1) < 0 ||
+	    (fd1 >= 0 && fchown(fd1, TrustedUid, -1) < 0))
+	{
+		int err = errno;
+
+		sm_syslog(LOG_ALERT, NOQID,
+			  "ownership change on %s failed: %s",
+			  filename, sm_errstring(err));
+		message("050 ownership change on %s failed: %s",
+			filename, sm_errstring(err));
+	}
+#else /* HASFCHOWN */
+	sm_syslog(LOG_ALERT, NOQID,
+		  "no fchown(): cannot change ownership on %s",
+		  mapname);
+	message("050 no fchown(): cannot change ownership on %s",
+		mapname);
+#endif /* HASFCHOWN */
+}
+
 /*
 **  INITMAPS -- rebuild alias maps
 **
@@ -452,14 +689,11 @@ map_rewrite(map, s, slen, av)
 void
 initmaps()
 {
-#if XDEBUG
 	checkfd012("entering initmaps");
-#endif /* XDEBUG */
 	stabapply(map_init, 0);
-#if XDEBUG
 	checkfd012("exiting initmaps");
-#endif /* XDEBUG */
 }
+
 /*
 **  MAP_INIT -- rebuild a map
 **
@@ -513,7 +747,7 @@ map_init(s, unused)
 		map->map_mflags &= ~(MF_OPEN|MF_WRITABLE|MF_CLOSING);
 	}
 
-	(void) rebuildaliases(map, false);
+	(void) rebuildaliases(map);
 	return;
 }
 /*
@@ -629,7 +863,6 @@ closemaps(bogus)
 **		none.
 */
 
-/* ARGSUSED1 */
 static void
 map_close(s, bogus)
 	register STAB *s;
@@ -673,7 +906,7 @@ map_close(s, bogus)
 		map->map_mflags |= MF_CLOSING;
 		map->map_class->map_close(map);
 	}
-	map->map_mflags &= ~(MF_OPEN|MF_WRITABLE|MF_OPENBOGUS|MF_CLOSING);
+	map->map_mflags &= ~(MF_OPEN|MF_WRITABLE|MF_OPENBOGUS|MF_CLOSING|MF_CHKED_CHGD);
 }
 
 #if defined(SUN_EXTENSIONS) && defined(SUN_INIT_DOMAIN)
@@ -693,7 +926,7 @@ sun_init_domain()
 	**  something like "sun.com").
 	*/
 
-	char buf[MAXNAME];
+	char buf[MAXNAME];	/* EAI:ok (domainname) */
 	char *period, *autodomain;
 
 	if (getdomainname(buf, sizeof buf) < 0)
@@ -729,11 +962,11 @@ sun_init_domain()
 **		pttl -- pointer to return TTL (can be NULL).
 **
 **	Returns:
-**		true -- if the host was found.
-**		false -- otherwise.
+**		>0 -- if the host was found.
+**		0 -- otherwise.
 */
 
-bool
+int
 getcanonname(host, hbsize, trymx, pttl)
 	char *host;
 	int hbsize;
@@ -751,9 +984,10 @@ getcanonname(host, hbsize, trymx, pttl)
 	bool should_try_nis_domain = false;
 	static char *nis_domain = NULL;
 #endif
+	bool secure = true;	/* consider all maps secure by default */
 
 	nmaps = switch_map_find("hosts", maptype, mapreturn);
-	if (pttl != 0)
+	if (pttl != NULL)
 		*pttl = SM_DEFAULT_TTL;
 	for (mapno = 0; mapno < nmaps; mapno++)
 	{
@@ -773,7 +1007,7 @@ getcanonname(host, hbsize, trymx, pttl)
 # if defined(SUN_EXTENSIONS) && defined(SUN_INIT_DOMAIN)
 			if (nis_domain == NULL)
 				nis_domain = sun_init_domain();
-# endif /* defined(SUN_EXTENSIONS) && defined(SUN_INIT_DOMAIN) */
+# endif
 		}
 #endif /* NIS */
 #if NISPLUS
@@ -783,13 +1017,18 @@ getcanonname(host, hbsize, trymx, pttl)
 # if defined(SUN_EXTENSIONS) && defined(SUN_INIT_DOMAIN)
 			if (nis_domain == NULL)
 				nis_domain = sun_init_domain();
-# endif /* defined(SUN_EXTENSIONS) && defined(SUN_INIT_DOMAIN) */
+# endif
 		}
 #endif /* NISPLUS */
 #if NAMED_BIND
 		else if (strcmp("dns", maptype[mapno]) == 0)
 		{
-			found = dns_getcanonname(host, hbsize, trymx, &status,							 pttl);
+			int r;
+
+			r = dns_getcanonname(host, hbsize, trymx, &status,
+					pttl);
+			secure = HOST_SECURE == r;
+			found = r > 0;
 		}
 #endif /* NAMED_BIND */
 #if NETINFO
@@ -841,7 +1080,7 @@ getcanonname(host, hbsize, trymx, pttl)
 		char *d;
 
 		if (tTd(38, 20))
-			sm_dprintf("getcanonname(%s), found\n", host);
+			sm_dprintf("getcanonname(%s), found, ad=%d\n", host, secure);
 
 		/*
 		**  If returned name is still single token, compensate
@@ -870,10 +1109,10 @@ getcanonname(host, hbsize, trymx, pttl)
 					goto try_nis_domain;
 				}
 #endif /* defined(SUN_EXTENSIONS) && defined(SUN_INIT_DOMAIN) */
-				return false;
+				return HOST_NOTFOUND;
 			}
 		}
-		return true;
+		return secure ? HOST_SECURE : HOST_OK;
 	}
 
 #if defined(SUN_EXTENSIONS) && defined(SUN_INIT_DOMAIN)
@@ -884,7 +1123,7 @@ getcanonname(host, hbsize, trymx, pttl)
 		    strlen(nis_domain) + strlen(host) + 1 < hbsize)
 		{
 			(void) sm_strlcat2(host, ".", nis_domain, hbsize);
-			return true;
+			return HOST_OK;
 		}
 	}
 #endif /* defined(SUN_EXTENSIONS) && defined(SUN_INIT_DOMAIN) */
@@ -898,7 +1137,7 @@ getcanonname(host, hbsize, trymx, pttl)
 	else
 		SM_SET_H_ERRNO(HOST_NOT_FOUND);
 
-	return false;
+	return HOST_NOTFOUND;
 }
 /*
 **  EXTRACT_CANONNAME -- extract canonical name from /etc/hosts entry
@@ -933,7 +1172,7 @@ extract_canonname(name, dot, line, cbuf, cbuflen)
 
 	for (i = 1; ; i++)
 	{
-		char nbuf[MAXNAME + 1];
+		char nbuf[MAXNAME + 1];	/* EAI:hostname */
 
 		p = get_column(line, i, '\0', nbuf, sizeof(nbuf));
 		if (p == NULL)
@@ -945,13 +1184,13 @@ extract_canonname(name, dot, line, cbuf, cbuflen)
 		{
 			(void) sm_strlcpy(cbuf, p, cbuflen);
 		}
-		if (sm_strcasecmp(name, p) == 0)
+		if (SM_STRCASEEQ(name, p))
 			found = true;
 		else if (dot != NULL)
 		{
 			/* try looking for the FQDN as well */
 			*dot = '.';
-			if (sm_strcasecmp(name, p) == 0)
+			if (SM_STRCASEEQ(name, p))
 				found = true;
 			*dot = '\0';
 		}
@@ -982,7 +1221,7 @@ extract_canonname(name, dot, line, cbuf, cbuflen)
 #  include "sm_resolve.h"
 #  if NETINET || NETINET6
 #   include <arpa/inet.h>
-#  endif /* NETINET || NETINET6 */
+#  endif
 
 /*
 **  DNS_MAP_OPEN -- stub to check proper value for dns map type
@@ -1023,6 +1262,7 @@ dns_map_open(map, mode)
 struct dns_map
 {
 	int dns_m_type;
+	unsigned int dns_m_options;
 };
 
 bool
@@ -1034,56 +1274,54 @@ dns_map_parseargs(map,args)
 	struct dns_map *map_p;
 
 	map_p = (struct dns_map *) xalloc(sizeof(*map_p));
+	memset(map_p, '\0', sizeof(*map_p));
 	map_p->dns_m_type = -1;
 	map->map_mflags |= MF_TRY0NULL|MF_TRY1NULL;
 
 	for (;;)
 	{
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p != '-')
 			break;
 		switch (*++p)
 		{
-		  case 'N':
-			map->map_mflags |= MF_INCLNULL;
-			map->map_mflags &= ~MF_TRY0NULL;
+#  if DNSSEC_TEST || _FFR_NAMESERVER
+		  case '@':
+			++p;
+			if (nsportip(p) < 0)
+				syserr("dns map %s: nsportip(%s)=failed",
+					map->map_mname, p);
 			break;
-
-		  case 'O':
-			map->map_mflags &= ~MF_TRY1NULL;
-			break;
-
-		  case 'o':
-			map->map_mflags |= MF_OPTIONAL;
-			break;
-
-		  case 'f':
-			map->map_mflags |= MF_NOFOLDCASE;
-			break;
-
-		  case 'm':
-			map->map_mflags |= MF_MATCHONLY;
-			break;
+#  endif /* DNSSEC_TEST || _FFR_NAMESERVER */
 
 		  case 'A':
 			map->map_mflags |= MF_APPEND;
-			break;
-
-		  case 'q':
-			map->map_mflags |= MF_KEEPQUOTES;
-			break;
-
-		  case 't':
-			map->map_mflags |= MF_NODEFER;
 			break;
 
 		  case 'a':
 			map->map_app = ++p;
 			break;
 
-		  case 'T':
-			map->map_tapp = ++p;
+		  case 'B':		/* base domain */
+			{
+				char *h;
+
+				while (isascii(*++p) && isspace(*p))
+					continue;
+				h = strchr(p, ' ');
+				if (h != NULL)
+					*h = '\0';
+
+				/*
+				**  slight abuse of map->map_file; it isn't
+				**	used otherwise in this map type.
+				*/
+
+				map->map_file = newstr(p);
+				if (h != NULL)
+					*h = ' ';
+			}
 			break;
 
 		  case 'd':
@@ -1100,10 +1338,49 @@ dns_map_parseargs(map,args)
 			}
 			break;
 
+		  case 'f':
+			map->map_mflags |= MF_NOFOLDCASE;
+			break;
+
+		  case 'm':
+			map->map_mflags |= MF_MATCHONLY;
+			break;
+
+		  case 'N':
+			map->map_mflags |= MF_INCLNULL;
+			map->map_mflags &= ~MF_TRY0NULL;
+			break;
+
+		  case 'O':
+			map->map_mflags &= ~MF_TRY1NULL;
+			break;
+
+		  case 'o':
+			map->map_mflags |= MF_OPTIONAL;
+			break;
+
+		  case 'q':
+			map->map_mflags |= MF_KEEPQUOTES;
+			break;
+
+		  case 'S':
+#  if defined(RES_USE_EDNS0) && defined(RES_USE_DNSSEC)
+			map_p->dns_m_options |= SM_RES_DNSSEC;
+#  endif
+			break;
+
 		  case 'r':
 			while (isascii(*++p) && isspace(*p))
 				continue;
 			map->map_retry = atoi(p);
+			break;
+
+		  case 't':
+			map->map_mflags |= MF_NODEFER;
+			break;
+
+		  case 'T':
+			map->map_tapp = ++p;
 			break;
 
 		  case 'z':
@@ -1152,28 +1429,8 @@ dns_map_parseargs(map,args)
 			}
 			break;
 
-		  case 'B':		/* base domain */
-			{
-				char *h;
-
-				while (isascii(*++p) && isspace(*p))
-					continue;
-				h = strchr(p, ' ');
-				if (h != NULL)
-					*h = '\0';
-
-				/*
-				**  slight abuse of map->map_file; it isn't
-				**	used otherwise in this map type.
-				*/
-
-				map->map_file = newstr(p);
-				if (h != NULL)
-					*h = ' ';
-			}
-			break;
 		}
-		while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+		while (*p != '\0' && !(SM_ISSPACE(*p)))
 			p++;
 		if (*p != '\0')
 			*p++ = '\0';
@@ -1200,7 +1457,7 @@ dns_map_parseargs(map,args)
 **
 **	Parameters:
 **		map -- pointer to MAP
-**		name -- name to lookup
+**		name -- name to look up
 **		av -- arguments to interpolate into buf.
 **		statp -- pointer to status (EX_)
 **
@@ -1222,15 +1479,17 @@ dns_map_lookup(map, name, av, statp)
 	struct dns_map *map_p;
 	RESOURCE_RECORD_T *rr = NULL;
 	DNS_REPLY_T *r = NULL;
+	unsigned int options;
 #  if NETINET6
 	static char buf6[INET6_ADDRSTRLEN];
-#  endif /* NETINET6 */
+#  endif
 
 	if (tTd(38, 20))
 		sm_dprintf("dns_map_lookup(%s, %s)\n",
 			   map->map_mname, name);
 
 	map_p = (struct dns_map *)(map->map_db1);
+	options = map_p->dns_m_options;
 	if (map->map_file != NULL && *map->map_file != '\0')
 	{
 		size_t len;
@@ -1244,14 +1503,14 @@ dns_map_lookup(map, name, av, statp)
 			return NULL;
 		}
 		(void) sm_strlcpyn(appdomain, len, 3, name, ".", map->map_file);
-		r = dns_lookup_int(appdomain, C_IN, map_p->dns_m_type,
-				   map->map_timeout, map->map_retry);
+		r = dns_lookup_map(appdomain, C_IN, map_p->dns_m_type,
+				   map->map_timeout, map->map_retry, options);
 		sm_free(appdomain);
 	}
 	else
 	{
-		r = dns_lookup_int(name, C_IN, map_p->dns_m_type,
-				   map->map_timeout, map->map_retry);
+		r = dns_lookup_map(name, C_IN, map_p->dns_m_type,
+				   map->map_timeout, map->map_retry, options);
 	}
 
 	if (r == NULL)
@@ -1312,6 +1571,12 @@ dns_map_lookup(map, name, av, statp)
 					    sizeof(buf6));
 			break;
 #  endif /* NETINET6 */
+#  ifdef T_TLSA
+		  case T_TLSA:
+			type = "T_TLSA";
+			value = rr->rr_u.rr_txt;
+			break;
+#  endif /* T_TLSA */
 		}
 
 		(void) strreplnonprt(value, 'X');
@@ -1394,10 +1659,8 @@ dns_map_lookup(map, name, av, statp)
 		result = map_rewrite(map, vp, vsize, av);
 
   cleanup:
-	if (vp != NULL)
-		sm_free(vp);
-	if (r != NULL)
-		dns_free_data(r);
+	SM_FREE(vp);
+	dns_free_data(r);
 	return result;
 }
 # endif /* DNSMAP */
@@ -1582,7 +1845,7 @@ ndbm_map_open(map, mode)
 # if !LOCK_ON_OPEN && !NOFTRUNCATE
 		if (map->map_lockfd >= 0)
 			(void) close(map->map_lockfd);
-# endif /* !LOCK_ON_OPEN && !NOFTRUNCATE */
+# endif
 		errno = save_errno;
 		if (!bitset(MF_OPTIONAL, map->map_mflags))
 			syserr("Cannot open DBM database %s", map->map_file);
@@ -1597,7 +1860,7 @@ ndbm_map_open(map, mode)
 # if !LOCK_ON_OPEN && !NOFTRUNCATE
 		if (map->map_lockfd >= 0)
 			(void) close(map->map_lockfd);
-# endif /* !LOCK_ON_OPEN && !NOFTRUNCATE */
+# endif
 		errno = 0;
 		syserr("dbm map \"%s\": cannot support GDBM",
 			map->map_mname);
@@ -1612,7 +1875,7 @@ ndbm_map_open(map, mode)
 # if !LOCK_ON_OPEN && !NOFTRUNCATE
 		if (map->map_lockfd >= 0)
 			(void) close(map->map_lockfd);
-# endif /* !LOCK_ON_OPEN && !NOFTRUNCATE */
+# endif
 		errno = save_errno;
 		syserr("ndbm_map_open(%s): file changed after open",
 			map->map_file);
@@ -1645,28 +1908,7 @@ ndbm_map_open(map, mode)
 	else
 	{
 		map->map_mflags |= MF_LOCKED;
-		if (geteuid() == 0 && TrustedUid != 0)
-		{
-#  if HASFCHOWN
-			if (fchown(dfd, TrustedUid, -1) < 0 ||
-			    fchown(pfd, TrustedUid, -1) < 0)
-			{
-				int err = errno;
-
-				sm_syslog(LOG_ALERT, NOQID,
-					  "ownership change on %s failed: %s",
-					  map->map_file, sm_errstring(err));
-				message("050 ownership change on %s failed: %s",
-					map->map_file, sm_errstring(err));
-			}
-#  else /* HASFCHOWN */
-			sm_syslog(LOG_ALERT, NOQID,
-				  "no fchown(): cannot change ownership on %s",
-				  map->map_file);
-			message("050 no fchown(): cannot change ownership on %s",
-				map->map_file);
-#  endif /* HASFCHOWN */
-		}
+		mapchown(map->map_file, dfd, pfd, map->map_file);
 	}
 	return true;
 }
@@ -1685,8 +1927,11 @@ ndbm_map_lookup(map, name, av, statp)
 {
 	datum key, val;
 	int dfd, pfd;
-	char keybuf[MAXNAME + 1];
-	struct stat stbuf;
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
+# if _FFR_MAP_CHK_FILE
+	char buf[MAXPATHLEN];
+# endif
+	const char *fn = NULL;
 
 	if (tTd(38, 20))
 		sm_dprintf("ndbm_map_lookup(%s, %s)\n",
@@ -1700,16 +1945,27 @@ ndbm_map_lookup(map, name, av, statp)
 			key.dsize = sizeof(keybuf) - 1;
 		memmove(keybuf, key.dptr, key.dsize);
 		keybuf[key.dsize] = '\0';
-		makelower(keybuf);
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
 		key.dptr = keybuf;
 	}
+# if _FFR_MAP_CHK_FILE
+	if (!smdb_add_extension(buf, sizeof(buf), map->map_file, "pag"))
+	{
+		errno = 0;
+		if (!bitset(MF_OPTIONAL, map->map_mflags))
+			syserr("ndbm map \"%s\": map file %s name too long",
+				map->map_mname, map->map_file);
+		return NULL;
+	}
+	fn = buf;
+# endif
 lockdbm:
 	dfd = dbm_dirfno((DBM *) map->map_db1);
 	if (dfd >= 0 && !bitset(MF_LOCKED, map->map_mflags))
 		(void) lockfile(dfd, map->map_file, ".dir", LOCK_SH);
 	pfd = dbm_pagfno((DBM *) map->map_db1);
-	if (pfd < 0 || fstat(pfd, &stbuf) < 0 ||
-	    stbuf.st_mtime > map->map_mtime)
+
+	if (map_has_chged(map, fn, pfd))
 	{
 		/* Reopen the database to sync the cache */
 		int omode = bitset(map->map_mflags, MF_WRITABLE) ? O_RDWR
@@ -1783,7 +2039,7 @@ ndbm_map_store(map, lhs, rhs)
 	datum key;
 	datum data;
 	int status;
-	char keybuf[MAXNAME + 1];
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
 
 	if (tTd(38, 12))
 		sm_dprintf("ndbm_map_store(%s, %s, %s)\n",
@@ -1797,7 +2053,7 @@ ndbm_map_store(map, lhs, rhs)
 			key.dsize = sizeof(keybuf) - 1;
 		memmove(keybuf, key.dptr, key.dsize);
 		keybuf[key.dsize] = '\0';
-		makelower(keybuf);
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
 		key.dptr = keybuf;
 	}
 
@@ -1829,8 +2085,7 @@ ndbm_map_store(map, lhs, rhs)
 				old.dsize = strlen(old.dptr);
 				if (data.dsize + old.dsize + 2 > bufsiz)
 				{
-					if (buf != NULL)
-						(void) sm_free(buf);
+					SM_FREE(buf);
 					bufsiz = data.dsize + old.dsize + 2;
 					buf = sm_pmalloc_x(bufsiz);
 				}
@@ -1840,7 +2095,7 @@ ndbm_map_store(map, lhs, rhs)
 				data.dptr = buf;
 				if (tTd(38, 9))
 					sm_dprintf("ndbm_map_store append=%s\n",
-						(char *)data.dptr);
+						data.dptr);
 			}
 		}
 		status = dbm_store((DBM *) map->map_db1,
@@ -1900,7 +2155,7 @@ ndbm_map_close(map)
 # if !LOCK_ON_OPEN
 	if (map->map_lockfd >= 0)
 		(void) close(map->map_lockfd);
-# endif /* !LOCK_ON_OPEN */
+# endif
 }
 
 #endif /* NDBM */
@@ -1928,10 +2183,10 @@ ndbm_map_close(map)
 #  define h_nelem	nelem
 #  ifndef DB_CACHE_SIZE
 #   define DB_CACHE_SIZE	(1024 * 1024)	/* database memory cache size */
-#  endif /* ! DB_CACHE_SIZE */
+#  endif
 #  ifndef DB_HASH_NELEM
 #   define DB_HASH_NELEM	4096		/* (starting) size of hash table */
-#  endif /* ! DB_HASH_NELEM */
+#  endif
 # endif /* DB_VERSION_MAJOR < 2 */
 
 bool
@@ -1941,13 +2196,13 @@ bt_map_open(map, mode)
 {
 # if DB_VERSION_MAJOR < 2
 	BTREEINFO btinfo;
-# endif /* DB_VERSION_MAJOR < 2 */
+# endif
 # if DB_VERSION_MAJOR == 2
 	DB_INFO btinfo;
-# endif /* DB_VERSION_MAJOR == 2 */
+# endif
 # if DB_VERSION_MAJOR > 2
 	void *btinfo = NULL;
-# endif /* DB_VERSION_MAJOR > 2 */
+# endif
 
 	if (tTd(38, 2))
 		sm_dprintf("bt_map_open(%s, %s, %d)\n",
@@ -1957,7 +2212,7 @@ bt_map_open(map, mode)
 	memset(&btinfo, '\0', sizeof(btinfo));
 #  ifdef DB_CACHE_SIZE
 	btinfo.db_cachesize = DB_CACHE_SIZE;
-#  endif /* DB_CACHE_SIZE */
+#  endif
 # endif /* DB_VERSION_MAJOR < 3 */
 
 	return db_map_open(map, mode, "btree", DB_BTREE, &btinfo);
@@ -1970,13 +2225,13 @@ hash_map_open(map, mode)
 {
 # if DB_VERSION_MAJOR < 2
 	HASHINFO hinfo;
-# endif /* DB_VERSION_MAJOR < 2 */
+# endif
 # if DB_VERSION_MAJOR == 2
 	DB_INFO hinfo;
-# endif /* DB_VERSION_MAJOR == 2 */
+# endif
 # if DB_VERSION_MAJOR > 2
 	void *hinfo = NULL;
-# endif /* DB_VERSION_MAJOR > 2 */
+# endif
 
 	if (tTd(38, 2))
 		sm_dprintf("hash_map_open(%s, %s, %d)\n",
@@ -1986,10 +2241,10 @@ hash_map_open(map, mode)
 	memset(&hinfo, '\0', sizeof(hinfo));
 #  ifdef DB_HASH_NELEM
 	hinfo.h_nelem = DB_HASH_NELEM;
-#  endif /* DB_HASH_NELEM */
+#  endif
 #  ifdef DB_CACHE_SIZE
 	hinfo.db_cachesize = DB_CACHE_SIZE;
-#  endif /* DB_CACHE_SIZE */
+#  endif
 # endif /* DB_VERSION_MAJOR < 3 */
 
 	return db_map_open(map, mode, "hash", DB_HASH, &hinfo);
@@ -2003,13 +2258,13 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 	DBTYPE dbtype;
 # if DB_VERSION_MAJOR < 2
 	const void *openinfo;
-# endif /* DB_VERSION_MAJOR < 2 */
+# endif
 # if DB_VERSION_MAJOR == 2
 	DB_INFO *openinfo;
-# endif /* DB_VERSION_MAJOR == 2 */
+# endif
 # if DB_VERSION_MAJOR > 2
 	void **openinfo;
-# endif /* DB_VERSION_MAJOR > 2 */
+# endif
 {
 	DB *db = NULL;
 	int i;
@@ -2022,25 +2277,13 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 	char buf[MAXPATHLEN];
 
 	/* do initial file and directory checks */
-	if (sm_strlcpy(buf, map->map_file, sizeof(buf)) >= sizeof(buf))
+	if (!smdb_add_extension(buf, sizeof(buf), map->map_file, "db"))
 	{
 		errno = 0;
 		if (!bitset(MF_OPTIONAL, map->map_mflags))
-			syserr("map \"%s\": map file %s name too long",
+			syserr("db map \"%s\": map file %s name too long",
 				map->map_mname, map->map_file);
 		return false;
-	}
-	i = strlen(buf);
-	if (i < 3 || strcmp(&buf[i - 3], ".db") != 0)
-	{
-		if (sm_strlcat(buf, ".db", sizeof(buf)) >= sizeof(buf))
-		{
-			errno = 0;
-			if (!bitset(MF_OPTIONAL, map->map_mflags))
-				syserr("map \"%s\": map file %s name too long",
-					map->map_mname, map->map_file);
-			return false;
-		}
 	}
 
 	mode &= O_ACCMODE;
@@ -2073,7 +2316,7 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 		if (i == ENOENT)
 			prob = "missing";
 		if (tTd(38, 2))
-			sm_dprintf("\t%s map file: %s\n", prob, sm_errstring(i));
+			sm_dprintf("\t%s map file %s: %s\n", prob, buf, sm_errstring(i));
 		errno = i;
 		if (!bitset(MF_OPTIONAL, map->map_mflags))
 			syserr("%s map \"%s\": %s map file %s",
@@ -2143,7 +2386,7 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 		int flags = 0;
 #  if DB_VERSION_MAJOR > 2
 		int ret;
-#  endif /* DB_VERSION_MAJOR > 2 */
+#  endif
 
 		if (mode == O_RDONLY)
 			flags |= DB_RDONLY;
@@ -2155,7 +2398,7 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 
 #  if DB_VERSION_MAJOR > 2
 		ret = db_create(&db, NULL, 0);
-#  ifdef DB_CACHE_SIZE
+#   ifdef DB_CACHE_SIZE
 		if (ret == 0 && db != NULL)
 		{
 			ret = db->set_cachesize(db, 0, DB_CACHE_SIZE, 0);
@@ -2165,8 +2408,8 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 				db = NULL;
 			}
 		}
-#  endif /* DB_CACHE_SIZE */
-#  ifdef DB_HASH_NELEM
+#   endif /* DB_CACHE_SIZE */
+#   ifdef DB_HASH_NELEM
 		if (dbtype == DB_HASH && ret == 0 && db != NULL)
 		{
 			ret = db->set_h_nelem(db, DB_HASH_NELEM);
@@ -2176,7 +2419,7 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 				db = NULL;
 			}
 		}
-#  endif /* DB_HASH_NELEM */
+#   endif /* DB_HASH_NELEM */
 		if (ret == 0 && db != NULL)
 		{
 			ret = db->open(db,
@@ -2184,10 +2427,10 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 					buf, NULL, dbtype, flags, DBMMODE);
 			if (ret != 0)
 			{
-#ifdef DB_OLD_VERSION
+#   ifdef DB_OLD_VERSION
 				if (ret == DB_OLD_VERSION)
 					ret = EINVAL;
-#endif /* DB_OLD_VERSION */
+#   endif /* DB_OLD_VERSION */
 				(void) db->close(db, 0);
 				db = NULL;
 			}
@@ -2216,7 +2459,7 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 # if !LOCK_ON_OPEN
 		if (map->map_lockfd >= 0)
 			(void) close(map->map_lockfd);
-# endif /* !LOCK_ON_OPEN */
+# endif
 		errno = save_errno;
 		if (!bitset(MF_OPTIONAL, map->map_mflags))
 			syserr("Cannot open %s database %s",
@@ -2226,7 +2469,7 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 
 # if DB_VERSION_MAJOR < 2
 	fd = db->fd(db);
-# else /* DB_VERSION_MAJOR < 2 */
+# else
 	fd = -1;
 	errno = db->fd(db, &fd);
 # endif /* DB_VERSION_MAJOR < 2 */
@@ -2235,13 +2478,13 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 		save_errno = errno;
 # if DB_VERSION_MAJOR < 2
 		(void) db->close(db);
-# else /* DB_VERSION_MAJOR < 2 */
+# else
 		errno = db->close(db, 0);
 # endif /* DB_VERSION_MAJOR < 2 */
 # if !LOCK_ON_OPEN
 		if (map->map_lockfd >= 0)
 			(void) close(map->map_lockfd);
-# endif /* !LOCK_ON_OPEN */
+# endif
 		errno = save_errno;
 		syserr("db_map_open(%s): file changed after open", buf);
 		return false;
@@ -2251,36 +2494,14 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 		map->map_mflags |= MF_LOCKED;
 # if LOCK_ON_OPEN
 	if (fd >= 0 && mode == O_RDONLY)
-	{
 		(void) lockfile(fd, buf, NULL, LOCK_UN);
-	}
-# endif /* LOCK_ON_OPEN */
+# endif
 
 	/* try to make sure that at least the database header is on disk */
 	if (mode == O_RDWR)
 	{
 		(void) db->sync(db, 0);
-		if (geteuid() == 0 && TrustedUid != 0)
-		{
-#  if HASFCHOWN
-			if (fchown(fd, TrustedUid, -1) < 0)
-			{
-				int err = errno;
-
-				sm_syslog(LOG_ALERT, NOQID,
-					  "ownership change on %s failed: %s",
-					  buf, sm_errstring(err));
-				message("050 ownership change on %s failed: %s",
-					buf, sm_errstring(err));
-			}
-#  else /* HASFCHOWN */
-			sm_syslog(LOG_ALERT, NOQID,
-				  "no fchown(): cannot change ownership on %s",
-				  map->map_file);
-			message("050 no fchown(): cannot change ownership on %s",
-				map->map_file);
-#  endif /* HASFCHOWN */
-		}
+		mapchown(map->map_file, fd, -1, buf);
 	}
 
 	map->map_db2 = (ARBPTR_T) db;
@@ -2293,6 +2514,18 @@ db_map_open(map, mode, mapclassname, dbtype, openinfo)
 
 	if (fd >= 0 && fstat(fd, &st) >= 0)
 		map->map_mtime = st.st_mtime;
+
+# if _FFR_TESTS
+	if (tTd(68, 101) && fd >= 0 && mode == O_RDONLY)
+	{
+		int sl;
+
+		sl = tTdlevel(68) - 100;
+		/* XXX test checks for map type!!! */
+		sm_dprintf("hash_map_open: sleep=%d\n", sl);
+		sleep(sl);
+	}
+# endif
 
 	if (mode == O_RDONLY && bitset(MF_ALIAS, map->map_mflags) &&
 	    !aliaswait(map, ".db", true))
@@ -2314,12 +2547,10 @@ db_map_lookup(map, name, av, statp)
 {
 	DBT key, val;
 	register DB *db = (DB *) map->map_db2;
-	int i;
 	int st;
 	int save_errno;
 	int fd;
-	struct stat stbuf;
-	char keybuf[MAXNAME + 1];
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
 	char buf[MAXPATHLEN];
 
 	memset(&key, '\0', sizeof(key));
@@ -2328,18 +2559,14 @@ db_map_lookup(map, name, av, statp)
 	if (tTd(38, 20))
 		sm_dprintf("db_map_lookup(%s, %s)\n",
 			map->map_mname, name);
-
-	if (sm_strlcpy(buf, map->map_file, sizeof(buf)) >= sizeof(buf))
+	if (!smdb_add_extension(buf, sizeof(buf), map->map_file, "db"))
 	{
 		errno = 0;
 		if (!bitset(MF_OPTIONAL, map->map_mflags))
-			syserr("map \"%s\": map file %s name too long",
+			syserr("db map \"%s\": map file %s name too long",
 				map->map_mname, map->map_file);
 		return NULL;
 	}
-	i = strlen(buf);
-	if (i > 3 && strcmp(&buf[i - 3], ".db") == 0)
-		buf[i - 3] = '\0';
 
 	key.size = strlen(name);
 	if (key.size > sizeof(keybuf) - 1)
@@ -2348,24 +2575,24 @@ db_map_lookup(map, name, av, statp)
 	memmove(keybuf, name, key.size);
 	keybuf[key.size] = '\0';
 	if (!bitset(MF_NOFOLDCASE, map->map_mflags))
-		makelower(keybuf);
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
   lockdb:
 # if DB_VERSION_MAJOR < 2
 	fd = db->fd(db);
-# else /* DB_VERSION_MAJOR < 2 */
+# else
 	fd = -1;
 	errno = db->fd(db, &fd);
 # endif /* DB_VERSION_MAJOR < 2 */
 	if (fd >= 0 && !bitset(MF_LOCKED, map->map_mflags))
-		(void) lockfile(fd, buf, ".db", LOCK_SH);
-	if (fd < 0 || fstat(fd, &stbuf) < 0 || stbuf.st_mtime > map->map_mtime)
+		(void) lockfile(fd, buf, NULL, LOCK_SH);
+	if (map_has_chged(map, buf, fd))
 	{
 		/* Reopen the database to sync the cache */
 		int omode = bitset(map->map_mflags, MF_WRITABLE) ? O_RDWR
 								 : O_RDONLY;
 
 		if (fd >= 0 && !bitset(MF_LOCKED, map->map_mflags))
-			(void) lockfile(fd, buf, ".db", LOCK_UN);
+			(void) lockfile(fd, buf, NULL, LOCK_UN);
 		map->map_mflags |= MF_CLOSING;
 		map->map_class->map_close(map);
 		map->map_mflags &= ~(MF_OPEN|MF_WRITABLE|MF_CLOSING);
@@ -2450,7 +2677,7 @@ db_map_lookup(map, name, av, statp)
 	}
 	save_errno = errno;
 	if (fd >= 0 && !bitset(MF_LOCKED, map->map_mflags))
-		(void) lockfile(fd, buf, ".db", LOCK_UN);
+		(void) lockfile(fd, buf, NULL, LOCK_UN);
 	if (st != 0)
 	{
 		errno = save_errno;
@@ -2479,7 +2706,7 @@ db_map_store(map, lhs, rhs)
 	DBT key;
 	DBT data;
 	register DB *db = map->map_db2;
-	char keybuf[MAXNAME + 1];
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
 
 	memset(&key, '\0', sizeof(key));
 	memset(&data, '\0', sizeof(data));
@@ -2496,7 +2723,7 @@ db_map_store(map, lhs, rhs)
 			key.size = sizeof(keybuf) - 1;
 		memmove(keybuf, key.data, key.size);
 		keybuf[key.size] = '\0';
-		makelower(keybuf);
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
 		key.data = keybuf;
 	}
 
@@ -2547,8 +2774,7 @@ db_map_store(map, lhs, rhs)
 				old.size = strlen(old.data);
 				if (data.size + old.size + 2 > (size_t) bufsiz)
 				{
-					if (buf != NULL)
-						sm_free(buf);
+					SM_FREE(buf);
 					bufsiz = data.size + old.size + 2;
 					buf = sm_pmalloc_x(bufsiz);
 				}
@@ -2564,7 +2790,7 @@ db_map_store(map, lhs, rhs)
 		}
 # if DB_VERSION_MAJOR < 2
 		status = db->put(db, &key, &data, 0);
-# else /* DB_VERSION_MAJOR < 2 */
+# else
 		status = errno = db->put(db, NULL, &key, &data, 0);
 # endif /* DB_VERSION_MAJOR < 2 */
 	}
@@ -2633,6 +2859,383 @@ db_map_close(map)
 			map->map_mname, map->map_file, map->map_mflags);
 }
 #endif /* NEWDB */
+
+#if CDB
+/*
+**  CDB Modules
+*/
+
+bool
+cdb_map_open(map, mode)
+	MAP *map;
+	int mode;
+{
+	int fd, status, omode, smode;
+	long sff;
+	struct stat st;
+	struct cdb *cdbp;
+	char buf[MAXPATHLEN];
+
+	if (tTd(38, 2))
+		sm_dprintf("cdb_map_open(%s, %s, %s)\n",
+			map->map_mname, map->map_file,
+			O_RDWR == (mode & O_ACCMODE) ? "rdwr" : "rdonly");
+	map->map_db1 = (ARBPTR_T)NULL;
+	map->map_db2 = (ARBPTR_T)NULL;
+
+	mode &= O_ACCMODE;
+	omode = mode;
+
+	/*
+	**  Note:
+	**  The code to add the extension and to set up safefile()
+	**  and open() should be in a common function
+	**  (it would be nice to re-use libsmdb?)
+	*/
+
+	if (!smdb_add_extension(buf, sizeof(buf), map->map_file, CDBext))
+	{
+		errno = 0;
+		if (!bitset(MF_OPTIONAL, map->map_mflags))
+			syserr("cdb map \"%s\": map file %s name too long",
+				map->map_mname, map->map_file);
+		return false;
+	}
+
+	sff = SFF_ROOTOK|SFF_REGONLY;
+	if (mode == O_RDWR)
+	{
+		sff |= SFF_CREAT;
+		if (!bitnset(DBS_WRITEMAPTOSYMLINK, DontBlameSendmail))
+			sff |= SFF_NOSLINK;
+		if (!bitnset(DBS_WRITEMAPTOHARDLINK, DontBlameSendmail))
+			sff |= SFF_NOHLINK;
+		smode = S_IWRITE;
+		map->map_mflags |= MF_LOCKED;
+	}
+	else
+	{
+		smode = S_IREAD;
+		if (!bitnset(DBS_LINKEDMAPINWRITABLEDIR, DontBlameSendmail))
+			sff |= SFF_NOWLINK;
+	}
+	if (!bitnset(DBS_MAPINUNSAFEDIRPATH, DontBlameSendmail))
+		sff |= SFF_SAFEDIRPATH;
+	status = safefile(buf, RunAsUid, RunAsGid, RunAsUserName, sff, smode, &st);
+	if (status != 0)
+	{
+		char *prob = "unsafe";
+
+		/* cannot open this map */
+		if (status == ENOENT)
+			prob = "missing";
+		errno = status;
+		if (tTd(38, 2))
+			sm_dprintf("\t%s map file: %s\n", prob, sm_errstring(status));
+		if (!bitset(MF_OPTIONAL, map->map_mflags))
+			syserr("%s map \"%s\": %s map file %s",
+				map->map_mname, prob, buf, sm_errstring(status));
+		return false;
+	}
+
+	if (st.st_mode == ST_MODE_NOFILE)
+		omode |= O_CREAT|O_EXCL;
+# if LOCK_ON_OPEN
+	if (mode == O_RDWR)
+		omode |= O_TRUNC|O_EXLOCK;
+	else
+		omode |= O_SHLOCK;
+# else
+	if (mode == O_RDWR)
+		omode |= O_TRUNC;
+# endif /* LOCK_ON_OPEN */
+
+	fd = open(buf, omode, DBMMODE);
+	if (fd < 0)
+	{
+		if (!bitset(MF_OPTIONAL, map->map_mflags))
+			syserr("cdb_map_open: cannot open database %s", buf);
+		return false;
+	}
+
+# if !LOCK_ON_OPEN
+	/* make sure no baddies slipped in just before the open... */
+	if (filechanged(buf, fd, &st))
+	{
+		int save_errno;
+
+		save_errno = errno;
+		(void) close(fd);
+		errno = save_errno;
+		syserr("cdb_map_open(%s): file changed after open", buf);
+		return false;
+	}
+
+	/* actually lock the opened file */
+	if (!lockfile(fd, buf, NULL, mode == O_RDONLY ? LOCK_SH : LOCK_EX))
+		syserr("cdb_map_open: cannot lock %s", buf);
+# else /* !LOCK_ON_OPEN */
+	if (tTd(55, 60))
+		sm_dprintf("lockopen(%s, fd=%d, action=nb, type=%s): SUCCESS\n",
+			buf, fd, mode == O_RDONLY ? "rd" : "wr");
+# endif /* !LOCK_ON_OPEN */
+
+	map->map_lockfd = fd;
+
+	if (fd >= 0 && fstat(fd, &st) >= 0)
+		map->map_mtime = st.st_mtime;
+
+	/* only for aliases! */
+	if (mode == O_RDWR)
+	{
+		struct cdb_make *cdbmp;
+
+		cdbmp = (struct cdb_make *) xalloc(sizeof(*cdbmp));
+		status = cdb_make_start(cdbmp, fd);
+		if (status != 0)
+		{
+			close(fd);
+			if (!bitset(MF_OPTIONAL, map->map_mflags))
+				syserr("initialization of cdb map (make) failed");
+			return false;
+		}
+
+		map->map_db2 = (ARBPTR_T)cdbmp;
+		mapchown(map->map_file, fd, -1, buf);
+		return true;
+	}
+	(void) lockfile(fd, buf, NULL, LOCK_UN);
+# if _FFR_TESTS
+	if (tTd(68, 101))
+	{
+		int sl;
+
+		sl = tTdlevel(68) - 100;
+		sm_dprintf("cdb_map_open: sleep=%d\n", sl);
+		sleep(sl);
+	}
+# endif
+
+	cdbp = (struct cdb *) xalloc(sizeof(*cdbp));
+	status = cdb_init(cdbp, fd);
+	if (status != 0)
+	{
+		close(fd);
+		if (!bitset(MF_OPTIONAL, map->map_mflags))
+			syserr("initialization of cdb map failed");
+		return false;
+	}
+
+	map->map_db1 = (ARBPTR_T)cdbp;
+	if (bitset(MF_ALIAS, map->map_mflags) && !aliaswait(map, CDBEXT, true))
+	{
+		close(fd);	/* XXX more error handling needed? */
+		return false;
+	}
+	return true;
+}
+
+char *
+cdb_map_lookup(map, name, av, statp)
+	MAP *map;
+	char *name;
+	char **av;
+	int *statp;
+{
+	char *data;
+	struct cdb *cdbmap;
+	unsigned int klen, dlen;
+	int st, fd;
+	char key[MAXNAME + 1];	/* EAI:ok */
+	char buf[MAXPATHLEN];
+
+	data = NULL;
+	cdbmap = map->map_db1;
+	if (tTd(38, 20))
+		sm_dprintf("cdb_map_lookup(%s, %s)\n", map->map_mname, name);
+
+	if (!smdb_add_extension(buf, sizeof(buf), map->map_file, CDBext))
+	{
+		errno = 0;
+		if (!bitset(MF_OPTIONAL, map->map_mflags))
+			syserr("cdb map \"%s\": map file %s name too long",
+				map->map_mname, map->map_file);
+		return NULL;
+	}
+
+	klen = strlen(name);
+	if (klen > sizeof(key) - 1)
+		klen = sizeof(key) - 1;
+	memmove(key, name, klen);
+	key[klen] = '\0';
+
+	if (!bitset(MF_NOFOLDCASE, map->map_mflags))
+		makelower_buf(key, key, sizeof(key));
+
+  lockdb:
+	fd = map->map_lockfd;
+	if (fd >= 0 && !bitset(MF_LOCKED, map->map_mflags))
+		(void) lockfile(fd, buf, NULL, LOCK_SH);
+	if (map_has_chged(map, buf, fd))
+	{
+		/* Reopen the database to sync the cache */
+		int omode = bitset(map->map_mflags, MF_WRITABLE) ? O_RDWR
+								 : O_RDONLY;
+
+		if (fd >= 0 && !bitset(MF_LOCKED, map->map_mflags))
+			(void) lockfile(fd, buf, NULL, LOCK_UN);
+		map->map_mflags |= MF_CLOSING;
+		map->map_class->map_close(map);
+		map->map_mflags &= ~(MF_OPEN|MF_WRITABLE|MF_CLOSING);
+		if (map->map_class->map_open(map, omode))
+		{
+			map->map_mflags |= MF_OPEN;
+			if ((omode & O_ACCMODE) == O_RDWR)
+				map->map_mflags |= MF_WRITABLE;
+			cdbmap = map->map_db1;
+			goto lockdb;
+		}
+		else
+		{
+			if (!bitset(MF_OPTIONAL, map->map_mflags))
+			{
+				extern MAPCLASS BogusMapClass;
+
+				*statp = EX_TEMPFAIL;
+				map->map_orgclass = map->map_class;
+				map->map_class = &BogusMapClass;
+				map->map_mflags |= MF_OPEN;
+				syserr("Cannot reopen CDB database %s",
+					map->map_file);
+			}
+			return NULL;
+		}
+	}
+
+	st = 0;
+	if (bitset(MF_TRY0NULL, map->map_mflags))
+	{
+		st = cdb_find(cdbmap, key, klen);
+		if (st == 1)
+			 map->map_mflags &= ~MF_TRY1NULL;
+	}
+	if (st != 1 && bitset(MF_TRY1NULL, map->map_mflags))
+	{
+		st = cdb_find(cdbmap, key, klen + 1);
+		if (st == 1)
+			 map->map_mflags &= ~MF_TRY0NULL;
+	}
+	if (fd >= 0 && !bitset(MF_LOCKED, map->map_mflags))
+		(void) lockfile(fd, buf, NULL, LOCK_UN);
+	if (st != 1)
+	{
+		if (st < 0)
+			syserr("cdb_map_lookup: get (%s)", name);
+		return NULL;
+	}
+	else
+	{
+		dlen = cdb_datalen(cdbmap);
+		data = malloc(dlen + 1);
+		cdb_read(cdbmap, data, dlen, cdb_datapos(cdbmap));
+		data[dlen] = '\0';
+	}
+	if (bitset(MF_MATCHONLY, map->map_mflags))
+		return map_rewrite(map, name, strlen(name), NULL);
+	else
+		return map_rewrite(map, data, dlen, av);
+}
+
+/*
+**  CDB_MAP_STORE -- store a datum in the CDB database
+*/
+
+void
+cdb_map_store(map, lhs, rhs)
+	MAP *map;
+	char *lhs;
+	char *rhs;
+{
+	struct cdb_make *cdbmp;
+	size_t klen;
+	size_t vlen;
+	int status;
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
+
+	cdbmp = map->map_db2;
+	if (cdbmp == NULL)
+		return;	/* XXX */
+
+	klen = strlen(lhs);
+	vlen = strlen(rhs);
+	if (!bitset(MF_NOFOLDCASE, map->map_mflags))
+	{
+		if (klen > sizeof(keybuf) - 1)
+			klen = sizeof(keybuf) - 1;
+		memmove(keybuf, lhs, klen);
+		keybuf[klen] = '\0';
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
+		lhs = keybuf;
+	}
+
+	if (bitset(MF_INCLNULL, map->map_mflags))
+	{
+		klen++;
+		vlen++;
+	}
+
+	/* flags? */
+	status = cdb_make_put(cdbmp, lhs, klen, rhs, vlen, 0);
+	/* and now? */
+}
+
+void
+cdb_map_close(map)
+	MAP * map;
+{
+	struct cdb *cdbp;
+	struct cdb_make *cdbmp;
+	int fd;
+
+	fd = -1;
+	cdbp = map->map_db1;
+	if (cdbp != NULL)
+	{
+		if (tTd(38, 20))
+			sm_dprintf("cdb_map_close(%p): cdbp\n", (void *)cdbp);
+		fd = cdb_fileno(cdbp);
+		cdb_free(cdbp);
+		SM_FREE(cdbp);
+	}
+	cdbmp = map->map_db2;
+	if (cdbmp != NULL)
+	{
+		if (tTd(38, 20))
+			sm_dprintf("cdb_map_close(%p): cdmbp\n", (void *)cdbmp);
+		fd = cdb_fileno(cdbmp);
+
+		/* write out the distinguished alias */
+		/* XXX Why isn't this in a common place? */
+		cdb_map_store(map, "@", "@");
+
+		if (cdb_make_finish(cdbmp) != 0)
+			syserr("cdb: cdb_make_finish(%s) failed",
+				map->map_file);
+		if (fd >= 0)
+		{
+			if (fsync(fd) == -1)
+				syserr("cdb: fsync(%s) failed", map->map_file);
+			if (close(fd) == -1)
+				syserr("cdb: close(%s) failed", map->map_file);
+			fd = -1;
+		}
+		SM_FREE(cdbmp);
+	}
+	if (fd >=0)
+		close(fd);
+}
+#endif /* CDB */
+
 /*
 **  NIS Modules
 */
@@ -2641,10 +3244,10 @@ db_map_close(map)
 
 # ifndef YPERR_BUSY
 #  define YPERR_BUSY	16
-# endif /* ! YPERR_BUSY */
+# endif
 
 /*
-**  NIS_MAP_OPEN -- open DBM map
+**  NIS_MAP_OPEN -- open NIS map
 */
 
 bool
@@ -2699,14 +3302,13 @@ nis_map_open(map, mode)
 	if (tTd(38, 10))
 		sm_dprintf("nis_map_open: yp_match(@, %s, %s) => %s\n",
 			map->map_domain, map->map_file, yperr_string(yperr));
-	if (vp != NULL)
-		sm_free(vp);
+	SM_FREE(vp);
 
 	if (yperr == 0 || yperr == YPERR_KEY || yperr == YPERR_BUSY)
 	{
 		/*
 		**  We ought to be calling aliaswait() here if this is an
-		**  alias file, but powerful HP-UX NIS servers  apparently
+		**  alias file, but powerful HP-UX NIS servers apparently
 		**  don't insert the @:@ token into the alias map when it
 		**  is rebuilt, so aliaswait() just hangs.  I hate HP-UX.
 		*/
@@ -2714,7 +3316,7 @@ nis_map_open(map, mode)
 # if 0
 		if (!bitset(MF_ALIAS, map->map_mflags) ||
 		    aliaswait(map, NULL, true))
-# endif /* 0 */
+# endif
 			return true;
 	}
 
@@ -2744,7 +3346,7 @@ nis_map_lookup(map, name, av, statp)
 	auto int vsize;
 	int buflen;
 	int yperr;
-	char keybuf[MAXNAME + 1];
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
 	char *SM_NONVOLATILE result = NULL;
 
 	if (tTd(38, 20))
@@ -2757,7 +3359,7 @@ nis_map_lookup(map, name, av, statp)
 	memmove(keybuf, name, buflen);
 	keybuf[buflen] = '\0';
 	if (!bitset(MF_NOFOLDCASE, map->map_mflags))
-		makelower(keybuf);
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
 	yperr = YPERR_KEY;
 	vp = NULL;
 	if (bitset(MF_TRY0NULL, map->map_mflags))
@@ -2769,7 +3371,7 @@ nis_map_lookup(map, name, av, statp)
 	}
 	if (yperr == YPERR_KEY && bitset(MF_TRY1NULL, map->map_mflags))
 	{
-		SM_FREE_CLR(vp);
+		SM_FREE(vp);
 		buflen++;
 		yperr = yp_match(map->map_domain, map->map_file, keybuf, buflen,
 			     &vp, &vsize);
@@ -2780,8 +3382,7 @@ nis_map_lookup(map, name, av, statp)
 	{
 		if (yperr != YPERR_KEY && yperr != YPERR_BUSY)
 			map->map_mflags &= ~(MF_VALID|MF_OPEN);
-		if (vp != NULL)
-			sm_free(vp);
+		SM_FREE(vp);
 		return NULL;
 	}
 	SM_TRY
@@ -2790,8 +3391,7 @@ nis_map_lookup(map, name, av, statp)
 		else
 			result = map_rewrite(map, vp, vsize, av);
 	SM_FINALLY
-		if (vp != NULL)
-			sm_free(vp);
+		SM_FREE(vp);
 	SM_END_TRY
 	return result;
 }
@@ -2815,8 +3415,8 @@ nis_getcanonname(name, hbsize, statp)
 	static bool try1null = true;
 	static char *yp_domain = NULL;
 	char host_record[MAXLINE];
-	char cbuf[MAXNAME];
-	char nbuf[MAXNAME + 1];
+	char cbuf[MAXNAME];	/* EAI:hostname */
+	char nbuf[MAXNAME + 1];	/* EAI:hostname */
 
 	if (tTd(38, 20))
 		sm_dprintf("nis_getcanonname(%s)\n", name);
@@ -2831,7 +3431,7 @@ nis_getcanonname(name, hbsize, statp)
 
 	if (yp_domain == NULL)
 		(void) yp_get_default_domain(&yp_domain);
-	makelower(nbuf);
+	makelower_buf(nbuf, nbuf, sizeof(nbuf));
 	yperr = YPERR_KEY;
 	vp = NULL;
 	if (try0null)
@@ -2843,7 +3443,7 @@ nis_getcanonname(name, hbsize, statp)
 	}
 	if (yperr == YPERR_KEY && try1null)
 	{
-		SM_FREE_CLR(vp);
+		SM_FREE(vp);
 		keylen++;
 		yperr = yp_match(yp_domain, "hosts.byname", nbuf, keylen,
 			     &vp, &vsize);
@@ -2858,8 +3458,7 @@ nis_getcanonname(name, hbsize, statp)
 			*statp = EX_TEMPFAIL;
 		else
 			*statp = EX_UNAVAILABLE;
-		if (vp != NULL)
-			sm_free(vp);
+		SM_FREE(vp);
 		return false;
 	}
 	(void) sm_strlcpy(host_record, vp, sizeof(host_record));
@@ -2899,7 +3498,7 @@ nis_getcanonname(name, hbsize, statp)
 # include <rpcsvc/nislib.h>
 # ifndef NIS_TABLE_OBJ
 #  define NIS_TABLE_OBJ TABLE_OBJ
-# endif /* NIS_TABLE_OBJ */
+# endif
 
 # define EN_col(col)	zo_data.objdata_u.en_data.en_cols.en_cols_val[(col)].ec_value.ec_value_val
 # define COL_NAME(res,i)	((res->objects.objects_val)->TA_data.ta_cols.ta_cols_val)[i].tc_name
@@ -3060,7 +3659,7 @@ nisplus_map_lookup(map, name, av, statp)
 	auto int vsize;
 	char *skp;
 	int skleft;
-	char search_key[MAXNAME + 4];
+	char search_key[MAXNAME + 4];	/* EAI:ok */
 	char qbuf[MAXLINE + NIS_MAXNAMELEN];
 	nis_result *result;
 
@@ -3117,7 +3716,7 @@ nisplus_map_lookup(map, name, av, statp)
 	}
 	*skp = '\0';
 	if (!bitset(MF_NOFOLDCASE, map->map_mflags))
-		makelower(search_key);
+		makelower_buf(search_key, search_key, sizeof(search_key));
 
 	/* construct the query */
 	if (PARTIAL_NAME(map->map_file))
@@ -3199,8 +3798,8 @@ nisplus_getcanonname(name, hbsize, statp)
 	auto int vsize;
 	nis_result *result;
 	char *p;
-	char nbuf[MAXNAME + 1];
-	char qbuf[MAXLINE + NIS_MAXNAMELEN];
+	char nbuf[MAXNAME + 1];	/* EAI:hostname */
+	char qbuf[MAXLINE + NIS_MAXNAMELEN];	/* EAI:hostname */
 
 	if (sm_strlcpy(nbuf, name, sizeof(nbuf)) >= sizeof(nbuf))
 	{
@@ -3307,7 +3906,7 @@ nisplus_getcanonname(name, hbsize, statp)
 char *
 nisplus_default_domain()
 {
-	static char default_domain[MAXNAME + 1] = "";
+	static char default_domain[MAXNAME + 1] = "";	/* EAI:hostname */
 	char *p;
 
 	if (default_domain[0] != '\0')
@@ -3331,7 +3930,7 @@ nisplus_default_domain()
 
 # if PH_MAP
 #  define ph_map_dequote ldapmap_dequote
-# endif /* PH_MAP */
+# endif
 
 static char *ldapmap_dequote __P((char *));
 
@@ -3385,14 +3984,14 @@ ldapmap_open(map, mode)
 	if (tTd(38, 2))
 		sm_dprintf("ldapmap_open(%s, %d): ", map->map_mname, mode);
 
-#if defined(SUN_EXTENSIONS) && defined(SUN_SIMPLIFIED_LDAP) && \
+# if defined(SUN_EXTENSIONS) && defined(SUN_SIMPLIFIED_LDAP) && \
     HASLDAPGETALIASBYNAME
 	if (VendorCode == VENDOR_SUN &&
 	    strcmp(map->map_mname, "aliases.ldap") == 0)
 	{
 		return true;
 	}
-#endif /* defined(SUN_EXTENSIONS) && defined(SUN_SIMPLIFIED_LDAP) && ... */
+# endif /* defined(SUN_EXTENSIONS) && defined(SUN_SIMPLIFIED_LDAP) && ... */
 
 	mode &= O_ACCMODE;
 
@@ -3462,9 +4061,9 @@ ldapmap_open(map, mode)
 				syserr("%s failed to %s in map %s",
 # if USE_LDAP_INIT
 				       "ldap_init/ldap_bind",
-# else /* USE_LDAP_INIT */
+# else
 				       "ldap_open",
-# endif /* USE_LDAP_INIT */
+# endif
 				       id, map->map_mname);
 			}
 			else
@@ -3472,9 +4071,9 @@ ldapmap_open(map, mode)
 				syserr("451 4.3.5 %s failed to %s in map %s",
 # if USE_LDAP_INIT
 				       "ldap_init/ldap_bind",
-# else /* USE_LDAP_INIT */
+# else
 				       "ldap_open",
-# endif /* USE_LDAP_INIT */
+# endif
 				       id, map->map_mname);
 			}
 		}
@@ -3587,26 +4186,45 @@ ldapmap_lookup(map, name, av, statp)
 	SM_LDAP_STRUCT *lmap = NULL;
 	char *argv[SM_LDAP_ARGS];
 	char keybuf[MAXKEY];
-#if SM_LDAP_ARGS != MAX_MAP_ARGS
-# ERROR _SM_LDAP_ARGS must be the same as _MAX_MAP_ARGS
-#endif /* SM_LDAP_ARGS != MAX_MAP_ARGS */
+# if SM_LDAP_ARGS != MAX_MAP_ARGS
+#  error "SM_LDAP_ARGS must be the same as MAX_MAP_ARGS"
+# endif
 
-#if defined(SUN_EXTENSIONS) && defined(SUN_SIMPLIFIED_LDAP) && \
+# define AV_FREE(av)	\
+	do		\
+	{		\
+		int ai;	\
+		for (ai = 0; ai < SM_LDAP_ARGS && av[ai] != NULL; ai++) \
+			SM_FREE(av[ai]);	\
+	} while (0)
+
+# if USE_EAI
+	bool allascii;
+	char *largv[SM_LDAP_ARGS];
+	char **largs;
+
+#  define LARGV_FREE	AV_FREE(largv)
+# else
+#  define largs av
+#  define LARGV_FREE
+# endif
+
+# if defined(SUN_EXTENSIONS) && defined(SUN_SIMPLIFIED_LDAP) && \
     HASLDAPGETALIASBYNAME
 	if (VendorCode == VENDOR_SUN &&
 	    strcmp(map->map_mname, "aliases.ldap") == 0)
 	{
 		int rc;
-#if defined(GETLDAPALIASBYNAME_VERSION) && (GETLDAPALIASBYNAME_VERSION >= 2)
+#  if defined(GETLDAPALIASBYNAME_VERSION) && (GETLDAPALIASBYNAME_VERSION >= 2)
 		extern char *__getldapaliasbyname();
 		char *answer;
 
 		answer = __getldapaliasbyname(name, &rc);
-#else
-		char answer[MAXNAME + 1];
+#  else
+		char answer[MAXNAME + 1];	/* EAI:Sun only, ignore */
 
 		rc = __getldapaliasbyname(name, answer, sizeof(answer));
-#endif
+#  endif
 		if (rc != 0)
 		{
 			if (tTd(38, 20))
@@ -3623,38 +4241,79 @@ ldapmap_lookup(map, name, av, statp)
 			result = map_rewrite(map, name, strlen(name), NULL);
 		else
 			result = map_rewrite(map, answer, strlen(answer), av);
-#if defined(GETLDAPALIASBYNAME_VERSION) && (GETLDAPALIASBYNAME_VERSION >= 2)
+#  if defined(GETLDAPALIASBYNAME_VERSION) && (GETLDAPALIASBYNAME_VERSION >= 2)
 		free(answer);
-#endif
+#  endif
 		return result;
 	}
-#endif /* defined(SUN_EXTENSIONS) && defined(SUN_SIMPLIFIED_LDAP) && ... */
+# endif /* defined(SUN_EXTENSIONS) && defined(SUN_SIMPLIFIED_LDAP) && ... */
 
 	/* Get ldap struct pointer from map */
 	lmap = (SM_LDAP_STRUCT *) map->map_db1;
 	sm_ldap_setopts(lmap->ldap_ld, lmap);
 
+	/* initialize first element so AV_FREE can work */
+	argv[0] = NULL;
+# if USE_EAI
+	largv[0] = NULL;
+# endif
+
 	if (lmap->ldap_multi_args)
 	{
 		SM_REQUIRE(av != NULL);
 		memset(argv, '\0', sizeof(argv));
+# if USE_EAI
+		largs = av;
+		memset(largv, '\0', sizeof(largv));
+
+		/* this is ugly - can we merge it with the next loop? */
+		allascii = true;
+		if (!bitset(MF_MATCHONLY, map->map_mflags))
+		{
+			for (i = 0, allascii = true;
+			     i < SM_LDAP_ARGS && av[i] != NULL;
+			     i++)
+			{
+				if (!addr_is_ascii(av[i]))
+				{
+					allascii = false;
+					largs = largv;
+					break;
+				}
+			}
+		}
+# endif /* USE_EAI */
 		for (i = 0; i < SM_LDAP_ARGS && av[i] != NULL; i++)
 		{
 			argv[i] = sm_strdup(av[i]);
 			if (argv[i] == NULL)
 			{
-				int save_errno, j;
-
-				save_errno = errno;
-				for (j = 0; j < i && argv[j] != NULL; j++)
-					SM_FREE(argv[j]);
 				*statp = EX_TEMPFAIL;
-				errno = save_errno;
-				return NULL;
+				goto none;
 			}
 
 			if (!bitset(MF_NOFOLDCASE, map->map_mflags))
+/*			    && !bitset(MF_MATCHONLY, map->map_mflags))	*/
+/* see below: av[]/largs onluy used if !MF_MATCHONLY !? */
+			{
+# if USE_EAI
+				if (!allascii)
+				{
+					char *lower;
+
+					lower = makelower(av[i]);
+					largv[i] = sm_strdup(lower);
+					if (largv[i] == NULL)
+					{
+						*statp = EX_TEMPFAIL;
+						goto none;
+					}
+				}
+				else
+# endif /* USE_EAI */
+				/* NOTE: see else above! */
 				SM_CONVERT_ID(av[i]);
+			}
 		}
 	}
 	else
@@ -3689,8 +4348,7 @@ ldapmap_lookup(map, name, av, statp)
 		msgid = sm_ldap_search_m(lmap, argv);
 
 		/* free the argv array and its content, no longer needed */
-		for (i = 0; i < SM_LDAP_ARGS && argv[i] != NULL; i++)
-			SM_FREE(argv[i]);
+		AV_FREE(argv);
 	}
 	else
 		msgid = sm_ldap_search(lmap, keybuf);
@@ -3717,7 +4375,7 @@ ldapmap_lookup(map, name, av, statp)
 		{
 # ifdef LDAP_SERVER_DOWN
 		  case LDAP_SERVER_DOWN:
-# endif /* LDAP_SERVER_DOWN */
+# endif
 		  case LDAP_TIMEOUT:
 		  case LDAP_UNAVAILABLE:
 			/* server disappeared, try reopen on next search */
@@ -3725,9 +4383,9 @@ ldapmap_lookup(map, name, av, statp)
 			break;
 		}
 		errno = save_errno;
-		return NULL;
+		goto none;
 	}
-#if SM_LDAP_ERROR_ON_MISSING_ARGS
+# if SM_LDAP_ERROR_ON_MISSING_ARGS
 	else if (msgid == SM_LDAP_ERR_ARG_MISS)
 	{
 		if (bitset(MF_NODEFER, map->map_mflags))
@@ -3737,9 +4395,9 @@ ldapmap_lookup(map, name, av, statp)
 			syserr("554 5.3.5 Error in ldap_search in map %s, too few arguments",
 			       map->map_mname);
 		*statp = EX_CONFIG;
-		return NULL;
+		goto none;
 	}
-#endif /* SM_LDAP_ERROR_ON_MISSING_ARGS */
+# endif /* SM_LDAP_ERROR_ON_MISSING_ARGS */
 
 	*statp = EX_NOTFOUND;
 	vp = NULL;
@@ -3752,7 +4410,7 @@ ldapmap_lookup(map, name, av, statp)
 # if _FFR_LDAP_SINGLEDN
 	if (bitset(MF_SINGLEDN, map->map_mflags))
 		flags |= SM_LDAP_SINGLEDN;
-# endif /* _FFR_LDAP_SINGLEDN */
+# endif
 
 	/* Create an rpool for search related memory usage */
 	rpool = sm_rpool_new_x(NULL);
@@ -3787,12 +4445,12 @@ ldapmap_lookup(map, name, av, statp)
 				       map->map_mname, name);
 		}
 		errno = save_errno;
-		return NULL;
+		goto none;
 	}
 
 	/* Did we match anything? */
 	if (vp == NULL && !bitset(MF_MATCHONLY, map->map_mflags))
-		return NULL;
+		goto none;
 
 	if (*statp == EX_OK)
 	{
@@ -3805,12 +4463,20 @@ ldapmap_lookup(map, name, av, statp)
 		else
 		{
 			/* vp != NULL according to test above */
-			result = map_rewrite(map, vp, strlen(vp), av);
+			result = map_rewrite(map, vp, strlen(vp), largs);
 		}
-		if (vp != NULL)
-			sm_free(vp); /* XXX */
+		SM_FREE(vp); /* XXX */
 	}
+	LARGV_FREE;
 	return result;
+
+  none:
+	/* other cleanup? */
+	save_errno = errno;
+	AV_FREE(argv);
+	LARGV_FREE;
+	errno = save_errno;
+	return NULL;
 }
 
 /*
@@ -3876,7 +4542,7 @@ static struct lamvalues LDAPAuthMethods[] =
 	{	"simple",	LDAP_AUTH_SIMPLE	},
 # ifdef LDAP_AUTH_KRBV4
 	{	"krbv4",	LDAP_AUTH_KRBV4		},
-# endif /* LDAP_AUTH_KRBV4 */
+# endif
 	{	NULL,		0			}
 };
 
@@ -3907,6 +4573,7 @@ ldapmap_parseargs(map, args)
 	int i;
 	register char *p = args;
 	SM_LDAP_STRUCT *lmap;
+	SM_LDAP_STRUCT *lmap_alloc;
 	struct lamvalues *lam;
 	struct ladvalues *lad;
 	struct lssvalues *lss;
@@ -3920,12 +4587,14 @@ ldapmap_parseargs(map, args)
 	if (lmap == NULL || lmap != LDAPDefaults)
 	{
 		/* We need to alloc an SM_LDAP_STRUCT struct */
-		lmap = (SM_LDAP_STRUCT *) xalloc(sizeof(*lmap));
+		lmap_alloc = lmap = (SM_LDAP_STRUCT *) xalloc(sizeof(*lmap));
 		if (LDAPDefaults == NULL)
 			sm_ldap_clear(lmap);
 		else
 			STRUCTCOPY(*LDAPDefaults, *lmap);
 	}
+	else
+		lmap_alloc = NULL;
 
 	/* there is no check whether there is really an argument */
 	map->map_mflags |= MF_TRY0NULL|MF_TRY1NULL;
@@ -3967,7 +4636,7 @@ ldapmap_parseargs(map, args)
 			{
 				syserr("%s: Default LDAP string too long",
 				       map->map_mname);
-				return false;
+				goto fail;
 			}
 
 			/* default args for an alias LDAP entry */
@@ -3996,13 +4665,15 @@ ldapmap_parseargs(map, args)
 		map->map_coldelim = ' ';
 	}
 
-# if _FFR_LDAP_NETWORK_TIMEOUT
-	lmap->ldap_networktmo = 120;
-# endif /* _FFR_LDAP_NETWORK_TIMEOUT */
+# if LDAP_NETWORK_TIMEOUT
+	if (0 == lmap->ldap_networktmo)
+		lmap->ldap_networktmo = (LDAP_NETWORK_TIMEOUT > 1)
+					? LDAP_NETWORK_TIMEOUT : 60;
+# endif
 
 	for (;;)
 	{
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p != '-')
 			break;
@@ -4095,13 +4766,13 @@ ldapmap_parseargs(map, args)
 			lmap->ldap_base = p;
 			break;
 
-# if _FFR_LDAP_NETWORK_TIMEOUT
+# if LDAP_NETWORK_TIMEOUT
 		  case 'c':		/* network (connect) timeout */
 			while (isascii(*++p) && isspace(*p))
 				continue;
 			lmap->ldap_networktmo = atoi(p);
 			break;
-# endif /* _FFR_LDAP_NETWORK_TIMEOUT */
+# endif /* LDAP_NETWORK_TIMEOUT */
 
 		  case 'd':		/* Dn to bind to server as */
 			while (isascii(*++p) && isspace(*p))
@@ -4110,22 +4781,22 @@ ldapmap_parseargs(map, args)
 			break;
 
 		  case 'H':		/* Use LDAP URI */
-#  if !USE_LDAP_INIT
+# if !USE_LDAP_INIT
 			syserr("Must compile with -DUSE_LDAP_INIT to use LDAP URIs (-H) in map %s",
 			       map->map_mname);
-			return false;
-#   else /* !USE_LDAP_INIT */
+			goto fail;
+# else /* !USE_LDAP_INIT */
 			if (lmap->ldap_host != NULL)
 			{
 				syserr("Can not specify both an LDAP host and an LDAP URI in map %s",
 				       map->map_mname);
-				return false;
+				goto fail;
 			}
 			while (isascii(*++p) && isspace(*p))
 				continue;
 			lmap->ldap_uri = p;
 			break;
-#  endif /* !USE_LDAP_INIT */
+# endif /* !USE_LDAP_INIT */
 
 		  case 'h':		/* ldap host */
 			while (isascii(*++p) && isspace(*p))
@@ -4134,7 +4805,7 @@ ldapmap_parseargs(map, args)
 			{
 				syserr("Can not specify both an LDAP host and an LDAP URI in map %s",
 				       map->map_mname);
-				return false;
+				goto fail;
 			}
 			lmap->ldap_host = p;
 			break;
@@ -4186,7 +4857,7 @@ ldapmap_parseargs(map, args)
 						p, map->map_mname);
 					if (ptr != NULL)
 						*ptr = ' ';
-					return false;
+					goto fail;
 				}
 			}
 			break;
@@ -4217,7 +4888,7 @@ ldapmap_parseargs(map, args)
 		  case 'R':		/* don't auto chase referrals */
 # ifdef LDAP_REFERRALS
 			lmap->ldap_options &= ~LDAP_OPT_REFERRALS;
-# else /* LDAP_REFERRALS */
+# else
 			syserr("compile with -DLDAP_REFERRALS for referral support");
 # endif /* LDAP_REFERRALS */
 			break;
@@ -4252,7 +4923,7 @@ ldapmap_parseargs(map, args)
 						p, map->map_mname);
 					if (ptr != NULL)
 						*ptr = ' ';
-					return false;
+					goto fail;
 				}
 			}
 			break;
@@ -4287,7 +4958,7 @@ ldapmap_parseargs(map, args)
 						p, map->map_mname);
 					if (ptr != NULL)
 						*ptr = ' ';
-					return false;
+					goto fail;
 				}
 			}
 			break;
@@ -4331,7 +5002,7 @@ ldapmap_parseargs(map, args)
 				syserr("LDAP version %d exceeds max of %d in map %s",
 				       lmap->ldap_version, LDAP_VERSION_MAX,
 				       map->map_mname);
-				return false;
+				goto fail;
 			}
 # endif /* LDAP_VERSION_MAX */
 # ifdef LDAP_VERSION_MIN
@@ -4340,9 +5011,17 @@ ldapmap_parseargs(map, args)
 				syserr("LDAP version %d is lower than min of %d in map %s",
 				       lmap->ldap_version, LDAP_VERSION_MIN,
 				       map->map_mname);
-				return false;
+				goto fail;
 			}
 # endif /* LDAP_VERSION_MIN */
+			break;
+
+		  case 'x':
+# if _FFR_SM_LDAP_DBG
+			while (isascii(*++p) && isspace(*p))
+				continue;
+			lmap->ldap_debug = atoi(p);
+# endif
 			break;
 
 		  case 'Z':
@@ -4357,7 +5036,7 @@ ldapmap_parseargs(map, args)
 		}
 
 		/* need to account for quoted strings here */
-		while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+		while (*p != '\0' && !(SM_ISSPACE(*p)))
 		{
 			if (*p == '"')
 			{
@@ -4439,7 +5118,7 @@ ldapmap_parseargs(map, args)
 			{
 				syserr("LDAP map: cannot open secret %s",
 				       ldapmap_dequote(lmap->ldap_secret));
-				return false;
+				goto fail;
 			}
 			lmap->ldap_secret = sfgets(m_tmp, sizeof(m_tmp),
 						   sfd, TimeOuts.to_fileopen,
@@ -4449,7 +5128,7 @@ ldapmap_parseargs(map, args)
 			{
 				syserr("LDAP map: secret in %s too long",
 				       ldapmap_dequote(lmap->ldap_secret));
-				return false;
+				goto fail;
 			}
 			if (lmap->ldap_secret != NULL &&
 			    strlen(m_tmp) > 0)
@@ -4479,7 +5158,7 @@ ldapmap_parseargs(map, args)
 
 		  default:	       /* Should NEVER get here */
 			syserr("LDAP map: Illegal value in lmap method");
-			return false;
+			goto fail;
 			/* NOTREACHED */
 			break;
 		}
@@ -4519,7 +5198,7 @@ ldapmap_parseargs(map, args)
 		if (!bitset(MCF_OPTFILE, map->map_class->map_cflags))
 		{
 			syserr("No filter given in map %s", map->map_mname);
-			return false;
+			goto fail;
 		}
 	}
 
@@ -4542,7 +5221,7 @@ ldapmap_parseargs(map, args)
 		{
 			char *v;
 
-			while (isascii(*p) && isspace(*p))
+			while (SM_ISSPACE(*p))
 				p++;
 			if (*p == '\0')
 				break;
@@ -4555,7 +5234,7 @@ ldapmap_parseargs(map, args)
 			{
 				syserr("Too many return attributes in %s (max %d)",
 				       map->map_mname, LDAPMAP_MAX_ATTR);
-				return false;
+				goto fail;
 			}
 			if (*v != '\0')
 			{
@@ -4580,7 +5259,7 @@ ldapmap_parseargs(map, args)
 				use = i;
 
 				/* allow override on "objectClass" type */
-				if (sm_strcasecmp(v, "objectClass") == 0 &&
+				if (SM_STRCASEEQ(v, "objectClass") &&
 				    lmap->ldap_attr_type[0] == SM_LDAP_ATTR_OBJCLASS)
 				{
 					use = 0;
@@ -4594,11 +5273,11 @@ ldapmap_parseargs(map, args)
 
 					for (j = 1; j < i; j++)
 					{
-						if (sm_strcasecmp(v, lmap->ldap_attr[j]) == 0)
+						if (SM_STRCASEEQ(v, lmap->ldap_attr[j]))
 						{
 							syserr("Duplicate attribute (%s) in %s",
 							       v, map->map_mname);
-							return false;
+							goto fail;
 						}
 					}
 
@@ -4618,22 +5297,22 @@ ldapmap_parseargs(map, args)
 
 				if (type != NULL && *type != '\0')
 				{
-					if (sm_strcasecmp(type, "dn") == 0)
+					if (SM_STRCASEEQ(type, "dn"))
 					{
 						recurse = true;
 						lmap->ldap_attr_type[use] = SM_LDAP_ATTR_DN;
 					}
-					else if (sm_strcasecmp(type, "filter") == 0)
+					else if (SM_STRCASEEQ(type, "filter"))
 					{
 						recurse = true;
 						lmap->ldap_attr_type[use] = SM_LDAP_ATTR_FILTER;
 					}
-					else if (sm_strcasecmp(type, "url") == 0)
+					else if (SM_STRCASEEQ(type, "url"))
 					{
 						recurse = true;
 						lmap->ldap_attr_type[use] = SM_LDAP_ATTR_URL;
 					}
-					else if (sm_strcasecmp(type, "normal") == 0)
+					else if (SM_STRCASEEQ(type, "normal"))
 					{
 						lmap->ldap_attr_type[use] = SM_LDAP_ATTR_NORMAL;
 						normalseen = true;
@@ -4642,7 +5321,7 @@ ldapmap_parseargs(map, args)
 					{
 						syserr("Unknown attribute type (%s) in %s",
 						       type, map->map_mname);
-						return false;
+						goto fail;
 					}
 				}
 				else
@@ -4662,17 +5341,20 @@ ldapmap_parseargs(map, args)
 		{
 			syserr("LDAP recursion requested in %s but no returnable attribute given",
 			       map->map_mname);
-			return false;
+			goto fail;
 		}
 		if (recurse && lmap->ldap_attrsonly == LDAPMAP_TRUE)
 		{
 			syserr("LDAP recursion requested in %s can not be used with -n",
 			       map->map_mname);
-			return false;
+			goto fail;
 		}
 	}
 	map->map_db1 = (ARBPTR_T) lmap;
 	return true;
+  fail:
+	SM_FREE(lmap_alloc);
+	return false;
 }
 
 /*
@@ -4719,8 +5401,8 @@ ldapmap_set_defaults(spec)
 	    map.map_tapp != NULL)
 	{
 		syserr("readcf: option LDAPDefaultSpec: Do not set non-LDAP specific flags");
-		SM_FREE_CLR(map.map_app);
-		SM_FREE_CLR(map.map_tapp);
+		SM_FREE(map.map_app);
+		SM_FREE(map.map_tapp);
 	}
 
 	if (LDAPDefaults->ldap_filter != NULL)
@@ -4801,7 +5483,7 @@ ph_map_parseargs(map, args)
 	map->map_mflags |= MF_TRY0NULL|MF_TRY1NULL;
 	for (;;)
 	{
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p != '-')
 			break;
@@ -4879,7 +5561,7 @@ ph_map_parseargs(map, args)
 		}
 
 		/* try to account for quoted strings */
-		done = isascii(*p) && isspace(*p);
+		done = SM_ISSPACE(*p);
 		while (*p != '\0' && !done)
 		{
 			if (*p == '"')
@@ -4891,7 +5573,7 @@ ph_map_parseargs(map, args)
 			}
 			else
 				p++;
-			done = isascii(*p) && isspace(*p);
+			done = SM_ISSPACE(*p);
 		}
 
 		if (*p != '\0')
@@ -4962,12 +5644,12 @@ ph_timeout(unused)
 }
 
 static void
-#if NPH_VERSION >= 10200
+# if NPH_VERSION >= 10200
 ph_map_send_debug(appdata, text)
 	void *appdata;
-#else
+# else
 ph_map_send_debug(text)
-#endif
+# endif
 	char *text;
 {
 	if (LogLevel > 9)
@@ -4978,12 +5660,12 @@ ph_map_send_debug(text)
 }
 
 static void
-#if NPH_VERSION >= 10200
+# if NPH_VERSION >= 10200
 ph_map_recv_debug(appdata, text)
 	void *appdata;
-#else
+# else
 ph_map_recv_debug(text)
-#endif
+# endif
 	char *text;
 {
 	if (LogLevel > 10)
@@ -5063,9 +5745,9 @@ ph_map_open(map, mode)
 		if (ph_open(&(pmap->ph), host,
 			    PH_OPEN_ROUNDROBIN|PH_OPEN_DONTID,
 			    ph_map_send_debug, ph_map_recv_debug
-#if NPH_VERSION >= 10200
+# if NPH_VERSION >= 10200
 			    , NULL
-#endif
+# endif
 			    ) == 0
 		    && ph_id(pmap->ph, phmap_id) == 0)
 		{
@@ -5196,7 +5878,7 @@ syslog_map_parseargs(map, args)
 	/* there is no check whether there is really an argument */
 	while (*p != '\0')
 	{
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p != '-')
 			break;
@@ -5214,12 +5896,12 @@ syslog_map_parseargs(map, args)
 		}
 		else if (*p == 'L')
 		{
-			while (*++p != '\0' && isascii(*p) && isspace(*p))
+			while (*++p != '\0' && SM_ISSPACE(*p))
 				continue;
 			if (*p == '\0')
 				break;
 			priority = p;
-			while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+			while (*p != '\0' && !(SM_ISSPACE(*p)))
 				p++;
 			if (*p != '\0')
 				*p++ = '\0';
@@ -5239,51 +5921,54 @@ syslog_map_parseargs(map, args)
 			priority += 4;
 
 #ifdef LOG_EMERG
-		if (sm_strcasecmp("EMERG", priority) == 0)
+		if (SM_STRCASEEQ("EMERG", priority))
 			map->map_prio = LOG_EMERG;
 		else
-#endif /* LOG_EMERG */
+#endif
 #ifdef LOG_ALERT
-		if (sm_strcasecmp("ALERT", priority) == 0)
+		if (SM_STRCASEEQ("ALERT", priority))
 			map->map_prio = LOG_ALERT;
 		else
-#endif /* LOG_ALERT */
+#endif
 #ifdef LOG_CRIT
-		if (sm_strcasecmp("CRIT", priority) == 0)
+		if (SM_STRCASEEQ("CRIT", priority))
 			map->map_prio = LOG_CRIT;
 		else
-#endif /* LOG_CRIT */
+#endif
 #ifdef LOG_ERR
-		if (sm_strcasecmp("ERR", priority) == 0)
+		if (SM_STRCASEEQ("ERR", priority))
 			map->map_prio = LOG_ERR;
 		else
-#endif /* LOG_ERR */
+#endif
 #ifdef LOG_WARNING
-		if (sm_strcasecmp("WARNING", priority) == 0)
+		if (SM_STRCASEEQ("WARNING", priority))
 			map->map_prio = LOG_WARNING;
 		else
-#endif /* LOG_WARNING */
+#endif
 #ifdef LOG_NOTICE
-		if (sm_strcasecmp("NOTICE", priority) == 0)
+		if (SM_STRCASEEQ("NOTICE", priority))
 			map->map_prio = LOG_NOTICE;
 		else
-#endif /* LOG_NOTICE */
+#endif
 #ifdef LOG_INFO
-		if (sm_strcasecmp("INFO", priority) == 0)
+		if (SM_STRCASEEQ("INFO", priority))
 			map->map_prio = LOG_INFO;
 		else
-#endif /* LOG_INFO */
+#endif
 #ifdef LOG_DEBUG
-		if (sm_strcasecmp("DEBUG", priority) == 0)
+		if (SM_STRCASEEQ("DEBUG", priority))
 			map->map_prio = LOG_DEBUG;
 		else
-#endif /* LOG_DEBUG */
+#endif
 		{
 			syserr("syslog_map_parseargs: Unknown priority %s",
 			       priority);
 			return false;
 		}
 	}
+#if _FFR_8BITENVADDR
+	map->map_mflags |= MF_KEEPXFMT;
+#endif
 	return true;
 }
 
@@ -5335,7 +6020,7 @@ dprintf_map_parseargs(map, args)
 	/* there is no check whether there is really an argument */
 	while (*p != '\0')
 	{
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p != '-')
 			break;
@@ -5353,12 +6038,12 @@ dprintf_map_parseargs(map, args)
 		}
 		else if (*p == 'd')
 		{
-			while (*++p != '\0' && isascii(*p) && isspace(*p))
+			while (*++p != '\0' && SM_ISSPACE(*p))
 				continue;
 			if (*p == '\0')
 				break;
 			dbg_level = p;
-			while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+			while (*p != '\0' && !(SM_ISSPACE(*p)))
 				p++;
 			if (*p != '\0')
 				*p++ = '\0';
@@ -5383,6 +6068,9 @@ dprintf_map_parseargs(map, args)
 		}
 		map->map_dbg_level = atoi(dbg_level);
 	}
+# if _FFR_8BITENVADDR
+	map->map_mflags |= MF_KEEPXFMT;
+# endif
 	return true;
 }
 
@@ -5470,30 +6158,30 @@ hes_map_lookup(map, name, av, statp)
 		char *np;
 		int nl;
 		int save_errno;
-		char nbuf[MAXNAME];
+		char nbuf[MAXNAME]; /* EAI:ok - larger buffer used if needed */
 
 		nl = strlen(name);
 		if (nl < sizeof(nbuf) - 1)
 			np = nbuf;
 		else
-			np = xalloc(strlen(name) + 2);
+			np = xalloc(nl + 2);
 		np[0] = '\\';
-		(void) sm_strlcpy(&np[1], name, (sizeof(nbuf)) - 1);
+		(void) sm_strlcpy(&np[1], name, sizeof(nbuf) - 1);
 # ifdef HESIOD_INIT
 		hp = hesiod_resolve(HesiodContext, np, map->map_file);
-# else /* HESIOD_INIT */
+# else
 		hp = hes_resolve(np, map->map_file);
-# endif /* HESIOD_INIT */
+# endif
 		save_errno = errno;
 		if (np != nbuf)
-			sm_free(np); /* XXX */
+			SM_FREE(np); /* XXX */
 		errno = save_errno;
 	}
 	else
 	{
 # ifdef HESIOD_INIT
 		hp = hesiod_resolve(HesiodContext, name, map->map_file);
-# else /* HESIOD_INIT */
+# else
 		hp = hes_resolve(name, map->map_file);
 # endif /* HESIOD_INIT */
 	}
@@ -5654,7 +6342,7 @@ ni_getcanonname(name, hbsize, statp)
 {
 	char *vptr;
 	char *ptr;
-	char nbuf[MAXNAME + 1];
+	char nbuf[MAXNAME + 1];	/* EAI:hostname */
 
 	if (tTd(38, 20))
 		sm_dprintf("ni_getcanonname(%s)\n", name);
@@ -5825,13 +6513,13 @@ text_map_lookup(map, name, av, statp)
 	int key_idx;
 	bool found_it;
 	long sff = map->map_sff;
-	char search_key[MAXNAME + 1];
+	char search_key[MAXNAME + 1];	/* EAI:ok */
 	char linebuf[MAXLINE];
-	char buf[MAXNAME + 1];
+	char buf[MAXNAME + 1];	/* EAI:ok */
 
 	found_it = false;
 	if (tTd(38, 20))
-		sm_dprintf("text_map_lookup(%s, %s)\n", map->map_mname,  name);
+		sm_dprintf("text_map_lookup(%s, %s)\n", map->map_mname, name);
 
 	buflen = strlen(name);
 	if (buflen > sizeof(search_key) - 1)
@@ -5839,7 +6527,7 @@ text_map_lookup(map, name, av, statp)
 	memmove(search_key, name, buflen);
 	search_key[buflen] = '\0';
 	if (!bitset(MF_NOFOLDCASE, map->map_mflags))
-		makelower(search_key);
+		makelower_buf(search_key, search_key, sizeof(search_key));
 
 	f = safefopen(map->map_file, O_RDONLY, FileMode, sff);
 	if (f == NULL)
@@ -5862,7 +6550,7 @@ text_map_lookup(map, name, av, statp)
 		if (p != NULL)
 			*p = '\0';
 		p = get_column(linebuf, key_idx, delim, buf, sizeof(buf));
-		if (p != NULL && sm_strcasecmp(search_key, p) == 0)
+		if (p != NULL && SM_STRCASEEQ(search_key, p))
 		{
 			found_it = true;
 			break;
@@ -5902,8 +6590,8 @@ text_getcanonname(name, hbsize, statp)
 	char *dot;
 	SM_FILE_T *f;
 	char linebuf[MAXLINE];
-	char cbuf[MAXNAME + 1];
-	char nbuf[MAXNAME + 1];
+	char cbuf[MAXNAME + 1];	/* EAI:hostname */
+	char nbuf[MAXNAME + 1];	/* EAI:hostname */
 
 	if (tTd(38, 20))
 		sm_dprintf("text_getcanonname(%s)\n", name);
@@ -6069,11 +6757,15 @@ impl_map_lookup(map, name, av, pstat)
 #if NEWDB
 	if (bitset(MF_IMPL_HASH, map->map_mflags))
 		return db_map_lookup(map, name, av, pstat);
-#endif /* NEWDB */
+#endif
 #if NDBM
 	if (bitset(MF_IMPL_NDBM, map->map_mflags))
 		return ndbm_map_lookup(map, name, av, pstat);
-#endif /* NDBM */
+#endif
+#if CDB
+	if (bitset(MF_IMPL_CDB, map->map_mflags))
+		return cdb_map_lookup(map, name, av, pstat);
+#endif
 	return stab_map_lookup(map, name, av, pstat);
 }
 
@@ -6093,11 +6785,15 @@ impl_map_store(map, lhs, rhs)
 #if NEWDB
 	if (bitset(MF_IMPL_HASH, map->map_mflags))
 		db_map_store(map, lhs, rhs);
-#endif /* NEWDB */
+#endif
 #if NDBM
 	if (bitset(MF_IMPL_NDBM, map->map_mflags))
 		ndbm_map_store(map, lhs, rhs);
-#endif /* NDBM */
+#endif
+#if CDB
+	if (bitset(MF_IMPL_CDB, map->map_mflags))
+		cdb_map_store(map, lhs, rhs);
+#endif
 	stab_map_store(map, lhs, rhs);
 }
 
@@ -6110,19 +6806,25 @@ impl_map_open(map, mode)
 	MAP *map;
 	int mode;
 {
+	bool wasopt;
+
 	if (tTd(38, 2))
 		sm_dprintf("impl_map_open(%s, %s, %d)\n",
 			map->map_mname, map->map_file, mode);
 
 	mode &= O_ACCMODE;
+	wasopt = bitset(MF_OPTIONAL, map->map_mflags);
+
+	/* suppress error msgs */
+	map->map_mflags |= MF_OPTIONAL;
 #if NEWDB
 	map->map_mflags |= MF_IMPL_HASH;
 	if (hash_map_open(map, mode))
 	{
 # ifdef NDBM_YP_COMPAT
 		if (mode == O_RDONLY || strstr(map->map_file, "/yp/") == NULL)
-# endif /* NDBM_YP_COMPAT */
-			return true;
+# endif
+			goto ok;
 	}
 	else
 		map->map_mflags &= ~MF_IMPL_HASH;
@@ -6130,27 +6832,43 @@ impl_map_open(map, mode)
 #if NDBM
 	map->map_mflags |= MF_IMPL_NDBM;
 	if (ndbm_map_open(map, mode))
-	{
-		return true;
-	}
+		goto ok;
 	else
 		map->map_mflags &= ~MF_IMPL_NDBM;
 #endif /* NDBM */
 
-#if defined(NEWDB) || defined(NDBM)
+#if CDB
+	map->map_mflags |= MF_IMPL_CDB;
+	if (cdb_map_open(map, mode))
+		goto ok;
+	else
+		map->map_mflags &= ~MF_IMPL_CDB;
+#endif /* CDB */
+
+	if (!bitset(MF_ALIAS, map->map_mflags))
+		goto fail;
+#if NEWDB || NDBM || CDB
 	if (Verbose)
 		message("WARNING: cannot open alias database %s%s",
 			map->map_file,
 			mode == O_RDONLY ? "; reading text version" : "");
-#else /* defined(NEWDB) || defined(NDBM) */
+#else
 	if (mode != O_RDONLY)
 		usrerr("Cannot rebuild aliases: no database format defined");
-#endif /* defined(NEWDB) || defined(NDBM) */
+#endif
 
-	if (mode == O_RDONLY)
-		return stab_map_open(map, mode);
-	else
-		return false;
+	if (mode == O_RDONLY && stab_map_open(map, mode))
+		goto ok;
+
+  fail:
+	if (!wasopt)
+		map->map_mflags &= ~MF_OPTIONAL;
+	return false;
+
+  ok:
+	if (!wasopt)
+		map->map_mflags &= ~MF_OPTIONAL;
+	return true;
 }
 
 
@@ -6180,7 +6898,15 @@ impl_map_close(map)
 		map->map_mflags &= ~MF_IMPL_NDBM;
 	}
 #endif /* NDBM */
+#if CDB
+	if (bitset(MF_IMPL_CDB, map->map_mflags))
+	{
+		cdb_map_close(map);
+		map->map_mflags &= ~MF_IMPL_CDB;
+	}
+#endif /* CDB */
 }
+
 /*
 **  User map class.
 **
@@ -6212,19 +6938,19 @@ user_map_open(map, mode)
 	if (map->map_valcolnm == NULL)
 		/* EMPTY */
 		/* nothing */ ;
-	else if (sm_strcasecmp(map->map_valcolnm, "name") == 0)
+	else if (SM_STRCASEEQ(map->map_valcolnm, "name"))
 		map->map_valcolno = 1;
-	else if (sm_strcasecmp(map->map_valcolnm, "passwd") == 0)
+	else if (SM_STRCASEEQ(map->map_valcolnm, "passwd"))
 		map->map_valcolno = 2;
-	else if (sm_strcasecmp(map->map_valcolnm, "uid") == 0)
+	else if (SM_STRCASEEQ(map->map_valcolnm, "uid"))
 		map->map_valcolno = 3;
-	else if (sm_strcasecmp(map->map_valcolnm, "gid") == 0)
+	else if (SM_STRCASEEQ(map->map_valcolnm, "gid"))
 		map->map_valcolno = 4;
-	else if (sm_strcasecmp(map->map_valcolnm, "gecos") == 0)
+	else if (SM_STRCASEEQ(map->map_valcolnm, "gecos"))
 		map->map_valcolno = 5;
-	else if (sm_strcasecmp(map->map_valcolnm, "dir") == 0)
+	else if (SM_STRCASEEQ(map->map_valcolnm, "dir"))
 		map->map_valcolno = 6;
-	else if (sm_strcasecmp(map->map_valcolnm, "shell") == 0)
+	else if (SM_STRCASEEQ(map->map_valcolnm, "shell"))
 		map->map_valcolno = 7;
 	else
 	{
@@ -6468,7 +7194,7 @@ seq_map_parse(map, ap)
 		STAB *s;
 
 		/* find beginning of map name */
-		while (isascii(*ap) && isspace(*ap))
+		while (SM_ISSPACE(*ap))
 			ap++;
 		for (p = ap;
 		     (isascii(*p) && isalnum(*p)) || *p == '_' || *p == '.';
@@ -6542,7 +7268,7 @@ switch_map_open(map, mode)
 	for (mapno = 0; mapno < nmaps; mapno++)
 	{
 		register STAB *s;
-		char nbuf[MAXNAME + 1];
+		char nbuf[MAXNAME + 1];	/* EAI:not relevant (map name) */
 
 		if (maptype[mapno] == NULL)
 			continue;
@@ -6880,7 +7606,7 @@ regex_map_init(map, ap)
 
 	for (;;)
 	{
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p != '-')
 			break;
@@ -6929,11 +7655,14 @@ regex_map_init(map, ap)
 			break;
 
 		}
-		while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+		while (*p != '\0' && !(SM_ISSPACE(*p)))
 			p++;
 		if (*p != '\0')
 			*p++ = '\0';
 	}
+# if _FFR_8BITENVADDR
+	(void) dequote_internal_chars(p, p, strlen(p) + 1);
+# endif
 	if (tTd(38, 3))
 		sm_dprintf("regex_map_init: compile '%s' 0x%x\n", p, pflags);
 
@@ -6972,8 +7701,9 @@ regex_map_init(map, ap)
 		if (substrings >= MAX_MATCH)
 		{
 			syserr("too many substrings, %d max", MAX_MATCH);
-			sm_free(map_p->regex_pattern_buf); /* XXX */
-			sm_free(map_p); /* XXX */
+			SM_FREE(map_p->regex_pattern_buf); /* XXX */
+			SM_FREE(map_p); /* XXX */
+			SM_FREE(fields);
 			return false;
 		}
 		if (sub_param != NULL && sub_param[0] != '\0')
@@ -6981,7 +7711,12 @@ regex_map_init(map, ap)
 			/* optional parameter -sfields */
 			if (parse_fields(sub_param, fields,
 					 MAX_MATCH + 1, substrings) == -1)
+			{
+				SM_FREE(map_p->regex_pattern_buf); /* XXX */
+				SM_FREE(map_p); /* XXX */
+				SM_FREE(fields);
 				return false;
+			}
 		}
 		else
 		{
@@ -7035,7 +7770,8 @@ regex_map_lookup(map, name, av, statp)
 	{
 		char **cpp;
 
-		sm_dprintf("regex_map_lookup: key '%s'\n", name);
+		sm_dprintf("regex_map_lookup: name=%s, key='%s'\n",
+			map->map_mname, name);
 		for (cpp = av; cpp != NULL && *cpp != NULL; cpp++)
 			sm_dprintf("regex_map_lookup: arg '%s'\n", *cpp);
 	}
@@ -7058,7 +7794,7 @@ regex_map_lookup(map, name, av, statp)
 	if (map_p->regex_subfields != NULL)
 	{
 		/* option -s */
-		static char retbuf[MAXNAME];
+		static char retbuf[MAXNAME];	/* EAI:not relevant */
 		int fields[MAX_MATCH + 1];
 		bool first = true;
 		int anglecnt = 0, cmntcnt = 0, spacecnt = 0;
@@ -7157,9 +7893,7 @@ regex_map_lookup(map, name, av, statp)
 				  map->map_mname, name);
 			return NULL;
 		}
-
 		*dp = '\0';
-
 		return regex_map_rewrite(map, retbuf, strlen(retbuf), av);
 	}
 	return regex_map_rewrite(map, "", (size_t)0, av);
@@ -7218,7 +7952,7 @@ nsd_map_lookup(map, name, av, statp)
 	int buflen, r;
 	char *p;
 	ns_map_t *ns_map;
-	char keybuf[MAXNAME + 1];
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
 	char buf[MAXLINE];
 
 	if (tTd(38, 20))
@@ -7230,7 +7964,7 @@ nsd_map_lookup(map, name, av, statp)
 	memmove(keybuf, name, buflen);
 	keybuf[buflen] = '\0';
 	if (!bitset(MF_NOFOLDCASE, map->map_mflags))
-		makelower(keybuf);
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
 
 	ns_map = ns_map_t_find(map->map_file);
 	if (ns_map == NULL)
@@ -7250,7 +7984,7 @@ nsd_map_lookup(map, name, av, statp)
 	if (r == NS_BADREQ
 # ifdef NS_NOPERM
 	    || r == NS_NOPERM
-# endif /* NS_NOPERM */
+# endif
 	    )
 	{
 		*statp = EX_CONFIG;
@@ -7398,7 +8132,7 @@ arpa_map_lookup(map, name, av, statp)
 	memset(result, '\0', sizeof(result));
 	rval = NULL;
 
-# if NETINET6
+#if NETINET6
 	if (sm_strncasecmp(name, "IPv6:", 5) == 0)
 	{
 		struct in6_addr in6_addr;
@@ -7427,8 +8161,8 @@ arpa_map_lookup(map, name, av, statp)
 		}
 	}
 	else
-# endif /* NETINET6 */
-# if NETINET
+#endif /* NETINET6 */
+#if NETINET
 	{
 		struct in_addr in_addr;
 
@@ -7444,7 +8178,7 @@ arpa_map_lookup(map, name, av, statp)
 			*statp = EX_OK;
 		}
 	}
-# endif /* NETINET */
+#endif /* NETINET */
 	if (r < 0)
 		*statp = EX_UNAVAILABLE;
 	if (tTd(38, 2))
@@ -7459,11 +8193,88 @@ arpa_map_lookup(map, name, av, statp)
 	return rval;
 }
 
+#if _FFR_SETDEBUG_MAP
+char *
+setdebug_map_lookup(map, name, av, statp)
+	MAP *map;
+	char *name;
+	char **av;
+	int *statp;
+{
+
+	if (tTd(38, 2))
+	{
+		char **cpp;
+
+		sm_dprintf("setdebug_map_lookup: key '%s'\n", name);
+		for (cpp = av; cpp != NULL && *cpp != NULL; cpp++)
+			sm_dprintf("setdebug_map_lookup: arg '%s'\n", *cpp);
+	}
+	*statp = EX_OK;
+	tTflag(name);
+	return NULL;
+}
+#endif
+
+#if _FFR_SETOPT_MAP
+char *
+setopt_map_lookup(map, name, av, statp)
+	MAP *map;
+	char *name;
+	char **av;
+	int *statp;
+{
+# if !_FFR_SETANYOPT
+	int val;
+# endif
+	char **cpp;
+
+	if (tTd(38, 2))
+	{
+		sm_dprintf("setopt_map_lookup: key '%s'\n", name);
+		for (cpp = av; cpp != NULL && *cpp != NULL; cpp++)
+			sm_dprintf("setopt_map_lookup: arg '%s'\n", *cpp);
+	}
+# if _FFR_SETANYOPT
+	/*
+	**  API screwed up...
+	**  first arg is the "short" name and second is the entire string...
+	*/
+
+	sm_dprintf("setoption: name=%s\n", name);
+	setoption(' ', name, true, false, CurEnv);
+	*statp = EX_OK;
+	return NULL;
+# else /* _FFR_SETANYOPT */
+	*statp = EX_CONFIG;
+
+	cpp = av;
+	if (cpp == NULL || ++cpp == NULL || *cpp == NULL)
+		return NULL;
+	*statp = EX_OK;
+	errno = 0;
+	val = strtol(*cpp, NULL, 0);
+	/* check for valid number? */
+
+	/* use a table? */
+	if (SM_STRCASEEQ(name, "LogLevel"))
+	{
+		LogLevel = val;
+		sm_dprintf("LogLevel=%d\n", val);
+		return NULL;
+	}
+# endif /* _FFR_SETANYOPT */
+	*statp = EX_CONFIG;
+	return NULL;
+}
+#endif
+
+
 #if SOCKETMAP
 
 # if NETINET || NETINET6
 #  include <arpa/inet.h>
-# endif /* NETINET || NETINET6 */
+# endif
 
 # define socket_map_next map_stack[0]
 
@@ -7561,23 +8372,23 @@ socket_map_open(map, mode)
 # endif /* NETUNIX */
 		}
 # if NETUNIX
-		else if (sm_strcasecmp(p, "unix") == 0 ||
-			 sm_strcasecmp(p, "local") == 0)
+		else if (SM_STRCASEEQ(p, "unix") ||
+			 SM_STRCASEEQ(p, "local"))
 			addr.sa.sa_family = AF_UNIX;
 # endif /* NETUNIX */
 # if NETINET
-		else if (sm_strcasecmp(p, "inet") == 0)
+		else if (SM_STRCASEEQ(p, "inet"))
 			addr.sa.sa_family = AF_INET;
 # endif /* NETINET */
 # if NETINET6
-		else if (sm_strcasecmp(p, "inet6") == 0)
+		else if (SM_STRCASEEQ(p, "inet6"))
 			addr.sa.sa_family = AF_INET6;
 # endif /* NETINET6 */
 		else
 		{
 # ifdef EPROTONOSUPPORT
 			errno = EPROTONOSUPPORT;
-# else /* EPROTONOSUPPORT */
+# else
 			errno = EINVAL;
 # endif /* EPROTONOSUPPORT */
 			syserr("socket map \"%s\": unknown socket type %s",
@@ -7589,24 +8400,24 @@ socket_map_open(map, mode)
 	else
 	{
 		colon = p;
-#if NETUNIX
+# if NETUNIX
 		/* default to AF_UNIX */
 		addr.sa.sa_family = AF_UNIX;
-#else /* NETUNIX */
-# if NETINET
+# else /* NETUNIX */
+#  if NETINET
 		/* default to AF_INET */
 		addr.sa.sa_family = AF_INET;
-# else /* NETINET */
-#  if NETINET6
+#  else /* NETINET */
+#   if NETINET6
 		/* default to AF_INET6 */
 		addr.sa.sa_family = AF_INET6;
-#  else /* NETINET6 */
+#   else /* NETINET6 */
 		syserr("socket map \"%s\": unknown socket type %s",
 		       map->map_mname, p);
 		return false;
-#  endif /* NETINET6 */
-# endif /* NETINET */
-#endif /* NETUNIX */
+#   endif /* NETINET6 */
+#  endif /* NETINET */
+# endif /* NETUNIX */
 	}
 
 # if NETUNIX
@@ -7642,10 +8453,10 @@ socket_map_open(map, mode)
 	if (false
 #  if NETINET
 		 || addr.sa.sa_family == AF_INET
-#  endif /* NETINET */
+#  endif
 #  if NETINET6
 		 || addr.sa.sa_family == AF_INET6
-#  endif /* NETINET6 */
+#  endif
 		 )
 	{
 		unsigned short port;
@@ -7691,10 +8502,10 @@ socket_map_open(map, mode)
 				bool found = false;
 #  if NETINET
 				unsigned long hid = INADDR_NONE;
-#  endif /* NETINET */
+#  endif
 #  if NETINET6
 				struct sockaddr_in6 hid6;
-#  endif /* NETINET6 */
+#  endif
 
 				*end = '\0';
 #  if NETINET
@@ -7769,7 +8580,7 @@ socket_map_open(map, mode)
 					map->map_mname, at, hp->h_addrtype);
 #  if NETINET6
 				freehostent(hp);
-#  endif /* NETINET6 */
+#  endif
 				return false;
 			}
 		}
@@ -7841,7 +8652,7 @@ socket_map_open(map, mode)
 						   hp->h_addrtype);
 # if NETINET6
 				freehostent(hp);
-# endif /* NETINET6 */
+# endif
 				return false;
 			}
 			continue;
@@ -7855,7 +8666,7 @@ socket_map_open(map, mode)
 # if NETINET6
 		if (hp != NULL)
 			freehostent(hp);
-# endif /* NETINET6 */
+# endif
 		return false;
 	}
 # if NETINET6
@@ -7968,7 +8779,7 @@ socket_map_close(map)
 }
 
 /*
-** SOCKET_MAP_LOOKUP -- look up a datum in a SOCKET table
+**  SOCKET_MAP_LOOKUP -- look up a datum in a SOCKET table
 */
 
 char *
@@ -7979,9 +8790,10 @@ socket_map_lookup(map, name, av, statp)
 	int *statp;
 {
 	unsigned int nettolen, replylen, recvlen;
+	int ret;
 	char *replybuf, *rval, *value, *status, *key;
 	SM_FILE_T *f;
-	char keybuf[MAXNAME + 1];
+	char keybuf[MAXNAME + 1];	/* EAI:ok */
 
 	replybuf = NULL;
 	rval = NULL;
@@ -7997,7 +8809,7 @@ socket_map_lookup(map, name, av, statp)
 			nettolen = sizeof(keybuf) - 1;
 		memmove(keybuf, name, nettolen);
 		keybuf[nettolen] = '\0';
-		makelower(keybuf);
+		makelower_buf(keybuf, keybuf, sizeof(keybuf));
 		key = keybuf;
 	}
 	else
@@ -8017,12 +8829,19 @@ socket_map_lookup(map, name, av, statp)
 		goto errcl;
 	}
 
-	if (sm_io_fscanf(f, SM_TIME_DEFAULT, "%9u", &replylen) != 1)
+	if ((ret = sm_io_fscanf(f, SM_TIME_DEFAULT, "%9u", &replylen)) != 1)
 	{
 		if (errno == EAGAIN)
 		{
 			syserr("451 4.3.0 socket_map_lookup(%s): read timeout",
 				map->map_mname);
+		}
+		else if (SM_IO_EOF == ret)
+		{
+			if (LogLevel > 9)
+				sm_syslog(LOG_INFO, CurEnv->e_id,
+					"socket_map_lookup(%s): EOF",
+					map->map_mname);
 		}
 		else
 		{
@@ -8111,15 +8930,13 @@ socket_map_lookup(map, name, av, statp)
 			*statp = EX_PROTOCOL;
 	}
 
-	if (replybuf != NULL)
-		sm_free(replybuf);
+	SM_FREE(replybuf);
 	return rval;
 
   errcl:
 	socket_map_close(map);
   error:
-	if (replybuf != NULL)
-		sm_free(replybuf);
+	SM_FREE(replybuf);
 	return rval;
 }
 #endif /* SOCKETMAP */

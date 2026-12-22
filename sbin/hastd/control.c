@@ -1,6 +1,7 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009-2010 The FreeBSD Foundation
- * All rights reserved.
  *
  * This software was developed by Pawel Jakub Dawidek under sponsorship from
  * the FreeBSD Foundation.
@@ -26,9 +27,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -302,6 +300,15 @@ control_status(struct hastd_config *cfg, struct nv *nvout,
 	control_status_worker(res, nvout, no);
 }
 
+static void
+control_stop(struct hastd_config *cfg, struct nv *nvout)
+{
+	pjdlog_info("Stop message received.");
+	(void)cfg;
+	(void)nvout;
+	sigexit_received = true;
+}
+
 void
 control_handle(struct hastd_config *cfg)
 {
@@ -342,6 +349,14 @@ control_handle(struct hastd_config *cfg)
 	}
 
 	error = 0;
+
+	/* The stop command does not expect any arguments. */
+	if (cmd == HASTCTL_CMD_STOP) {
+		control_stop(cfg, nvout);
+		if (nv_error(nvout) != 0)
+			goto close;
+		goto fail;
+	}
 
 	str = nv_get_string(nvin, "resource0");
 	if (str == NULL) {

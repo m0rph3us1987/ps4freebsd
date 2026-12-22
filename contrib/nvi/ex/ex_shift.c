@@ -9,12 +9,9 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)ex_shift.c	10.11 (Berkeley) 9/15/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
+#include <sys/time.h>
 
 #include <bitstring.h>
 #include <limits.h>
@@ -24,19 +21,17 @@ static const char sccsid[] = "@(#)ex_shift.c	10.11 (Berkeley) 9/15/96";
 
 #include "../common/common.h"
 
-enum which {LEFT, RIGHT};
-static int shift __P((SCR *, EXCMD *, enum which));
+enum which {RETAB, LEFT, RIGHT};
+static int shift(SCR *, EXCMD *, enum which);
 
 /*
  * ex_shiftl -- :<[<...]
  *
  *
- * PUBLIC: int ex_shiftl __P((SCR *, EXCMD *));
+ * PUBLIC: int ex_shiftl(SCR *, EXCMD *);
  */
 int
-ex_shiftl(sp, cmdp)
-	SCR *sp;
-	EXCMD *cmdp;
+ex_shiftl(SCR *sp, EXCMD *cmdp)
 {
 	return (shift(sp, cmdp, LEFT));
 }
@@ -44,14 +39,24 @@ ex_shiftl(sp, cmdp)
 /*
  * ex_shiftr -- :>[>...]
  *
- * PUBLIC: int ex_shiftr __P((SCR *, EXCMD *));
+ * PUBLIC: int ex_shiftr(SCR *, EXCMD *);
  */
 int
-ex_shiftr(sp, cmdp)
-	SCR *sp;
-	EXCMD *cmdp;
+ex_shiftr(SCR *sp, EXCMD *cmdp)
 {
 	return (shift(sp, cmdp, RIGHT));
+}
+
+/*
+ * ex_retab -- Expand tabs (if enabled)
+ *
+ *
+ * PUBLIC: int ex_retab(SCR *, EXCMD *);
+ */
+int
+ex_retab(SCR *sp, EXCMD *cmdp)
+{
+	return (shift(sp, cmdp, RETAB));
 }
 
 /*
@@ -59,15 +64,13 @@ ex_shiftr(sp, cmdp)
  *	Ex shift support.
  */
 static int
-shift(sp, cmdp, rl)
-	SCR *sp;
-	EXCMD *cmdp;
-	enum which rl;
+shift(SCR *sp, EXCMD *cmdp, enum which rl)
 {
 	recno_t from, to;
 	size_t blen, len, newcol, newidx, oldcol, oldidx, sw;
 	int curset;
-	char *p, *bp, *tbp;
+	CHAR_T *p;
+	CHAR_T *bp, *tbp;
 
 	NEEDFILE(sp, cmdp);
 
@@ -76,8 +79,12 @@ shift(sp, cmdp, rl)
 		return (0);
 	}
 
-	/* Copy the lines being shifted into the unnamed buffer. */
-	if (cut(sp, NULL, &cmdp->addr1, &cmdp->addr2, CUT_LINEMODE))
+	/*
+	 * When not doing re-expand tabs, copy the lines being shifted into
+	 * the unnamed buffer.
+	 */
+	if (rl != RETAB &&
+	    cut(sp, NULL, &cmdp->addr1, &cmdp->addr2, CUT_LINEMODE))
 		return (1);
 
 	/*
@@ -93,7 +100,7 @@ shift(sp, cmdp, rl)
 	for (p = cmdp->argv[0]->bp, sw = 0; *p == '>' || *p == '<'; ++p)
 		sw += O_VAL(sp, O_SHIFTWIDTH);
 
-	GET_SPACE_RET(sp, bp, blen, 256);
+	GET_SPACE_RETW(sp, bp, blen, 256);
 
 	curset = 0;
 	for (from = cmdp->addr1.lno, to = cmdp->addr2.lno; from <= to; ++from) {
@@ -119,7 +126,9 @@ shift(sp, cmdp, rl)
 				break;
 
 		/* Calculate the new indent amount. */
-		if (rl == RIGHT)
+		if (rl == RETAB)
+			newcol = oldcol;
+		else if (rl == RIGHT)
 			newcol = oldcol + sw;
 		else {
 			newcol = oldcol < sw ? 0 : oldcol - sw;
@@ -131,26 +140,29 @@ shift(sp, cmdp, rl)
 		}
 
 		/* Get a buffer that will hold the new line. */
-		ADD_SPACE_RET(sp, bp, blen, newcol + len);
+		ADD_SPACE_RETW(sp, bp, blen, newcol + len);
 
 		/*
 		 * Build a new indent string and count the number of
 		 * characters it uses.
 		 */
-		for (tbp = bp, newidx = 0;
-		    newcol >= O_VAL(sp, O_TABSTOP); ++newidx) {
-			*tbp++ = '\t';
-			newcol -= O_VAL(sp, O_TABSTOP);
+		tbp = bp;
+		newidx = 0;
+		if (!O_ISSET(sp, O_EXPANDTAB)) {
+			for (; newcol >= O_VAL(sp, O_TABSTOP); ++newidx) {
+				*tbp++ = '\t';
+				newcol -= O_VAL(sp, O_TABSTOP);
+			}
 		}
 		for (; newcol > 0; --newcol, ++newidx)
 			*tbp++ = ' ';
 
 		/* Add the original line. */
-		memcpy(tbp, p + oldidx, len - oldidx);
+		MEMCPY(tbp, p + oldidx, len - oldidx);
 
 		/* Set the replacement line. */
 		if (db_set(sp, from, bp, (tbp + (len - oldidx)) - bp)) {
-err:			FREE_SPACE(sp, bp, blen);
+err:			FREE_SPACEW(sp, bp, blen);
 			return (1);
 		}
 
@@ -184,7 +196,7 @@ err:			FREE_SPACE(sp, bp, blen);
 		(void)nonblank(sp, to, &sp->cno);
 	}
 
-	FREE_SPACE(sp, bp, blen);
+	FREE_SPACEW(sp, bp, blen);
 
 	sp->rptlines[L_SHIFT] += cmdp->addr2.lno - cmdp->addr1.lno + 1;
 	return (0);

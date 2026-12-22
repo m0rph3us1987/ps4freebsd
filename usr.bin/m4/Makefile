@@ -1,25 +1,33 @@
-#	$OpenBSD: Makefile,v 1.10 2002/04/26 13:13:41 espie Exp $
-# $FreeBSD$
+#	$OpenBSD: Makefile,v 1.13 2014/05/12 19:11:19 espie Exp $
 
 # -DEXTENDED 
 # 	if you want the paste & spaste macros.
 
-PROG=	m4
-CFLAGS+=-DEXTENDED -I${.CURDIR}/lib
-DPADD=	${LIBY} ${LIBL} ${LIBM}
-LDADD=	-ly -ll -lm
-# clang needs 1 while with gcc we can use 2
-#WARNS=	1
+.include <src.opts.mk>
 
-SRCS=	eval.c expr.c look.c main.c misc.c gnum4.c trace.c parser.y tokenizer.l
-.PATH: ${.CURDIR}/lib
-SRCS+=	ohash_create_entry.c ohash_delete.c ohash_do.c ohash_entries.c \
-	ohash_enum.c ohash_init.c ohash_int.h ohash_interval.c \
-	ohash_lookup_interval.c ohash_lookup_memory.c ohash_qlookup.c \
-	ohash_qlookupi.c
+PROG=	m4
+CFLAGS+=-DEXTENDED -I${.CURDIR} -I${SRCTOP}/lib/libopenbsd
+LIBADD=	m openbsd
+
+NO_WMISSING_VARIABLE_DECLARATIONS=
+
+SRCS=	eval.c expr.c look.c main.c misc.c gnum4.c trace.c parser.y
+.if target(bootstrap_m4_tokenizer)
+# When crossbuilding on non-FreeBSD we need to first build m4 with pre-generated
+# tokenizer files and the build the real m4 once we have lex+yacc.
+SRCS+=	tokenizer.c
+.else
+SRCS+=	tokenizer.l
+.endif
+
+GENFILES=	tokenizer.c parser.c parser.h
+WARNS?=	3
 
 tokenizer.o: parser.h
 
-CLEANFILES+=	parser.c parser.h tokenizer.o
+CLEANFILES+=	parser.c parser.h tokenizer.o tokenizer.c
+
+HAS_TESTS=
+SUBDIR.${MK_TESTS}+= tests
 
 .include <bsd.prog.mk>

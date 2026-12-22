@@ -1,6 +1,4 @@
-# $FreeBSD$
-
-S=	${.CURDIR}/../..
+S=	${SRCTOP}/sys
 .PATH: $S/dev/usb/serial
 
 KMOD=	ubser

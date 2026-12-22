@@ -1,6 +1,9 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2007 Eric Anderson <anderson@FreeBSD.org>
  * Copyright (c) 2007 Pawel Jakub Dawidek <pjd@FreeBSD.org>
+ * Copyright (c) 2025 Dag-Erling Smørgrav <des@FreeBSD.org>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -25,77 +28,160 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/types.h>
+
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <libutil.h>
+#include <stdbool.h>
 #include <stdint.h>
 
-/*
- * Convert an expression of the following forms to a uint64_t.
- *	1) A positive decimal number.
- *	2) A positive decimal number followed by a 'b' or 'B' (mult by 1).
- *	3) A positive decimal number followed by a 'k' or 'K' (mult by 1 << 10).
- *	4) A positive decimal number followed by a 'm' or 'M' (mult by 1 << 20).
- *	5) A positive decimal number followed by a 'g' or 'G' (mult by 1 << 30).
- *	6) A positive decimal number followed by a 't' or 'T' (mult by 1 << 40).
- *	7) A positive decimal number followed by a 'p' or 'P' (mult by 1 << 50).
- *	8) A positive decimal number followed by a 'e' or 'E' (mult by 1 << 60).
- */
-int
-expand_number(const char *buf, uint64_t *num)
+static int
+expand_impl(const char *buf, uint64_t *num, bool *neg)
 {
-	uint64_t number;
-	unsigned shift;
 	char *endptr;
+	uintmax_t number;
+	unsigned int shift;
+	int serrno;
 
-	number = strtoumax(buf, &endptr, 0);
+	/*
+	 * Skip whitespace and optional sign.
+	 */
+	while (isspace((unsigned char)*buf))
+		buf++;
+	if (*buf == '-') {
+		*neg = true;
+		buf++;
+	} else {
+		*neg = false;
+		if (*buf == '+')
+			buf++;
+	}
 
-	if (endptr == buf) {
-		/* No valid digits. */
+	/*
+	 * The next character should be the first digit of the number.  If
+	 * we don't enforce this ourselves, strtoumax() will allow further
+	 * whitespace and a (second?) sign.
+	 */
+	if (!isdigit((unsigned char)*buf)) {
 		errno = EINVAL;
 		return (-1);
 	}
+
+	serrno = errno;
+	errno = 0;
+	number = strtoumax(buf, &endptr, 0);
+	if (errno != 0)
+		return (-1);
+	errno = serrno;
 
 	switch (tolower((unsigned char)*endptr)) {
 	case 'e':
 		shift = 60;
+		endptr++;
 		break;
 	case 'p':
 		shift = 50;
+		endptr++;
 		break;
 	case 't':
 		shift = 40;
+		endptr++;
 		break;
 	case 'g':
 		shift = 30;
+		endptr++;
 		break;
 	case 'm':
 		shift = 20;
+		endptr++;
 		break;
 	case 'k':
 		shift = 10;
+		endptr++;
 		break;
-	case 'b':
-	case '\0': /* No unit. */
-		*num = number;
-		return (0);
 	default:
-		/* Unrecognized unit. */
+		shift = 0;
+	}
+
+	/*
+	 * Treat 'b' as an ignored suffix for all unit except 'b',
+	 * otherwise there should be no remaining character(s).
+	 */
+	if (tolower((unsigned char)*endptr) == 'b')
+		endptr++;
+	if (*endptr != '\0') {
 		errno = EINVAL;
 		return (-1);
 	}
 
+	/*
+	 * Apply the shift and check for overflow.
+	 */
 	if ((number << shift) >> shift != number) {
 		/* Overflow */
 		errno = ERANGE;
 		return (-1);
 	}
+	number <<= shift;
 
-	*num = number << shift;
+	*num = number;
+	return (0);
+}
+
+int
+(expand_number)(const char *buf, int64_t *num)
+{
+	uint64_t number;
+	bool neg;
+
+	/*
+	 * Parse the number.
+	 */
+	if (expand_impl(buf, &number, &neg) != 0)
+		return (-1);
+
+	/*
+	 * Apply the sign and check for overflow.
+	 */
+	if (neg) {
+		if (number > 0x8000000000000000LLU /* -INT64_MIN */) {
+			errno = ERANGE;
+			return (-1);
+		}
+		*num = -number;
+	} else {
+		if (number > INT64_MAX) {
+			errno = ERANGE;
+			return (-1);
+		}
+		*num = number;
+	}
+
+	return (0);
+}
+
+int
+expand_unsigned(const char *buf, uint64_t *num)
+{
+	uint64_t number;
+	bool neg;
+
+	/*
+	 * Parse the number.
+	 */
+	if (expand_impl(buf, &number, &neg) != 0)
+		return (-1);
+
+	/*
+	 * Negative numbers are out of range.
+	 */
+	if (neg && number > 0) {
+		errno = ERANGE;
+		return (-1);
+	}
+
+	*num = number;
 	return (0);
 }

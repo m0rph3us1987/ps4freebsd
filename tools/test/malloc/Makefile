@@ -1,10 +1,8 @@
-# $FreeBSD$
 PROG=	malloc
 SRCS=	main.c
 .PATH:	${.CURDIR}/../../../lib/libc/stdlib
 
-NO_MAN=
-WARNS?=6
+MAN=
 
 test:	malloc
 	@echo

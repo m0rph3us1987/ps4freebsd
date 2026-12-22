@@ -1,6 +1,8 @@
 /*	$NetBSD: if_bridgevar.h,v 1.4 2003/07/08 07:13:50 itojun Exp $	*/
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright 2001 Wasabi Systems, Inc.
  * All rights reserved.
  *
@@ -35,7 +37,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-/*
+/*-
  * Copyright (c) 1999, 2000 Jason L. Wright (jason@thought.net)
  * All rights reserved.
  *
@@ -66,8 +68,6 @@
  * POSSIBILITY OF SUCH DAMAGE.
  *
  * OpenBSD: if_bridge.h,v 1.14 2001/03/22 03:48:29 jason Exp
- *
- * $FreeBSD$
  */
 
 /*
@@ -176,7 +176,6 @@
 #define	BSTP_INFO_AGED		3
 #define	BSTP_INFO_DISABLED	4
 
-
 #define	BSTP_MESSAGE_AGE_INCR	(1 * 256)	/* in 256ths of a second */
 #define	BSTP_TICK_VAL		(1 * 256)	/* in 256ths of a second */
 #define	BSTP_LINK_TIMER		(BSTP_TICK_VAL * 15)
@@ -280,6 +279,7 @@ struct bstp_port {
 	struct bstp_state	*bp_bs;
 	uint8_t			bp_active;
 	uint8_t			bp_protover;
+	bool			bp_media_stale;	/* discard in-flight media query */
 	uint32_t		bp_flags;
 	uint32_t		bp_path_cost;
 	uint16_t		bp_port_msg_age;

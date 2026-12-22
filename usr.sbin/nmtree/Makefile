@@ -1,34 +1,31 @@
-#	$FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+.PATH: ${SRCTOP}/contrib/mtree
 
-.PATH: ${.CURDIR}/../../contrib/mtree
+PACKAGE=	mtree
 
-PROG=		nmtree
-MAN=		nmtree.8
+PROG=		mtree
+MAN=		mtree.5 mtree.8
 SRCS=		compare.c crc.c create.c excludes.c getid.c misc.c mtree.c \
-		spec.c specspec.c verify.c
-DPADD+=		${LIBMD} ${LIBUTIL}
-LDADD+=		-lmd -lutil
+		only.c spec.c specspec.c verify.c
 
-CFLAGS+=	-I${.CURDIR}/../../contrib/mknod
-.PATH:		${.CURDIR}/../../contrib/mknod
+CFLAGS+=	-I${SRCTOP}/contrib/mknod
+.PATH:		${SRCTOP}/contrib/mknod
 SRCS+=		pack_dev.c
 
-CFLAGS+=	-I${.CURDIR}/../../lib/libnetbsd
-LIBNETBSDDIR=	${.OBJDIR}/../../lib/libnetbsd
-LIBNETBSD=	${LIBNETBSDDIR}/libnetbsd.a
-DPADD+=		${LIBNETBSD}
-LDADD+=		${LIBNETBSD}
+CFLAGS+=	-I${SRCTOP}/lib/libnetbsd
+LIBADD=		netbsd md util
 
-.if ${MK_NMTREE} != "no"
-LINKS=		${BINDIR}/nmtree ${BINDIR}/mtree
-MLINKS=		nmtree.8 mtree.8
+LINKS=		${BINDIR}/mtree ${BINDIR}/nmtree
+MLINKS=		mtree.8 nmtree.8
+
+HAS_TESTS=
+SUBDIR.${MK_TESTS}+= tests
+
+.if defined(BOOTSTRAPPING)
+# Linux glibc has a dummy lchmod that always fails. Don't fail due to
+# the linker warning that it emits.
+LD_FATAL_WARNINGS=no
 .endif
-
-CLEANFILES+=	nmtree.8
-
-nmtree.8: mtree.8
-	cp ${.ALLSRC} ${.TARGET}
 
 .include <bsd.prog.mk>

@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/sh.sem.c,v 3.86 2011/02/25 23:24:19 christos Exp $ */
 /*
  * sh.sem.c: I/O redirections and job forking. A touchy issue!
  *	     Most stuff with builtins is incorrect
@@ -32,9 +31,6 @@
  * SUCH DAMAGE.
  */
 #include "sh.h"
-
-RCSID("$tcsh: sh.sem.c,v 3.86 2011/02/25 23:24:19 christos Exp $")
-
 #include "tc.h"
 #include "tw.h"
 #ifdef WINNT_NATIVE
@@ -57,7 +53,7 @@ RCSID("$tcsh: sh.sem.c,v 3.86 2011/02/25 23:24:19 christos Exp $")
 
 #ifdef VFORK
 static	void		vffree		(int);
-#endif 
+#endif
 static	Char		*splicepipe	(struct command *, Char *);
 static	void		 doio		(struct command *, int *, int *);
 static	void		 chkclob	(const char *);
@@ -76,7 +72,7 @@ static	void		 chkclob	(const char *);
  * mean processes connected by '|'.)  I don't know yet if this causes other
  * problems.
  *
- * All the changes for this are in execute(), and are enclosed in 
+ * All the changes for this are in execute(), and are enclosed in
  * '#ifdef BACKPIPE'
  *
  * David Dawes (dawes@physics.su.oz.au) Oct 1991
@@ -102,7 +98,7 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
     (void) &forked;
     (void) &bifunc;
 
-    if (t == 0) 
+    if (t == 0)
 	return;
 
 #ifdef WINNT_NATIVE
@@ -123,7 +119,7 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
     /*
      * Ed hutchins@sgi.com & Dominic dbg@sgi.com
      * Sat Feb 25 03:13:11 PST 1995
-     * try implicit cd if we have a 1 word command 
+     * try implicit cd if we have a 1 word command
      */
     if (implicit_cd && (intty || intact) && t->t_dcom && t->t_dcom[0] &&
 	 t->t_dcom[0][0] && (blklen(t->t_dcom) == 1) && !noexec) {
@@ -168,7 +164,7 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
 	     )) {
 	    Char *vCD[2];
 	    Char **ot_dcom = t->t_dcom;
-	
+
 	    vCD[0] = Strsave(STRcd);
 	    vCD[1] = NULL;
 	    t->t_dcom = blkspl(vCD, ot_dcom);
@@ -212,8 +208,14 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
 	 * If noexec then this is all we do.
 	 */
 	if (t->t_dflg & F_READ) {
+	    int old_pintr_disabled;
+
 	    xclose(0);
+	    if (setintr)
+		pintr_push_enable(&old_pintr_disabled);
 	    heredoc(t->t_dlef);
+	    if (setintr)
+		cleanup_until(&old_pintr_disabled);
 	    if (noexec)
 		xclose(0);
 	}
@@ -319,11 +321,11 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
 		break;
 	}
 
-	/* 
+	/*
 	 * GrP Executing a command - run jobcmd hook
 	 * Don't run for builtins
 	 * Don't run if we're not in a tty
-	 * Don't run if we're not really executing 
+	 * Don't run if we're not really executing
 	 */
 	/*
 	 * CR  -  Charles Ross Aug 2005
@@ -339,16 +341,12 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
 	    job_cmd(cmd);
 	    cleanup_until(cmd);
 	}
-	   
+
 	/*
 	 * We fork only if we are timed, or are not the end of a parenthesized
 	 * list and not a simple builtin function. Simple meaning one that is
 	 * not pipedout, niced, nohupped, or &'d. It would be nice(?) to not
 	 * fork in some of these cases.
-	 */
-	/*
-	 * Prevent forking cd, pushd, popd, chdir cause this will cause the
-	 * shell not to change dir!
 	 */
 #ifdef BACKPIPE
 	/*
@@ -358,11 +356,26 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
 	 */
 	if (t->t_dflg & F_PIPEIN)
 	    t->t_dflg &= ~(F_NOFORK);
+#else
+	/*
+	 * "command | builtin" may cause major misbehaviour as noted in
+	 * in the BUGS file entry
+	 * Subject: Redirected input to built-in functions misbehaves badly
+	 * forking when the builtin is the end of the pipe corrects the
+	 * problem.
+	 */
+	if (bifunc && (t->t_dflg & F_PIPEIN))
+	    t->t_dflg &= ~(F_NOFORK);
 #endif /* BACKPIPE */
+	/*
+	 * Prevent forking cd, pushd, popd, chdir cause this will cause the
+	 * shell not to change dir! (XXX: but only for nice?)
+	 */
 	if (bifunc && (bifunc->bfunct == (bfunc_t)dochngd ||
 		       bifunc->bfunct == (bfunc_t)dopushd ||
 		       bifunc->bfunct == (bfunc_t)dopopd))
 	    t->t_dflg &= ~(F_NICE);
+
 	if (((t->t_dflg & F_TIME) || ((t->t_dflg & F_NOFORK) == 0 &&
 	     (!bifunc || t->t_dflg &
 	      (F_PIPEOUT | F_AMPERSAND | F_NICE | F_NOHUP | F_HUP)))) ||
@@ -560,13 +573,13 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
 			(void) signal(SIGHUP, SIG_DFL);
 		    if (t->t_dflg & F_NICE) {
 			int nval = SIGN_EXTEND_CHAR(t->t_nice);
-# ifdef HAVE_SETPRIORITY
+# if defined(HAVE_SETPRIORITY) && defined(PRIO_PROCESS)
 			if (setpriority(PRIO_PROCESS, 0, nval) == -1 && errno)
 				stderror(ERR_SYSTEM, "setpriority",
 				    strerror(errno));
-# else /* !HAVE_SETPRIORITY */
+# else /* !HAVE_SETPRIORITY || !PRIO_PROCESS */
 			(void) nice(nval);
-# endif /* HAVE_SETPRIORITY */
+# endif /* HAVE_SETPRIORITY && PRIO_PROCESS */
 		    }
 # ifdef F_VER
 		    if (t->t_dflg & F_VER) {
@@ -739,7 +752,7 @@ execute(struct command *t, volatile int wanttty, int *pipein, int *pipeout,
     }
     /*
      * Fall through for all breaks from switch
-     * 
+     *
      * If there will be no more executions of this command, flush all file
      * descriptors. Places that turn on the F_REPEAT bit are responsible for
      * doing donefds after the last re-execution
@@ -771,7 +784,7 @@ vffree(int snum)
  *
  * I don't know what is best to do. I think that Ambiguous is better
  * than restructuring the command vector, because the user can get
- * unexpected results. In any case, the command vector restructuring 
+ * unexpected results. In any case, the command vector restructuring
  * code is present and the user can choose it by setting noambiguous
  */
 static Char *
@@ -814,7 +827,7 @@ splicepipe(struct command *t, Char *cp)
     }
     return(blk[0]);
 }
-    
+
 /*
  * Perform io redirection.
  * We may or maynot be forked here.
@@ -898,7 +911,7 @@ doio(struct command *t, int *pipein, int *pipeout)
 	else
 	    fd = 0;
 	if ((flags & F_APPEND) == 0 || fd == -1) {
-	    if (!(flags & F_OVERWRITE) && adrof(STRnoclobber)) {
+	    if (!(flags & F_OVERWRITE) && no_clobber) {
 		if (flags & F_APPEND)
 		    stderror(ERR_SYSTEM, tmp, strerror(errno));
 		chkclob(tmp);
@@ -970,5 +983,13 @@ chkclob(const char *cp)
 	return;
     if (S_ISCHR(stb.st_mode))
 	return;
+    if (no_clobber & NOCLOBBER_NOTEMPTY && stb.st_size == 0)
+	return;
+    if (no_clobber & NOCLOBBER_ASK) {
+	if (getYN(CGETS(22, 15,
+	    "Do you really want to overwrite an existing file? [N/y] ")))
+	    return;
+    }
+
     stderror(ERR_EXISTS, cp);
 }

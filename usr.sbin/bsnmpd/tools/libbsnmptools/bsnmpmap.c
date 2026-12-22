@@ -25,11 +25,9 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
-#include <sys/param.h> 
+#include <sys/param.h>
 #include <sys/queue.h>
 #include <sys/uio.h>
 
@@ -288,7 +286,7 @@ enum_pair_insert(struct enum_pairs *headp, int32_t enum_val, char *enum_str)
 /*
  * Insert an entry in a list - entries are lexicographicaly order by asn_oid.
  * Returns 1 on success, -1 if list is not initialized, 0 if a matching oid already
- * exists. Error cheking is left to calling function.
+ * exists. Error checking is left to calling function.
  */
 static int
 snmp_mapping_insert(struct snmp_mapping *headp, struct snmp_oid2str *entry)
@@ -636,7 +634,7 @@ snmp_mapping_dumptable(struct snmp_table_index *headp)
 	}
 }
 
-void 
+void
 snmp_mapping_dump(struct snmp_toolinfo *snmptoolctx /* int bits */)
 {
 	if (!_bsnmptools_debug)

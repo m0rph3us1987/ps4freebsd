@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2006-2008 Semihalf, Grzegorz Bernacki
  * All rights reserved.
  *
@@ -27,9 +29,7 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
-#include <sys/cdefs.h>
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
@@ -49,8 +49,6 @@ __FBSDID("$FreeBSD$");
 #include "ds1553_reg.h"
 #include "clock_if.h"
 
-static devclass_t rtc_devclass;
-
 static int rtc_attach(device_t dev);
 static int rtc_probe(device_t dev);
 
@@ -62,7 +60,6 @@ static device_method_t rtc_methods[] = {
 	/* clock interface */
 	DEVMETHOD(clock_gettime,	ds1553_gettime),
 	DEVMETHOD(clock_settime,	ds1553_settime),
-
 	{ 0, 0 }
 };
 
@@ -72,7 +69,7 @@ static driver_t rtc_driver = {
 	sizeof(struct ds1553_softc),
 };
 
-DRIVER_MODULE(rtc, lbc, rtc_driver, rtc_devclass, 0, 0);
+DRIVER_MODULE(rtc, lbc, rtc_driver, 0, 0);
 
 static int
 rtc_probe(device_t dev)

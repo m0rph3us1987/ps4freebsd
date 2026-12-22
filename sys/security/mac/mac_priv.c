@@ -36,9 +36,6 @@
  */
 
 #include "sys/cdefs.h"
-__FBSDID("$FreeBSD$");
-
-#include "opt_kdtrace.h"
 #include "opt_mac.h"
 
 #include <sys/param.h>
@@ -68,7 +65,7 @@ MAC_CHECK_PROBE_DEFINE2(priv_check, "struct ucred *", "int");
  * policy denies access.
  */
 int
-mac_priv_check(struct ucred *cred, int priv)
+mac_priv_check_impl(struct ucred *cred, int priv)
 {
 	int error;
 
@@ -85,7 +82,7 @@ MAC_GRANT_PROBE_DEFINE2(priv_grant, "struct ucred *", "int");
  * policy grants access.
  */
 int
-mac_priv_grant(struct ucred *cred, int priv)
+mac_priv_grant_impl(struct ucred *cred, int priv)
 {
 	int error;
 

@@ -1,10 +1,8 @@
-# $FreeBSD$
-
-BINDIR= /usr/libexec/bsdinstall
+BINDIR= ${LIBEXECDIR}/bsdinstall
 PROG=	distextract
-LDADD=	-larchive -lncursesw -ldialog -lm
+LIBADD=	archive bsddialog m
+SRCS=	distextract.c
 
-WARNS?=	6
-NO_MAN=	true
+MAN=
 
 .include <bsd.prog.mk>

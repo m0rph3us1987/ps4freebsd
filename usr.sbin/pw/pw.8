@@ -22,9 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd December 21, 2011
+.Dd April 19, 2026
 .Dt PW 8
 .Os
 .Sh NAME
@@ -32,160 +30,144 @@
 .Nd create, remove, modify & display system users and groups
 .Sh SYNOPSIS
 .Nm
+.Op Fl M Ar metalog
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar useradd
-.Op name|uid
+.Cm useradd
+.Oo Fl n Oc Ar name
+.Op Fl mNoPq
 .Op Fl C Ar config
-.Op Fl q
-.Op Fl n Ar name
-.Op Fl u Ar uid
 .Op Fl c Ar comment
-.Op Fl d Ar dir
-.Op Fl e Ar date
-.Op Fl p Ar date
-.Op Fl g Ar group
+.Op Fl d Ar homedir
+.Op Fl e Ar accexpdate
 .Op Fl G Ar grouplist
-.Op Fl m
-.Op Fl M Ar mode
-.Op Fl k Ar dir
-.Op Fl w Ar method
-.Op Fl s Ar shell
-.Op Fl o
+.Op Fl g Ar group
+.Op Fl H Ar fd
+.Op Fl h Ar fd
+.Op Fl k Ar skeldir
 .Op Fl L Ar class
-.Op Fl h Ar fd | Fl H Ar fd
-.Op Fl N
-.Op Fl P
-.Op Fl Y
+.Op Fl M Ar mode
+.Op Fl p Ar passexpdate
+.Op Fl s Ar shell
+.Op Fl u Ar uid
+.Op Fl w Ar passmethod
+.Op Fl Y Op Fl y Ar nispasswd
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar useradd
-.Op name|uid
+.Cm useradd
 .Fl D
-.Op Fl C Ar config
 .Op Fl q
-.Op Fl b Ar dir
-.Op Fl e Ar days
-.Op Fl p Ar days
-.Op Fl g Ar group
+.Op Fl b Ar basehome
+.Op Fl C Ar config
+.Op Fl e Ar accexpdays
 .Op Fl G Ar grouplist
-.Op Fl k Ar dir
+.Op Fl g Ar group
+.Op Fl i Ar mingid , Ns Ar maxgid
+.Op Fl k Ar skeldir
 .Op Fl M Ar mode
-.Op Fl u Ar min , Ns Ar max
-.Op Fl i Ar min , Ns Ar max
-.Op Fl w Ar method
+.Op Fl p Ar passexpdays
 .Op Fl s Ar shell
-.Op Fl y Ar path
+.Op Fl u Ar minuid , Ns Ar maxuid
+.Op Fl w Ar passmethod
+.Op Fl Y Op Fl y Ar nispasswd
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar userdel
-.Op name|uid
-.Op Fl n Ar name
-.Op Fl u Ar uid
+.Cm userdel
+.Oo Fl n Oc Ar name Ns | Ns Oo Fl u Oc Ar uid
 .Op Fl r
-.Op Fl Y
+.Op Fl Y Op Fl y Ar nispasswd
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar usermod
-.Op name|uid
+.Cm usermod
+.Oo Fl n Oc Ar name Ns | Ns Ar uid Oo Fl u Ar newuid Oc | Fl u Ar uid
+.Op Fl mNPq
 .Op Fl C Ar config
-.Op Fl q
-.Op Fl n Ar name
-.Op Fl u Ar uid
 .Op Fl c Ar comment
-.Op Fl d Ar dir
-.Op Fl e Ar date
-.Op Fl p Ar date
-.Op Fl g Ar group
+.Op Fl d Ar homedir
+.Op Fl e Ar accexpdate
+.Op Fl k Ar skeldir
 .Op Fl G Ar grouplist
-.Op Fl l Ar name
-.Op Fl m
-.Op Fl M Ar mode
-.Op Fl k Ar dir
-.Op Fl w Ar method
-.Op Fl s Ar shell
+.Op Fl g Ar group
+.Op Fl H Ar fd
+.Op Fl h Ar fd
 .Op Fl L Ar class
-.Op Fl h Ar fd | Fl H Ar fd
-.Op Fl N
-.Op Fl P
-.Op Fl Y
+.Op Fl l Ar newname
+.Op Fl M Ar mode
+.Op Fl p Ar passexpdate
+.Op Fl s Ar shell
+.Op Fl w Ar passmethod
+.Op Fl Y Op Fl y Ar nispasswd
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar usershow
-.Op name|uid
-.Op Fl n Ar name
-.Op Fl u Ar uid
-.Op Fl F
-.Op Fl P
-.Op Fl 7
-.Op Fl a
+.Cm usershow
+.Oo Fl n Oc Ar name Ns | Ns Oo Fl u Oc Ar uid
+.Op Fl 7aFP
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar usernext
-.Op Fl C Ar config
+.Cm usernext
 .Op Fl q
-.Nm
-.Op Fl V Ar etcdir
-.Ar groupadd
-.Op group|gid
 .Op Fl C Ar config
-.Op Fl q
-.Op Fl n Ar group
+.Nm
+.Op Fl R Ar rootdir
+.Op Fl V Ar etcdir
+.Cm groupadd
+.Oo Fl n Oc Ar name
+.Op Fl oNPqY
+.Op Fl C Ar config
 .Op Fl g Ar gid
+.Op Fl H Ar fd
+.Op Fl h Ar fd
 .Op Fl M Ar members
-.Op Fl o
-.Op Fl h Ar fd | Fl H Ar fd
-.Op Fl N
-.Op Fl P
+.Nm
+.Op Fl R Ar rootdir
+.Op Fl V Ar etcdir
+.Cm groupdel
+.Oo Fl n Oc Ar name Ns | Ns Oo Fl g Oc Ar gid
 .Op Fl Y
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar groupdel
-.Op group|gid
-.Op Fl n Ar name
-.Op Fl g Ar gid
-.Op Fl Y
-.Nm
-.Op Fl V Ar etcdir
-.Ar groupmod
-.Op group|gid
+.Cm groupmod
+.Oo Fl n Oc Ar name Ns | Ns Ar gid Oo Fl g Ar newgid Oc | Fl g Ar gid
+.Op Fl NPqY
 .Op Fl C Ar config
-.Op Fl q
-.Op Fl n Ar name
-.Op Fl g Ar gid
-.Op Fl l Ar name
+.Op Fl d Ar oldmembers
+.Op Fl H Ar fd
+.Op Fl h Ar fd
+.Op Fl l Ar newname
 .Op Fl M Ar members
 .Op Fl m Ar newmembers
-.Op Fl d Ar oldmembers
-.Op Fl h Ar fd | Fl H Ar fd
-.Op Fl N
-.Op Fl P
-.Op Fl Y
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar groupshow
-.Op group|gid
-.Op Fl n Ar name
-.Op Fl g Ar gid
-.Op Fl F
-.Op Fl P
-.Op Fl a
+.Cm groupshow
+.Oo Fl n Oc Ar name Ns | Ns Oo Fl g Oc Ar gid
+.Op Fl aFP
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar groupnext
+.Cm groupnext
 .Op Fl C Ar config
 .Op Fl q
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar lock
-.Op name|uid
-.Op Fl C Ar config
+.Cm lock
+.Oo Fl n Oc Ar name Ns | Ns Oo Fl u Oc Ar uid
 .Op Fl q
+.Op Fl C Ar config
 .Nm
+.Op Fl R Ar rootdir
 .Op Fl V Ar etcdir
-.Ar unlock
-.Op name|uid
-.Op Fl C Ar config
+.Cm unlock
+.Oo Fl n Oc Ar name Ns | Ns Oo Fl u Oc Ar uid
 .Op Fl q
+.Op Fl C Ar config
 .Sh DESCRIPTION
 The
 .Nm
@@ -206,39 +188,45 @@ server.
 The
 .Nm
 utility handles updating the
-.Pa passwd ,
-.Pa master.passwd ,
-.Pa group
+.Xr passwd 5 ,
+.Xr master.passwd 5 ,
+.Xr group 5
 and the secure and insecure
-password database files, and must be run as root.
+password database files, and must be run as root
+.Po except when using
+.Fl R
+or
+.Fl V
+.Pc .
 .Pp
 The first one or two keywords provided to
 .Nm
 on the command line provide the context for the remainder of the arguments.
 The keywords
-.Ar user
+.Cm user
 and
-.Ar group
+.Cm group
 may be combined with
-.Ar add ,
-.Ar del ,
-.Ar mod ,
-.Ar show ,
+.Cm add ,
+.Cm del ,
+.Cm mod ,
+.Cm show ,
 or
-.Ar next
+.Cm next
 in any order.
 (For example,
-.Ar showuser ,
-.Ar usershow ,
-.Ar show user ,
+.Cm showuser ,
+.Cm usershow ,
+.Cm show user ,
 and
-.Ar user show
+.Cm user show
 all mean the same thing.)
 This flexibility is useful for interactive scripts calling
 .Nm
 for user and group database manipulation.
-Following these keywords, you may optionally specify the user or group name or numeric
-id as an alternative to using the
+Following these keywords,
+the user or group name or numeric id may be optionally specified as an
+alternative to using the
 .Fl n Ar name ,
 .Fl u Ar uid ,
 .Fl g Ar gid
@@ -246,20 +234,29 @@ options.
 .Pp
 The following flags are common to most or all modes of operation:
 .Bl -tag -width "-G grouplist"
+.It Fl R Ar rootdir
+Specifies an alternate root directory within which
+.Nm
+will operate.
+Any paths specified will be relative to
+.Va rootdir .
 .It Fl V Ar etcdir
-This flag sets an alternate location for the password, group and configuration files,
-and may be used to maintain a user/group database in an alternate location.
+Set an alternate location for the password, group, and configuration files.
+Can be used to maintain a user/group database in an alternate location.
 If this switch is specified, the system
 .Pa /etc/pw.conf
-will not be sourced for default configuration data, but the file pw.conf in the
-specified directory will be used instead (or none, if it does not exist).
+will not be sourced for default configuration data,
+but the file
+.Pa pw.conf
+in the specified directory will be used instead
+.Pq or none, if it does not exist .
 The
 .Fl C
 flag may be used to override this behaviour.
 As an exception to the general rule where options must follow the operation
 type, the
 .Fl V
-flag may be used on the command line before the operation keyword.
+flag must be used on the command line before the operation keyword.
 .It Fl C Ar config
 By default,
 .Nm
@@ -275,15 +272,16 @@ configuration file.
 .It Fl q
 Use of this option causes
 .Nm
-to suppress error messages, which may be useful in interactive environments where it
+to suppress error messages,
+which may be useful in interactive environments where it
 is preferable to interpret status codes returned by
 .Nm
 rather than messing up a carefully formatted display.
 .It Fl N
 This option is available in
-.Ar add
+.Cm add
 and
-.Ar modify
+.Cm modify
 operations, and tells
 .Nm
 to output the result of the operation without updating the user or group
@@ -304,7 +302,7 @@ database files.
 If separate passwd and group files are being used by
 .Tn NIS ,
 then use the
-.Fl y Ar path
+.Fl y Ar nispasswd
 option to specify the location of the
 .Tn NIS
 passwd database so that
@@ -314,37 +312,51 @@ databases.
 .El
 .Sh USER OPTIONS
 The following options apply to the
-.Ar useradd
+.Cm useradd
 and
-.Ar usermod
+.Cm usermod
 commands:
 .Bl -tag -width "-G grouplist"
-.It Fl n Ar name
+.It Oo Fl n Oc Ar name
+Required unless
+.Fl u Ar uid
+is given.
 Specify the user/account name.
+In the case of
+.Cm usermod
+can be a
+.Ar uid .
 .It Fl u Ar uid
+Required if
+.Ar name
+is not given.
 Specify the user/account numeric id.
+In the case of
+.Cm usermod
+if paired with
+.Ar name ,
+changes the numeric id of the named user/account.
 .Pp
-Usually, you only need to provide one or the other of these options, as the account
-name will imply the uid, or vice versa.
-However, there are times when you need to provide both.
+Usually, only one of these options is required,
+as the account name will imply the uid, or vice versa.
+However, there are times when both are needed.
 For example, when changing the uid of an existing user with
-.Ar usermod ,
-or overriding the default uid when creating a new account.
-If you wish
-.Nm
-to automatically allocate the uid to a new user with
-.Ar useradd ,
-then you should
+.Cm usermod ,
+or overriding the default uid when creating a new account with
+.Cm useradd .
+To automatically allocate the uid to a new user with
+.Cm useradd ,
+then do
 .Em not
 use the
 .Fl u
 option.
-You may also provide either the account or userid immediately after the
-.Ar useradd ,
-.Ar userdel ,
-.Ar usermod
+Either the account or userid can also be provided immediately after the
+.Cm useradd ,
+.Cm userdel ,
+.Cm usermod ,
 or
-.Ar usershow
+.Cm usershow
 keywords on the command line without using the
 .Fl n
 or
@@ -353,40 +365,44 @@ options.
 .El
 .Bl -tag -width "-G grouplist"
 .It Fl c Ar comment
-This field sets the contents of the passwd GECOS field, which normally contains up
-to four comma-separated fields containing the user's full name, office or location,
+This field sets the contents of the passwd GECOS field,
+which normally contains up to four comma-separated fields containing the
+user's full name, office or location,
 and work and home phone numbers.
 These sub-fields are used by convention only, however, and are optional.
-If this field is to contain spaces, you need to quote the comment itself with double
-quotes
+If this field is to contain spaces,
+the comment must be enclosed in double quotes
 .Ql \&" .
-Avoid using commas in this field as these are used as sub-field separators, and the
-colon
+Avoid using commas in this field as these are used as sub-field separators,
+and the colon
 .Ql \&:
 character also cannot be used as this is the field separator for the passwd
 file itself.
-.It Fl d Ar dir
+.It Fl d Ar homedir
 This option sets the account's home directory.
-Normally, you will only use this if the home directory is to be different from the
+Normally,
+this is only used if the home directory is to be different from the
 default determined from
 .Pa /etc/pw.conf
 - normally
 .Pa /home
 with the account name as a subdirectory.
-.It Fl e Ar date
+.It Fl e Ar accexpdate
 Set the account's expiration date.
 Format of the date is either a UNIX time in decimal, or a date in
 .Ql dd-mmm-yy[yy]
-format, where dd is the day, mmm is the month, either in numeric or alphabetic format
+format, where dd is the day,
+mmm is the month, either in numeric or alphabetic format
 ('Jan', 'Feb', etc) and year is either a two or four digit year.
 This option also accepts a relative date in the form
 .Ql \&+n[mhdwoy]
 where
 .Ql \&n
-is a decimal, octal (leading 0) or hexadecimal (leading 0x) digit followed by the
+is a decimal,
+octal (leading 0) or hexadecimal (leading 0x) digit followed by the
 number of Minutes, Hours, Days, Weeks, Months or Years from the current date at
 which the expiration date is to be set.
-.It Fl p Ar date
+.It Fl p Ar passexpdate
 Set the account's password expiration date.
 This field is similar to the account expiration date option, except that it
 applies to forced password changes.
@@ -398,18 +414,16 @@ Set the account's primary group to the given group.
 .Ar group
 may be defined by either its name or group number.
 .It Fl G Ar grouplist
-Set additional group memberships for an account.
+Set secondary group memberships for an account.
 .Ar grouplist
-is a comma, space or tab-separated list of group names or group numbers.
-The user's name is added to the group lists in
-.Pa /etc/group ,
-and
-removed from any groups not specified in
+is a comma, space, or tab-separated list of group names or group numbers.
+The user is added to the groups specified in
+.Ar grouplist ,
+and removed from all groups not specified.
+The current login session is not affected by group membership changes,
+which only take effect when the user reconnects.
+Note: do not add a user to their primary group with
 .Ar grouplist .
-Note: a user should not be added to their primary group with
-.Ar grouplist .
-Also, group membership changes do not take effect for current user login
-sessions, requiring the user to reconnect to be affected by the changes.
 .It Fl L Ar class
 This option sets the login class for the user being created.
 See
@@ -422,9 +436,9 @@ This option instructs
 .Nm
 to attempt to create the user's home directory.
 While primarily useful when adding a new account with
-.Ar useradd ,
-this may also be of use when moving an existing user's home directory elsewhere on
-the file system.
+.Cm useradd ,
+this may also be of use when moving an existing user's home directory elsewhere
+on the file system.
 The new home directory is populated with the contents of the
 .Ar skeleton
 directory, which typically contains a set of shell configuration files that the
@@ -437,19 +451,35 @@ prefix will be stripped.
 When
 .Fl m
 is used on an account with
-.Ar usermod ,
+.Cm usermod ,
 existing configuration files in the user's home directory are
 .Em not
 overwritten from the skeleton files.
 .Pp
-When a user's home directory is created, it will by default be a subdirectory of the
+When a user's home directory is created,
+it will by default be a subdirectory of the
 .Ar basehome
 directory as specified by the
 .Fl b
-option (see below), bearing the name of the new account.
+option, bearing the name of the new account.
 This can be overridden by the
 .Fl d
 option on the command line, if desired.
+.It Fl M Ar metalog
+Specify a path to a
+.Xr mtree 5
+metalog file.
+.Nm
+will add entries for all files added to a user's home directory.
+This is useful when building images as a non-root user, as the
+metalog can be used as input to
+.Xr tar 1
+or
+.Xr makefs 8 .
+Note that this option must precede the
+.Ql useradd
+string on the command line, otherwise it will be interpreted as the mode
+option.
 .It Fl M Ar mode
 Create the user's home directory with the specified
 .Ar mode ,
@@ -460,7 +490,7 @@ If omitted, it is derived from the parent process'
 This option is only useful in combination with the
 .Fl m
 flag.
-.It Fl k Ar dir
+.It Fl k Ar skeldir
 Set the
 .Ar skeleton
 directory, from which basic startup and configuration files are copied when
@@ -530,22 +560,27 @@ This is like
 .Fl h ,
 but the password should be supplied already encrypted in a form
 suitable for writing directly to the password database.
+See
+.Xr openssl-passwd 1
+and
+.Xr crypt 3
+for more details about generating an encrypted password hash.
 .El
 .Pp
 It is possible to use
-.Ar useradd
+.Cm useradd
 to create a new account that duplicates an existing user id.
 While this is normally considered an error and will be rejected, the
 .Fl o
-option overrides the check for duplicates and allows the duplication of
-the user id.
+option overrides the check for uniqueness and allows the duplication of
+the uid.
 This may be useful if you allow the same user to login under
 different contexts (different group allocations, different home
 directory, different shell) while providing basically the same
 permissions for access to the user's files in each account.
 .Pp
 The
-.Ar useradd
+.Cm useradd
 command also has the ability to set new user and group defaults by using the
 .Fl D
 option.
@@ -573,20 +608,31 @@ Set default values in
 configuration file, or a different named configuration file if the
 .Fl C Ar config
 option is used.
-.It Fl b Ar dir
+.It Fl b Ar basehome
 Set the root directory in which user home directories are created.
 The default value for this is
 .Pa /home ,
 but it may be set elsewhere as desired.
-.It Fl e Ar days
+.It Fl e Ar accexpdays
 Set the default account expiration period in days.
-Unlike use without
-.Fl D ,
-the argument must be numeric, which specifies the number of days after creation when
-the account is to expire.
+When
+.Fl D
+is used, the
+.Ar accexpdays
+argument is interpreted differently.
+It must be numeric and represents the number of days after creation
+that the account expires.
 A value of 0 suppresses automatic calculation of the expiry date.
-.It Fl p Ar days
+.It Fl p Ar passexpdays
 Set the default password expiration period in days.
+When
+.Fl D
+is used, the
+.Ar passexpdays
+argument is interpreted differently.
+It must be numeric and represents the number of days after creation
+that the account expires.
+A value of 0 suppresses automatic calculation of the expiry date.
 .It Fl g Ar group
 Set the default group for new users.
 If a blank group is specified using
@@ -596,8 +642,8 @@ with the same name as their login name.
 If a group is supplied, either its name or uid may be given as an argument.
 .It Fl G Ar grouplist
 Set the default groups in which new users are granted membership.
-This is a separate set of groups from the primary group, and you should avoid
-nominating the same group as both primary and extra groups.
+This is a separate set of groups from the primary group.
+Avoid nominating the same group as both primary and extra groups.
 In other words, these extra groups determine membership in groups
 .Em other than
 the primary group.
@@ -608,60 +654,73 @@ stored in
 by their symbolic names.
 .It Fl L Ar class
 This option sets the default login class for new users.
-.It Fl k Ar dir
+.It Fl k Ar skeldir
 Set the default
 .Em skeleton
-directory, from which prototype shell and other initialization files are copied when
+directory,
+from which prototype shell and other initialization files are copied when
 .Nm
 creates a user's home directory.
 See description of
 .Fl k
 for naming conventions of these files.
 .It Xo
-.Fl u Ar min , Ns Ar max ,
-.Fl i Ar min , Ns Ar max
+.Fl u Ar minuid Ns Cm \&, Ns Ar maxuid ,
+.Fl i Ar mingid Ns Cm \&, Ns Ar maxgid
 .Xc
-These options set the minimum and maximum user and group ids allocated for new accounts
-and groups created by
+Set the minimum and maximum user and group ids allocated for new
+accounts and groups created by
 .Nm .
 The default values for each is 1000 minimum and 32000 maximum.
-.Ar min
+.Ar minuid
 and
-.Ar max
-are both numbers, where max must be greater than min, and both must be between 0
-and 32767.
-In general, user and group ids less than 100 are reserved for use by the system,
-and numbers greater than 32000 may also be reserved for special purposes (used by
-some system daemons).
-.It Fl w Ar method
+.Ar maxuid
+are both numbers, where max must be greater than min,
+and both must be between 0 and 32767
+.Po the same applies to
+.Ar mingid
+and
+.Ar maxgid
+.Pc .
+In general,
+user and group ids less than 100 are reserved for use by the system,
+and numbers greater than 32000 may also be reserved for special purposes
+.Pq used by some system daemons .
+Also, uids and gids between 100 and 999 are commonly used by pseudo-users
+associated with third-party programs, and generally should be avoided for
+assigning for normal users.
+.It Fl w Ar passmethod
 The
 .Fl w
-option sets the default method used to set passwords for newly created user accounts.
-.Ar method
+option selects the default method used to set passwords for newly created user
+accounts.
+.Ar passmethod
 is one of:
 .Pp
 .Bl -tag -width random -offset indent -compact
-.It no
+.It Cm no
 disable login on newly created accounts
-.It yes
+.It Cm yes
 force the password to be the account name
-.It none
+.It Cm none
 force a blank password
-.It random
+.It Cm random
 generate a random password
 .El
 .Pp
 The
-.Ql \&random
+.Cm random
 or
-.Ql \&no
+.Cm no
 methods are the most secure; in the former case,
 .Nm
-generates a password and prints it to stdout, which is suitable where you issue
-users with passwords to access their accounts rather than having the user nominate
-their own (possibly poorly chosen) password.
+generates a password and prints it to stdout,
+which is suitable when users are issued passwords rather than being allowed
+to select their own
+.Pq possibly poorly chosen
+password.
 The
-.Ql \&no
+.Cm no
 method requires that the superuser use
 .Xr passwd 1
 to render the account accessible with a password.
@@ -679,8 +738,8 @@ servers.
 .El
 .Pp
 The
-.Ar userdel
-command has only three valid options.
+.Cm userdel
+command has three distinct options.
 The
 .Fl n Ar name
 and
@@ -695,37 +754,45 @@ to remove the user's home directory and all of its contents.
 The
 .Nm
 utility errs on the side of caution when removing files from the system.
-Firstly, it will not do so if the uid of the account being removed is also used by
-another account on the system, and the 'home' directory in the password file is
+Firstly,
+it will not do so if the uid of the account being removed is also used by
+another account on the system, and the
+.Dq home
+directory in the password file is
 a valid path that commences with the character
 .Ql \&/ .
 Secondly, it will only remove files and directories that are actually owned by
 the user, or symbolic links owned by anyone under the user's home directory.
 Finally, after deleting all contents owned by the user only empty directories
 will be removed.
+If the home directory is a ZFS dataset and has been emptied,
+the dataset will be destroyed.
+ZFS datasets within the home directory and snapshots are not handled.
 If any additional cleanup work is required, this is left to the administrator.
 .El
 .Pp
-Mail spool files and crontabs are always removed when an account is deleted as these
-are unconditionally attached to the user name.
+Mail spool files and
+.Xr crontab 5
+files are always removed when an account is deleted as
+these are unconditionally attached to the user name.
 Jobs queued for processing by
-.Ar at
-are also removed if the user's uid is unique and not also used by another account on the
-system.
+.Xr at 1
+are also removed if the user's uid is unique and not also used by another
+account on the system.
 .Pp
 The
-.Ar usermod
+.Cm usermod
 command adds one additional option:
 .Bl -tag -width "-G grouplist"
-.It Fl l Ar name
+.It Fl l Ar newname
 This option allows changing of an existing account name to
-.Ql \&name .
+.Ar newname .
 The new name must not already exist, and any attempt to duplicate an
 existing account name will be rejected.
 .El
 .Pp
 The
-.Ar usershow
+.Cm usershow
 command allows viewing of an account in one of two formats.
 By default, the format is identical to the format used in
 .Pa /etc/master.passwd
@@ -749,7 +816,7 @@ forces
 to print the details of an account even if it does not exist.
 .Pp
 The command
-.Ar usernext
+.Cm usernext
 returns the next available user and group ids separated by a colon.
 This is normally of interest only to interactive scripts or front-ends
 that use
@@ -763,10 +830,24 @@ options (explained at the start of the previous section) are available
 with the group manipulation commands.
 Other common options to all group-related commands are:
 .Bl -tag -width "-m newmembers"
-.It Fl n Ar name
+.It Oo Fl n Oc Ar name
+Required unless
+.Fl g Ar gid
+is given.
 Specify the group name.
+In the case of
+.Cm groupmod
+can be a gid.
 .It Fl g Ar gid
+Required if
+.Ar name
+is not given.
 Specify the group numeric id.
+In the case of
+.Cm groupmod
+if paired with
+.Ar name ,
+changes the numeric id of the named group.
 .Pp
 As with the account name and id fields, you will usually only need
 to supply one of these, as the group name implies the uid and vice
@@ -775,10 +856,13 @@ You will only need to use both when setting a specific group id
 against a new group or when changing the uid of an existing group.
 .It Fl M Ar memberlist
 This option provides an alternative way to add existing users to a
-new group (in groupadd) or replace an existing membership list (in
-groupmod).
+new group
+.Pq in Cm groupadd
+or replace an existing membership list
+.Pq in Cm groupmod .
 .Ar memberlist
-is a comma separated list of valid and existing user names or uids.
+is a comma, space, or tab-separated list of valid and existing user names or
+uids.
 .It Fl m Ar newmembers
 Similar to
 .Fl M ,
@@ -799,29 +883,30 @@ Login names or user ids may be used, and duplicate users are
 silently eliminated.
 .El
 .Pp
-.Ar groupadd
+.Cm groupadd
 also has a
 .Fl o
 option that allows allocation of an existing group id to a new group.
-The default action is to reject an attempt to add a group, and this option overrides
-the check for duplicate group ids.
-There is rarely any need to duplicate a group id.
+The default action is to reject an attempt to add a group,
+and this option overrides the check for duplicate group ids.
+There is rarely any need to duplicate a gid.
 .Pp
 The
-.Ar groupmod
+.Cm groupmod
 command adds one additional option:
 .Bl -tag -width "-m newmembers"
-.It Fl l Ar name
+.It Fl l Ar newname
 This option allows changing of an existing group name to
-.Ql \&name .
-The new name must not already exist, and any attempt to duplicate an existing group
+.Ar newname .
+The new name must not already exist,
+and any attempt to duplicate an existing group
 name will be rejected.
 .El
 .Pp
 Options for
-.Ar groupshow
+.Cm groupshow
 are the same as for
-.Ar usershow ,
+.Cm usershow ,
 with the
 .Fl g Ar gid
 replacing
@@ -830,11 +915,11 @@ to specify the group id.
 The
 .Fl 7
 option does not apply to the
-.Ar groupshow
+.Cm groupshow
 command.
 .Pp
 The command
-.Ar groupnext
+.Cm groupnext
 returns the next available group id on standard output.
 .Sh USER LOCKING
 The
@@ -844,13 +929,13 @@ supports a simple password locking mechanism for users; it works by
 prepending the string
 .Ql *LOCKED*
 to the beginning of the password field in
-.Pa master.passwd
+.Xr master.passwd 5
 to prevent successful authentication.
 .Pp
 The
-.Ar lock
+.Cm lock
 and
-.Ar unlock
+.Cm unlock
 commands take a user name or uid of the account to lock or unlock,
 respectively.
 The
@@ -864,7 +949,9 @@ For a summary of options available with each command, you can use
 .Dl pw [command] help
 For example,
 .Dl pw useradd help
-lists all available options for the useradd operation.
+lists all available options for the
+.Cm useradd
+operation.
 .Pp
 The
 .Nm
@@ -904,17 +991,40 @@ A Version 7 format password file
 The user capabilities database
 .It Pa /etc/group
 The group database
-.It Pa /etc/master.passwd.new
-Temporary copy of the master password file
-.It Pa /etc/passwd.new
-Temporary copy of the Version 7 password file
-.It Pa /etc/group.new
-Temporary copy of the group file
 .It Pa /etc/pw.conf
 Pw default options file
 .It Pa /var/log/userlog
 User/group modification logfile
 .El
+.Sh EXAMPLES
+Add new user Glurmo Smith (gsmith).
+A gsmith login group is created if not already present.
+The login shell is set to
+.Xr csh 1 .
+A new home directory at
+.Pa /home/gsmith
+is created if it does not already exist.
+Finally, a random password is generated and displayed:
+.Bd -literal -offset indent
+pw useradd -n gsmith -c "Glurmo Smith" -s csh -m -w random
+.Ed
+.Pp
+Delete the gsmith user and their home directory, including contents.
+.Bd -literal -offset indent
+pw userdel -n gsmith -r
+.Ed
+.Pp
+Add the existing user jsmith to the wheel group,
+in addition to the other groups jsmith is already a member of.
+.Bd -literal -offset indent
+pw groupmod wheel -m jsmith
+.Ed
+.Pp
+Generate random password and show it in both plain text and
+encrypted form not modifying any database.
+.Bd -literal -offset indent
+pw usermod nobody -Nw random
+.Ed
 .Sh EXIT STATUS
 The
 .Nm
@@ -994,8 +1104,10 @@ No base home directory configured.
 .Xr login.conf 5 ,
 .Xr passwd 5 ,
 .Xr pw.conf 5 ,
+.Xr groups 7 ,
 .Xr pwd_mkdb 8 ,
-.Xr vipw 8
+.Xr vipw 8 ,
+.Xr zfs 8
 .Sh HISTORY
 The
 .Nm

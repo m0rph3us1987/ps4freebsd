@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1998 Doug Rabson
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _ISA_ISAVAR_H_
@@ -77,17 +77,17 @@ typedef void isa_config_cb(void *arg, struct isa_config *config, int enable);
  * ISA_ADD_CONFIG().
  */
 struct isa_range {
-	u_int32_t		ir_start;
-	u_int32_t		ir_end;
-	u_int32_t		ir_size;
-	u_int32_t		ir_align;
+	uint32_t		ir_start;
+	uint32_t		ir_end;
+	uint32_t		ir_size;
+	uint32_t		ir_align;
 };
 
 struct isa_config {
 	struct isa_range	ic_mem[ISA_NMEM];
 	struct isa_range	ic_port[ISA_NPORT];
-	u_int32_t		ic_irqmask[ISA_NIRQ];
-	u_int32_t		ic_drqmask[ISA_NDRQ];
+	uint32_t		ic_irqmask[ISA_NIRQ];
+	uint32_t		ic_drqmask[ISA_NDRQ];
 	int			ic_nmem;
 	int			ic_nport;
 	int			ic_nirq;
@@ -98,12 +98,12 @@ struct isa_config {
  * Used to build lists of IDs and description strings for PnP drivers.
  */
 struct isa_pnp_id {
-	u_int32_t		ip_id;
+	uint32_t		ip_id;
 	const char		*ip_desc;
 };
 
 enum isa_device_ivars {
-	ISA_IVAR_PORT,
+	ISA_IVAR_PORT = BUS_IVARS_PRIVATE,
 	ISA_IVAR_PORT_0 = ISA_IVAR_PORT,
 	ISA_IVAR_PORT_1,
 	ISA_IVAR_PORTSIZE,
@@ -138,6 +138,10 @@ enum isa_device_ivars {
 #define ISACFGATTR_DYNAMIC	(1 << 1)	/* dynamic configuration */
 #define ISACFGATTR_HINTS	(1 << 3)	/* source of config is hints */
 
+#define	ISA_PNP_DESCR "E:pnpid;D:#"
+#define ISA_PNP_INFO(t) \
+	MODULE_PNP_INFO(ISA_PNP_DESCR, isa, t, t, nitems(t) - 1); \
+
 /*
  * Simplified accessors for isa devices
  */
@@ -159,10 +163,6 @@ ISA_ACCESSOR(pnp_csn, PNP_CSN, int)
 ISA_ACCESSOR(pnp_ldn, PNP_LDN, int)
 ISA_ACCESSOR(pnpbios_handle, PNPBIOS_HANDLE, int)
 
-/* Device class for ISA bridges. */
-extern devclass_t isab_devclass;
-
-extern intrmask_t isa_irq_pending(void);
 extern void	isa_probe_children(device_t dev);
 
 void	isa_dmacascade(int chan);
@@ -185,19 +185,6 @@ void	isa_hinted_child(device_t parent, const char *name, int unit);
 void	isa_hint_device_unit(device_t bus, device_t child, const char *name,
 	    int *unitp);
 int	isab_attach(device_t dev);
-
-#ifdef PC98
-#include <machine/bus.h>
-
-/*
- * Allocate discontinuous resources for ISA bus.
- */
-struct resource *
-isa_alloc_resourcev(device_t child, int type, int *rid,
-		    bus_addr_t *res, bus_size_t count, u_int flags);
-int
-isa_load_resourcev(struct resource *re, bus_addr_t *res, bus_size_t count);
-#endif
 
 #endif /* _KERNEL */
 

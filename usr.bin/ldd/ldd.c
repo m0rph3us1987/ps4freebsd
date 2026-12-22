@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1993 Paul Kranenburg
  * All rights reserved.
  *
@@ -28,26 +30,25 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
+#include <sys/param.h>
 #include <sys/wait.h>
 
 #include <machine/elf.h>
 
 #include <arpa/inet.h>
 
-#include <a.out.h>
 #include <dlfcn.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <gelf.h>
+#include <libelf.h>
+#include <rtld_paths.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-#include "extern.h"
 
 /*
  * 32-bit ELF data structures can only be used if the system header[s] declare
@@ -73,17 +74,16 @@ static int	is_executable(const char *fname, int fd, int *is_shlib,
 static void	usage(void);
 
 #define	TYPE_UNKNOWN	0
-#define	TYPE_AOUT	1
-#define	TYPE_ELF	2	/* Architecture default */
+#define	TYPE_ELF	1	/* Architecture default */
 #if __ELF_WORD_SIZE > 32 && defined(ELF32_SUPPORTED)
-#define	TYPE_ELF32	3	/* Explicit 32 bits on architectures >32 bits */
+#define	TYPE_ELF32	2	/* Explicit 32 bits on architectures >32 bits */
 
 #define	_PATH_LDD32	"/usr/bin/ldd32"
 
 static int
-execldd32(char *file, char *fmt1, char *fmt2, int aflag, int vflag)
+execldd32(char *file, char *fmt1, char *fmt2, int aflag)
 {
-	char *argv[8];
+	char *argv[9];
 	int i, rval, status;
 
 	LDD_UNSETENV("TRACE_LOADED_OBJECTS");
@@ -92,8 +92,6 @@ execldd32(char *file, char *fmt1, char *fmt2, int aflag, int vflag)
 	argv[i++] = strdup(_PATH_LDD32);
 	if (aflag)
 		argv[i++] = strdup("-a");
-	if (vflag)
-		argv[i++] = strdup("-v");
 	if (fmt1 != NULL) {
 		argv[i++] = strdup("-f");
 		argv[i++] = strdup(fmt1);
@@ -134,12 +132,13 @@ int
 main(int argc, char *argv[])
 {
 	char *fmt1, *fmt2;
-	int rval, c, aflag, vflag;
+	const char *rtld;
+	int aflag, c, fd, rval, status, is_shlib, rv, type;
 
-	aflag = vflag = 0;
+	aflag = 0;
 	fmt1 = fmt2 = NULL;
 
-	while ((c = getopt(argc, argv, "af:v")) != -1) {
+	while ((c = getopt(argc, argv, "af:")) != -1) {
 		switch (c) {
 		case 'a':
 			aflag++;
@@ -152,9 +151,6 @@ main(int argc, char *argv[])
 			} else
 				fmt1 = optarg;
 			break;
-		case 'v':
-			vflag++;
-			break;
 		default:
 			usage();
 			/* NOTREACHED */
@@ -163,27 +159,14 @@ main(int argc, char *argv[])
 	argc -= optind;
 	argv += optind;
 
-	if (vflag && fmt1 != NULL)
-		errx(1, "-v may not be used with -f");
-
 	if (argc <= 0) {
 		usage();
 		/* NOTREACHED */
 	}
 
-#ifdef __i386__
-	if (vflag) {
-		for (c = 0; c < argc; c++)
-			dump_file(argv[c]);
-		exit(error_count == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
-	}
-#endif
-
 	rval = 0;
 	for (; argc > 0; argc--, argv++) {
-		int fd, status, is_shlib, rv, type;
-
-		if ((fd = open(*argv, O_RDONLY, 0)) < 0) {
+		if ((fd = open(*argv, O_RDONLY | O_VERIFY, 0)) < 0) {
 			warn("%s", *argv);
 			rval |= 1;
 			continue;
@@ -197,11 +180,10 @@ main(int argc, char *argv[])
 
 		switch (type) {
 		case TYPE_ELF:
-		case TYPE_AOUT:
 			break;
 #if __ELF_WORD_SIZE > 32 && defined(ELF32_SUPPORTED)
 		case TYPE_ELF32:
-			rval |= execldd32(*argv, fmt1, fmt2, aflag, vflag);
+			rval |= execldd32(*argv, fmt1, fmt2, aflag);
 			continue;
 #endif
 		case TYPE_UNKNOWN:
@@ -248,146 +230,242 @@ main(int argc, char *argv[])
 			}
 			break;
 		case 0:
+			rtld = _PATH_RTLD;
+#if __ELF_WORD_SIZE > 32 && defined(ELF32_SUPPORTED)
+			if (type == TYPE_ELF32)
+				rtld = __PATH_RTLD("32");
+#endif
 			if (is_shlib == 0) {
-				execl(*argv, *argv, (char *)NULL);
+				execl(rtld, rtld, "--",
+				    *argv, (char *)NULL);
 				warn("%s", *argv);
-			} else {
+			} else if (fmt1 == NULL && fmt2 == NULL && !aflag) {
 				dlopen(*argv, RTLD_TRACE);
 				warnx("%s: %s", *argv, dlerror());
+			} else {
+				execl(rtld, rtld, "-d", "--",
+				    *argv, (char *)NULL);
 			}
 			_exit(1);
 		}
 	}
 
-	return rval;
+	return (rval);
 }
 
 static void
 usage(void)
 {
 
-	fprintf(stderr, "usage: ldd [-a] [-v] [-f format] program ...\n");
+	fprintf(stderr,
+	    "usage: ldd [-a] [-f format [-f format]] program ...\n");
 	exit(1);
+}
+
+static bool
+has_freebsd_abi_tag(const char *fname, Elf *elf, GElf_Ehdr *ehdr, off_t offset,
+    size_t len)
+{
+	Elf_Data dst, src;
+	const Elf_Note *note;
+	char *buf;
+	const char *name;
+	void *copy;
+	size_t namesz, descsz;
+	bool has_abi_tag;
+
+	buf = elf_rawfile(elf, NULL);
+	if (buf == NULL) {
+		warnx("%s: %s", fname, elf_errmsg(0));
+		return (false);
+	}
+
+	memset(&src, 0, sizeof(src));
+	src.d_buf = buf + offset;
+	src.d_size = len;
+	src.d_type = ELF_T_NOTE;
+	src.d_version = EV_CURRENT;
+
+	memset(&dst, 0, sizeof(dst));
+	dst.d_buf = copy = malloc(len);
+	dst.d_size = len;
+	dst.d_type = ELF_T_NOTE;
+	dst.d_version = EV_CURRENT;
+
+	if (gelf_xlatetom(elf, &dst, &src, ehdr->e_ident[EI_DATA]) == NULL) {
+		warnx("%s: failed to parse notes: %s", fname, elf_errmsg(0));
+		free(copy);
+		return (false);
+	}
+
+	buf = copy;
+	has_abi_tag = false;
+	for (;;) {
+		if (len < sizeof(*note))
+			break;
+
+		note = (const void *)buf;
+		buf += sizeof(*note);
+		len -= sizeof(*note);
+
+		namesz = roundup2(note->n_namesz, sizeof(uint32_t));
+		descsz = roundup2(note->n_descsz, sizeof(uint32_t));
+		if (len < namesz + descsz)
+			break;
+
+		name = buf;
+		if (note->n_namesz == sizeof(ELF_NOTE_FREEBSD) &&
+		    strncmp(name, ELF_NOTE_FREEBSD, note->n_namesz) == 0 &&
+		    note->n_type == NT_FREEBSD_ABI_TAG &&
+		    note->n_descsz == sizeof(uint32_t)) {
+			has_abi_tag = true;
+			break;
+		}
+
+		buf += namesz + descsz;
+		len -= namesz + descsz;
+	}
+
+	free(copy);
+	return (has_abi_tag);
+}
+
+static bool
+is_pie(const char *fname, Elf *elf, GElf_Ehdr *ehdr, off_t offset, size_t len)
+{
+	Elf_Data dst, src;
+	char *buf;
+	void *copy;
+	const GElf_Dyn *dyn;
+	size_t dynsize;
+	u_int count, i;
+	bool pie;
+
+	buf = elf_rawfile(elf, NULL);
+	if (buf == NULL) {
+		warnx("%s: %s", fname, elf_errmsg(0));
+		return (false);
+	}
+
+	dynsize = gelf_fsize(elf, ELF_T_DYN, 1, EV_CURRENT);
+	if (dynsize == 0) {
+		warnx("%s: %s", fname, elf_errmsg(0));
+		return (false);
+	}
+	count = len / dynsize;
+
+	memset(&src, 0, sizeof(src));
+	src.d_buf = buf + offset;
+	src.d_size = len;
+	src.d_type = ELF_T_DYN;
+	src.d_version = EV_CURRENT;
+
+	memset(&dst, 0, sizeof(dst));
+	dst.d_buf = copy = malloc(count * sizeof(*dyn));
+	dst.d_size = count * sizeof(*dyn);
+	dst.d_type = ELF_T_DYN;
+	dst.d_version = EV_CURRENT;
+
+	if (gelf_xlatetom(elf, &dst, &src, ehdr->e_ident[EI_DATA]) == NULL) {
+		warnx("%s: failed to parse .dynamic: %s", fname, elf_errmsg(0));
+		free(copy);
+		return (false);
+	}
+
+	dyn = copy;
+	pie = false;
+	for (i = 0; i < count; i++) {
+		if (dyn[i].d_tag != DT_FLAGS_1)
+			continue;
+
+		pie = (dyn[i].d_un.d_val & DF_1_PIE) != 0;
+		break;
+	}
+
+	free(copy);
+	return (pie);
 }
 
 static int
 is_executable(const char *fname, int fd, int *is_shlib, int *type)
 {
-	union {
-		struct exec aout;
-#if __ELF_WORD_SIZE > 32 && defined(ELF32_SUPPORTED)
-		Elf32_Ehdr elf32;
-#endif
-		Elf_Ehdr elf;
-	} hdr;
-	int n;
+	Elf *elf;
+	GElf_Ehdr ehdr;
+	GElf_Phdr phdr;
+	bool dynamic, freebsd, pie;
+	int i;
 
 	*is_shlib = 0;
 	*type = TYPE_UNKNOWN;
+	dynamic = false;
+	freebsd = false;
+	pie = false;
 
-	if ((n = read(fd, &hdr, sizeof(hdr))) == -1) {
-		warn("%s: can't read program header", fname);
+	if (elf_version(EV_CURRENT) == EV_NONE) {
+		warnx("unsupported libelf");
+		return (0);
+	}
+	elf = elf_begin(fd, ELF_C_READ, NULL);
+	if (elf == NULL) {
+		warnx("%s: %s", fname, elf_errmsg(0));
+		return (0);
+	}
+	if (elf_kind(elf) != ELF_K_ELF) {
+		elf_end(elf);
+		warnx("%s: not a dynamic ELF executable", fname);
+		return (0);
+	}
+	if (gelf_getehdr(elf, &ehdr) == NULL) {
+		warnx("%s: %s", fname, elf_errmsg(0));
+		elf_end(elf);
 		return (0);
 	}
 
-	if ((size_t)n >= sizeof(hdr.aout) && !N_BADMAG(hdr.aout)) {
-		/* a.out file */
-		if ((N_GETFLAG(hdr.aout) & EX_DPMASK) != EX_DYNAMIC
-#if 1 /* Compatibility */
-		    || hdr.aout.a_entry < __LDPGSZ
-#endif
-			) {
-			warnx("%s: not a dynamic executable", fname);
-			return (0);
-		}
-		*type = TYPE_AOUT;
-		return (1);
-	}
-
+	*type = TYPE_ELF;
 #if __ELF_WORD_SIZE > 32 && defined(ELF32_SUPPORTED)
-	if ((size_t)n >= sizeof(hdr.elf32) && IS_ELF(hdr.elf32) &&
-	    hdr.elf32.e_ident[EI_CLASS] == ELFCLASS32) {
-		/* Handle 32 bit ELF objects */
-		Elf32_Phdr phdr;
-		int dynamic, i;
-
-		dynamic = 0;
+	if (gelf_getclass(elf) == ELFCLASS32) {
 		*type = TYPE_ELF32;
-
-		if (lseek(fd, hdr.elf32.e_phoff, SEEK_SET) == -1) {
-			warnx("%s: header too short", fname);
-			return (0);
-		}
-		for (i = 0; i < hdr.elf32.e_phnum; i++) {
-			if (read(fd, &phdr, hdr.elf32.e_phentsize) !=
-			    sizeof(phdr)) {
-				warnx("%s: can't read program header", fname);
-				return (0);
-			}
-			if (phdr.p_type == PT_DYNAMIC) {
-				dynamic = 1;
-				break;
-			}
-		}
-
-		if (!dynamic) {
-			warnx("%s: not a dynamic ELF executable", fname);
-			return (0);
-		}
-		if (hdr.elf32.e_type == ET_DYN) {
-			if (hdr.elf32.e_ident[EI_OSABI] == ELFOSABI_FREEBSD) {
-				*is_shlib = 1;
-				return (1);
-			}
-			warnx("%s: not a FreeBSD ELF shared object", fname);
-			return (0);
-		}
-
-		return (1);
 	}
 #endif
 
-	if ((size_t)n >= sizeof(hdr.elf) && IS_ELF(hdr.elf) &&
-	    hdr.elf.e_ident[EI_CLASS] == ELF_TARG_CLASS) {
-		/* Handle default ELF objects on this architecture */
-		Elf_Phdr phdr;
-		int dynamic, i;
-
-		dynamic = 0;
-		*type = TYPE_ELF;
-
-		if (lseek(fd, hdr.elf.e_phoff, SEEK_SET) == -1) {
-			warnx("%s: header too short", fname);
+	freebsd = ehdr.e_ident[EI_OSABI] == ELFOSABI_FREEBSD;
+	for (i = 0; i < ehdr.e_phnum; i++) {
+		if (gelf_getphdr(elf, i, &phdr) == NULL) {
+			warnx("%s: %s", fname, elf_errmsg(0));
+			elf_end(elf);
 			return (0);
 		}
-		for (i = 0; i < hdr.elf.e_phnum; i++) {
-			if (read(fd, &phdr, hdr.elf.e_phentsize)
-			   != sizeof(phdr)) {
-				warnx("%s: can't read program header", fname);
-				return (0);
-			}
-			if (phdr.p_type == PT_DYNAMIC) {
-				dynamic = 1;
-				break;
-			}
+		switch (phdr.p_type) {
+		case PT_NOTE:
+			if (ehdr.e_ident[EI_OSABI] == ELFOSABI_NONE && !freebsd)
+				freebsd = has_freebsd_abi_tag(fname, elf, &ehdr,
+				    phdr.p_offset, phdr.p_filesz);
+			break;
+		case PT_DYNAMIC:
+			dynamic = true;
+			if (ehdr.e_type == ET_DYN)
+				pie = is_pie(fname, elf, &ehdr, phdr.p_offset,
+				    phdr.p_filesz);
+			break;
 		}
+	}
 
-		if (!dynamic) {
-			warnx("%s: not a dynamic ELF executable", fname);
-			return (0);
-		}
-		if (hdr.elf.e_type == ET_DYN) {
-			if (hdr.elf.e_ident[EI_OSABI] == ELFOSABI_FREEBSD) {
-				*is_shlib = 1;
-				return (1);
-			}
+	if (!dynamic) {
+		elf_end(elf);
+		warnx("%s: not a dynamic ELF executable", fname);
+		return (0);
+	}
+
+	if (ehdr.e_type == ET_DYN && !pie) {
+		*is_shlib = 1;
+
+		if (!freebsd) {
+			elf_end(elf);
 			warnx("%s: not a FreeBSD ELF shared object", fname);
 			return (0);
 		}
-
-		return (1);
 	}
 
-	warnx("%s: not a dynamic executable", fname);
-	return (0);
+	elf_end(elf);
+	return (1);
 }

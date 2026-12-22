@@ -1,18 +1,11 @@
-# $FreeBSD$
-
-.include <bsd.own.mk>
+.include <src.opts.mk>
+.include "${SRCTOP}/secure/ssh.mk"
 
 PROG=	ssh-keyscan
-SRCS=	ssh-keyscan.c roaming_dummy.c
-CFLAGS+=-I${SSHDIR} -include ssh_namespace.h
-SRCS+=	ssh_namespace.h
+SRCS=	ssh-keyscan.c $(SKSRCS)
+PACKAGE=	ssh
 
-DPADD=	${LIBSSH}
-LDADD=	-lssh
-USEPRIVATELIB= ssh
-
-DPADD+= ${LIBCRYPT} ${LIBCRYPTO} ${LIBZ}
-LDADD+= -lcrypt -lcrypto -lz
+LIBADD=	ssh
 
 .include <bsd.prog.mk>
 

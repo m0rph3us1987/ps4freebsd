@@ -162,6 +162,7 @@
 #include "ntp_unixtime.h"
 #include "ntp_refclock.h"
 #include "ntp_calendar.h"
+#include "ntp_calgps.h"
 #include "ntp_stdlib.h"
 
 #include <stdio.h>
@@ -388,6 +389,7 @@ static	void	oncore_set_traim      (struct instance *);
 static	void	oncore_shmem_get_3D   (struct instance *);
 static	void	oncore_ss	      (struct instance *);
 static	int	oncore_wait_almanac   (struct instance *);
+static	void	oncore_feed_clockproc (struct instance *);
 
 static	void	oncore_msg_any	   (struct instance *, u_char *, size_t, int);
 static	void	oncore_msg_Adef    (struct instance *, u_char *, size_t);
@@ -682,7 +684,7 @@ oncore_start(
 	}
 #endif	/* !SYS_WINNT */
 
-	fd1 = refclock_open(device1, SPEED, LDISC_RAW);
+	fd1 = refclock_open(&peer->srcadr, device1, SPEED, LDISC_RAW);
 	if (fd1 <= 0) {
 		oncore_log_f(instance, LOG_ERR, "Can't open fd1 (%s)",
 			     device1);
@@ -953,7 +955,9 @@ oncore_init_shmem(
 		shmem_old_size = sbuf.st_size;
 		if (shmem_old_size != 0) {
 			shmem_old = emalloc((unsigned) sbuf.st_size);
-			read(fd, shmem_old, shmem_old_size);
+			if (read(fd, shmem_old, shmem_old_size) != shmem_old_size)
+				oncore_log(instance, LOG_WARNING,
+					   "ONCORE: truncated/failed read of SHMEM file");
 		}
 		close(fd);
 	}
@@ -1461,7 +1465,7 @@ oncore_receive(
 #endif
 
 	i = rbufp->recv_length;
-	if (rcvbuf+rcvptr+i > &rcvbuf[sizeof rcvbuf])
+	if ((size_t)rcvptr + i >= sizeof(rcvbuf))
 		i = sizeof(rcvbuf) - rcvptr;	/* and some char will be lost */
 	memcpy(rcvbuf+rcvptr, p, i);
 	rcvptr += i;
@@ -1872,12 +1876,16 @@ oncore_get_timestamp(
 
 	/* and some things I dont understand (magic ntp things) */
 
+#if 1
+	oncore_feed_clockproc(instance);
+#else
 	if (!refclock_process(instance->pp)) {
-		refclock_report(instance->peer, CEVNT_BADTIME);
+		refclock_report(peer, CEVNT_BADTIME);
 		peer->flags &= ~FLAG_PPS;	/* problem - clear PPS FLAG */
 		return;
 	}
-
+#endif
+	
 	oncore_log(instance, LOG_INFO, Msg);	 /* this is long message above */
 	instance->pollcnt = 2;
 
@@ -2514,8 +2522,6 @@ oncore_msg_Bl(
 		WARN_MINUS
 	} warn;
 
-	day_now = day_lsf = 0;
-	cp = NULL;	/* keep gcc happy */
 
 	subframe = buf[6] & 017;
 	valid = (buf[6] >> 4) & 017;
@@ -2589,6 +2595,9 @@ oncore_msg_Bl(
 		case WARN_PLUS:
 			instance->peer->leap = LEAP_ADDSECOND;
 			cp = "Set peer.leap to LEAP_ADDSECOND";
+			break;
+		default:
+			cp = NULL;
 			break;
 		}
 		oncore_log(instance, LOG_NOTICE, cp);
@@ -3379,7 +3388,6 @@ oncore_check_antenna(
 {
 	enum antenna_state antenna;		/* antenna state */
 
-	antenna = instance->ant_state;
 	if (instance->chan == 12)
 		antenna = (instance->BEHa[130] & 0x6 ) >> 1;
 	else
@@ -3425,7 +3433,7 @@ oncore_check_leap_sec(
 		if (instance->saw_Gj < 0) {	/* -1 DONT have Gj use Bj */
 			if ((instance->BEHa[4] == 6) || (instance->BEHa[4] == 12))
 				oncore_sendmsg(instance, oncore_cmd_Bj, sizeof(oncore_cmd_Bj));
-				oncore_sendmsg(instance, oncore_cmd_Bl, sizeof(oncore_cmd_Bl));
+			oncore_sendmsg(instance, oncore_cmd_Bl, sizeof(oncore_cmd_Bl));
 			return;
 		}
 
@@ -3531,7 +3539,8 @@ oncore_load_almanac(
 		if (!strncmp((char *) cp, "@@Cb", 4) &&
 		    oncore_checksum_ok(cp, 33) &&
 		    (*(cp+4) == 4 || *(cp+4) == 5)) {
-			write(instance->ttyfd, cp, n);
+			refclock_fdwrite(instance->peer, instance->ttyfd,
+					 cp, n, "data");
 			oncore_print_Cb(instance, cp);
 		}
 	}
@@ -3754,20 +3763,22 @@ oncore_sendmsg(
 {
 	int	fd;
 	u_char cs = 0;
+	const struct peer * peer;
 
-	fd = instance->ttyfd;
+	fd   = instance->ttyfd;
+	peer = instance->peer;
 #ifdef ONCORE_VERBOSE_SENDMSG
 	if (debug > 4) {
 		oncore_log_f(instance, LOG_DEBUG, "ONCORE: Send @@%c%c %d",
 			     ptr[0], ptr[1], (int)len);
 	}
 #endif
-	write(fd, "@@", (size_t) 2);
-	write(fd, ptr, len);
+	refclock_fdwrite(peer, fd, "@@", (size_t)2, "data");
+	refclock_fdwrite(peer, fd, ptr, len, "data");
 	while (len--)
 		cs ^= *ptr++;
-	write(fd, &cs, (size_t) 1);
-	write(fd, "\r\n", (size_t) 2);
+	refclock_fdwrite(peer, fd, &cs, (size_t)1, "data");
+	refclock_fdwrite(peer, fd, "\r\n", (size_t)2, "data");
 }
 
 
@@ -3868,7 +3879,7 @@ oncore_set_traim(
 			oncore_sendmsg(instance, oncore_cmd_Enx, sizeof(oncore_cmd_Enx));
 		else	/* chan == 12 */
 			oncore_sendmsg(instance, oncore_cmd_Ge0, sizeof(oncore_cmd_Ge0));
-			oncore_sendmsg(instance, oncore_cmd_Hn0, sizeof(oncore_cmd_Hn0));
+		oncore_sendmsg(instance, oncore_cmd_Hn0, sizeof(oncore_cmd_Hn0));
 	}
 }
 
@@ -4036,6 +4047,52 @@ oncore_wait_almanac(
 }
 
 
+static	void
+oncore_feed_clockproc(
+	struct instance * instance
+	)
+{
+	struct peer         * const peer = instance->peer;
+	struct refclockproc * const pp   = instance->pp;
+	
+	TCivilDate cd;	/* calendar date + time */
+	TGpsDatum  gd;	/* GPS datum, remapped into NTP epoch */
+	l_fp       fp;	/* the reference time in NTP format */
+
+	if (pp->year >= 1980) {
+		/* There are oncore receivers that run in a fixed
+		 * (possibly shifted) GPS era and fold back into that
+		 * era on every GPS week rollover.
+		 *
+		 * We do not trust the date we get and remap to a GPS
+		 * era defined by the GPS base date (derived from the
+		 * build time stamp or a 'tos basedate' config option.
+		 */
+		ZERO(fp);	/* has a zero to begin with */
+		ZERO(cd);	/* month == monthday == 0 -> use year+yearday */
+		cd.year    = pp->year;
+		cd.yearday = pp->day;
+		cd.hour    = pp->hour;
+		cd.minute  = pp->minute;
+		cd.second  = pp->second;
+		
+		/* the magic happens in the next line: */
+		gd = gpscal_from_calendar(&cd, fp); /* fp should be zero here */
+		
+		/* To avoid the trouble the day-of-year calculations in
+		 * 'refclock_process()' can cause we feed the time
+		 * stamps we have now directly. This also saves us two
+		 * full calendar calendar conversion cycles.
+		 */
+		fp = ntpfp_from_gpsdatum(&gd);
+		refclock_process_offset(pp, fp, pp->lastrec, pp->fudgetime1);
+	} else {
+		/* This is obviously a bad date/time... */
+		refclock_report(peer, CEVNT_BADDATE);
+		peer->flags &= ~FLAG_PPS;	/* problem - clear PPS FLAG */
+		return;
+	}
+}
 
 static void
 oncore_log (
@@ -4079,5 +4136,5 @@ oncore_log_f(
 }
 
 #else
-int refclock_oncore_bs;
+NONEMPTY_TRANSLATION_UNIT
 #endif	/* REFCLOCK && CLOCK_ONCORE */

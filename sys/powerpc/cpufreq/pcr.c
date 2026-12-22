@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009 Nathan Whitehorn
  * All rights reserved.
  *
@@ -23,9 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -63,7 +62,6 @@ static device_method_t pcr_methods[] = {
 	DEVMETHOD(cpufreq_drv_get,	pcr_get),
 	DEVMETHOD(cpufreq_drv_type,	pcr_type),
 	DEVMETHOD(cpufreq_drv_settings,	pcr_settings),
-
 	{0, 0}
 };
 
@@ -73,8 +71,7 @@ static driver_t pcr_driver = {
 	sizeof(struct pcr_softc)
 };
 
-static devclass_t pcr_devclass;
-DRIVER_MODULE(pcr, cpu, pcr_driver, pcr_devclass, 0, 0);
+DRIVER_MODULE(pcr, cpu, pcr_driver, 0, 0);
 
 /*
  * States
@@ -144,7 +141,7 @@ read_scom(register_t address)
 	__asm __volatile ("mfspr %0,%1;"
             " mr %0+1, %0; srdi %0,%0,32" : "=r" (ret) : "K" (SPR_SCOMD));
 
-	(void)mfspr(SPR_SCOMC); /* Complete transcation */
+	(void)mfspr(SPR_SCOMC); /* Complete transaction */
 
 	mtmsr(msr); isync();
 
@@ -168,14 +165,14 @@ pcr_identify(driver_t *driver, device_t parent)
 	}
 
 	/* Make sure we're not being doubly invoked. */
-	if (device_find_child(parent, "pcr", -1) != NULL)
+	if (device_find_child(parent, "pcr", DEVICE_UNIT_ANY) != NULL)
 		return;
 
 	/*
 	 * We attach a child for every CPU since settings need to
 	 * be performed on every CPU in the SMP case.
 	 */
-	if (BUS_ADD_CHILD(parent, 10, "pcr", -1) == NULL)
+	if (BUS_ADD_CHILD(parent, 10, "pcr", DEVICE_UNIT_ANY) == NULL)
 		device_printf(parent, "add pcr child failed\n");
 }
 
@@ -249,8 +246,10 @@ pcr_settings(device_t dev, struct cf_setting *sets, int *count)
 
 	sets[0].freq = 10000; sets[0].dev = dev;
 	sets[1].freq = 5000; sets[1].dev = dev;
-	if (sc->nmodes > 2)
-		sets[2].freq = 2500; sets[2].dev = dev;
+	if (sc->nmodes > 2) {
+		sets[2].freq = 2500;
+		sets[2].dev = dev;
+	}
 	*count = sc->nmodes;
 
 	return (0);
@@ -262,7 +261,7 @@ pcr_set(device_t dev, const struct cf_setting *set)
 	struct pcr_softc *sc;
 	register_t pcr, msr;
 	uint64_t psr;
-	
+
 	if (set == NULL)
 		return (EINVAL);
 	sc = device_get_softc(dev);
@@ -338,4 +337,3 @@ pcr_type(device_t dev, int *type)
 	*type = CPUFREQ_TYPE_RELATIVE;
 	return (0);
 }
-

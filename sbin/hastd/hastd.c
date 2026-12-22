@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009-2010 The FreeBSD Foundation
  * Copyright (c) 2010-2011 Pawel Jakub Dawidek <pawel@dawidek.net>
  * All rights reserved.
@@ -27,9 +29,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/linker.h>
@@ -725,7 +724,6 @@ terminate_workers(void)
 {
 	struct hast_resource *res;
 
-	pjdlog_info("Termination signal received, exiting.");
 	TAILQ_FOREACH(res, &cfg->hc_resources, hr_next) {
 		if (res->hr_workerpid == 0)
 			continue;
@@ -1045,10 +1043,8 @@ check_signals(void)
 		switch (signo) {
 		case SIGINT:
 		case SIGTERM:
+			pjdlog_info("Termination signal received.");
 			sigexit_received = true;
-			terminate_workers();
-			proto_close(cfg->hc_controlconn);
-			exit(EX_OK);
 			break;
 		case SIGCHLD:
 			child_exit();
@@ -1078,6 +1074,8 @@ main_loop(void)
 
 	for (;;) {
 		check_signals();
+		if (sigexit_received)
+			break;
 
 		/* Setup descriptors for select(2). */
 		FD_ZERO(&rfds);
@@ -1090,7 +1088,7 @@ main_loop(void)
 			fd = proto_descriptor(lst->hl_conn);
 			PJDLOG_ASSERT(fd >= 0);
 			FD_SET(fd, &rfds);
-			maxfd = fd > maxfd ? fd : maxfd;
+			maxfd = MAX(fd, maxfd);
 		}
 		TAILQ_FOREACH(res, &cfg->hc_resources, hr_next) {
 			if (res->hr_event == NULL)
@@ -1098,14 +1096,14 @@ main_loop(void)
 			fd = proto_descriptor(res->hr_event);
 			PJDLOG_ASSERT(fd >= 0);
 			FD_SET(fd, &rfds);
-			maxfd = fd > maxfd ? fd : maxfd;
+			maxfd = MAX(fd, maxfd);
 			if (res->hr_role == HAST_ROLE_PRIMARY) {
 				/* Only primary workers asks for connections. */
 				PJDLOG_ASSERT(res->hr_conn != NULL);
 				fd = proto_descriptor(res->hr_conn);
 				PJDLOG_ASSERT(fd >= 0);
 				FD_SET(fd, &rfds);
-				maxfd = fd > maxfd ? fd : maxfd;
+				maxfd = MAX(fd, maxfd);
 			} else {
 				PJDLOG_ASSERT(res->hr_conn == NULL);
 			}
@@ -1136,6 +1134,8 @@ main_loop(void)
 		 * info about terminated workers in the meantime.
 		 */
 		check_signals();
+		if (sigexit_received)
+			break;
 
 		if (FD_ISSET(proto_descriptor(cfg->hc_controlconn), &rfds))
 			control_handle(cfg);
@@ -1171,6 +1171,10 @@ main_loop(void)
 			}
 		}
 	}
+	terminate_workers();
+	proto_close(cfg->hc_controlconn);
+	(void)pidfile_remove(pfh);
+	exit(EX_OK);
 }
 
 static void
@@ -1220,6 +1224,7 @@ main(int argc, char *argv[])
 	pjdlog_init(PJDLOG_MODE_STD);
 	pjdlog_debug_set(debuglevel);
 
+	closefrom(MAX(MAX(STDIN_FILENO, STDOUT_FILENO), STDERR_FILENO) + 1);
 	g_gate_load();
 
 	/*

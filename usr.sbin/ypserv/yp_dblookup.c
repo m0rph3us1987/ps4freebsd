@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1995
  *	Bill Paul <wpaul@ctr.columbia.edu>.  All rights reserved.
  *
@@ -31,8 +33,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <db.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -91,7 +91,6 @@ void
 yp_init_dbs(void)
 {
 	TAILQ_INIT(&qhead);
-	return;
 }
 
 /*
@@ -103,13 +102,13 @@ yp_malloc_qent(void)
 {
 	register struct circleq_entry *q;
 
-	q = (struct circleq_entry *)malloc(sizeof(struct circleq_entry));
+	q = malloc(sizeof(struct circleq_entry));
 	if (q == NULL) {
 		yp_error("failed to malloc() circleq entry");
 		return(NULL);
 	}
 	bzero((char *)q, sizeof(struct circleq_entry));
-	q->dbptr = (struct dbent *)malloc(sizeof(struct dbent));
+	q->dbptr = malloc(sizeof(struct dbent));
 	if (q->dbptr == NULL) {
 		yp_error("failed to malloc() circleq entry");
 		free(q);
@@ -153,8 +152,6 @@ yp_free_qent(struct circleq_entry *q)
 	 */
 	free(q);
 	q = NULL;
-
-	return;
 }
 
 /*
@@ -171,8 +168,6 @@ yp_flush(void)
 	TAILQ_REMOVE(&qhead, qptr, links);
 	yp_free_qent(qptr);
 	numdbs--;
-
-	return;
 }
 
 /*
@@ -190,7 +185,6 @@ yp_flush_all(void)
 	}
 	numdbs = 0;
 
-	return;
 }
 
 static char *inter_string = "YP_INTERDOMAIN";
@@ -405,7 +399,7 @@ yp_open_db(const char *domain, const char *map)
 #ifdef DB_CACHE
 again:
 #endif
-	dbp = dbopen(buf,O_RDONLY, PERM_SECURE, DB_HASH, NULL);
+	dbp = dbopen(buf, O_RDONLY, PERM_SECURE, DB_HASH, NULL);
 
 	if (dbp == NULL) {
 		switch (errno) {

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 IronPort Systems Inc. <ambrisko@ironport.com>
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef __IPMIVARS_H__
@@ -52,7 +52,14 @@ struct ipmi_request {
 	uint8_t		ir_addr;
 	uint8_t		ir_command;
 	uint8_t		ir_compcode;
+	bool		ir_ipmb;
+	uint8_t		ir_ipmb_addr;
+	uint8_t		ir_ipmb_command;
 };
+
+#define	IPMI_IF_KCS_NRES		2
+#define	IPMI_IF_SMIC_NRES		3
+#define	IPMI_IF_BT_NRES			3
 
 #define	MAX_RES				3
 #define KCS_DATA			0
@@ -75,6 +82,10 @@ struct ipmi_device {
 	u_char			ipmi_lun;
 };
 
+struct ipmi_bt {
+	uint8_t	seq;
+};
+
 struct ipmi_kcs {
 };
 
@@ -89,6 +100,7 @@ struct ipmi_ssif {
 struct ipmi_softc {
 	device_t		ipmi_dev;
 	union {
+		struct ipmi_bt bt;
 		struct ipmi_kcs kcs;
 		struct ipmi_smic smic;
 		struct ipmi_ssif ssif;
@@ -103,11 +115,17 @@ struct ipmi_softc {
 	void			*ipmi_irq;
 	int			ipmi_detaching;
 	int			ipmi_opened;
+	uint8_t			ipmi_dev_support;	/* IPMI_ADS_* */
 	struct cdev		*ipmi_cdev;
 	TAILQ_HEAD(,ipmi_request) ipmi_pending_requests;
+	TAILQ_HEAD(,ipmi_request) ipmi_pending_requests_highpri;
 	int			ipmi_driver_requests_polled;
+	eventhandler_tag	ipmi_power_cycle_tag;
 	eventhandler_tag	ipmi_watchdog_tag;
+	eventhandler_tag	ipmi_shutdown_tag;
 	int			ipmi_watchdog_active;
+	int			ipmi_watchdog_actions;
+	int			ipmi_watchdog_pretimeout;
 	struct intr_config_hook	ipmi_ich;
 	struct mtx		ipmi_requests_lock;
 	struct cv		ipmi_request_added;
@@ -115,20 +133,17 @@ struct ipmi_softc {
 	driver_intr_t		*ipmi_intr;
 	int			(*ipmi_startup)(struct ipmi_softc *);
 	int			(*ipmi_enqueue_request)(struct ipmi_softc *, struct ipmi_request *);
-	int			(*ipmi_driver_request)(struct ipmi_softc *, struct ipmi_request *, int);
+	int			(*ipmi_driver_request)(struct ipmi_softc *, struct ipmi_request *);
 };
 
 #define	ipmi_ssif_smbus_address		_iface.ssif.smbus_address
 #define	ipmi_ssif_smbus			_iface.ssif.smbus
+#define	ipmi_bt_seq			_iface.bt.seq
 
-struct ipmi_ipmb {
-	u_char foo;
-};
-
-#define KCS_MODE		0x01
-#define SMIC_MODE		0x02
-#define	BT_MODE			0x03
-#define SSIF_MODE		0x04
+#define	KCS_MODE			0x01
+#define	SMIC_MODE			0x02
+#define	BT_MODE				0x03
+#define	SSIF_MODE			0x04
 
 /* KCS status flags */
 #define KCS_STATUS_OBF			0x01 /* Data Out ready from BMC */
@@ -194,13 +209,6 @@ struct ipmi_ipmb {
 #define	IPMI_IO_UNLOCK(sc)	mtx_unlock(&(sc)->ipmi_io_lock)
 #define	IPMI_IO_LOCK_ASSERT(sc)	mtx_assert(&(sc)->ipmi_io_lock, MA_OWNED)
 
-#if __FreeBSD_version < 601105
-#define bus_read_1(r, o) \
-	bus_space_read_1(rman_get_bustag(r), rman_get_bushandle(r), (o))
-#define bus_write_1(r, o, v) \
-	bus_space_write_1(rman_get_bustag(r), rman_get_bushandle(r), (o), (v))
-#endif
-
 /* I/O to a single I/O resource. */
 #define INB_SINGLE(sc, x)						\
 	bus_read_1((sc)->ipmi_io_res[0], (sc)->ipmi_io_spacing * (x))
@@ -230,14 +238,16 @@ int	ipmi_detach(device_t);
 void	ipmi_release_resources(device_t);
 
 /* Manage requests. */
+void ipmi_init_request(struct ipmi_request *, struct ipmi_device *, long,
+	    uint8_t, uint8_t, size_t, size_t);
 struct ipmi_request *ipmi_alloc_request(struct ipmi_device *, long, uint8_t,
 	    uint8_t, size_t, size_t);
 void	ipmi_complete_request(struct ipmi_softc *, struct ipmi_request *);
 struct ipmi_request *ipmi_dequeue_request(struct ipmi_softc *);
 void	ipmi_free_request(struct ipmi_request *);
 int	ipmi_polled_enqueue_request(struct ipmi_softc *, struct ipmi_request *);
-int	ipmi_submit_driver_request(struct ipmi_softc *, struct ipmi_request *,
-	    int);
+int	ipmi_polled_enqueue_request_highpri(struct ipmi_softc *, struct ipmi_request *);
+int	ipmi_submit_driver_request(struct ipmi_softc *, struct ipmi_request *);
 
 /* Identify BMC interface via SMBIOS. */
 int	ipmi_smbios_identify(struct ipmi_get_info *);
@@ -249,13 +259,9 @@ const char *ipmi_pci_match(uint16_t, uint16_t);
 int	ipmi_kcs_attach(struct ipmi_softc *);
 int	ipmi_kcs_probe_align(struct ipmi_softc *);
 int	ipmi_smic_attach(struct ipmi_softc *);
+int	ipmi_bt_attach(struct ipmi_softc *);
 int	ipmi_ssif_attach(struct ipmi_softc *, device_t, int);
 
-#ifdef IPMB
-int	ipmi_handle_attn(struct ipmi_softc *);
-#endif
-
-extern devclass_t ipmi_devclass;
 extern int ipmi_attached;
 
 #endif	/* !__IPMIVARS_H__ */

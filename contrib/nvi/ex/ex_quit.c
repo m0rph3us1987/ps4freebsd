@@ -9,12 +9,9 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)ex_quit.c	10.7 (Berkeley) 4/27/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
+#include <sys/time.h>
 
 #include <bitstring.h>
 #include <limits.h>
@@ -26,12 +23,10 @@ static const char sccsid[] = "@(#)ex_quit.c	10.7 (Berkeley) 4/27/96";
  * ex_quit -- :quit[!]
  *	Quit.
  *
- * PUBLIC: int ex_quit __P((SCR *, EXCMD *));
+ * PUBLIC: int ex_quit(SCR *, EXCMD *);
  */
 int
-ex_quit(sp, cmdp)
-	SCR *sp;
-	EXCMD *cmdp;
+ex_quit(SCR *sp, EXCMD *cmdp)
 {
 	int force;
 

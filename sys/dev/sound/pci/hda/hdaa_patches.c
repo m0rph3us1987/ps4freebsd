@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Stephane E. Potvin <sepotvin@videotron.ca>
  * Copyright (c) 2006 Ariff Abdullah <ariff@FreeBSD.org>
  * Copyright (c) 2008-2012 Alexander Motin <mav@FreeBSD.org>
@@ -42,11 +44,13 @@
 #include <dev/sound/pci/hda/hdaa.h>
 #include <dev/sound/pci/hda/hda_reg.h>
 
-SND_DECLARE_FILE("$FreeBSD$");
+#include "pin_patch.h"
+#include "pin_patch_realtek.h"
 
 static const struct {
 	uint32_t model;
 	uint32_t id;
+	uint32_t subsystemid;
 	uint32_t set, unset;
 	uint32_t gpio;
 } hdac_quirks[] = {
@@ -55,94 +59,121 @@ static const struct {
 	 *     on few codecs (especially ALC880) seems broken or
 	 *     perhaps unsupported.
 	 */
-	{ HDA_MATCH_ALL, HDA_MATCH_ALL,
+	{ HDA_MATCH_ALL, HDA_MATCH_ALL, HDA_MATCH_ALL,
 	    HDAA_QUIRK_FORCESTEREO | HDAA_QUIRK_IVREF, 0,
 	    0 },
-	{ ACER_ALL_SUBVENDOR, HDA_MATCH_ALL,
+	{ ACER_ALL_SUBVENDOR, HDA_MATCH_ALL, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(0) },
-	{ ASUS_G2K_SUBVENDOR, HDA_CODEC_ALC660,
+	{ ASUS_G2K_SUBVENDOR, HDA_CODEC_ALC660, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(0) },
-	{ ASUS_M5200_SUBVENDOR, HDA_CODEC_ALC880,
+	{ ASUS_M5200_SUBVENDOR, HDA_CODEC_ALC880, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(0) },
-	{ ASUS_A7M_SUBVENDOR, HDA_CODEC_ALC880,
+	{ ASUS_A7M_SUBVENDOR, HDA_CODEC_ALC880, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(0) },
-	{ ASUS_A7T_SUBVENDOR, HDA_CODEC_ALC882,
+	{ ASUS_A7T_SUBVENDOR, HDA_CODEC_ALC882, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(0) },
-	{ ASUS_W2J_SUBVENDOR, HDA_CODEC_ALC882,
+	{ ASUS_W2J_SUBVENDOR, HDA_CODEC_ALC882, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(0) },
-	{ ASUS_U5F_SUBVENDOR, HDA_CODEC_AD1986A,
+	{ ASUS_U5F_SUBVENDOR, HDA_CODEC_AD1986A, HDA_MATCH_ALL,
 	    HDAA_QUIRK_EAPDINV, 0,
 	    0 },
-	{ ASUS_A8X_SUBVENDOR, HDA_CODEC_AD1986A,
+	{ ASUS_A8X_SUBVENDOR, HDA_CODEC_AD1986A, HDA_MATCH_ALL,
 	    HDAA_QUIRK_EAPDINV, 0,
 	    0 },
-	{ ASUS_F3JC_SUBVENDOR, HDA_CODEC_ALC861,
+	{ ASUS_F3JC_SUBVENDOR, HDA_CODEC_ALC861, HDA_MATCH_ALL,
 	    HDAA_QUIRK_OVREF, 0,
 	    0 },
-	{ UNIWILL_9075_SUBVENDOR, HDA_CODEC_ALC861,
+	{ UNIWILL_9075_SUBVENDOR, HDA_CODEC_ALC861, HDA_MATCH_ALL,
 	    HDAA_QUIRK_OVREF, 0,
 	    0 },
-	/*{ ASUS_M2N_SUBVENDOR, HDA_CODEC_AD1988,
+	/*{ ASUS_M2N_SUBVENDOR, HDA_CODEC_AD1988, HDA_MATCH_ALL,
 	    HDAA_QUIRK_IVREF80, HDAA_QUIRK_IVREF50 | HDAA_QUIRK_IVREF100,
 	    0 },*/
-	{ MEDION_MD95257_SUBVENDOR, HDA_CODEC_ALC880,
+	{ MEDION_MD95257_SUBVENDOR, HDA_CODEC_ALC880, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(1) },
-	{ LENOVO_3KN100_SUBVENDOR, HDA_CODEC_AD1986A,
+	{ LENOVO_3KN100_SUBVENDOR, HDA_CODEC_AD1986A, HDA_MATCH_ALL,
 	    HDAA_QUIRK_EAPDINV | HDAA_QUIRK_SENSEINV, 0,
 	    0 },
-	{ SAMSUNG_Q1_SUBVENDOR, HDA_CODEC_AD1986A,
+	{ SAMSUNG_Q1_SUBVENDOR, HDA_CODEC_AD1986A, HDA_MATCH_ALL,
 	    HDAA_QUIRK_EAPDINV, 0,
 	    0 },
-	{ APPLE_MB3_SUBVENDOR, HDA_CODEC_ALC885,
+	{ APPLE_MB3_SUBVENDOR, HDA_CODEC_ALC885, HDA_MATCH_ALL,
 	    HDAA_QUIRK_OVREF50, 0,
 	    HDAA_GPIO_SET(0) },
-	{ APPLE_INTEL_MAC, HDA_CODEC_STAC9221,
+	{ APPLE_INTEL_MAC, HDA_CODEC_STAC9221, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(0) | HDAA_GPIO_SET(1) },
-	{ APPLE_MACBOOKAIR31, HDA_CODEC_CS4206,
+	{ APPLE_MACBOOKAIR31, HDA_CODEC_CS4206, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(1) | HDAA_GPIO_SET(3) },
-	{ APPLE_MACBOOKPRO55, HDA_CODEC_CS4206,
-	    0, 0,
-	    HDAA_GPIO_SET(1) | HDAA_GPIO_SET(3) },
-	{ APPLE_MACBOOKPRO71, HDA_CODEC_CS4206,
-	    0, 0,
-	    HDAA_GPIO_SET(1) | HDAA_GPIO_SET(3) },
-	{ HDA_INTEL_MACBOOKPRO92, HDA_CODEC_CS4206,
-	    0, 0,
-	    HDAA_GPIO_SET(1) | HDAA_GPIO_SET(3) },
-	{ DELL_D630_SUBVENDOR, HDA_CODEC_STAC9205X,
+	{ HDA_MATCH_ALL, HDA_CODEC_CS4208, APPLE_MACBOOKAIR61,
 	    0, 0,
 	    HDAA_GPIO_SET(0) },
-	{ DELL_V1400_SUBVENDOR, HDA_CODEC_STAC9228X,
+	{ HDA_MATCH_ALL, HDA_CODEC_CS4208, APPLE_MACBOOKAIR62,
+	    0, 0,
+	    HDAA_GPIO_SET(0) },
+	{ APPLE_MACBOOKPRO55, HDA_CODEC_CS4206, HDA_MATCH_ALL,
+	    0, 0,
+	    HDAA_GPIO_SET(1) | HDAA_GPIO_SET(3) },
+	{ APPLE_MACBOOKPRO71, HDA_CODEC_CS4206, HDA_MATCH_ALL,
+	    0, 0,
+	    HDAA_GPIO_SET(1) | HDAA_GPIO_SET(3) },
+	{ HDA_INTEL_MACBOOKPRO92, HDA_CODEC_CS4206, HDA_MATCH_ALL,
+	    0, 0,
+	    HDAA_GPIO_SET(1) | HDAA_GPIO_SET(3) },
+	{ DELL_D630_SUBVENDOR, HDA_CODEC_STAC9205X, HDA_MATCH_ALL,
+	    0, 0,
+	    HDAA_GPIO_SET(0) },
+	{ DELL_V1400_SUBVENDOR, HDA_CODEC_STAC9228X, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(2) },
-	{ DELL_V1500_SUBVENDOR, HDA_CODEC_STAC9205X,
+	{ DELL_V1500_SUBVENDOR, HDA_CODEC_STAC9205X, HDA_MATCH_ALL,
 	    0, 0,
 	    HDAA_GPIO_SET(0) },
-	{ HDA_MATCH_ALL, HDA_CODEC_AD1988,
+	{ HDA_MATCH_ALL, HDA_CODEC_AD1988, HDA_MATCH_ALL,
 	    HDAA_QUIRK_IVREF80, HDAA_QUIRK_IVREF50 | HDAA_QUIRK_IVREF100,
 	    0 },
-	{ HDA_MATCH_ALL, HDA_CODEC_AD1988B,
+	{ HDA_MATCH_ALL, HDA_CODEC_AD1988B, HDA_MATCH_ALL,
 	    HDAA_QUIRK_IVREF80, HDAA_QUIRK_IVREF50 | HDAA_QUIRK_IVREF100,
 	    0 },
-	{ HDA_MATCH_ALL, HDA_CODEC_CX20549,
+	{ HDA_MATCH_ALL, HDA_CODEC_CX20549, HDA_MATCH_ALL,
 	    0, HDAA_QUIRK_FORCESTEREO,
+	    0 },
+	/* Mac Pro 1,1 requires ovref for proper volume level. */
+	{ 0x00000000, HDA_CODEC_ALC885, 0x106b0c00,
+	    0, HDAA_QUIRK_OVREF,
 	    0 }
 };
-#define HDAC_QUIRKS_LEN (sizeof(hdac_quirks) / sizeof(hdac_quirks[0]))
+
+static struct pin_patch_t *
+match_pin_patches(int vendor_id, int vendor_subid)
+{
+	for (int ci = 0; ci < nitems(realtek_model_pin_patches); ci++) {
+		struct hdaa_model_pin_patch_t *p = &realtek_model_pin_patches[ci];
+		if (vendor_id != p->id)
+			continue;
+		for (struct model_pin_patch_t *pp =  p->patches; pp->models; pp++) {
+			for (struct pin_machine_model_t *model = pp->models; model->id != 0; model++) {
+				if (HDA_DEV_MATCH(model->id, vendor_subid))
+					return (pp->pin_patches);
+			}
+		}
+	}
+
+	return (0);
+}
 
 static void
 hdac_pin_patch(struct hdaa_widget *w)
 {
-	const char *patch = NULL;
+	const char *patch_str = NULL;
 	uint32_t config, orig, id, subid;
 	nid_t nid = w->nid;
 
@@ -150,54 +181,7 @@ hdac_pin_patch(struct hdaa_widget *w)
 	id = hdaa_codec_id(w->devinfo);
 	subid = hdaa_card_id(w->devinfo);
 
-	/* XXX: Old patches require complete review.
-	 * Now they may create more problem then solve due to
-	 * incorrect associations.
-	 */
-	if (id == HDA_CODEC_ALC880 && subid == LG_LW20_SUBVENDOR) {
-		switch (nid) {
-		case 26:
-			config &= ~HDA_CONFIG_DEFAULTCONF_DEVICE_MASK;
-			config |= HDA_CONFIG_DEFAULTCONF_DEVICE_LINE_IN;
-			break;
-		case 27:
-			config &= ~HDA_CONFIG_DEFAULTCONF_DEVICE_MASK;
-			config |= HDA_CONFIG_DEFAULTCONF_DEVICE_HP_OUT;
-			break;
-		default:
-			break;
-		}
-	} else if (id == HDA_CODEC_ALC880 &&
-	    (subid == CLEVO_D900T_SUBVENDOR ||
-	    subid == ASUS_M5200_SUBVENDOR)) {
-		/*
-		 * Super broken BIOS
-		 */
-		switch (nid) {
-		case 24:	/* MIC1 */
-			config &= ~HDA_CONFIG_DEFAULTCONF_DEVICE_MASK;
-			config |= HDA_CONFIG_DEFAULTCONF_DEVICE_MIC_IN;
-			break;
-		case 25:	/* XXX MIC2 */
-			config &= ~HDA_CONFIG_DEFAULTCONF_DEVICE_MASK;
-			config |= HDA_CONFIG_DEFAULTCONF_DEVICE_MIC_IN;
-			break;
-		case 26:	/* LINE1 */
-			config &= ~HDA_CONFIG_DEFAULTCONF_DEVICE_MASK;
-			config |= HDA_CONFIG_DEFAULTCONF_DEVICE_LINE_IN;
-			break;
-		case 27:	/* XXX LINE2 */
-			config &= ~HDA_CONFIG_DEFAULTCONF_DEVICE_MASK;
-			config |= HDA_CONFIG_DEFAULTCONF_DEVICE_LINE_IN;
-			break;
-		case 28:	/* CD */
-			config &= ~HDA_CONFIG_DEFAULTCONF_DEVICE_MASK;
-			config |= HDA_CONFIG_DEFAULTCONF_DEVICE_CD;
-			break;
-		}
-	} else if (id == HDA_CODEC_ALC883 &&
-	    (subid == MSI_MS034A_SUBVENDOR ||
-	    HDA_DEV_MATCH(ACER_ALL_SUBVENDOR, subid))) {
+	if (id == HDA_CODEC_ALC883 && HDA_DEV_MATCH(ACER_ALL_SUBVENDOR, subid)) {
 		switch (nid) {
 		case 25:
 			config &= ~(HDA_CONFIG_DEFAULTCONF_DEVICE_MASK |
@@ -241,42 +225,6 @@ hdac_pin_patch(struct hdaa_widget *w)
 			config |= HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_NONE;
 			break;
 		}
-	} else if (id == HDA_CODEC_ALC861 && subid ==
-	    ASUS_W6F_SUBVENDOR) {
-		switch (nid) {
-		case 11:
-			config &= ~(HDA_CONFIG_DEFAULTCONF_DEVICE_MASK |
-			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_MASK);
-			config |= (HDA_CONFIG_DEFAULTCONF_DEVICE_LINE_OUT |
-			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_FIXED);
-			break;
-		case 12:
-		case 14:
-		case 16:
-		case 31:
-		case 32:
-			config &= ~(HDA_CONFIG_DEFAULTCONF_DEVICE_MASK |
-			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_MASK);
-			config |= (HDA_CONFIG_DEFAULTCONF_DEVICE_MIC_IN |
-			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_FIXED);
-			break;
-		case 15:
-			config &= ~(HDA_CONFIG_DEFAULTCONF_DEVICE_MASK |
-			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_MASK);
-			config |= (HDA_CONFIG_DEFAULTCONF_DEVICE_HP_OUT |
-			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_JACK);
-			break;
-		}
-	} else if (id == HDA_CODEC_ALC861 && subid ==
-	    UNIWILL_9075_SUBVENDOR) {
-		switch (nid) {
-		case 15:
-			config &= ~(HDA_CONFIG_DEFAULTCONF_DEVICE_MASK |
-			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_MASK);
-			config |= (HDA_CONFIG_DEFAULTCONF_DEVICE_HP_OUT |
-			    HDA_CONFIG_DEFAULTCONF_CONNECTIVITY_JACK);
-			break;
-		}
 	}
 
 	/* New patches */
@@ -284,10 +232,10 @@ hdac_pin_patch(struct hdaa_widget *w)
 	    subid == LENOVO_X300_SUBVENDOR) {
 		switch (nid) {
 		case 17: /* Headphones with redirection */
-			patch = "as=1 seq=15";
+			patch_str = "as=1 seq=15";
 			break;
 		case 20: /* Two mics together */
-			patch = "as=2 seq=15";
+			patch_str = "as=2 seq=15";
 			break;
 		}
 	} else if (id == HDA_CODEC_AD1986A &&
@@ -296,50 +244,45 @@ hdac_pin_patch(struct hdaa_widget *w)
 	    subid == ASUS_P5PL2_SUBVENDOR)) {
 		switch (nid) {
 		case 26: /* Headphones with redirection */
-			patch = "as=1 seq=15";
+			patch_str = "as=1 seq=15";
 			break;
 		case 28: /* 5.1 out => 2.0 out + 1 input */
-			patch = "device=Line-in as=8 seq=1";
+			patch_str = "device=Line-in as=8 seq=1";
 			break;
 		case 29: /* Can't use this as input, as the only available mic
 			  * preamplifier is busy by front panel mic (nid 31).
 			  * If you want to use this rear connector as mic input,
 			  * you have to disable the front panel one. */
-			patch = "as=0";
+			patch_str = "as=0";
 			break;
 		case 31: /* Lot of inputs configured with as=15 and unusable */
-			patch = "as=8 seq=3";
+			patch_str = "as=8 seq=3";
 			break;
 		case 32:
-			patch = "as=8 seq=4";
+			patch_str = "as=8 seq=4";
 			break;
 		case 34:
-			patch = "as=8 seq=5";
+			patch_str = "as=8 seq=5";
 			break;
 		case 36:
-			patch = "as=8 seq=6";
+			patch_str = "as=8 seq=6";
 			break;
 		}
-	} else if (id == HDA_CODEC_ALC260 &&
-	    HDA_DEV_MATCH(SONY_S5_SUBVENDOR, subid)) {
-		switch (nid) {
-		case 16:
-			patch = "seq=15 device=Headphones";
-			break;
-		}
-	} else if (id == HDA_CODEC_ALC268) {
-	    if (subid == ACER_T5320_SUBVENDOR) {
-		switch (nid) {
-		case 20: /* Headphones Jack */
-			patch = "as=1 seq=15";
-			break;
-		}
-	    }
 	} else if (id == HDA_CODEC_CX20561 &&
 	    subid == LENOVO_B450_SUBVENDOR) {
 		switch (nid) {
 		case 22:
-			patch = "as=1 seq=15";
+			patch_str = "as=1 seq=15";
+			break;
+		}
+	} else if (id == HDA_CODEC_CX20561 &&
+	    subid == LENOVO_T400_SUBVENDOR) {
+		switch (nid) {
+		case 22:
+			patch_str = "as=1 seq=15";
+			break;
+		case 26:
+			patch_str = "as=1 seq=0";
 			break;
 		}
 	} else if (id == HDA_CODEC_CX20590 &&
@@ -350,47 +293,183 @@ hdac_pin_patch(struct hdaa_widget *w)
 	    subid == LENOVO_G580_SUBVENDOR)) {
 		switch (nid) {
 		case 25:
-			patch = "as=1 seq=15";
+			patch_str = "as=1 seq=15";
 			break;
 		/*
 		 * Group onboard mic and headphone mic
 		 * together.  Fixes onboard mic.
 		 */
 		case 27:
-			patch = "as=2 seq=15";
+			patch_str = "as=2 seq=15";
 			break;
 		case 35:
-			patch = "as=2";
+			patch_str = "as=2";
 			break;
 		}
-	} else if (id == HDA_CODEC_ALC269 &&
-	    (subid == LENOVO_X1CRBN_SUBVENDOR ||
-	    subid == LENOVO_T430_SUBVENDOR ||
-	    subid == LENOVO_T430S_SUBVENDOR ||
-	    subid == LENOVO_T530_SUBVENDOR)) {
+	} else if (id == HDA_CODEC_CX20590 &&
+	    subid == LENOVO_T420S_SUBVENDOR) {
 		switch (nid) {
-		case 21:
-			patch = "as=1 seq=15";
+		case 25:
+			patch_str = "as=1 seq=15";
+			break;
+		case 27:
+			patch_str = "as=2 seq=15";
+			break;
+		case 31:
+			patch_str = "as=1 seq=0";
+			break;
+		case 35:
+			patch_str = "as=2 seq=0";
 			break;
 		}
-	} else if (id == HDA_CODEC_ALC269 &&
-	    subid == ASUS_UX31A_SUBVENDOR) {
+	} else if (id == HDA_CODEC_ALC235 && subid == ASUS_GL553VE_SUBVENDOR) {
 		switch (nid) {
 		case 33:
-			patch = "as=1 seq=15";
+			patch_str = "as=1 seq=15";
 			break;
 		}
-	} else if (id == HDA_CODEC_ALC892 &&
-	    subid == INTEL_DH87RL_SUBVENDOR) {
+	} else if (id == HDA_CODEC_ALC255 && subid == DELL_WYSE7040_SUBVENDOR) {
 		switch (nid) {
-		case 27:
-			patch = "as=1 seq=15";
+		case 20:
+			patch_str = "as=1 seq=0 device=Speaker";
 			break;
+		case 33:
+			patch_str = "as=1 seq=15 device=Headphones";
+			break;
+		}
+	} else if (id == HDA_CODEC_ALC256 && (subid == DELL_I7577_SUBVENDOR ||
+	    subid == DELL_L7480_SUBVENDOR)) {
+		switch (nid) {
+		case 20:
+			patch_str = "as=1 seq=0";
+			break;
+		case 33:
+			patch_str = "as=1 seq=15";
+			break;
+		}
+	} else if (id == HDA_CODEC_ALC257 &&
+	    (subid == LENOVO_L5AMD_SUBVENDOR ||
+	    subid == LENOVO_L5INTEL_SUBVENDOR ||
+	    subid == LENOVO_IDEAPAD3_SUBVENDOR ||
+	    subid == LENOVO_V15_SUBVENDOR)) {
+		switch (nid) {
+		case 20:
+			patch_str = "as=1 seq=0";
+			break;
+		case 33:
+			patch_str = "as=1 seq=15";
+			break;
+		}
+	} else if (id == HDA_CODEC_IDT92HD95B &&
+	    (subid == FRAMEWORK_LAPTOP_0001_SUBVENDOR ||
+	    subid == FRAMEWORK_LAPTOP_0002_SUBVENDOR ||
+	    subid == FRAMEWORK_LAPTOP_0003_SUBVENDOR)) {
+		switch (nid) {
+		case 10:
+			patch_str = "as=1 seq=15 color=Black loc=Left";
+			break;
+		case 11:
+			patch_str = "as=3 seq=15 color=Black loc=Left";
+			break;
+		}
+	} else if ((id == HDA_CODEC_ALC295 &&
+	    subid == FRAMEWORK_LAPTOP_0005_SUBVENDOR) ||
+	    (id == HDA_CODEC_ALC285 &&
+	    subid == FRAMEWORK_LAPTOP_000D_SUBVENDOR)) {
+		switch (nid) {
+		case 20:
+			/*
+			 * This pin is a duplicate of pin 23 (both as=1 seq=0),
+			 * which ends up in the driver disabling the
+			 * association altogether. Since sound quality from pin
+			 * 23 seems to be better, configure this one as a back
+			 * speaker.
+			 */
+			patch_str = "as=1 seq=2";
+			break;
+		}
+	} else if (id == HDA_CODEC_ALC295 &&
+	    (subid == FRAMEWORK_LAPTOP_0001_SUBVENDOR ||
+	    subid == FRAMEWORK_LAPTOP_0006_SUBVENDOR ||
+	    subid == FRAMEWORK_LAPTOP_000B_SUBVENDOR)) {
+		switch (nid) {
+		case 25:
+			/*
+			 * Its presence detection reports the jack as occupied
+			 * even when it is empty, so ignore it.
+			 */
+			patch_str = "as=3 seq=15 misc=1 conn=Jack "
+			    "color=Black ctype=1/8 device=Mic loc=Left";
+			break;
+		case 33:
+			patch_str = "as=1 seq=15 color=Black loc=Left";
+			break;
+		}
+	} else if (id == HDA_CODEC_ALC230 &&
+	    subid == LENOVO_IDEAPAD330_SUBVENDOR) {
+		switch (nid) {
+		case 20:
+			patch_str = "as=1 seq=0 device=Speaker";
+			break;
+		case 33:
+			patch_str = "as=1 seq=15 device=Headphones";
+			break;
+		}
+	} else if (id == HDA_CODEC_ALC269 &&
+	    subid == LENOVO_X230_SUBVENDOR) {
+		switch (nid) {
+		case 21:
+			patch_str = "as=1 seq=15";
+			break;
+		case 24:
+			patch_str = "as=4 seq=15";
+			break;
+		}
+	} else if (id == HDA_CODEC_ALC294 &&
+	    subid == ASUS_UX331_SUBVENDOR) {
+		switch (nid) {
+		case 25:
+			/* XXX You are not expected to understand this. */
+			config = 0x01a1103c;
+			break;
+		case 33:
+			patch_str = "as=1 seq=15";
+			break;
+		}
+	} else {
+		/*
+		 * loop over hdaa_model_pin_patch
+		 */
+		struct pin_patch_t *pin_patches = NULL;
+
+		pin_patches = match_pin_patches(id, subid);
+
+		if (pin_patches != NULL) {
+			for (struct pin_patch_t *patch = pin_patches; patch->type; patch++) {
+				if (nid == patch->nid) {
+					switch (patch->type) {
+					case PIN_PATCH_TYPE_STRING:
+						patch_str = patch->patch.string;
+						break;
+					case PIN_PATCH_TYPE_MASK:
+						config &= ~patch->patch.mask[0];
+						config |= patch->patch.mask[1];
+						break;
+					case PIN_PATCH_TYPE_OVERRIDE:
+						config = patch->patch.override;
+						break;
+					default:
+						/* should panic hard */
+						break;
+					}
+					break;
+				}
+			}
 		}
 	}
 
-	if (patch != NULL)
-		config = hdaa_widget_pin_patch(config, patch);
+	if (patch_str != NULL)
+		config = hdaa_widget_pin_patch(config, patch_str);
 	HDA_BOOTVERBOSE(
 		if (config != orig)
 			device_printf(w->devinfo->dev,
@@ -459,18 +538,20 @@ void
 hdaa_patch(struct hdaa_devinfo *devinfo)
 {
 	struct hdaa_widget *w;
-	uint32_t id, subid;
+	uint32_t id, subid, subsystemid;
 	int i;
 
 	id = hdaa_codec_id(devinfo);
 	subid = hdaa_card_id(devinfo);
+	subsystemid = hda_get_subsystem_id(devinfo->dev);
 
 	/*
 	 * Quirks
 	 */
-	for (i = 0; i < HDAC_QUIRKS_LEN; i++) {
+	for (i = 0; i < nitems(hdac_quirks); i++) {
 		if (!(HDA_DEV_MATCH(hdac_quirks[i].model, subid) &&
-		    HDA_DEV_MATCH(hdac_quirks[i].id, id)))
+		    HDA_DEV_MATCH(hdac_quirks[i].id, id) &&
+		    HDA_DEV_MATCH(hdac_quirks[i].subsystemid, subsystemid)))
 			continue;
 		devinfo->quirks |= hdac_quirks[i].set;
 		devinfo->quirks &= ~(hdac_quirks[i].unset);
@@ -673,6 +754,33 @@ hdaa_patch(struct hdaa_devinfo *devinfo)
 	}
 }
 
+static uint32_t
+hdaa_read_coef(device_t dev, nid_t nid, uint16_t idx)
+{
+
+	hda_command(dev, HDA_CMD_SET_COEFF_INDEX(0, nid, idx));
+	return (hda_command(dev, HDA_CMD_GET_PROCESSING_COEFF(0, nid)));
+}
+
+static uint32_t
+hdaa_write_coef(device_t dev, nid_t nid, uint16_t idx, uint16_t val)
+{
+
+	hda_command(dev, HDA_CMD_SET_COEFF_INDEX(0, nid, idx));
+	return (hda_command(dev, HDA_CMD_SET_PROCESSING_COEFF(0, nid, val)));
+}
+
+static void
+hdaa_update_coef(device_t dev, nid_t nid, uint16_t idx, uint16_t mask,
+    uint16_t val)
+{
+	uint32_t curr;
+
+	curr = hdaa_read_coef(dev, nid, idx);
+	if (curr != HDA_INVALID)
+		hdaa_write_coef(dev, nid, idx, (curr & ~mask) | val);
+}
+
 void
 hdaa_patch_direct(struct hdaa_devinfo *devinfo)
 {
@@ -700,6 +808,16 @@ hdaa_patch_direct(struct hdaa_devinfo *devinfo)
 		hda_command(dev, HDA_CMD_12BIT(0, devinfo->nid,
 		    0xf88, 0xc0));
 		break;
+	case HDA_CODEC_ALC1150:
+		if (subid == 0xd9781462) {
+			/* Too low volume on MSI H170 GAMING M3. */
+			hdaa_write_coef(dev, 0x20, 0x07, 0x7cb);
+		}
+		break;
+	}
+	if (id == HDA_CODEC_ALC255 || id == HDA_CODEC_ALC256) {
+		val = hdaa_read_coef(dev, 0x20, 0x46);
+		hdaa_write_coef(dev, 0x20, 0x46, val|0x3000);
 	}
 	if (subid == APPLE_INTEL_MAC)
 		hda_command(dev, HDA_CMD_12BIT(0, devinfo->nid,
@@ -709,15 +827,43 @@ hdaa_patch_direct(struct hdaa_devinfo *devinfo)
 		    subid == 0x834a1043 || subid == 0x83981043 ||
 		    subid == 0x83ce1043) {
 			/*
-			 * The ditital mics on some Asus laptops produce
+			 * The digital mics on some Asus laptops produce
 			 * differential signals instead of expected stereo.
-			 * That results in silence if downmix it to mono.
-			 * To workaround, make codec to handle signal as mono.
+			 * That results in silence if downmixing to mono.
+			 * To workaround, make codec handle the signal as mono.
 			 */
-			hda_command(dev, HDA_CMD_SET_COEFF_INDEX(0, 0x20, 0x07));
-			val = hda_command(dev, HDA_CMD_GET_PROCESSING_COEFF(0, 0x20));
-			hda_command(dev, HDA_CMD_SET_COEFF_INDEX(0, 0x20, 0x07));
-			hda_command(dev, HDA_CMD_SET_PROCESSING_COEFF(0, 0x20, val|0x80));
+			val = hdaa_read_coef(dev, 0x20, 0x07);
+			hdaa_write_coef(dev, 0x20, 0x07, val|0x80);
 		}
+		if (subid == 0x15171043) {
+			/* Increase output amp on ASUS UX31A by +5dB. */
+			hdaa_write_coef(dev, 0x20, 0x12, 0x2800);
+		}
+	}
+	if (id == HDA_CODEC_ALC295 &&
+	    (subid == FRAMEWORK_LAPTOP_0001_SUBVENDOR ||
+	    subid == FRAMEWORK_LAPTOP_0006_SUBVENDOR ||
+	    subid == FRAMEWORK_LAPTOP_000B_SUBVENDOR)) {
+		/*
+		 * Put the jack in CTIA headset mode, so that headset
+		 * microphone can work. By default the jack is in
+		 * headphone-only mode.
+		 *
+		 * The coefficients are undocumented and taken from Linux's
+		 * Realtek patches.
+		 */
+		hdaa_update_coef(dev, 0x20, 0x4a, 1 << 8, 0);
+		hdaa_update_coef(dev, 0x57, 0x05, 1 << 14, 0);
+		hdaa_update_coef(dev, 0x20, 0x63, 3 << 14, 3 << 14);
+		hdaa_update_coef(dev, 0x20, 0x4a, 3 << 4, 2 << 4);
+		hdaa_update_coef(dev, 0x20, 0x4a, 3 << 10, 3 << 10);
+		hdaa_update_coef(dev, 0x20, 0x45, 0x3f << 10, 0x34 << 10);
+		hdaa_update_coef(dev, 0x20, 0x4a, 3 << 10, 0);
+
+		val = hdaa_read_coef(dev, 0x20, 0x45);
+		hdaa_update_coef(dev, 0x20, 0x45, 0x3f << 10, 0x35 << 10);
+		if (val != HDA_INVALID)
+			hdaa_update_coef(dev, 0x20, 0x63, 3 << 14,
+			    (val & (1 << 9)) ? 1 << 14 : 2 << 14);
 	}
 }

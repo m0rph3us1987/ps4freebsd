@@ -6,7 +6,6 @@
 # this stuff is worth it, you can buy me a beer in return.   Poul-Henning Kamp
 # ----------------------------------------------------------------------------
 #
-# $FreeBSD$
 #
 
 echo '%!'
@@ -50,7 +49,7 @@ center 90 moveto
 /FreeBSD findfont 50 scalefont setfont
 
 center 50 moveto 
-(http://www.FreeBSD.org) cshow
+(https://www.FreeBSD.org) cshow
 
 % Do not forget Kirks copyright string.
 10 105 moveto 

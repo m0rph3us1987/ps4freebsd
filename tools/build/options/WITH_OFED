@@ -1,4 +1,3 @@
-.\" $FreeBSD$
-Set to build the
+Build the
 .Dq "OpenFabrics Enterprise Distribution"
-Infiniband software stack.
+InfiniBand software stack, including kernel modules and userspace libraries.

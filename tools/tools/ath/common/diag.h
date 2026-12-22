@@ -27,8 +27,6 @@
  * IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGES.
- *
- * $FreeBSD$
  */
 #include <sys/types.h>
 #include <sys/file.h>
@@ -38,6 +36,7 @@
 #include <stdio.h>
 
 #include <net80211/ieee80211_radiotap.h>
+#include <net80211/ieee80211.h>
 #include "if_athioctl.h"
 
 struct statshandler {

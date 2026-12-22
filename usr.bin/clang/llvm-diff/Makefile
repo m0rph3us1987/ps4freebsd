@@ -1,19 +1,9 @@
-# $FreeBSD$
+PROG_CXX=	llvm-diff
 
-.include <bsd.own.mk>
+SRCDIR=		llvm/tools/llvm-diff
+SRCS+=		lib/DiffConsumer.cpp
+SRCS+=		lib/DiffLog.cpp
+SRCS+=		lib/DifferenceEngine.cpp
+SRCS+=		llvm-diff.cpp
 
-PROG_CXX=llvm-diff
-
-SRCDIR=	tools/llvm-diff
-SRCS=	llvm-diff.cpp \
-	DiffConsumer.cpp \
-	DiffLog.cpp \
-	DifferenceEngine.cpp
-
-LIBDEPS=llvmirreader \
-	llvmbitreader \
-	llvmasmparser \
-	llvmcore \
-	llvmsupport
-
-.include "../clang.prog.mk"
+.include "../llvm.prog.mk"

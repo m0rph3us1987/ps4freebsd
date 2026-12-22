@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2011 Alexander V. Chernikov
  * Copyright (c) 2011 Christian S.J. Peron
  * Copyright (c) 2011 Bjoern A. Zeeb
@@ -24,8 +26,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -44,44 +44,58 @@
 #include "ifconfig.h"
 
 static void
-fib_status(int s)
+fib_status(if_ctx *ctx)
 {
 	struct ifreq ifr;
 
 	memset(&ifr, 0, sizeof(ifr));
-	strncpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+	strlcpy(ifr.ifr_name, ctx->ifname, sizeof(ifr.ifr_name));
+	if (ioctl_ctx(ctx, SIOCGIFFIB, (caddr_t)&ifr) == 0 &&
+	    ifr.ifr_fib != RT_DEFAULT_FIB)
+		printf("\tfib: %u\n", ifr.ifr_fib);
 
-	if (ioctl(s, SIOCGIFFIB, (caddr_t)&ifr) < 0)
-		return;
-
-	/* Ignore if it is the default. */
-	if (ifr.ifr_fib == 0)
-		return;
-
-	printf("\tfib: %u\n", ifr.ifr_fib);
+	memset(&ifr, 0, sizeof(ifr));
+	strlcpy(ifr.ifr_name, ctx->ifname, sizeof(ifr.ifr_name));
+	if (ioctl_ctx(ctx, SIOCGTUNFIB, (caddr_t)&ifr) == 0 &&
+	    ifr.ifr_fib != RT_DEFAULT_FIB)
+		printf("\ttunnelfib: %u\n", ifr.ifr_fib);
 }
 
 static void
-setiffib(const char *val, int dummy __unused, int s,
-    const struct afswtch *afp)
+setiffib(if_ctx *ctx, const char *val, int dummy __unused)
 {
+	struct ifreq ifr = {};
 	unsigned long fib;
 	char *ep;
 
 	fib = strtoul(val, &ep, 0);
-	if (*ep != '\0' || fib > UINT_MAX) {
-		warn("fib %s not valid", val);
-		return;
-	}
+	if (*ep != '\0' || fib > UINT_MAX)
+		errx(1, "fib %s not valid", val);
 
-	strncpy(ifr.ifr_name, name, sizeof (ifr.ifr_name));
 	ifr.ifr_fib = fib;
-	if (ioctl(s, SIOCSIFFIB, (caddr_t)&ifr) < 0)
-		warn("ioctl (SIOCSIFFIB)");
+	if (ioctl_ctx_ifr(ctx, SIOCSIFFIB, &ifr) < 0)
+		err(1, "ioctl (SIOCSIFFIB)");
+}
+
+static void
+settunfib(if_ctx *ctx, const char *val, int dummy __unused)
+{
+	struct ifreq ifr = {};
+	unsigned long fib;
+	char *ep;
+
+	fib = strtoul(val, &ep, 0);
+	if (*ep != '\0' || fib > UINT_MAX)
+		errx(1, "fib %s not valid", val);
+
+	ifr.ifr_fib = fib;
+	if (ioctl_ctx_ifr(ctx, SIOCSTUNFIB, &ifr) < 0)
+		err(1, "ioctl (SIOCSTUNFIB)");
 }
 
 static struct cmd fib_cmds[] = {
 	DEF_CMD_ARG("fib", setiffib),
+	DEF_CMD_ARG("tunnelfib", settunfib),
 };
 
 static struct afswtch af_fib = {

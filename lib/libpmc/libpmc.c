@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2003-2008 Joseph Koshy
  * All rights reserved.
  *
@@ -24,73 +26,64 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/types.h>
+#include <sys/param.h>
 #include <sys/module.h>
 #include <sys/pmc.h>
 #include <sys/syscall.h>
 
+#if defined(__amd64__) || defined(__i386__)
+#include <machine/cpufunc.h>
+#endif
+
 #include <ctype.h>
 #include <errno.h>
+#include <err.h>
 #include <fcntl.h>
 #include <pmc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sysexits.h>
 #include <unistd.h>
 
 #include "libpmcinternal.h"
 
 /* Function prototypes */
-#if defined(__i386__)
-static int k7_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
-    struct pmc_op_pmcallocate *_pmc_config);
-#endif
 #if defined(__amd64__) || defined(__i386__)
-static int iaf_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
-    struct pmc_op_pmcallocate *_pmc_config);
-static int iap_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
-    struct pmc_op_pmcallocate *_pmc_config);
-static int ucf_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
-    struct pmc_op_pmcallocate *_pmc_config);
-static int ucp_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
-    struct pmc_op_pmcallocate *_pmc_config);
 static int k8_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
     struct pmc_op_pmcallocate *_pmc_config);
-static int p4_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
+static int ibs_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
     struct pmc_op_pmcallocate *_pmc_config);
-#endif
-#if defined(__i386__)
-static int p5_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
-    struct pmc_op_pmcallocate *_pmc_config);
-static int p6_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
-    struct pmc_op_pmcallocate *_pmc_config);
-#endif
-#if defined(__amd64__) || defined(__i386__)
 static int tsc_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
     struct pmc_op_pmcallocate *_pmc_config);
-#endif
-#if defined(__XSCALE__)
-static int xscale_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
+static int rapl_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
+    struct pmc_op_pmcallocate *_pmc_config);
+static int perf_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
     struct pmc_op_pmcallocate *_pmc_config);
 #endif
-#if defined(__mips__)
-static int mips24k_allocate_pmc(enum pmc_event _pe, char* ctrspec,
-			     struct pmc_op_pmcallocate *_pmc_config);
-#endif /* __mips__ */
+#if defined(__arm__)
+static int armv7_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
+    struct pmc_op_pmcallocate *_pmc_config);
+#endif
+#if defined(__aarch64__)
+static int arm64_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
+    struct pmc_op_pmcallocate *_pmc_config);
+static int cmn600_pmu_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
+    struct pmc_op_pmcallocate *_pmc_config);
+static int dmc620_pmu_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
+    struct pmc_op_pmcallocate *_pmc_config);
+#endif
 static int soft_allocate_pmc(enum pmc_event _pe, char *_ctrspec,
     struct pmc_op_pmcallocate *_pmc_config);
 
 #if defined(__powerpc__)
-static int ppc7450_allocate_pmc(enum pmc_event _pe, char* ctrspec,
+static int powerpc_allocate_pmc(enum pmc_event _pe, char* ctrspec,
 			     struct pmc_op_pmcallocate *_pmc_config);
 #endif /* __powerpc__ */
 
-#define PMC_CALL(cmd, params)				\
-	syscall(pmc_syscall, PMC_OP_##cmd, (params))
+#define PMC_CALL(op, params)	syscall(pmc_syscall, (op), (params))
 
 /*
  * Event aliases provide a way for the user to ask for generic events
@@ -146,125 +139,66 @@ struct pmc_class_descr {
 	}
 
 PMC_CLASSDEP_TABLE(iaf, IAF);
-PMC_CLASSDEP_TABLE(k7, K7);
 PMC_CLASSDEP_TABLE(k8, K8);
-PMC_CLASSDEP_TABLE(p4, P4);
-PMC_CLASSDEP_TABLE(p5, P5);
-PMC_CLASSDEP_TABLE(p6, P6);
-PMC_CLASSDEP_TABLE(xscale, XSCALE);
-PMC_CLASSDEP_TABLE(mips24k, MIPS24K);
-PMC_CLASSDEP_TABLE(ucf, UCF);
+PMC_CLASSDEP_TABLE(ibs, IBS);
+PMC_CLASSDEP_TABLE(perf, PERF);
+PMC_CLASSDEP_TABLE(armv7, ARMV7);
+PMC_CLASSDEP_TABLE(armv8, ARMV8);
+PMC_CLASSDEP_TABLE(cmn600_pmu, CMN600_PMU);
+PMC_CLASSDEP_TABLE(dmc620_pmu_cd2, DMC620_PMU_CD2);
+PMC_CLASSDEP_TABLE(dmc620_pmu_c, DMC620_PMU_C);
 PMC_CLASSDEP_TABLE(ppc7450, PPC7450);
+PMC_CLASSDEP_TABLE(ppc970, PPC970);
+PMC_CLASSDEP_TABLE(e500, E500);
 
 static struct pmc_event_descr soft_event_table[PMC_EV_DYN_COUNT];
 
 #undef	__PMC_EV_ALIAS
 #define	__PMC_EV_ALIAS(N,CODE) 	{ N, PMC_EV_##CODE },
 
-static const struct pmc_event_descr atom_event_table[] =
-{
-	__PMC_EV_ALIAS_ATOM()
-};
-
-static const struct pmc_event_descr core_event_table[] =
-{
-	__PMC_EV_ALIAS_CORE()
-};
-
-
-static const struct pmc_event_descr core2_event_table[] =
-{
-	__PMC_EV_ALIAS_CORE2()
-};
-
-static const struct pmc_event_descr corei7_event_table[] =
-{
-	__PMC_EV_ALIAS_COREI7()
-};
-
-static const struct pmc_event_descr haswell_event_table[] =
-{
-	__PMC_EV_ALIAS_HASWELL()
-};
-
-static const struct pmc_event_descr ivybridge_event_table[] =
-{
-	__PMC_EV_ALIAS_IVYBRIDGE()
-};
-
-static const struct pmc_event_descr ivybridge_xeon_event_table[] = 
-{
-	__PMC_EV_ALIAS_IVYBRIDGE_XEON()
-};
-
-static const struct pmc_event_descr sandybridge_event_table[] = 
-{
-	__PMC_EV_ALIAS_SANDYBRIDGE()
-};
-
-static const struct pmc_event_descr sandybridge_xeon_event_table[] = 
-{
-	__PMC_EV_ALIAS_SANDYBRIDGE_XEON()
-};
-
-static const struct pmc_event_descr westmere_event_table[] =
-{
-	__PMC_EV_ALIAS_WESTMERE()
-};
-
-static const struct pmc_event_descr corei7uc_event_table[] =
-{
-	__PMC_EV_ALIAS_COREI7UC()
-};
-
-static const struct pmc_event_descr haswelluc_event_table[] =
-{
-	__PMC_EV_ALIAS_HASWELLUC()
-};
-
-static const struct pmc_event_descr sandybridgeuc_event_table[] =
-{
-	__PMC_EV_ALIAS_SANDYBRIDGEUC()
-};
-
-static const struct pmc_event_descr westmereuc_event_table[] =
-{
-	__PMC_EV_ALIAS_WESTMEREUC()
-};
-
 /*
- * PMC_MDEP_TABLE(NAME, PRIMARYCLASS, ADDITIONAL_CLASSES...)
- *
- * Map a CPU to the PMC classes it supports.
+ * TODO: Factor out the __PMC_EV_ARMV7/8 list into a single separate table
+ * rather than duplicating for each core.
  */
-#define	PMC_MDEP_TABLE(N,C,...)				\
-	static const enum pmc_class N##_pmc_classes[] = {	\
-		PMC_CLASS_##C, __VA_ARGS__			\
-	}
 
-PMC_MDEP_TABLE(atom, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(core, IAP, PMC_CLASS_SOFT, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(core2, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(corei7, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC, PMC_CLASS_UCF, PMC_CLASS_UCP);
-PMC_MDEP_TABLE(haswell, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC, PMC_CLASS_UCF, PMC_CLASS_UCP);
-PMC_MDEP_TABLE(ivybridge, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(ivybridge_xeon, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(sandybridge, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC, PMC_CLASS_UCF, PMC_CLASS_UCP);
-PMC_MDEP_TABLE(sandybridge_xeon, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(westmere, IAP, PMC_CLASS_SOFT, PMC_CLASS_IAF, PMC_CLASS_TSC, PMC_CLASS_UCF, PMC_CLASS_UCP);
-PMC_MDEP_TABLE(k7, K7, PMC_CLASS_SOFT, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(k8, K8, PMC_CLASS_SOFT, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(p4, P4, PMC_CLASS_SOFT, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(p5, P5, PMC_CLASS_SOFT, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(p6, P6, PMC_CLASS_SOFT, PMC_CLASS_TSC);
-PMC_MDEP_TABLE(xscale, XSCALE, PMC_CLASS_SOFT, PMC_CLASS_XSCALE);
-PMC_MDEP_TABLE(mips24k, MIPS24K, PMC_CLASS_SOFT, PMC_CLASS_MIPS24K);
-PMC_MDEP_TABLE(ppc7450, PPC7450, PMC_CLASS_SOFT, PMC_CLASS_PPC7450);
-PMC_MDEP_TABLE(generic, SOFT, PMC_CLASS_SOFT);
+static const struct pmc_event_descr cortex_a8_event_table[] = 
+{
+	__PMC_EV_ALIAS_ARMV7_CORTEX_A8()
+	__PMC_EV_ARMV7()
+};
+
+static const struct pmc_event_descr cortex_a9_event_table[] = 
+{
+	__PMC_EV_ALIAS_ARMV7_CORTEX_A9()
+	__PMC_EV_ARMV7()
+};
+
+static const struct pmc_event_descr cortex_a53_event_table[] = 
+{
+	__PMC_EV_ALIAS_ARMV8_CORTEX_A53()
+	__PMC_EV_ARMV8()
+};
+
+static const struct pmc_event_descr cortex_a57_event_table[] = 
+{
+	__PMC_EV_ALIAS_ARMV8_CORTEX_A57()
+	__PMC_EV_ARMV8()
+};
+
+static const struct pmc_event_descr cortex_a76_event_table[] =
+{
+	__PMC_EV_ALIAS_ARMV8_CORTEX_A76()
+	__PMC_EV_ARMV8()
+};
 
 static const struct pmc_event_descr tsc_event_table[] =
 {
-	__PMC_EV_TSC()
+	__PMC_EV_ALIAS_TSC()
+};
+
+static const struct pmc_event_descr rapl_event_table[] =
+{
+	__PMC_EV_RAPL()
 };
 
 #undef	PMC_CLASS_TABLE_DESC
@@ -281,45 +215,28 @@ static const struct pmc_class_descr NAME##_class_table_descr =	\
 	}
 
 #if	defined(__i386__) || defined(__amd64__)
-PMC_CLASS_TABLE_DESC(iaf, IAF, iaf, iaf);
-PMC_CLASS_TABLE_DESC(atom, IAP, atom, iap);
-PMC_CLASS_TABLE_DESC(core, IAP, core, iap);
-PMC_CLASS_TABLE_DESC(core2, IAP, core2, iap);
-PMC_CLASS_TABLE_DESC(corei7, IAP, corei7, iap);
-PMC_CLASS_TABLE_DESC(haswell, IAP, haswell, iap);
-PMC_CLASS_TABLE_DESC(ivybridge, IAP, ivybridge, iap);
-PMC_CLASS_TABLE_DESC(ivybridge_xeon, IAP, ivybridge_xeon, iap);
-PMC_CLASS_TABLE_DESC(sandybridge, IAP, sandybridge, iap);
-PMC_CLASS_TABLE_DESC(sandybridge_xeon, IAP, sandybridge_xeon, iap);
-PMC_CLASS_TABLE_DESC(westmere, IAP, westmere, iap);
-PMC_CLASS_TABLE_DESC(ucf, UCF, ucf, ucf);
-PMC_CLASS_TABLE_DESC(corei7uc, UCP, corei7uc, ucp);
-PMC_CLASS_TABLE_DESC(haswelluc, UCP, haswelluc, ucp);
-PMC_CLASS_TABLE_DESC(sandybridgeuc, UCP, sandybridgeuc, ucp);
-PMC_CLASS_TABLE_DESC(westmereuc, UCP, westmereuc, ucp);
-#endif
-#if	defined(__i386__)
-PMC_CLASS_TABLE_DESC(k7, K7, k7, k7);
-#endif
-#if	defined(__i386__) || defined(__amd64__)
 PMC_CLASS_TABLE_DESC(k8, K8, k8, k8);
-PMC_CLASS_TABLE_DESC(p4, P4, p4, p4);
-#endif
-#if	defined(__i386__)
-PMC_CLASS_TABLE_DESC(p5, P5, p5, p5);
-PMC_CLASS_TABLE_DESC(p6, P6, p6, p6);
-#endif
-#if	defined(__i386__) || defined(__amd64__)
+PMC_CLASS_TABLE_DESC(ibs, IBS, ibs, ibs);
 PMC_CLASS_TABLE_DESC(tsc, TSC, tsc, tsc);
+PMC_CLASS_TABLE_DESC(rapl, RAPL, rapl, rapl);
+PMC_CLASS_TABLE_DESC(perf, PERF, perf, perf);
 #endif
-#if	defined(__XSCALE__)
-PMC_CLASS_TABLE_DESC(xscale, XSCALE, xscale, xscale);
+#if	defined(__arm__)
+PMC_CLASS_TABLE_DESC(cortex_a8, ARMV7, cortex_a8, armv7);
+PMC_CLASS_TABLE_DESC(cortex_a9, ARMV7, cortex_a9, armv7);
 #endif
-#if defined(__mips__)
-PMC_CLASS_TABLE_DESC(mips24k, MIPS24K, mips24k, mips24k);
-#endif /* __mips__ */
+#if	defined(__aarch64__)
+PMC_CLASS_TABLE_DESC(cortex_a53, ARMV8, cortex_a53, arm64);
+PMC_CLASS_TABLE_DESC(cortex_a57, ARMV8, cortex_a57, arm64);
+PMC_CLASS_TABLE_DESC(cortex_a76, ARMV8, cortex_a76, arm64);
+PMC_CLASS_TABLE_DESC(cmn600_pmu, CMN600_PMU, cmn600_pmu, cmn600_pmu);
+PMC_CLASS_TABLE_DESC(dmc620_pmu_cd2, DMC620_PMU_CD2, dmc620_pmu_cd2, dmc620_pmu);
+PMC_CLASS_TABLE_DESC(dmc620_pmu_c, DMC620_PMU_C, dmc620_pmu_c, dmc620_pmu);
+#endif
 #if defined(__powerpc__)
-PMC_CLASS_TABLE_DESC(ppc7450, PPC7450, ppc7450, ppc7450);
+PMC_CLASS_TABLE_DESC(ppc7450, PPC7450, ppc7450, powerpc);
+PMC_CLASS_TABLE_DESC(ppc970, PPC970, ppc970, powerpc);
+PMC_CLASS_TABLE_DESC(e500, E500, e500, powerpc);
 #endif
 
 static struct pmc_class_descr soft_class_table_descr =
@@ -337,9 +254,6 @@ static struct pmc_class_descr soft_class_table_descr =
 static const struct pmc_class_descr **pmc_class_table;
 #define	PMC_CLASS_TABLE_SIZE	cpu_info.pm_nclass
 
-static const enum pmc_class *pmc_mdep_class_list;
-static size_t pmc_mdep_class_list_size;
-
 /*
  * Mapping tables, mapping enumeration values to human readable
  * strings.
@@ -351,9 +265,14 @@ static const char * pmc_capability_names[] = {
 	__PMC_CAPS()
 };
 
-static const char * pmc_class_names[] = {
+struct pmc_class_map {
+	enum pmc_class	pm_class;
+	const char	*pm_name;
+};
+
+static const struct pmc_class_map pmc_class_names[] = {
 #undef	__PMC_CLASS
-#define __PMC_CLASS(C)	#C ,
+#define __PMC_CLASS(S,V,D) { .pm_class = PMC_CLASS_##S, .pm_name = #S } ,
 	__PMC_CLASSES()
 };
 
@@ -432,549 +351,10 @@ pmc_parse_mask(const struct pmc_masks *pmask, char *p, uint64_t *evmask)
 #define	KWPREFIXMATCH(p,kw)	(strncasecmp((p), (kw), sizeof((kw)) - 1) == 0)
 #define	EV_ALIAS(N,S)		{ .pm_alias = N, .pm_spec = S }
 
-#if defined(__i386__)
-
-/*
- * AMD K7 (Athlon) CPUs.
- */
-
-static struct pmc_event_alias k7_aliases[] = {
-	EV_ALIAS("branches",		"k7-retired-branches"),
-	EV_ALIAS("branch-mispredicts",	"k7-retired-branches-mispredicted"),
-	EV_ALIAS("cycles",		"tsc"),
-	EV_ALIAS("dc-misses",		"k7-dc-misses"),
-	EV_ALIAS("ic-misses",		"k7-ic-misses"),
-	EV_ALIAS("instructions",	"k7-retired-instructions"),
-	EV_ALIAS("interrupts",		"k7-hardware-interrupts"),
-	EV_ALIAS(NULL, NULL)
-};
-
-#define	K7_KW_COUNT	"count"
-#define	K7_KW_EDGE	"edge"
-#define	K7_KW_INV	"inv"
-#define	K7_KW_OS	"os"
-#define	K7_KW_UNITMASK	"unitmask"
-#define	K7_KW_USR	"usr"
-
-static int
-k7_allocate_pmc(enum pmc_event pe, char *ctrspec,
-    struct pmc_op_pmcallocate *pmc_config)
-{
-	char		*e, *p, *q;
-	int		c, has_unitmask;
-	uint32_t	count, unitmask;
-
-	pmc_config->pm_md.pm_amd.pm_amd_config = 0;
-	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
-
-	if (pe == PMC_EV_K7_DC_REFILLS_FROM_L2 ||
-	    pe == PMC_EV_K7_DC_REFILLS_FROM_SYSTEM ||
-	    pe == PMC_EV_K7_DC_WRITEBACKS) {
-		has_unitmask = 1;
-		unitmask = AMD_PMC_UNITMASK_MOESI;
-	} else
-		unitmask = has_unitmask = 0;
-
-	while ((p = strsep(&ctrspec, ",")) != NULL) {
-		if (KWPREFIXMATCH(p, K7_KW_COUNT "=")) {
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-
-			count = strtol(q, &e, 0);
-			if (e == q || *e != '\0')
-				return (-1);
-
-			pmc_config->pm_caps |= PMC_CAP_THRESHOLD;
-			pmc_config->pm_md.pm_amd.pm_amd_config |=
-			    AMD_PMC_TO_COUNTER(count);
-
-		} else if (KWMATCH(p, K7_KW_EDGE)) {
-			pmc_config->pm_caps |= PMC_CAP_EDGE;
-		} else if (KWMATCH(p, K7_KW_INV)) {
-			pmc_config->pm_caps |= PMC_CAP_INVERT;
-		} else if (KWMATCH(p, K7_KW_OS)) {
-			pmc_config->pm_caps |= PMC_CAP_SYSTEM;
-		} else if (KWPREFIXMATCH(p, K7_KW_UNITMASK "=")) {
-			if (has_unitmask == 0)
-				return (-1);
-			unitmask = 0;
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-
-			while ((c = tolower(*q++)) != 0)
-				if (c == 'm')
-					unitmask |= AMD_PMC_UNITMASK_M;
-				else if (c == 'o')
-					unitmask |= AMD_PMC_UNITMASK_O;
-				else if (c == 'e')
-					unitmask |= AMD_PMC_UNITMASK_E;
-				else if (c == 's')
-					unitmask |= AMD_PMC_UNITMASK_S;
-				else if (c == 'i')
-					unitmask |= AMD_PMC_UNITMASK_I;
-				else if (c == '+')
-					continue;
-				else
-					return (-1);
-
-			if (unitmask == 0)
-				return (-1);
-
-		} else if (KWMATCH(p, K7_KW_USR)) {
-			pmc_config->pm_caps |= PMC_CAP_USER;
-		} else
-			return (-1);
-	}
-
-	if (has_unitmask) {
-		pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
-		pmc_config->pm_md.pm_amd.pm_amd_config |=
-		    AMD_PMC_TO_UNITMASK(unitmask);
-	}
-
-	return (0);
-
-}
-
-#endif
-
 #if defined(__amd64__) || defined(__i386__)
-
-/*
- * Intel Core (Family 6, Model E) PMCs.
- */
-
-static struct pmc_event_alias core_aliases[] = {
-	EV_ALIAS("branches",		"iap-br-instr-ret"),
-	EV_ALIAS("branch-mispredicts",	"iap-br-mispred-ret"),
-	EV_ALIAS("cycles",		"tsc-tsc"),
-	EV_ALIAS("ic-misses",		"iap-icache-misses"),
-	EV_ALIAS("instructions",	"iap-instr-ret"),
-	EV_ALIAS("interrupts",		"iap-core-hw-int-rx"),
-	EV_ALIAS("unhalted-cycles",	"iap-unhalted-core-cycles"),
-	EV_ALIAS(NULL, NULL)
-};
-
-/*
- * Intel Core2 (Family 6, Model F), Core2Extreme (Family 6, Model 17H)
- * and Atom (Family 6, model 1CH) PMCs.
- *
- * We map aliases to events on the fixed-function counters if these
- * are present.  Note that not all CPUs in this family contain fixed-function
- * counters.
- */
-
-static struct pmc_event_alias core2_aliases[] = {
-	EV_ALIAS("branches",		"iap-br-inst-retired.any"),
-	EV_ALIAS("branch-mispredicts",	"iap-br-inst-retired.mispred"),
-	EV_ALIAS("cycles",		"tsc-tsc"),
-	EV_ALIAS("ic-misses",		"iap-l1i-misses"),
-	EV_ALIAS("instructions",	"iaf-instr-retired.any"),
-	EV_ALIAS("interrupts",		"iap-hw-int-rcv"),
-	EV_ALIAS("unhalted-cycles",	"iaf-cpu-clk-unhalted.core"),
-	EV_ALIAS(NULL, NULL)
-};
-
-static struct pmc_event_alias core2_aliases_without_iaf[] = {
-	EV_ALIAS("branches",		"iap-br-inst-retired.any"),
-	EV_ALIAS("branch-mispredicts",	"iap-br-inst-retired.mispred"),
-	EV_ALIAS("cycles",		"tsc-tsc"),
-	EV_ALIAS("ic-misses",		"iap-l1i-misses"),
-	EV_ALIAS("instructions",	"iap-inst-retired.any_p"),
-	EV_ALIAS("interrupts",		"iap-hw-int-rcv"),
-	EV_ALIAS("unhalted-cycles",	"iap-cpu-clk-unhalted.core_p"),
-	EV_ALIAS(NULL, NULL)
-};
-
-#define	atom_aliases			core2_aliases
-#define	atom_aliases_without_iaf	core2_aliases_without_iaf
-#define corei7_aliases			core2_aliases
-#define corei7_aliases_without_iaf	core2_aliases_without_iaf
-#define haswell_aliases			core2_aliases
-#define haswell_aliases_without_iaf	core2_aliases_without_iaf
-#define ivybridge_aliases		core2_aliases
-#define ivybridge_aliases_without_iaf	core2_aliases_without_iaf
-#define ivybridge_xeon_aliases		core2_aliases
-#define ivybridge_xeon_aliases_without_iaf	core2_aliases_without_iaf
-#define sandybridge_aliases		core2_aliases
-#define sandybridge_aliases_without_iaf	core2_aliases_without_iaf
-#define sandybridge_xeon_aliases	core2_aliases
-#define sandybridge_xeon_aliases_without_iaf	core2_aliases_without_iaf
-#define westmere_aliases		core2_aliases
-#define westmere_aliases_without_iaf	core2_aliases_without_iaf
-
-#define	IAF_KW_OS		"os"
-#define	IAF_KW_USR		"usr"
-#define	IAF_KW_ANYTHREAD	"anythread"
-
-/*
- * Parse an event specifier for Intel fixed function counters.
- */
-static int
-iaf_allocate_pmc(enum pmc_event pe, char *ctrspec,
-    struct pmc_op_pmcallocate *pmc_config)
-{
-	char *p;
-
-	(void) pe;
-
-	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
-	pmc_config->pm_md.pm_iaf.pm_iaf_flags = 0;
-
-	while ((p = strsep(&ctrspec, ",")) != NULL) {
-		if (KWMATCH(p, IAF_KW_OS))
-			pmc_config->pm_caps |= PMC_CAP_SYSTEM;
-		else if (KWMATCH(p, IAF_KW_USR))
-			pmc_config->pm_caps |= PMC_CAP_USER;
-		else if (KWMATCH(p, IAF_KW_ANYTHREAD))
-			pmc_config->pm_md.pm_iaf.pm_iaf_flags |= IAF_ANY;
-		else
-			return (-1);
-	}
-
-	return (0);
-}
-
-/*
- * Core/Core2 support.
- */
-
-#define	IAP_KW_AGENT		"agent"
-#define	IAP_KW_ANYTHREAD	"anythread"
-#define	IAP_KW_CACHESTATE	"cachestate"
-#define	IAP_KW_CMASK		"cmask"
-#define	IAP_KW_CORE		"core"
-#define	IAP_KW_EDGE		"edge"
-#define	IAP_KW_INV		"inv"
-#define	IAP_KW_OS		"os"
-#define	IAP_KW_PREFETCH		"prefetch"
-#define	IAP_KW_SNOOPRESPONSE	"snoopresponse"
-#define	IAP_KW_SNOOPTYPE	"snooptype"
-#define	IAP_KW_TRANSITION	"trans"
-#define	IAP_KW_USR		"usr"
-#define	IAP_KW_RSP		"rsp"
-
-static struct pmc_masks iap_core_mask[] = {
-	PMCMASK(all,	(0x3 << 14)),
-	PMCMASK(this,	(0x1 << 14)),
-	NULLMASK
-};
-
-static struct pmc_masks iap_agent_mask[] = {
-	PMCMASK(this,	0),
-	PMCMASK(any,	(0x1 << 13)),
-	NULLMASK
-};
-
-static struct pmc_masks iap_prefetch_mask[] = {
-	PMCMASK(both,		(0x3 << 12)),
-	PMCMASK(only,		(0x1 << 12)),
-	PMCMASK(exclude,	0),
-	NULLMASK
-};
-
-static struct pmc_masks iap_cachestate_mask[] = {
-	PMCMASK(i,		(1 <<  8)),
-	PMCMASK(s,		(1 <<  9)),
-	PMCMASK(e,		(1 << 10)),
-	PMCMASK(m,		(1 << 11)),
-	NULLMASK
-};
-
-static struct pmc_masks iap_snoopresponse_mask[] = {
-	PMCMASK(clean,		(1 << 8)),
-	PMCMASK(hit,		(1 << 9)),
-	PMCMASK(hitm,		(1 << 11)),
-	NULLMASK
-};
-
-static struct pmc_masks iap_snooptype_mask[] = {
-	PMCMASK(cmp2s,		(1 << 8)),
-	PMCMASK(cmp2i,		(1 << 9)),
-	NULLMASK
-};
-
-static struct pmc_masks iap_transition_mask[] = {
-	PMCMASK(any,		0x00),
-	PMCMASK(frequency,	0x10),
-	NULLMASK
-};
-
-static struct pmc_masks iap_rsp_mask_i7_wm[] = {
-	PMCMASK(DMND_DATA_RD,		(1 <<  0)),
-	PMCMASK(DMND_RFO,		(1 <<  1)),
-	PMCMASK(DMND_IFETCH,		(1 <<  2)),
-	PMCMASK(WB,			(1 <<  3)),
-	PMCMASK(PF_DATA_RD,		(1 <<  4)),
-	PMCMASK(PF_RFO,			(1 <<  5)),
-	PMCMASK(PF_IFETCH,		(1 <<  6)),
-	PMCMASK(OTHER,			(1 <<  7)),
-	PMCMASK(UNCORE_HIT,		(1 <<  8)),
-	PMCMASK(OTHER_CORE_HIT_SNP,	(1 <<  9)),
-	PMCMASK(OTHER_CORE_HITM,	(1 << 10)),
-	PMCMASK(REMOTE_CACHE_FWD,	(1 << 12)),
-	PMCMASK(REMOTE_DRAM,		(1 << 13)),
-	PMCMASK(LOCAL_DRAM,		(1 << 14)),
-	PMCMASK(NON_DRAM,		(1 << 15)),
-	NULLMASK
-};
-
-static struct pmc_masks iap_rsp_mask_sb_sbx_ib[] = {
-	PMCMASK(REQ_DMND_DATA_RD,	(1ULL <<  0)),
-	PMCMASK(REQ_DMND_RFO,		(1ULL <<  1)),
-	PMCMASK(REQ_DMND_IFETCH,	(1ULL <<  2)),
-	PMCMASK(REQ_WB,			(1ULL <<  3)),
-	PMCMASK(REQ_PF_DATA_RD,		(1ULL <<  4)),
-	PMCMASK(REQ_PF_RFO,		(1ULL <<  5)),
-	PMCMASK(REQ_PF_IFETCH,		(1ULL <<  6)),
-	PMCMASK(REQ_PF_LLC_DATA_RD,	(1ULL <<  7)),
-	PMCMASK(REQ_PF_LLC_RFO,		(1ULL <<  8)),
-	PMCMASK(REQ_PF_LLC_IFETCH,	(1ULL <<  9)),
-	PMCMASK(REQ_BUS_LOCKS,		(1ULL << 10)),
-	PMCMASK(REQ_STRM_ST,		(1ULL << 11)),
-	PMCMASK(REQ_OTHER,		(1ULL << 15)),
-	PMCMASK(RES_ANY,		(1ULL << 16)),
-	PMCMASK(RES_SUPPLIER_SUPP,	(1ULL << 17)),
-	PMCMASK(RES_SUPPLIER_LLC_HITM,	(1ULL << 18)),
-	PMCMASK(RES_SUPPLIER_LLC_HITE,	(1ULL << 19)),
-	PMCMASK(RES_SUPPLIER_LLC_HITS,	(1ULL << 20)),
-	PMCMASK(RES_SUPPLIER_LLC_HITF,	(1ULL << 21)),
-	PMCMASK(RES_SUPPLIER_LOCAL,	(1ULL << 22)),
-	PMCMASK(RES_SNOOP_SNP_NONE,	(1ULL << 31)),
-	PMCMASK(RES_SNOOP_SNP_NO_NEEDED,(1ULL << 32)),
-	PMCMASK(RES_SNOOP_SNP_MISS,	(1ULL << 33)),
-	PMCMASK(RES_SNOOP_HIT_NO_FWD,	(1ULL << 34)),
-	PMCMASK(RES_SNOOP_HIT_FWD,	(1ULL << 35)),
-	PMCMASK(RES_SNOOP_HITM,		(1ULL << 36)),
-	PMCMASK(RES_NON_DRAM,		(1ULL << 37)),
-	NULLMASK
-};
-
-static struct pmc_masks iap_rsp_mask_haswell[] = {
-	PMCMASK(REQ_DMND_DATA_RD,	(1ULL <<  0)),
-	PMCMASK(REQ_DMND_RFO,		(1ULL <<  1)),
-	PMCMASK(REQ_DMND_IFETCH,	(1ULL <<  2)),
-	PMCMASK(REQ_PF_DATA_RD,		(1ULL <<  4)),
-	PMCMASK(REQ_PF_RFO,		(1ULL <<  5)),
-	PMCMASK(REQ_PF_IFETCH,		(1ULL <<  6)),
-	PMCMASK(REQ_OTHER,		(1ULL << 15)),
-	PMCMASK(RES_ANY,		(1ULL << 16)),
-	PMCMASK(RES_SUPPLIER_SUPP,	(1ULL << 17)),
-	PMCMASK(RES_SUPPLIER_LLC_HITM,	(1ULL << 18)),
-	PMCMASK(RES_SUPPLIER_LLC_HITE,	(1ULL << 19)),
-	PMCMASK(RES_SUPPLIER_LLC_HITS,	(1ULL << 20)),
-	PMCMASK(RES_SUPPLIER_LLC_HITF,	(1ULL << 21)),
-	PMCMASK(RES_SUPPLIER_LOCAL,	(1ULL << 22)),
-	PMCMASK(RES_SNOOP_SNP_NONE,	(1ULL << 31)),
-	PMCMASK(RES_SNOOP_SNP_NO_NEEDED,(1ULL << 32)),
-	PMCMASK(RES_SNOOP_SNP_MISS,	(1ULL << 33)),
-	PMCMASK(RES_SNOOP_HIT_NO_FWD,	(1ULL << 34)),
-	PMCMASK(RES_SNOOP_HIT_FWD,	(1ULL << 35)),
-	PMCMASK(RES_SNOOP_HITM,		(1ULL << 36)),
-	PMCMASK(RES_NON_DRAM,		(1ULL << 37)),
-	NULLMASK
-};
-
-static int
-iap_allocate_pmc(enum pmc_event pe, char *ctrspec,
-    struct pmc_op_pmcallocate *pmc_config)
-{
-	char *e, *p, *q;
-	uint64_t cachestate, evmask, rsp;
-	int count, n;
-
-	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE |
-	    PMC_CAP_QUALIFIER);
-	pmc_config->pm_md.pm_iap.pm_iap_config = 0;
-
-	cachestate = evmask = rsp = 0;
-
-	/* Parse additional modifiers if present */
-	while ((p = strsep(&ctrspec, ",")) != NULL) {
-
-		n = 0;
-		if (KWPREFIXMATCH(p, IAP_KW_CMASK "=")) {
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-			count = strtol(q, &e, 0);
-			if (e == q || *e != '\0')
-				return (-1);
-			pmc_config->pm_caps |= PMC_CAP_THRESHOLD;
-			pmc_config->pm_md.pm_iap.pm_iap_config |=
-			    IAP_CMASK(count);
-		} else if (KWMATCH(p, IAP_KW_EDGE)) {
-			pmc_config->pm_caps |= PMC_CAP_EDGE;
-		} else if (KWMATCH(p, IAP_KW_INV)) {
-			pmc_config->pm_caps |= PMC_CAP_INVERT;
-		} else if (KWMATCH(p, IAP_KW_OS)) {
-			pmc_config->pm_caps |= PMC_CAP_SYSTEM;
-		} else if (KWMATCH(p, IAP_KW_USR)) {
-			pmc_config->pm_caps |= PMC_CAP_USER;
-		} else if (KWMATCH(p, IAP_KW_ANYTHREAD)) {
-			pmc_config->pm_md.pm_iap.pm_iap_config |= IAP_ANY;
-		} else if (KWPREFIXMATCH(p, IAP_KW_CORE "=")) {
-			n = pmc_parse_mask(iap_core_mask, p, &evmask);
-			if (n != 1)
-				return (-1);
-		} else if (KWPREFIXMATCH(p, IAP_KW_AGENT "=")) {
-			n = pmc_parse_mask(iap_agent_mask, p, &evmask);
-			if (n != 1)
-				return (-1);
-		} else if (KWPREFIXMATCH(p, IAP_KW_PREFETCH "=")) {
-			n = pmc_parse_mask(iap_prefetch_mask, p, &evmask);
-			if (n != 1)
-				return (-1);
-		} else if (KWPREFIXMATCH(p, IAP_KW_CACHESTATE "=")) {
-			n = pmc_parse_mask(iap_cachestate_mask, p, &cachestate);
-		} else if (cpu_info.pm_cputype == PMC_CPU_INTEL_CORE &&
-		    KWPREFIXMATCH(p, IAP_KW_TRANSITION "=")) {
-			n = pmc_parse_mask(iap_transition_mask, p, &evmask);
-			if (n != 1)
-				return (-1);
-		} else if (cpu_info.pm_cputype == PMC_CPU_INTEL_ATOM ||
-		    cpu_info.pm_cputype == PMC_CPU_INTEL_CORE2 ||
-		    cpu_info.pm_cputype == PMC_CPU_INTEL_CORE2EXTREME) {
-			if (KWPREFIXMATCH(p, IAP_KW_SNOOPRESPONSE "=")) {
-				n = pmc_parse_mask(iap_snoopresponse_mask, p,
-				    &evmask);
-			} else if (KWPREFIXMATCH(p, IAP_KW_SNOOPTYPE "=")) {
-				n = pmc_parse_mask(iap_snooptype_mask, p,
-				    &evmask);
-			} else
-				return (-1);
-		} else if (cpu_info.pm_cputype == PMC_CPU_INTEL_COREI7 ||
-		    cpu_info.pm_cputype == PMC_CPU_INTEL_WESTMERE) {
-			if (KWPREFIXMATCH(p, IAP_KW_RSP "=")) {
-				n = pmc_parse_mask(iap_rsp_mask_i7_wm, p, &rsp);
-			} else
-				return (-1);
-		} else if (cpu_info.pm_cputype == PMC_CPU_INTEL_SANDYBRIDGE ||
-		    cpu_info.pm_cputype == PMC_CPU_INTEL_SANDYBRIDGE_XEON ||
-			cpu_info.pm_cputype == PMC_CPU_INTEL_IVYBRIDGE ||
-			cpu_info.pm_cputype == PMC_CPU_INTEL_IVYBRIDGE_XEON ) {
-			if (KWPREFIXMATCH(p, IAP_KW_RSP "=")) {
-				n = pmc_parse_mask(iap_rsp_mask_sb_sbx_ib, p, &rsp);
-			} else
-				return (-1);
-		} else if (cpu_info.pm_cputype == PMC_CPU_INTEL_HASWELL) {
-			if (KWPREFIXMATCH(p, IAP_KW_RSP "=")) {
-				n = pmc_parse_mask(iap_rsp_mask_haswell, p, &rsp);
-			} else
-				return (-1);
-		} else
-			return (-1);
-
-		if (n < 0)	/* Parsing failed. */
-			return (-1);
-	}
-
-	pmc_config->pm_md.pm_iap.pm_iap_config |= evmask;
-
-	/*
-	 * If the event requires a 'cachestate' qualifier but was not
-	 * specified by the user, use a sensible default.
-	 */
-	switch (pe) {
-	case PMC_EV_IAP_EVENT_28H: /* Core, Core2, Atom */
-	case PMC_EV_IAP_EVENT_29H: /* Core, Core2, Atom */
-	case PMC_EV_IAP_EVENT_2AH: /* Core, Core2, Atom */
-	case PMC_EV_IAP_EVENT_2BH: /* Atom, Core2 */
-	case PMC_EV_IAP_EVENT_2EH: /* Core, Core2, Atom */
-	case PMC_EV_IAP_EVENT_30H: /* Core, Core2, Atom */
-	case PMC_EV_IAP_EVENT_32H: /* Core */
-	case PMC_EV_IAP_EVENT_40H: /* Core */
-	case PMC_EV_IAP_EVENT_41H: /* Core */
-	case PMC_EV_IAP_EVENT_42H: /* Core, Core2, Atom */
-		if (cachestate == 0)
-			cachestate = (0xF << 8);
-		break;
-	case PMC_EV_IAP_EVENT_77H: /* Atom */
-		/* IAP_EVENT_77H only accepts a cachestate qualifier on the
-		 * Atom processor
-		 */
-		if(cpu_info.pm_cputype == PMC_CPU_INTEL_ATOM && cachestate == 0)
-			cachestate = (0xF << 8);
-	    break;
-	default:
-		break;
-	}
-
-	pmc_config->pm_md.pm_iap.pm_iap_config |= cachestate;
-	pmc_config->pm_md.pm_iap.pm_iap_rsp = rsp;
-
-	return (0);
-}
-
-/*
- * Intel Uncore.
- */
-
-static int
-ucf_allocate_pmc(enum pmc_event pe, char *ctrspec,
-    struct pmc_op_pmcallocate *pmc_config)
-{
-	(void) pe;
-	(void) ctrspec;
-
-	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
-	pmc_config->pm_md.pm_ucf.pm_ucf_flags = 0;
-
-	return (0);
-}
-
-#define	UCP_KW_CMASK		"cmask"
-#define	UCP_KW_EDGE		"edge"
-#define	UCP_KW_INV		"inv"
-
-static int
-ucp_allocate_pmc(enum pmc_event pe, char *ctrspec,
-    struct pmc_op_pmcallocate *pmc_config)
-{
-	char *e, *p, *q;
-	int count, n;
-
-	(void) pe;
-
-	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE |
-	    PMC_CAP_QUALIFIER);
-	pmc_config->pm_md.pm_ucp.pm_ucp_config = 0;
-
-	/* Parse additional modifiers if present */
-	while ((p = strsep(&ctrspec, ",")) != NULL) {
-
-		n = 0;
-		if (KWPREFIXMATCH(p, UCP_KW_CMASK "=")) {
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-			count = strtol(q, &e, 0);
-			if (e == q || *e != '\0')
-				return (-1);
-			pmc_config->pm_caps |= PMC_CAP_THRESHOLD;
-			pmc_config->pm_md.pm_ucp.pm_ucp_config |=
-			    UCP_CMASK(count);
-		} else if (KWMATCH(p, UCP_KW_EDGE)) {
-			pmc_config->pm_caps |= PMC_CAP_EDGE;
-		} else if (KWMATCH(p, UCP_KW_INV)) {
-			pmc_config->pm_caps |= PMC_CAP_INVERT;
-		} else
-			return (-1);
-
-		if (n < 0)	/* Parsing failed. */
-			return (-1);
-	}
-
-	return (0);
-}
-
 /*
  * AMD K8 PMCs.
  *
- * These are very similar to AMD K7 PMCs, but support more kinds of
- * events.
  */
 
 static struct pmc_event_alias k8_aliases[] = {
@@ -1186,6 +566,7 @@ k8_allocate_pmc(enum pmc_event pe, char *ctrspec,
 
 	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
 	pmc_config->pm_md.pm_amd.pm_amd_config = 0;
+	pmc_config->pm_md.pm_amd.pm_amd_sub_class = PMC_AMD_SUB_CLASS_CORE;
 
 	pmask = NULL;
 	evmask = 0;
@@ -1327,965 +708,174 @@ k8_allocate_pmc(enum pmc_event pe, char *ctrspec,
 	return (0);
 }
 
-#endif
-
-#if defined(__amd64__) || defined(__i386__)
-
-/*
- * Intel P4 PMCs
- */
-
-static struct pmc_event_alias p4_aliases[] = {
-	EV_ALIAS("branches",		"p4-branch-retired,mask=mmtp+mmtm"),
-	EV_ALIAS("branch-mispredicts",	"p4-mispred-branch-retired"),
-	EV_ALIAS("cycles",		"tsc"),
-	EV_ALIAS("instructions",
-	    "p4-instr-retired,mask=nbogusntag+nbogustag"),
-	EV_ALIAS("unhalted-cycles",	"p4-global-power-events"),
-	EV_ALIAS(NULL, NULL)
-};
-
-#define	P4_KW_ACTIVE	"active"
-#define	P4_KW_ACTIVE_ANY "any"
-#define	P4_KW_ACTIVE_BOTH "both"
-#define	P4_KW_ACTIVE_NONE "none"
-#define	P4_KW_ACTIVE_SINGLE "single"
-#define	P4_KW_BUSREQTYPE "busreqtype"
-#define	P4_KW_CASCADE	"cascade"
-#define	P4_KW_EDGE	"edge"
-#define	P4_KW_INV	"complement"
-#define	P4_KW_OS	"os"
-#define	P4_KW_MASK	"mask"
-#define	P4_KW_PRECISE	"precise"
-#define	P4_KW_TAG	"tag"
-#define	P4_KW_THRESHOLD	"threshold"
-#define	P4_KW_USR	"usr"
-
-#define	__P4MASK(N,V) PMCMASK(N, (1 << (V)))
-
-static const struct pmc_masks p4_mask_tcdm[] = { /* tc deliver mode */
-	__P4MASK(dd, 0),
-	__P4MASK(db, 1),
-	__P4MASK(di, 2),
-	__P4MASK(bd, 3),
-	__P4MASK(bb, 4),
-	__P4MASK(bi, 5),
-	__P4MASK(id, 6),
-	__P4MASK(ib, 7),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_bfr[] = { /* bpu fetch request */
-	__P4MASK(tcmiss, 0),
-	NULLMASK,
-};
-
-static const struct pmc_masks p4_mask_ir[] = { /* itlb reference */
-	__P4MASK(hit, 0),
-	__P4MASK(miss, 1),
-	__P4MASK(hit-uc, 2),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_memcan[] = { /* memory cancel */
-	__P4MASK(st-rb-full, 2),
-	__P4MASK(64k-conf, 3),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_memcomp[] = { /* memory complete */
-	__P4MASK(lsc, 0),
-	__P4MASK(ssc, 1),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_lpr[] = { /* load port replay */
-	__P4MASK(split-ld, 1),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_spr[] = { /* store port replay */
-	__P4MASK(split-st, 1),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_mlr[] = { /* mob load replay */
-	__P4MASK(no-sta, 1),
-	__P4MASK(no-std, 3),
-	__P4MASK(partial-data, 4),
-	__P4MASK(unalgn-addr, 5),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_pwt[] = { /* page walk type */
-	__P4MASK(dtmiss, 0),
-	__P4MASK(itmiss, 1),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_bcr[] = { /* bsq cache reference */
-	__P4MASK(rd-2ndl-hits, 0),
-	__P4MASK(rd-2ndl-hite, 1),
-	__P4MASK(rd-2ndl-hitm, 2),
-	__P4MASK(rd-3rdl-hits, 3),
-	__P4MASK(rd-3rdl-hite, 4),
-	__P4MASK(rd-3rdl-hitm, 5),
-	__P4MASK(rd-2ndl-miss, 8),
-	__P4MASK(rd-3rdl-miss, 9),
-	__P4MASK(wr-2ndl-miss, 10),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_ia[] = { /* ioq allocation */
-	__P4MASK(all-read, 5),
-	__P4MASK(all-write, 6),
-	__P4MASK(mem-uc, 7),
-	__P4MASK(mem-wc, 8),
-	__P4MASK(mem-wt, 9),
-	__P4MASK(mem-wp, 10),
-	__P4MASK(mem-wb, 11),
-	__P4MASK(own, 13),
-	__P4MASK(other, 14),
-	__P4MASK(prefetch, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_iae[] = { /* ioq active entries */
-	__P4MASK(all-read, 5),
-	__P4MASK(all-write, 6),
-	__P4MASK(mem-uc, 7),
-	__P4MASK(mem-wc, 8),
-	__P4MASK(mem-wt, 9),
-	__P4MASK(mem-wp, 10),
-	__P4MASK(mem-wb, 11),
-	__P4MASK(own, 13),
-	__P4MASK(other, 14),
-	__P4MASK(prefetch, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_fda[] = { /* fsb data activity */
-	__P4MASK(drdy-drv, 0),
-	__P4MASK(drdy-own, 1),
-	__P4MASK(drdy-other, 2),
-	__P4MASK(dbsy-drv, 3),
-	__P4MASK(dbsy-own, 4),
-	__P4MASK(dbsy-other, 5),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_ba[] = { /* bsq allocation */
-	__P4MASK(req-type0, 0),
-	__P4MASK(req-type1, 1),
-	__P4MASK(req-len0, 2),
-	__P4MASK(req-len1, 3),
-	__P4MASK(req-io-type, 5),
-	__P4MASK(req-lock-type, 6),
-	__P4MASK(req-cache-type, 7),
-	__P4MASK(req-split-type, 8),
-	__P4MASK(req-dem-type, 9),
-	__P4MASK(req-ord-type, 10),
-	__P4MASK(mem-type0, 11),
-	__P4MASK(mem-type1, 12),
-	__P4MASK(mem-type2, 13),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_sia[] = { /* sse input assist */
-	__P4MASK(all, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_psu[] = { /* packed sp uop */
-	__P4MASK(all, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_pdu[] = { /* packed dp uop */
-	__P4MASK(all, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_ssu[] = { /* scalar sp uop */
-	__P4MASK(all, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_sdu[] = { /* scalar dp uop */
-	__P4MASK(all, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_64bmu[] = { /* 64 bit mmx uop */
-	__P4MASK(all, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_128bmu[] = { /* 128 bit mmx uop */
-	__P4MASK(all, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_xfu[] = { /* X87 fp uop */
-	__P4MASK(all, 15),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_xsmu[] = { /* x87 simd moves uop */
-	__P4MASK(allp0, 3),
-	__P4MASK(allp2, 4),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_gpe[] = { /* global power events */
-	__P4MASK(running, 0),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_tmx[] = { /* TC ms xfer */
-	__P4MASK(cisc, 0),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_uqw[] = { /* uop queue writes */
-	__P4MASK(from-tc-build, 0),
-	__P4MASK(from-tc-deliver, 1),
-	__P4MASK(from-rom, 2),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_rmbt[] = {
-	/* retired mispred branch type */
-	__P4MASK(conditional, 1),
-	__P4MASK(call, 2),
-	__P4MASK(return, 3),
-	__P4MASK(indirect, 4),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_rbt[] = { /* retired branch type */
-	__P4MASK(conditional, 1),
-	__P4MASK(call, 2),
-	__P4MASK(retired, 3),
-	__P4MASK(indirect, 4),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_rs[] = { /* resource stall */
-	__P4MASK(sbfull, 5),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_wb[] = { /* WC buffer */
-	__P4MASK(wcb-evicts, 0),
-	__P4MASK(wcb-full-evict, 1),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_fee[] = { /* front end event */
-	__P4MASK(nbogus, 0),
-	__P4MASK(bogus, 1),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_ee[] = { /* execution event */
-	__P4MASK(nbogus0, 0),
-	__P4MASK(nbogus1, 1),
-	__P4MASK(nbogus2, 2),
-	__P4MASK(nbogus3, 3),
-	__P4MASK(bogus0, 4),
-	__P4MASK(bogus1, 5),
-	__P4MASK(bogus2, 6),
-	__P4MASK(bogus3, 7),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_re[] = { /* replay event */
-	__P4MASK(nbogus, 0),
-	__P4MASK(bogus, 1),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_insret[] = { /* instr retired */
-	__P4MASK(nbogusntag, 0),
-	__P4MASK(nbogustag, 1),
-	__P4MASK(bogusntag, 2),
-	__P4MASK(bogustag, 3),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_ur[] = { /* uops retired */
-	__P4MASK(nbogus, 0),
-	__P4MASK(bogus, 1),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_ut[] = { /* uop type */
-	__P4MASK(tagloads, 1),
-	__P4MASK(tagstores, 2),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_br[] = { /* branch retired */
-	__P4MASK(mmnp, 0),
-	__P4MASK(mmnm, 1),
-	__P4MASK(mmtp, 2),
-	__P4MASK(mmtm, 3),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_mbr[] = { /* mispred branch retired */
-	__P4MASK(nbogus, 0),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_xa[] = { /* x87 assist */
-	__P4MASK(fpsu, 0),
-	__P4MASK(fpso, 1),
-	__P4MASK(poao, 2),
-	__P4MASK(poau, 3),
-	__P4MASK(prea, 4),
-	NULLMASK
-};
-
-static const struct pmc_masks p4_mask_machclr[] = { /* machine clear */
-	__P4MASK(clear, 0),
-	__P4MASK(moclear, 2),
-	__P4MASK(smclear, 3),
-	NULLMASK
-};
-
-/* P4 event parser */
 static int
-p4_allocate_pmc(enum pmc_event pe, char *ctrspec,
+ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
     struct pmc_op_pmcallocate *pmc_config)
 {
+	char *e, *p, *q;
+	uint64_t ctl, ctl2, ldlat, fetchlat;
+	u_int ibs_features;
+	u_int regs[4];
 
-	char	*e, *p, *q;
-	int	count, has_tag, has_busreqtype, n;
-	uint32_t cccractivemask;
-	uint64_t evmask;
-	const struct pmc_masks *pm, *pmask;
+	pmc_config->pm_caps |=
+	    (PMC_CAP_SYSTEM | PMC_CAP_EDGE | PMC_CAP_PRECISE);
+	pmc_config->pm_md.pm_ibs.ibs_ctl = 0;
+	pmc_config->pm_md.pm_ibs.ibs_ctl2 = 0;
 
-	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
-	pmc_config->pm_md.pm_p4.pm_p4_cccrconfig =
-	    pmc_config->pm_md.pm_p4.pm_p4_escrconfig = 0;
-
-	pmask   = NULL;
-	evmask  = 0;
-	cccractivemask = 0x3;
-	has_tag = has_busreqtype = 0;
-
-#define	__P4SETMASK(M) do {				\
-	pmask = p4_mask_##M;				\
-} while (0)
-
+	/* setup parsing tables */
 	switch (pe) {
-	case PMC_EV_P4_TC_DELIVER_MODE:
-		__P4SETMASK(tcdm);
+	case PMC_EV_IBS_FETCH:
+		pmc_config->pm_md.pm_ibs.ibs_type = IBS_PMC_FETCH;
 		break;
-	case PMC_EV_P4_BPU_FETCH_REQUEST:
-		__P4SETMASK(bfr);
-		break;
-	case PMC_EV_P4_ITLB_REFERENCE:
-		__P4SETMASK(ir);
-		break;
-	case PMC_EV_P4_MEMORY_CANCEL:
-		__P4SETMASK(memcan);
-		break;
-	case PMC_EV_P4_MEMORY_COMPLETE:
-		__P4SETMASK(memcomp);
-		break;
-	case PMC_EV_P4_LOAD_PORT_REPLAY:
-		__P4SETMASK(lpr);
-		break;
-	case PMC_EV_P4_STORE_PORT_REPLAY:
-		__P4SETMASK(spr);
-		break;
-	case PMC_EV_P4_MOB_LOAD_REPLAY:
-		__P4SETMASK(mlr);
-		break;
-	case PMC_EV_P4_PAGE_WALK_TYPE:
-		__P4SETMASK(pwt);
-		break;
-	case PMC_EV_P4_BSQ_CACHE_REFERENCE:
-		__P4SETMASK(bcr);
-		break;
-	case PMC_EV_P4_IOQ_ALLOCATION:
-		__P4SETMASK(ia);
-		has_busreqtype = 1;
-		break;
-	case PMC_EV_P4_IOQ_ACTIVE_ENTRIES:
-		__P4SETMASK(iae);
-		has_busreqtype = 1;
-		break;
-	case PMC_EV_P4_FSB_DATA_ACTIVITY:
-		__P4SETMASK(fda);
-		break;
-	case PMC_EV_P4_BSQ_ALLOCATION:
-		__P4SETMASK(ba);
-		break;
-	case PMC_EV_P4_SSE_INPUT_ASSIST:
-		__P4SETMASK(sia);
-		break;
-	case PMC_EV_P4_PACKED_SP_UOP:
-		__P4SETMASK(psu);
-		break;
-	case PMC_EV_P4_PACKED_DP_UOP:
-		__P4SETMASK(pdu);
-		break;
-	case PMC_EV_P4_SCALAR_SP_UOP:
-		__P4SETMASK(ssu);
-		break;
-	case PMC_EV_P4_SCALAR_DP_UOP:
-		__P4SETMASK(sdu);
-		break;
-	case PMC_EV_P4_64BIT_MMX_UOP:
-		__P4SETMASK(64bmu);
-		break;
-	case PMC_EV_P4_128BIT_MMX_UOP:
-		__P4SETMASK(128bmu);
-		break;
-	case PMC_EV_P4_X87_FP_UOP:
-		__P4SETMASK(xfu);
-		break;
-	case PMC_EV_P4_X87_SIMD_MOVES_UOP:
-		__P4SETMASK(xsmu);
-		break;
-	case PMC_EV_P4_GLOBAL_POWER_EVENTS:
-		__P4SETMASK(gpe);
-		break;
-	case PMC_EV_P4_TC_MS_XFER:
-		__P4SETMASK(tmx);
-		break;
-	case PMC_EV_P4_UOP_QUEUE_WRITES:
-		__P4SETMASK(uqw);
-		break;
-	case PMC_EV_P4_RETIRED_MISPRED_BRANCH_TYPE:
-		__P4SETMASK(rmbt);
-		break;
-	case PMC_EV_P4_RETIRED_BRANCH_TYPE:
-		__P4SETMASK(rbt);
-		break;
-	case PMC_EV_P4_RESOURCE_STALL:
-		__P4SETMASK(rs);
-		break;
-	case PMC_EV_P4_WC_BUFFER:
-		__P4SETMASK(wb);
-		break;
-	case PMC_EV_P4_BSQ_ACTIVE_ENTRIES:
-	case PMC_EV_P4_B2B_CYCLES:
-	case PMC_EV_P4_BNR:
-	case PMC_EV_P4_SNOOP:
-	case PMC_EV_P4_RESPONSE:
-		break;
-	case PMC_EV_P4_FRONT_END_EVENT:
-		__P4SETMASK(fee);
-		break;
-	case PMC_EV_P4_EXECUTION_EVENT:
-		__P4SETMASK(ee);
-		break;
-	case PMC_EV_P4_REPLAY_EVENT:
-		__P4SETMASK(re);
-		break;
-	case PMC_EV_P4_INSTR_RETIRED:
-		__P4SETMASK(insret);
-		break;
-	case PMC_EV_P4_UOPS_RETIRED:
-		__P4SETMASK(ur);
-		break;
-	case PMC_EV_P4_UOP_TYPE:
-		__P4SETMASK(ut);
-		break;
-	case PMC_EV_P4_BRANCH_RETIRED:
-		__P4SETMASK(br);
-		break;
-	case PMC_EV_P4_MISPRED_BRANCH_RETIRED:
-		__P4SETMASK(mbr);
-		break;
-	case PMC_EV_P4_X87_ASSIST:
-		__P4SETMASK(xa);
-		break;
-	case PMC_EV_P4_MACHINE_CLEAR:
-		__P4SETMASK(machclr);
+	case PMC_EV_IBS_OP:
+		pmc_config->pm_md.pm_ibs.ibs_type = IBS_PMC_OP;
 		break;
 	default:
 		return (-1);
 	}
 
-	/* process additional flags */
-	while ((p = strsep(&ctrspec, ",")) != NULL) {
-		if (KWPREFIXMATCH(p, P4_KW_ACTIVE)) {
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-
-			if (strcasecmp(q, P4_KW_ACTIVE_NONE) == 0)
-				cccractivemask = 0x0;
-			else if (strcasecmp(q, P4_KW_ACTIVE_SINGLE) == 0)
-				cccractivemask = 0x1;
-			else if (strcasecmp(q, P4_KW_ACTIVE_BOTH) == 0)
-				cccractivemask = 0x2;
-			else if (strcasecmp(q, P4_KW_ACTIVE_ANY) == 0)
-				cccractivemask = 0x3;
-			else
-				return (-1);
-
-		} else if (KWPREFIXMATCH(p, P4_KW_BUSREQTYPE)) {
-			if (has_busreqtype == 0)
-				return (-1);
-
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-
-			count = strtol(q, &e, 0);
-			if (e == q || *e != '\0')
-				return (-1);
-			evmask = (evmask & ~0x1F) | (count & 0x1F);
-		} else if (KWMATCH(p, P4_KW_CASCADE))
-			pmc_config->pm_caps |= PMC_CAP_CASCADE;
-		else if (KWMATCH(p, P4_KW_EDGE))
-			pmc_config->pm_caps |= PMC_CAP_EDGE;
-		else if (KWMATCH(p, P4_KW_INV))
-			pmc_config->pm_caps |= PMC_CAP_INVERT;
-		else if (KWPREFIXMATCH(p, P4_KW_MASK "=")) {
-			if ((n = pmc_parse_mask(pmask, p, &evmask)) < 0)
-				return (-1);
-			pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
-		} else if (KWMATCH(p, P4_KW_OS))
-			pmc_config->pm_caps |= PMC_CAP_SYSTEM;
-		else if (KWMATCH(p, P4_KW_PRECISE))
-			pmc_config->pm_caps |= PMC_CAP_PRECISE;
-		else if (KWPREFIXMATCH(p, P4_KW_TAG "=")) {
-			if (has_tag == 0)
-				return (-1);
-
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-
-			count = strtol(q, &e, 0);
-			if (e == q || *e != '\0')
-				return (-1);
-
-			pmc_config->pm_caps |= PMC_CAP_TAGGING;
-			pmc_config->pm_md.pm_p4.pm_p4_escrconfig |=
-			    P4_ESCR_TO_TAG_VALUE(count);
-		} else if (KWPREFIXMATCH(p, P4_KW_THRESHOLD "=")) {
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-
-			count = strtol(q, &e, 0);
-			if (e == q || *e != '\0')
-				return (-1);
-
-			pmc_config->pm_caps |= PMC_CAP_THRESHOLD;
-			pmc_config->pm_md.pm_p4.pm_p4_cccrconfig &=
-			    ~P4_CCCR_THRESHOLD_MASK;
-			pmc_config->pm_md.pm_p4.pm_p4_cccrconfig |=
-			    P4_CCCR_TO_THRESHOLD(count);
-		} else if (KWMATCH(p, P4_KW_USR))
-			pmc_config->pm_caps |= PMC_CAP_USER;
-		else
-			return (-1);
+	/* IBS only supports sampling mode */
+	if (!PMC_IS_SAMPLING_MODE(pmc_config->pm_mode)) {
+		return (-1);
 	}
 
-	/* other post processing */
-	if (pe == PMC_EV_P4_IOQ_ALLOCATION ||
-	    pe == PMC_EV_P4_FSB_DATA_ACTIVITY ||
-	    pe == PMC_EV_P4_BSQ_ALLOCATION)
-		pmc_config->pm_caps |= PMC_CAP_EDGE;
-
-	/* fill in thread activity mask */
-	pmc_config->pm_md.pm_p4.pm_p4_cccrconfig |=
-	    P4_CCCR_TO_ACTIVE_THREAD(cccractivemask);
-
-	if (evmask)
-		pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
-
-	switch (pe) {
-	case PMC_EV_P4_FSB_DATA_ACTIVITY:
-		if ((evmask & 0x06) == 0x06 ||
-		    (evmask & 0x18) == 0x18)
-			return (-1); /* can't have own+other bits together */
-		if (evmask == 0) /* default:drdy-{drv,own}+dbsy{drv,own} */
-			evmask = 0x1D;
-		break;
-	case PMC_EV_P4_MACHINE_CLEAR:
-		/* only one bit is allowed to be set */
-		if ((evmask & (evmask - 1)) != 0)
-			return (-1);
-		if (evmask == 0) {
-			evmask = 0x1;	/* 'CLEAR' */
-			pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
-		}
-		break;
-	default:
-		if (evmask == 0 && pmask) {
-			for (pm = pmask; pm->pm_name; pm++)
-				evmask |= pm->pm_value;
-			pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
-		}
+	/* Read the ibs feature flags */
+	ibs_features = 0;
+	do_cpuid(0x80000000, regs);
+	if (regs[0] >= CPUID_IBSID) {
+		do_cpuid(CPUID_IBSID, regs);
+		ibs_features = regs[0];
 	}
 
-	pmc_config->pm_md.pm_p4.pm_p4_escrconfig =
-	    P4_ESCR_TO_EVENT_MASK(evmask);
+	/* parse parameters */
+	ctl = 0;
+	ctl2 = 0;
+	if (pe == PMC_EV_IBS_FETCH) {
+		while ((p = strsep(&ctrspec, ",")) != NULL) {
+			if (KWMATCH(p, "l3miss")) {
+				if ((ibs_features & CPUID_IBSID_ZEN4IBSEXTENSIONS) == 0)
+					return (-1);
+
+				ctl |= IBS_FETCH_CTL_L3MISSONLY;
+			} else if (KWMATCH(p, "randomize")) {
+				ctl |= IBS_FETCH_CTL_RANDOMIZE;
+			} else if (KWPREFIXMATCH(p, "fetchlat=")) {
+				if ((ibs_features & CPUID_IBSID_FETCHLATFILTERING) == 0)
+					return (-1);
+
+				q = strchr(p, '=');
+				if (*++q == '\0')
+					return (-1);
+
+				fetchlat = strtoull(q, &e, 0);
+				if (e == q || *e != '\0')
+					return (-1);
+
+				if (fetchlat < IBS_FETCH_CTL2_LAT_MIN ||
+				    fetchlat > IBS_FETCH_CTL2_LAT_MAX)
+					return (-1);
+				if ((fetchlat % IBS_FETCH_CTL2_LAT_STEP) != 0)
+					return (-1);
+
+				/* clear prior threshold */
+				ctl2 &= ~IBS_FETCH_CTL2_LATFILTERMASK;
+				ctl2 |= IBS_FETCH_CTL2_LAT_TO_CTL(fetchlat);
+			} else if (KWMATCH(p, "usr")) {
+				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0)
+					return (-1);
+
+				pmc_config->pm_caps |= PMC_CAP_USER;
+			} else if (KWMATCH(p, "os")) {
+				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0)
+					return (-1);
+
+				pmc_config->pm_caps |= PMC_CAP_SYSTEM;
+			} else {
+				return (-1);
+			}
+		}
+
+		if (pmc_config->pm_count < IBS_FETCH_MIN_RATE ||
+		    pmc_config->pm_count > IBS_FETCH_MAX_RATE)
+			return (-1);
+
+		ctl |= IBS_FETCH_INTERVAL_TO_CTL(pmc_config->pm_count);
+	} else {
+		while ((p = strsep(&ctrspec, ",")) != NULL) {
+			if (KWMATCH(p, "l3miss")) {
+				ctl |= IBS_OP_CTL_L3MISSONLY;
+			} else if (KWPREFIXMATCH(p, "ldlat=")) {
+				if ((ibs_features & CPUID_IBSID_IBSLOADLATENCYFILT) == 0)
+					return (-1);
+
+				q = strchr(p, '=');
+				if (*++q == '\0') /* skip '=' */
+					return (-1);
+
+				ldlat = strtoull(q, &e, 0);
+				if (e == q || *e != '\0')
+					return (-1);
+
+				/*
+				 * IBS load latency filtering requires the
+				 * latency to be a multiple of 128 and between
+				 * 128 and 2048.  The latency is stored in the
+				 * IbsOpLatThrsh field, which only contains
+				 * four bits so the processor computes
+				 * (IbsOpLatThrsh+1)*128 as the value.
+				 *
+				 * AMD PPR Vol 1 for AMD Family 1Ah Model 02h
+				 * C1 (57238) 2026-03-06 Revision 0.49.
+				 */
+				if (ldlat < 128 || ldlat > 2048)
+					return (-1);
+
+				/* clear prior ldlat threshold */
+				ctl &= ~IBS_OP_CTL_LDLATTRSHMASK;
+				ctl |= IBS_OP_CTL_LDLAT_TO_CTL(ldlat);
+				ctl |= IBS_OP_CTL_L3MISSONLY | IBS_OP_CTL_LATFLTEN;
+			} else if (KWMATCH(p, "opcount")) {
+				if ((ibs_features & CPUID_IBSID_OPCNT) == 0)
+					return (-1);
+
+				ctl |= IBS_OP_CTL_COUNTERCONTROL;
+			} else if (KWMATCH(p, "usr")) {
+				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0)
+					return (-1);
+
+				pmc_config->pm_caps |= PMC_CAP_USER;
+			} else if (KWMATCH(p, "os")) {
+				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0)
+					return (-1);
+
+				pmc_config->pm_caps |= PMC_CAP_SYSTEM;
+			} else if (KWMATCH(p, "streamstore")) {
+				if ((ibs_features & CPUID_IBSID_STRMSTANDRMTSOCKET) == 0)
+					return (-1);
+
+				ctl2 |= IBS_OP_CTL2_STRMSTFILTER;
+			} else {
+				return (-1);
+			}
+		}
+
+		if (pmc_config->pm_count < IBS_OP_MIN_RATE ||
+		    pmc_config->pm_count > IBS_OP_MAX_RATE)
+			return (-1);
+
+		if (((ibs_features & CPUID_IBSID_OPCNTEXT) == 0) &&
+		    (pmc_config->pm_count > IBS_OP_MAX_RATE_PREEXT))
+			return (-1);
+
+		ctl |= IBS_OP_INTERVAL_TO_CTL(pmc_config->pm_count);
+	}
+
+	pmc_config->pm_md.pm_ibs.ibs_ctl |= ctl;
+	pmc_config->pm_md.pm_ibs.ibs_ctl2 |= ctl2;
 
 	return (0);
 }
 
-#endif
-
-#if defined(__i386__)
-
-/*
- * Pentium style PMCs
- */
-
-static struct pmc_event_alias p5_aliases[] = {
-	EV_ALIAS("branches",		"p5-taken-branches"),
-	EV_ALIAS("cycles",		"tsc"),
-	EV_ALIAS("dc-misses",		"p5-data-read-miss-or-write-miss"),
-	EV_ALIAS("ic-misses",		"p5-code-cache-miss"),
-	EV_ALIAS("instructions",	"p5-instructions-executed"),
-	EV_ALIAS("interrupts",		"p5-hardware-interrupts"),
-	EV_ALIAS("unhalted-cycles",
-	    "p5-number-of-cycles-not-in-halt-state"),
-	EV_ALIAS(NULL, NULL)
-};
-
-static int
-p5_allocate_pmc(enum pmc_event pe, char *ctrspec,
-    struct pmc_op_pmcallocate *pmc_config)
-{
-	return (-1 || pe || ctrspec || pmc_config); /* shut up gcc */
-}
-
-/*
- * Pentium Pro style PMCs.  These PMCs are found in Pentium II, Pentium III,
- * and Pentium M CPUs.
- */
-
-static struct pmc_event_alias p6_aliases[] = {
-	EV_ALIAS("branches",		"p6-br-inst-retired"),
-	EV_ALIAS("branch-mispredicts",	"p6-br-miss-pred-retired"),
-	EV_ALIAS("cycles",		"tsc"),
-	EV_ALIAS("dc-misses",		"p6-dcu-lines-in"),
-	EV_ALIAS("ic-misses",		"p6-ifu-fetch-miss"),
-	EV_ALIAS("instructions",	"p6-inst-retired"),
-	EV_ALIAS("interrupts",		"p6-hw-int-rx"),
-	EV_ALIAS("unhalted-cycles",	"p6-cpu-clk-unhalted"),
-	EV_ALIAS(NULL, NULL)
-};
-
-#define	P6_KW_CMASK	"cmask"
-#define	P6_KW_EDGE	"edge"
-#define	P6_KW_INV	"inv"
-#define	P6_KW_OS	"os"
-#define	P6_KW_UMASK	"umask"
-#define	P6_KW_USR	"usr"
-
-static struct pmc_masks p6_mask_mesi[] = {
-	PMCMASK(m,	0x01),
-	PMCMASK(e,	0x02),
-	PMCMASK(s,	0x04),
-	PMCMASK(i,	0x08),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_mesihw[] = {
-	PMCMASK(m,	0x01),
-	PMCMASK(e,	0x02),
-	PMCMASK(s,	0x04),
-	PMCMASK(i,	0x08),
-	PMCMASK(nonhw,	0x00),
-	PMCMASK(hw,	0x10),
-	PMCMASK(both,	0x30),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_hw[] = {
-	PMCMASK(nonhw,	0x00),
-	PMCMASK(hw,	0x10),
-	PMCMASK(both,	0x30),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_any[] = {
-	PMCMASK(self,	0x00),
-	PMCMASK(any,	0x20),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_ekp[] = {
-	PMCMASK(nta,	0x00),
-	PMCMASK(t1,	0x01),
-	PMCMASK(t2,	0x02),
-	PMCMASK(wos,	0x03),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_pps[] = {
-	PMCMASK(packed-and-scalar, 0x00),
-	PMCMASK(scalar,	0x01),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_mite[] = {
-	PMCMASK(packed-multiply,	 0x01),
-	PMCMASK(packed-shift,		0x02),
-	PMCMASK(pack,			0x04),
-	PMCMASK(unpack,			0x08),
-	PMCMASK(packed-logical,		0x10),
-	PMCMASK(packed-arithmetic,	0x20),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_fmt[] = {
-	PMCMASK(mmxtofp,	0x00),
-	PMCMASK(fptommx,	0x01),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_sr[] = {
-	PMCMASK(es,	0x01),
-	PMCMASK(ds,	0x02),
-	PMCMASK(fs,	0x04),
-	PMCMASK(gs,	0x08),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_eet[] = {
-	PMCMASK(all,	0x00),
-	PMCMASK(freq,	0x02),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_efur[] = {
-	PMCMASK(all,	0x00),
-	PMCMASK(loadop,	0x01),
-	PMCMASK(stdsta,	0x02),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_essir[] = {
-	PMCMASK(sse-packed-single,	0x00),
-	PMCMASK(sse-packed-single-scalar-single, 0x01),
-	PMCMASK(sse2-packed-double,	0x02),
-	PMCMASK(sse2-scalar-double,	0x03),
-	NULLMASK
-};
-
-static struct pmc_masks p6_mask_esscir[] = {
-	PMCMASK(sse-packed-single,	0x00),
-	PMCMASK(sse-scalar-single,	0x01),
-	PMCMASK(sse2-packed-double,	0x02),
-	PMCMASK(sse2-scalar-double,	0x03),
-	NULLMASK
-};
-
-/* P6 event parser */
-static int
-p6_allocate_pmc(enum pmc_event pe, char *ctrspec,
-    struct pmc_op_pmcallocate *pmc_config)
-{
-	char *e, *p, *q;
-	uint64_t evmask;
-	int count, n;
-	const struct pmc_masks *pm, *pmask;
-
-	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
-	pmc_config->pm_md.pm_ppro.pm_ppro_config = 0;
-
-	evmask = 0;
-
-#define	P6MASKSET(M)	pmask = p6_mask_ ## M
-
-	switch(pe) {
-	case PMC_EV_P6_L2_IFETCH:	P6MASKSET(mesi); break;
-	case PMC_EV_P6_L2_LD:		P6MASKSET(mesi); break;
-	case PMC_EV_P6_L2_ST:		P6MASKSET(mesi); break;
-	case PMC_EV_P6_L2_RQSTS:	P6MASKSET(mesi); break;
-	case PMC_EV_P6_BUS_DRDY_CLOCKS:
-	case PMC_EV_P6_BUS_LOCK_CLOCKS:
-	case PMC_EV_P6_BUS_TRAN_BRD:
-	case PMC_EV_P6_BUS_TRAN_RFO:
-	case PMC_EV_P6_BUS_TRANS_WB:
-	case PMC_EV_P6_BUS_TRAN_IFETCH:
-	case PMC_EV_P6_BUS_TRAN_INVAL:
-	case PMC_EV_P6_BUS_TRAN_PWR:
-	case PMC_EV_P6_BUS_TRANS_P:
-	case PMC_EV_P6_BUS_TRANS_IO:
-	case PMC_EV_P6_BUS_TRAN_DEF:
-	case PMC_EV_P6_BUS_TRAN_BURST:
-	case PMC_EV_P6_BUS_TRAN_ANY:
-	case PMC_EV_P6_BUS_TRAN_MEM:
-		P6MASKSET(any);	break;
-	case PMC_EV_P6_EMON_KNI_PREF_DISPATCHED:
-	case PMC_EV_P6_EMON_KNI_PREF_MISS:
-		P6MASKSET(ekp); break;
-	case PMC_EV_P6_EMON_KNI_INST_RETIRED:
-	case PMC_EV_P6_EMON_KNI_COMP_INST_RET:
-		P6MASKSET(pps);	break;
-	case PMC_EV_P6_MMX_INSTR_TYPE_EXEC:
-		P6MASKSET(mite); break;
-	case PMC_EV_P6_FP_MMX_TRANS:
-		P6MASKSET(fmt);	break;
-	case PMC_EV_P6_SEG_RENAME_STALLS:
-	case PMC_EV_P6_SEG_REG_RENAMES:
-		P6MASKSET(sr);	break;
-	case PMC_EV_P6_EMON_EST_TRANS:
-		P6MASKSET(eet);	break;
-	case PMC_EV_P6_EMON_FUSED_UOPS_RET:
-		P6MASKSET(efur); break;
-	case PMC_EV_P6_EMON_SSE_SSE2_INST_RETIRED:
-		P6MASKSET(essir); break;
-	case PMC_EV_P6_EMON_SSE_SSE2_COMP_INST_RETIRED:
-		P6MASKSET(esscir); break;
-	default:
-		pmask = NULL;
-		break;
-	}
-
-	/* Pentium M PMCs have a few events with different semantics */
-	if (cpu_info.pm_cputype == PMC_CPU_INTEL_PM) {
-		if (pe == PMC_EV_P6_L2_LD ||
-		    pe == PMC_EV_P6_L2_LINES_IN ||
-		    pe == PMC_EV_P6_L2_LINES_OUT)
-			P6MASKSET(mesihw);
-		else if (pe == PMC_EV_P6_L2_M_LINES_OUTM)
-			P6MASKSET(hw);
-	}
-
-	/* Parse additional modifiers if present */
-	while ((p = strsep(&ctrspec, ",")) != NULL) {
-		if (KWPREFIXMATCH(p, P6_KW_CMASK "=")) {
-			q = strchr(p, '=');
-			if (*++q == '\0') /* skip '=' */
-				return (-1);
-			count = strtol(q, &e, 0);
-			if (e == q || *e != '\0')
-				return (-1);
-			pmc_config->pm_caps |= PMC_CAP_THRESHOLD;
-			pmc_config->pm_md.pm_ppro.pm_ppro_config |=
-			    P6_EVSEL_TO_CMASK(count);
-		} else if (KWMATCH(p, P6_KW_EDGE)) {
-			pmc_config->pm_caps |= PMC_CAP_EDGE;
-		} else if (KWMATCH(p, P6_KW_INV)) {
-			pmc_config->pm_caps |= PMC_CAP_INVERT;
-		} else if (KWMATCH(p, P6_KW_OS)) {
-			pmc_config->pm_caps |= PMC_CAP_SYSTEM;
-		} else if (KWPREFIXMATCH(p, P6_KW_UMASK "=")) {
-			evmask = 0;
-			if ((n = pmc_parse_mask(pmask, p, &evmask)) < 0)
-				return (-1);
-			if ((pe == PMC_EV_P6_BUS_DRDY_CLOCKS ||
-			     pe == PMC_EV_P6_BUS_LOCK_CLOCKS ||
-			     pe == PMC_EV_P6_BUS_TRAN_BRD ||
-			     pe == PMC_EV_P6_BUS_TRAN_RFO ||
-			     pe == PMC_EV_P6_BUS_TRAN_IFETCH ||
-			     pe == PMC_EV_P6_BUS_TRAN_INVAL ||
-			     pe == PMC_EV_P6_BUS_TRAN_PWR ||
-			     pe == PMC_EV_P6_BUS_TRAN_DEF ||
-			     pe == PMC_EV_P6_BUS_TRAN_BURST ||
-			     pe == PMC_EV_P6_BUS_TRAN_ANY ||
-			     pe == PMC_EV_P6_BUS_TRAN_MEM ||
-			     pe == PMC_EV_P6_BUS_TRANS_IO ||
-			     pe == PMC_EV_P6_BUS_TRANS_P ||
-			     pe == PMC_EV_P6_BUS_TRANS_WB ||
-			     pe == PMC_EV_P6_EMON_EST_TRANS ||
-			     pe == PMC_EV_P6_EMON_FUSED_UOPS_RET ||
-			     pe == PMC_EV_P6_EMON_KNI_COMP_INST_RET ||
-			     pe == PMC_EV_P6_EMON_KNI_INST_RETIRED ||
-			     pe == PMC_EV_P6_EMON_KNI_PREF_DISPATCHED ||
-			     pe == PMC_EV_P6_EMON_KNI_PREF_MISS ||
-			     pe == PMC_EV_P6_EMON_SSE_SSE2_COMP_INST_RETIRED ||
-			     pe == PMC_EV_P6_EMON_SSE_SSE2_INST_RETIRED ||
-			     pe == PMC_EV_P6_FP_MMX_TRANS)
-			    && (n > 1))	/* Only one mask keyword is allowed. */
-				return (-1);
-			pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
-		} else if (KWMATCH(p, P6_KW_USR)) {
-			pmc_config->pm_caps |= PMC_CAP_USER;
-		} else
-			return (-1);
-	}
-
-	/* post processing */
-	switch (pe) {
-
-		/*
-		 * The following events default to an evmask of 0
-		 */
-
-		/* default => 'self' */
-	case PMC_EV_P6_BUS_DRDY_CLOCKS:
-	case PMC_EV_P6_BUS_LOCK_CLOCKS:
-	case PMC_EV_P6_BUS_TRAN_BRD:
-	case PMC_EV_P6_BUS_TRAN_RFO:
-	case PMC_EV_P6_BUS_TRANS_WB:
-	case PMC_EV_P6_BUS_TRAN_IFETCH:
-	case PMC_EV_P6_BUS_TRAN_INVAL:
-	case PMC_EV_P6_BUS_TRAN_PWR:
-	case PMC_EV_P6_BUS_TRANS_P:
-	case PMC_EV_P6_BUS_TRANS_IO:
-	case PMC_EV_P6_BUS_TRAN_DEF:
-	case PMC_EV_P6_BUS_TRAN_BURST:
-	case PMC_EV_P6_BUS_TRAN_ANY:
-	case PMC_EV_P6_BUS_TRAN_MEM:
-
-		/* default => 'nta' */
-	case PMC_EV_P6_EMON_KNI_PREF_DISPATCHED:
-	case PMC_EV_P6_EMON_KNI_PREF_MISS:
-
-		/* default => 'packed and scalar' */
-	case PMC_EV_P6_EMON_KNI_INST_RETIRED:
-	case PMC_EV_P6_EMON_KNI_COMP_INST_RET:
-
-		/* default => 'mmx to fp transitions' */
-	case PMC_EV_P6_FP_MMX_TRANS:
-
-		/* default => 'SSE Packed Single' */
-	case PMC_EV_P6_EMON_SSE_SSE2_INST_RETIRED:
-	case PMC_EV_P6_EMON_SSE_SSE2_COMP_INST_RETIRED:
-
-		/* default => 'all fused micro-ops' */
-	case PMC_EV_P6_EMON_FUSED_UOPS_RET:
-
-		/* default => 'all transitions' */
-	case PMC_EV_P6_EMON_EST_TRANS:
-		break;
-
-	case PMC_EV_P6_MMX_UOPS_EXEC:
-		evmask = 0x0F;		/* only value allowed */
-		break;
-
-	default:
-		/*
-		 * For all other events, set the default event mask
-		 * to a logical OR of all the allowed event mask bits.
-		 */
-		if (evmask == 0 && pmask) {
-			for (pm = pmask; pm->pm_name; pm++)
-				evmask |= pm->pm_value;
-			pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
-		}
-
-		break;
-	}
-
-	if (pmc_config->pm_caps & PMC_CAP_QUALIFIER)
-		pmc_config->pm_md.pm_ppro.pm_ppro_config |=
-		    P6_EVSEL_TO_UMASK(evmask);
-
-	return (0);
-}
-
-#endif
-
-#if	defined(__i386__) || defined(__amd64__)
 static int
 tsc_allocate_pmc(enum pmc_event pe, char *ctrspec,
     struct pmc_op_pmcallocate *pmc_config)
@@ -2298,6 +888,38 @@ tsc_allocate_pmc(enum pmc_event pe, char *ctrspec,
 		return (-1);
 
 	pmc_config->pm_md.pm_amd.pm_amd_config = 0;
+	pmc_config->pm_caps |= PMC_CAP_READ;
+
+	return (0);
+}
+
+static int
+rapl_allocate_pmc(enum pmc_event pe, char *ctrspec,
+    struct pmc_op_pmcallocate *pmc_config)
+{
+	if (pe < PMC_EV_RAPL_FIRST || pe > PMC_EV_RAPL_LAST)
+		return (-1);
+
+	/* RAPL events must be unqualified. */
+	if (ctrspec != NULL && *ctrspec != '\0')
+		return (-1);
+
+	pmc_config->pm_caps |= PMC_CAP_READ;
+
+	return (0);
+}
+
+static int
+perf_allocate_pmc(enum pmc_event pe, char *ctrspec,
+    struct pmc_op_pmcallocate *pmc_config)
+{
+	if (pe < PMC_EV_PERF_FIRST || pe > PMC_EV_PERF_LAST)
+		return (-1);
+
+	/* PERF events must be unqualified. */
+	if (ctrspec != NULL && *ctrspec != '\0')
+		return (-1);
+
 	pmc_config->pm_caps |= PMC_CAP_READ;
 
 	return (0);
@@ -2323,18 +945,23 @@ soft_allocate_pmc(enum pmc_event pe, char *ctrspec,
 	return (0);
 }
 
-#if	defined(__XSCALE__)
-
-static struct pmc_event_alias xscale_aliases[] = {
-	EV_ALIAS("branches",		"BRANCH_RETIRED"),
-	EV_ALIAS("branch-mispredicts",	"BRANCH_MISPRED"),
-	EV_ALIAS("dc-misses",		"DC_MISS"),
-	EV_ALIAS("ic-misses",		"IC_MISS"),
-	EV_ALIAS("instructions",	"INSTR_RETIRED"),
+#if	defined(__arm__)
+static struct pmc_event_alias cortex_a8_aliases[] = {
+	EV_ALIAS("dc-misses",		"L1_DCACHE_REFILL"),
+	EV_ALIAS("ic-misses",		"L1_ICACHE_REFILL"),
+	EV_ALIAS("instructions",	"INSTR_EXECUTED"),
 	EV_ALIAS(NULL, NULL)
 };
+
+static struct pmc_event_alias cortex_a9_aliases[] = {
+	EV_ALIAS("dc-misses",		"L1_DCACHE_REFILL"),
+	EV_ALIAS("ic-misses",		"L1_ICACHE_REFILL"),
+	EV_ALIAS("instructions",	"INSTR_EXECUTED"),
+	EV_ALIAS(NULL, NULL)
+};
+
 static int
-xscale_allocate_pmc(enum pmc_event pe, char *ctrspec __unused,
+armv7_allocate_pmc(enum pmc_event pe, char *ctrspec __unused,
     struct pmc_op_pmcallocate *pmc_config __unused)
 {
 	switch (pe) {
@@ -2346,43 +973,175 @@ xscale_allocate_pmc(enum pmc_event pe, char *ctrspec __unused,
 }
 #endif
 
-#if defined(__mips__)
-
-static struct pmc_event_alias mips24k_aliases[] = {
-	EV_ALIAS("instructions",	"INSTR_EXECUTED"),
-	EV_ALIAS("branches",		"BRANCH_COMPLETED"),
-	EV_ALIAS("branch-mispredicts",	"BRANCH_MISPRED"),
+#if	defined(__aarch64__)
+static struct pmc_event_alias cortex_a53_aliases[] = {
+	EV_ALIAS(NULL, NULL)
+};
+static struct pmc_event_alias cortex_a57_aliases[] = {
+	EV_ALIAS(NULL, NULL)
+};
+static struct pmc_event_alias cortex_a76_aliases[] = {
 	EV_ALIAS(NULL, NULL)
 };
 
-#define	MIPS24K_KW_OS		"os"
-#define	MIPS24K_KW_USR		"usr"
-#define	MIPS24K_KW_ANYTHREAD	"anythread"
-
 static int
-mips24k_allocate_pmc(enum pmc_event pe, char *ctrspec __unused,
-		  struct pmc_op_pmcallocate *pmc_config __unused)
+arm64_allocate_pmc(enum pmc_event pe, char *ctrspec,
+    struct pmc_op_pmcallocate *pmc_config)
 {
 	char *p;
 
-	(void) pe;
-
-	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
-	
 	while ((p = strsep(&ctrspec, ",")) != NULL) {
-		if (KWMATCH(p, MIPS24K_KW_OS))
+		if (KWMATCH(p, "os"))
 			pmc_config->pm_caps |= PMC_CAP_SYSTEM;
-		else if (KWMATCH(p, MIPS24K_KW_USR))
+		else if (KWMATCH(p, "usr"))
 			pmc_config->pm_caps |= PMC_CAP_USER;
-		else if (KWMATCH(p, MIPS24K_KW_ANYTHREAD))
-			pmc_config->pm_caps |= (PMC_CAP_USER | PMC_CAP_SYSTEM);
 		else
 			return (-1);
 	}
 
 	return (0);
 }
-#endif /* __mips__ */
+
+static int
+cmn600_pmu_allocate_pmc(enum pmc_event pe, char *ctrspec,
+    struct pmc_op_pmcallocate *pmc_config)
+{
+	uint32_t nodeid, occupancy, xpport, xpchannel;
+	char *e, *p, *q;
+	unsigned int i;
+	char *xpport_names[] = { "East", "West", "North", "South", "devport0",
+	    "devport1" };
+	char *xpchannel_names[] = { "REQ", "RSP", "SNP", "DAT" };
+
+	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
+	pmc_config->pm_caps |= PMC_CAP_SYSTEM;
+	pmc_config->pm_md.pm_cmn600.pma_cmn600_config = 0;
+	/*
+	 * CMN600 extra fields:
+	 * * nodeid - node coordinates x[2-3],y[2-3],p[1],s[2]
+	 * 		width of x and y fields depend on matrix size.
+	 * * occupancy - numeric value to select desired filter.
+	 * * xpport - East, West, North, South, devport0, devport1 (or 0, 1, ..., 5)
+	 * * xpchannel - REQ, RSP, SNP, DAT (or 0, 1, 2, 3)
+	 */
+
+	while ((p = strsep(&ctrspec, ",")) != NULL) {
+		if (KWPREFIXMATCH(p, "nodeid=")) {
+			q = strchr(p, '=');
+			if (*++q == '\0') /* skip '=' */
+				return (-1);
+
+			nodeid = strtol(q, &e, 0);
+			if (e == q || *e != '\0')
+				return (-1);
+
+			pmc_config->pm_md.pm_cmn600.pma_cmn600_nodeid |= nodeid;
+
+		} else if (KWPREFIXMATCH(p, "occupancy=")) {
+			q = strchr(p, '=');
+			if (*++q == '\0') /* skip '=' */
+				return (-1);
+
+			occupancy = strtol(q, &e, 0);
+			if (e == q || *e != '\0')
+				return (-1);
+
+			pmc_config->pm_md.pm_cmn600.pma_cmn600_occupancy = occupancy;
+		} else if (KWPREFIXMATCH(p, "xpport=")) {
+			q = strchr(p, '=');
+			if (*++q == '\0') /* skip '=' */
+				return (-1);
+
+			xpport = strtol(q, &e, 0);
+			if (e == q || *e != '\0') {
+				for (i = 0; i < nitems(xpport_names); i++) {
+					if (strcasecmp(xpport_names[i], q) == 0) {
+						xpport = i;
+						break;
+					}
+				}
+				if (i == nitems(xpport_names))
+					return (-1);
+			}
+
+			pmc_config->pm_md.pm_cmn600.pma_cmn600_config |= xpport << 2;
+		} else if (KWPREFIXMATCH(p, "xpchannel=")) {
+			q = strchr(p, '=');
+			if (*++q == '\0') /* skip '=' */
+				return (-1);
+
+			xpchannel = strtol(q, &e, 0);
+			if (e == q || *e != '\0') {
+				for (i = 0; i < nitems(xpchannel_names); i++) {
+					if (strcasecmp(xpchannel_names[i], q) == 0) {
+						xpchannel = i;
+						break;
+					}
+				}
+				if (i == nitems(xpchannel_names))
+					return (-1);
+			}
+
+			pmc_config->pm_md.pm_cmn600.pma_cmn600_config |= xpchannel << 5;
+		} else
+			return (-1);
+	}
+
+	return (0);
+}
+
+static int
+dmc620_pmu_allocate_pmc(enum pmc_event pe, char *ctrspec,
+    struct pmc_op_pmcallocate *pmc_config)
+{
+	char		*e, *p, *q;
+	uint64_t	match, mask;
+	uint32_t	count;
+
+	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
+	pmc_config->pm_caps |= PMC_CAP_SYSTEM;
+	pmc_config->pm_md.pm_dmc620.pm_dmc620_config = 0;
+
+	while ((p = strsep(&ctrspec, ",")) != NULL) {
+		if (KWPREFIXMATCH(p, "count=")) {
+			q = strchr(p, '=');
+			if (*++q == '\0') /* skip '=' */
+				return (-1);
+
+			count = strtol(q, &e, 0);
+			if (e == q || *e != '\0')
+				return (-1);
+
+			pmc_config->pm_caps |= PMC_CAP_THRESHOLD;
+			pmc_config->pm_md.pm_dmc620.pm_dmc620_config |= count;
+
+		} else if (KWMATCH(p, "inv")) {
+			pmc_config->pm_caps |= PMC_CAP_INVERT;
+		} else if (KWPREFIXMATCH(p, "match=")) {
+			match = strtol(q, &e, 0);
+			if (e == q || *e != '\0')
+				return (-1);
+
+			pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
+			pmc_config->pm_md.pm_dmc620.pm_dmc620_match = match;
+		} else if (KWPREFIXMATCH(p, "mask=")) {
+			q = strchr(p, '=');
+			if (*++q == '\0') /* skip '=' */
+				return (-1);
+
+			mask = strtol(q, &e, 0);
+			if (e == q || *e != '\0')
+				return (-1);
+
+			pmc_config->pm_md.pm_dmc620.pm_dmc620_mask = mask;
+			pmc_config->pm_caps |= PMC_CAP_QUALIFIER;
+		} else
+			return (-1);
+	}
+
+	return (0);
+}
+#endif
 
 #if defined(__powerpc__)
 
@@ -2393,13 +1152,25 @@ static struct pmc_event_alias ppc7450_aliases[] = {
 	EV_ALIAS(NULL, NULL)
 };
 
-#define	PPC7450_KW_OS		"os"
-#define	PPC7450_KW_USR		"usr"
-#define	PPC7450_KW_ANYTHREAD	"anythread"
+static struct pmc_event_alias ppc970_aliases[] = {
+	EV_ALIAS("instructions", "INSTR_COMPLETED"),
+	EV_ALIAS("cycles",       "CYCLES"),
+	EV_ALIAS(NULL, NULL)
+};
+
+static struct pmc_event_alias e500_aliases[] = {
+	EV_ALIAS("instructions", "INSTR_COMPLETED"),
+	EV_ALIAS("cycles",       "CYCLES"),
+	EV_ALIAS(NULL, NULL)
+};
+
+#define	POWERPC_KW_OS		"os"
+#define	POWERPC_KW_USR		"usr"
+#define	POWERPC_KW_ANYTHREAD	"anythread"
 
 static int
-ppc7450_allocate_pmc(enum pmc_event pe, char *ctrspec __unused,
-		  struct pmc_op_pmcallocate *pmc_config __unused)
+powerpc_allocate_pmc(enum pmc_event pe, char *ctrspec __unused,
+		     struct pmc_op_pmcallocate *pmc_config __unused)
 {
 	char *p;
 
@@ -2408,11 +1179,11 @@ ppc7450_allocate_pmc(enum pmc_event pe, char *ctrspec __unused,
 	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
 	
 	while ((p = strsep(&ctrspec, ",")) != NULL) {
-		if (KWMATCH(p, PPC7450_KW_OS))
+		if (KWMATCH(p, POWERPC_KW_OS))
 			pmc_config->pm_caps |= PMC_CAP_SYSTEM;
-		else if (KWMATCH(p, PPC7450_KW_USR))
+		else if (KWMATCH(p, POWERPC_KW_USR))
 			pmc_config->pm_caps |= PMC_CAP_USER;
-		else if (KWMATCH(p, PPC7450_KW_ANYTHREAD))
+		else if (KWMATCH(p, POWERPC_KW_ANYTHREAD))
 			pmc_config->pm_caps |= (PMC_CAP_USER | PMC_CAP_SYSTEM);
 		else
 			return (-1);
@@ -2420,6 +1191,7 @@ ppc7450_allocate_pmc(enum pmc_event pe, char *ctrspec __unused,
 
 	return (0);
 }
+
 #endif /* __powerpc__ */
 
 
@@ -2481,24 +1253,14 @@ pmc_match_event_class(const char *name,
 	return (NULL);
 }
 
-static int
-pmc_mdep_is_compatible_class(enum pmc_class pc)
-{
-	size_t n;
-
-	for (n = 0; n < pmc_mdep_class_list_size; n++)
-		if (pmc_mdep_class_list[n] == pc)
-			return (1);
-	return (0);
-}
-
 /*
  * API entry points
  */
 
 int
 pmc_allocate(const char *ctrspec, enum pmc_mode mode,
-    uint32_t flags, int cpu, pmc_id_t *pmcid)
+    uint32_t flags, int cpu, pmc_id_t *pmcid,
+    uint64_t count)
 {
 	size_t n;
 	int retval;
@@ -2517,6 +1279,30 @@ pmc_allocate(const char *ctrspec, enum pmc_mode mode,
 		errno = EINVAL;
 		goto out;
 	}
+	bzero(&pmc_config, sizeof(pmc_config));
+	pmc_config.pm_cpu   = cpu;
+	pmc_config.pm_mode  = mode;
+	pmc_config.pm_flags = flags;
+	pmc_config.pm_count = count;
+	if (PMC_IS_SAMPLING_MODE(mode))
+		pmc_config.pm_caps |= PMC_CAP_INTERRUPT;
+
+	/*
+	 * Try to pull the raw event ID directly from the pmu-events table. If
+	 * this is unsupported on the platform, or the event is not found,
+	 * continue with searching the regular event tables.
+	 */
+	r = spec_copy = strdup(ctrspec);
+	ctrname = strsep(&r, ",");
+	if (pmc_pmu_enabled()) {
+		errno = pmc_pmu_pmcallocate(ctrname, &pmc_config);
+		if (errno == 0)
+			goto found;
+		if (errno == EOPNOTSUPP)
+			goto out;
+	}
+	free(spec_copy);
+	spec_copy = NULL;
 
 	/* replace an event alias with the canonical event specifier */
 	if (pmc_mdep_event_aliases)
@@ -2539,9 +1325,8 @@ pmc_allocate(const char *ctrspec, enum pmc_mode mode,
 	ev = NULL;
 	for (n = 0; n < PMC_CLASS_TABLE_SIZE; n++) {
 		pcd = pmc_class_table[n];
-		if (pmc_mdep_is_compatible_class(pcd->pm_evc_class) &&
-		    strncasecmp(ctrname, pcd->pm_evc_name,
-				pcd->pm_evc_name_size) == 0) {
+		if (pcd != NULL && strncasecmp(ctrname, pcd->pm_evc_name,
+		    pcd->pm_evc_name_size) == 0) {
 			if ((ev = pmc_match_event_class(ctrname +
 			    pcd->pm_evc_name_size, pcd)) == NULL) {
 				errno = EINVAL;
@@ -2557,7 +1342,7 @@ pmc_allocate(const char *ctrspec, enum pmc_mode mode,
 	 */
 	for (n = 0; ev == NULL && n < PMC_CLASS_TABLE_SIZE; n++) {
 		pcd = pmc_class_table[n];
-		if (pmc_mdep_is_compatible_class(pcd->pm_evc_class))
+		if (pcd != NULL)
 			ev = pmc_match_event_class(ctrname, pcd);
 	}
 
@@ -2566,29 +1351,20 @@ pmc_allocate(const char *ctrspec, enum pmc_mode mode,
 		goto out;
 	}
 
-	bzero(&pmc_config, sizeof(pmc_config));
 	pmc_config.pm_ev    = ev->pm_ev_code;
 	pmc_config.pm_class = pcd->pm_evc_class;
-	pmc_config.pm_cpu   = cpu;
-	pmc_config.pm_mode  = mode;
-	pmc_config.pm_flags = flags;
-
-	if (PMC_IS_SAMPLING_MODE(mode))
-		pmc_config.pm_caps |= PMC_CAP_INTERRUPT;
 
  	if (pcd->pm_evc_allocate_pmc(ev->pm_ev_code, r, &pmc_config) < 0) {
 		errno = EINVAL;
 		goto out;
 	}
 
-	if (PMC_CALL(PMCALLOCATE, &pmc_config) < 0)
-		goto out;
-
-	*pmcid = pmc_config.pm_pmcid;
-
-	retval = 0;
-
- out:
+found:
+	if (PMC_CALL(PMC_OP_PMCALLOCATE, &pmc_config) == 0) {
+		*pmcid = pmc_config.pm_pmcid;
+		retval = 0;
+	}
+out:
 	if (spec_copy)
 		free(spec_copy);
 
@@ -2603,23 +1379,22 @@ pmc_attach(pmc_id_t pmc, pid_t pid)
 	pmc_attach_args.pm_pmc = pmc;
 	pmc_attach_args.pm_pid = pid;
 
-	return (PMC_CALL(PMCATTACH, &pmc_attach_args));
+	return (PMC_CALL(PMC_OP_PMCATTACH, &pmc_attach_args));
 }
 
 int
 pmc_capabilities(pmc_id_t pmcid, uint32_t *caps)
 {
-	unsigned int i;
-	enum pmc_class cl;
+	struct pmc_op_caps args;
+	int status;
 
-	cl = PMC_ID_TO_CLASS(pmcid);
-	for (i = 0; i < cpu_info.pm_nclass; i++)
-		if (cpu_info.pm_classes[i].pm_class == cl) {
-			*caps = cpu_info.pm_classes[i].pm_caps;
-			return (0);
-		}
-	errno = EINVAL;
-	return (-1);
+	args.pm_pmcid = pmcid;
+	args.pm_caps = 0;
+
+	status = PMC_CALL(PMC_OP_GETCAPS, &args);
+	*caps = args.pm_caps;
+
+	return (status);
 }
 
 int
@@ -2627,8 +1402,9 @@ pmc_configure_logfile(int fd)
 {
 	struct pmc_op_configurelog cla;
 
+	cla.pm_flags = 0;
 	cla.pm_logfd = fd;
-	if (PMC_CALL(CONFIGURELOG, &cla) < 0)
+	if (PMC_CALL(PMC_OP_CONFIGURELOG, &cla) < 0)
 		return (-1);
 	return (0);
 }
@@ -2652,7 +1428,7 @@ pmc_detach(pmc_id_t pmc, pid_t pid)
 
 	pmc_detach_args.pm_pmc = pmc;
 	pmc_detach_args.pm_pid = pid;
-	return (PMC_CALL(PMCDETACH, &pmc_detach_args));
+	return (PMC_CALL(PMC_OP_PMCDETACH, &pmc_detach_args));
 }
 
 int
@@ -2663,7 +1439,7 @@ pmc_disable(int cpu, int pmc)
 	ssa.pm_cpu = cpu;
 	ssa.pm_pmc = pmc;
 	ssa.pm_state = PMC_STATE_DISABLED;
-	return (PMC_CALL(PMCADMIN, &ssa));
+	return (PMC_CALL(PMC_OP_PMCADMIN, &ssa));
 }
 
 int
@@ -2674,7 +1450,7 @@ pmc_enable(int cpu, int pmc)
 	ssa.pm_cpu = cpu;
 	ssa.pm_pmc = pmc;
 	ssa.pm_state = PMC_STATE_FREE;
-	return (PMC_CALL(PMCADMIN, &ssa));
+	return (PMC_CALL(PMC_OP_PMCADMIN, &ssa));
 }
 
 /*
@@ -2700,120 +1476,79 @@ pmc_event_names_of_class(enum pmc_class cl, const char ***eventnames,
 		ev = iaf_event_table;
 		count = PMC_EVENT_TABLE_SIZE(iaf);
 		break;
-	case PMC_CLASS_IAP:
-		/*
-		 * Return the most appropriate set of event name
-		 * spellings for the current CPU.
-		 */
-		switch (cpu_info.pm_cputype) {
-		default:
-		case PMC_CPU_INTEL_ATOM:
-			ev = atom_event_table;
-			count = PMC_EVENT_TABLE_SIZE(atom);
-			break;
-		case PMC_CPU_INTEL_CORE:
-			ev = core_event_table;
-			count = PMC_EVENT_TABLE_SIZE(core);
-			break;
-		case PMC_CPU_INTEL_CORE2:
-		case PMC_CPU_INTEL_CORE2EXTREME:
-			ev = core2_event_table;
-			count = PMC_EVENT_TABLE_SIZE(core2);
-			break;
-		case PMC_CPU_INTEL_COREI7:
-			ev = corei7_event_table;
-			count = PMC_EVENT_TABLE_SIZE(corei7);
-			break;
-		case PMC_CPU_INTEL_HASWELL:
-			ev = haswell_event_table;
-			count = PMC_EVENT_TABLE_SIZE(haswell);
-			break;
-		case PMC_CPU_INTEL_IVYBRIDGE:
-			ev = ivybridge_event_table;
-			count = PMC_EVENT_TABLE_SIZE(ivybridge);
-			break;
-		case PMC_CPU_INTEL_IVYBRIDGE_XEON:
-			ev = ivybridge_xeon_event_table;
-			count = PMC_EVENT_TABLE_SIZE(ivybridge_xeon);
-			break;
-		case PMC_CPU_INTEL_SANDYBRIDGE:
-			ev = sandybridge_event_table;
-			count = PMC_EVENT_TABLE_SIZE(sandybridge);
-			break;
-		case PMC_CPU_INTEL_SANDYBRIDGE_XEON:
-			ev = sandybridge_xeon_event_table;
-			count = PMC_EVENT_TABLE_SIZE(sandybridge_xeon);
-			break;
-		case PMC_CPU_INTEL_WESTMERE:
-			ev = westmere_event_table;
-			count = PMC_EVENT_TABLE_SIZE(westmere);
-			break;
-		}
-		break;
-	case PMC_CLASS_UCF:
-		ev = ucf_event_table;
-		count = PMC_EVENT_TABLE_SIZE(ucf);
-		break;
-	case PMC_CLASS_UCP:
-		/*
-		 * Return the most appropriate set of event name
-		 * spellings for the current CPU.
-		 */
-		switch (cpu_info.pm_cputype) {
-		default:
-		case PMC_CPU_INTEL_COREI7:
-			ev = corei7uc_event_table;
-			count = PMC_EVENT_TABLE_SIZE(corei7uc);
-			break;
-		case PMC_CPU_INTEL_HASWELL:
-			ev = haswelluc_event_table;
-			count = PMC_EVENT_TABLE_SIZE(haswelluc);
-			break;
-		case PMC_CPU_INTEL_SANDYBRIDGE:
-			ev = sandybridgeuc_event_table;
-			count = PMC_EVENT_TABLE_SIZE(sandybridgeuc);
-			break;
-		case PMC_CPU_INTEL_WESTMERE:
-			ev = westmereuc_event_table;
-			count = PMC_EVENT_TABLE_SIZE(westmereuc);
-			break;
-		}
-		break;
 	case PMC_CLASS_TSC:
 		ev = tsc_event_table;
 		count = PMC_EVENT_TABLE_SIZE(tsc);
 		break;
-	case PMC_CLASS_K7:
-		ev = k7_event_table;
-		count = PMC_EVENT_TABLE_SIZE(k7);
+	case PMC_CLASS_RAPL:
+		ev = rapl_event_table;
+		count = PMC_EVENT_TABLE_SIZE(rapl);
+		break;
+	case PMC_CLASS_PERF:
+		ev = perf_event_table;
+		count = PMC_EVENT_TABLE_SIZE(perf);
 		break;
 	case PMC_CLASS_K8:
 		ev = k8_event_table;
 		count = PMC_EVENT_TABLE_SIZE(k8);
 		break;
-	case PMC_CLASS_P4:
-		ev = p4_event_table;
-		count = PMC_EVENT_TABLE_SIZE(p4);
+	case PMC_CLASS_IBS:
+		ev = ibs_event_table;
+		count = PMC_EVENT_TABLE_SIZE(ibs);
 		break;
-	case PMC_CLASS_P5:
-		ev = p5_event_table;
-		count = PMC_EVENT_TABLE_SIZE(p5);
+	case PMC_CLASS_ARMV7:
+		switch (cpu_info.pm_cputype) {
+		default:
+		case PMC_CPU_ARMV7_CORTEX_A8:
+			ev = cortex_a8_event_table;
+			count = PMC_EVENT_TABLE_SIZE(cortex_a8);
+			break;
+		case PMC_CPU_ARMV7_CORTEX_A9:
+			ev = cortex_a9_event_table;
+			count = PMC_EVENT_TABLE_SIZE(cortex_a9);
+			break;
+		}
 		break;
-	case PMC_CLASS_P6:
-		ev = p6_event_table;
-		count = PMC_EVENT_TABLE_SIZE(p6);
+	case PMC_CLASS_ARMV8:
+		switch (cpu_info.pm_cputype) {
+		default:
+		case PMC_CPU_ARMV8_CORTEX_A53:
+			ev = cortex_a53_event_table;
+			count = PMC_EVENT_TABLE_SIZE(cortex_a53);
+			break;
+		case PMC_CPU_ARMV8_CORTEX_A57:
+			ev = cortex_a57_event_table;
+			count = PMC_EVENT_TABLE_SIZE(cortex_a57);
+			break;
+		case PMC_CPU_ARMV8_CORTEX_A76:
+			ev = cortex_a76_event_table;
+			count = PMC_EVENT_TABLE_SIZE(cortex_a76);
+			break;
+		}
 		break;
-	case PMC_CLASS_XSCALE:
-		ev = xscale_event_table;
-		count = PMC_EVENT_TABLE_SIZE(xscale);
+	case PMC_CLASS_CMN600_PMU:
+		ev = cmn600_pmu_event_table;
+		count = PMC_EVENT_TABLE_SIZE(cmn600_pmu);
 		break;
-	case PMC_CLASS_MIPS24K:
-		ev = mips24k_event_table;
-		count = PMC_EVENT_TABLE_SIZE(mips24k);
+	case PMC_CLASS_DMC620_PMU_CD2:
+		ev = dmc620_pmu_cd2_event_table;
+		count = PMC_EVENT_TABLE_SIZE(dmc620_pmu_cd2);
+		break;
+	case PMC_CLASS_DMC620_PMU_C:
+		ev = dmc620_pmu_c_event_table;
+		count = PMC_EVENT_TABLE_SIZE(dmc620_pmu_c);
 		break;
 	case PMC_CLASS_PPC7450:
 		ev = ppc7450_event_table;
 		count = PMC_EVENT_TABLE_SIZE(ppc7450);
+		break;
+	case PMC_CLASS_PPC970:
+		ev = ppc970_event_table;
+		count = PMC_EVENT_TABLE_SIZE(ppc970);
+		break;
+	case PMC_CLASS_E500:
+		ev = e500_event_table;
+		count = PMC_EVENT_TABLE_SIZE(e500);
 		break;
 	case PMC_CLASS_SOFT:
 		ev = soft_event_table;
@@ -2839,13 +1574,13 @@ pmc_event_names_of_class(enum pmc_class cl, const char ***eventnames,
 int
 pmc_flush_logfile(void)
 {
-	return (PMC_CALL(FLUSHLOG,0));
+	return (PMC_CALL(PMC_OP_FLUSHLOG, 0));
 }
 
 int
 pmc_close_logfile(void)
 {
-	return (PMC_CALL(CLOSELOG,0));
+	return (PMC_CALL(PMC_OP_CLOSELOG, 0));
 }
 
 int
@@ -2853,7 +1588,7 @@ pmc_get_driver_stats(struct pmc_driverstats *ds)
 {
 	struct pmc_op_getdriverstats gms;
 
-	if (PMC_CALL(GETDRIVERSTATS, &gms) < 0)
+	if (PMC_CALL(PMC_OP_GETDRIVERSTATS, &gms) < 0)
 		return (-1);
 
 	/* copy out fields in the current userland<->library interface */
@@ -2874,7 +1609,7 @@ pmc_get_msr(pmc_id_t pmc, uint32_t *msr)
 	struct pmc_op_getmsr gm;
 
 	gm.pm_pmcid = pmc;
-	if (PMC_CALL(PMCGETMSR, &gm) < 0)
+	if (PMC_CALL(PMC_OP_PMCGETMSR, &gm) < 0)
 		return (-1);
 	*msr = gm.pm_msr;
 	return (0);
@@ -2888,10 +1623,6 @@ pmc_init(void)
 	uint32_t abi_version;
 	struct module_stat pmc_modstat;
 	struct pmc_op_getcpuinfo op_cpu_info;
-#if defined(__amd64__) || defined(__i386__)
-	int cpu_has_iaf_counters;
-	unsigned int t;
-#endif
 
 	if (pmc_syscall != -1) /* already inited */
 		return (0);
@@ -2908,39 +1639,38 @@ pmc_init(void)
 
 	/* check the kernel module's ABI against our compiled-in version */
 	abi_version = PMC_VERSION;
-	if (PMC_CALL(GETMODULEVERSION, &abi_version) < 0)
+	if (PMC_CALL(PMC_OP_GETMODULEVERSION, &abi_version) < 0)
 		return (pmc_syscall = -1);
 
-	/* ignore patch & minor numbers for the comparision */
+	/* ignore patch & minor numbers for the comparison */
 	if ((abi_version & 0xFF000000) != (PMC_VERSION & 0xFF000000)) {
 		errno  = EPROGMISMATCH;
 		return (pmc_syscall = -1);
 	}
 
-	if (PMC_CALL(GETCPUINFO, &op_cpu_info) < 0)
+	bzero(&op_cpu_info, sizeof(op_cpu_info));
+	if (PMC_CALL(PMC_OP_GETCPUINFO, &op_cpu_info) < 0)
 		return (pmc_syscall = -1);
 
 	cpu_info.pm_cputype = op_cpu_info.pm_cputype;
 	cpu_info.pm_ncpu    = op_cpu_info.pm_ncpu;
 	cpu_info.pm_npmc    = op_cpu_info.pm_npmc;
 	cpu_info.pm_nclass  = op_cpu_info.pm_nclass;
-	for (n = 0; n < cpu_info.pm_nclass; n++)
-		cpu_info.pm_classes[n] = op_cpu_info.pm_classes[n];
+	for (n = 0; n < op_cpu_info.pm_nclass; n++)
+		memcpy(&cpu_info.pm_classes[n], &op_cpu_info.pm_classes[n],
+		    sizeof(cpu_info.pm_classes[n]));
 
-	pmc_class_table = malloc(PMC_CLASS_TABLE_SIZE *
+	pmc_class_table = calloc(PMC_CLASS_TABLE_SIZE,
 	    sizeof(struct pmc_class_descr *));
 
 	if (pmc_class_table == NULL)
 		return (-1);
 
-	for (n = 0; n < PMC_CLASS_TABLE_SIZE; n++)
-		pmc_class_table[n] = NULL;
-
 	/*
 	 * Get soft events list.
 	 */
 	soft_event_info.pm_class = PMC_CLASS_SOFT;
-	if (PMC_CALL(GETDYNEVENTINFO, &soft_event_info) < 0)
+	if (PMC_CALL(PMC_OP_GETDYNEVENTINFO, &soft_event_info) < 0)
 		return (pmc_syscall = -1);
 
 	/* Map soft events to static list. */
@@ -2959,127 +1689,150 @@ pmc_init(void)
 	 * Fill in the class table.
 	 */
 	n = 0;
-
-	/* Fill soft events information. */
-	pmc_class_table[n++] = &soft_class_table_descr;
+	for (unsigned i = 0; i < PMC_CLASS_TABLE_SIZE; i++) {
+		switch (cpu_info.pm_classes[i].pm_class) {
 #if defined(__amd64__) || defined(__i386__)
-	if (cpu_info.pm_cputype != PMC_CPU_GENERIC)
-		pmc_class_table[n++] = &tsc_class_table_descr;
+		case PMC_CLASS_TSC:
+			pmc_class_table[n++] = &tsc_class_table_descr;
+			break;
 
-	/*
- 	 * Check if this CPU has fixed function counters.
-	 */
-	cpu_has_iaf_counters = 0;
-	for (t = 0; t < cpu_info.pm_nclass; t++)
-		if (cpu_info.pm_classes[t].pm_class == PMC_CLASS_IAF &&
-		    cpu_info.pm_classes[t].pm_num > 0)
-			cpu_has_iaf_counters = 1;
+		case PMC_CLASS_RAPL:
+			pmc_class_table[n++] = &rapl_class_table_descr;
+			break;
+
+		case PMC_CLASS_PERF:
+			pmc_class_table[n++] = &perf_class_table_descr;
+			break;
+
+		case PMC_CLASS_K8:
+			pmc_class_table[n++] = &k8_class_table_descr;
+			break;
+
+		case PMC_CLASS_IBS:
+			pmc_class_table[n++] = &ibs_class_table_descr;
+			break;
 #endif
 
-#define	PMC_MDEP_INIT(C) do {					\
-		pmc_mdep_event_aliases    = C##_aliases;	\
-		pmc_mdep_class_list  = C##_pmc_classes;		\
-		pmc_mdep_class_list_size =			\
-		    PMC_TABLE_SIZE(C##_pmc_classes);		\
-	} while (0)
+		case PMC_CLASS_SOFT:
+			pmc_class_table[n++] = &soft_class_table_descr;
+			break;
 
-#define	PMC_MDEP_INIT_INTEL_V2(C) do {					\
-		PMC_MDEP_INIT(C);					\
-		pmc_class_table[n++] = &iaf_class_table_descr;		\
-		if (!cpu_has_iaf_counters) 				\
-			pmc_mdep_event_aliases =			\
-				C##_aliases_without_iaf;		\
-		pmc_class_table[n] = &C##_class_table_descr;		\
-	} while (0)
+#if defined(__arm__)
+		case PMC_CLASS_ARMV7:
+			switch (cpu_info.pm_cputype) {
+			case PMC_CPU_ARMV7_CORTEX_A8:
+				pmc_class_table[n++] =
+				    &cortex_a8_class_table_descr;
+				break;
+			case PMC_CPU_ARMV7_CORTEX_A9:
+				pmc_class_table[n++] =
+				    &cortex_a9_class_table_descr;
+				break;
+			default:
+				errno = ENXIO;
+				return (pmc_syscall = -1);
+			}
+			break;
+#endif
+
+#if defined(__aarch64__)
+		case PMC_CLASS_ARMV8:
+			switch (cpu_info.pm_cputype) {
+			case PMC_CPU_ARMV8_CORTEX_A53:
+				pmc_class_table[n++] =
+				    &cortex_a53_class_table_descr;
+				break;
+			case PMC_CPU_ARMV8_CORTEX_A57:
+				pmc_class_table[n++] =
+				    &cortex_a57_class_table_descr;
+				break;
+			case PMC_CPU_ARMV8_CORTEX_A76:
+				pmc_class_table[n++] =
+				    &cortex_a76_class_table_descr;
+				break;
+			default:
+				errno = ENXIO;
+				return (pmc_syscall = -1);
+			}
+			break;
+
+		case PMC_CLASS_DMC620_PMU_CD2:
+			pmc_class_table[n++] =
+			    &dmc620_pmu_cd2_class_table_descr;
+			break;
+
+		case PMC_CLASS_DMC620_PMU_C:
+			pmc_class_table[n++] = &dmc620_pmu_c_class_table_descr;
+			break;
+
+		case PMC_CLASS_CMN600_PMU:
+			pmc_class_table[n++] = &cmn600_pmu_class_table_descr;
+			break;
+#endif
+
+#if defined(__powerpc__)
+		case PMC_CLASS_PPC7450:
+			pmc_class_table[n++] = &ppc7450_class_table_descr;
+			break;
+
+		case PMC_CLASS_PPC970:
+			pmc_class_table[n++] = &ppc970_class_table_descr;
+			break;
+
+		case PMC_CLASS_E500:
+			pmc_class_table[n++] = &e500_class_table_descr;
+			break;
+#endif
+
+		default:
+#if defined(DEBUG)
+			printf("pm_class: 0x%x\n",
+			    cpu_info.pm_classes[i].pm_class);
+#endif
+			break;
+		}
+	}
+
+#define	PMC_MDEP_INIT(C) pmc_mdep_event_aliases = C##_aliases
 
 	/* Configure the event name parser. */
 	switch (cpu_info.pm_cputype) {
-#if defined(__i386__)
-	case PMC_CPU_AMD_K7:
-		PMC_MDEP_INIT(k7);
-		pmc_class_table[n] = &k7_class_table_descr;
-		break;
-	case PMC_CPU_INTEL_P5:
-		PMC_MDEP_INIT(p5);
-		pmc_class_table[n]  = &p5_class_table_descr;
-		break;
-	case PMC_CPU_INTEL_P6:		/* P6 ... Pentium M CPUs have */
-	case PMC_CPU_INTEL_PII:		/* similar PMCs. */
-	case PMC_CPU_INTEL_PIII:
-	case PMC_CPU_INTEL_PM:
-		PMC_MDEP_INIT(p6);
-		pmc_class_table[n] = &p6_class_table_descr;
-		break;
-#endif
 #if defined(__amd64__) || defined(__i386__)
 	case PMC_CPU_AMD_K8:
 		PMC_MDEP_INIT(k8);
-		pmc_class_table[n] = &k8_class_table_descr;
-		break;
-	case PMC_CPU_INTEL_ATOM:
-		PMC_MDEP_INIT_INTEL_V2(atom);
-		break;
-	case PMC_CPU_INTEL_CORE:
-		PMC_MDEP_INIT(core);
-		pmc_class_table[n] = &core_class_table_descr;
-		break;
-	case PMC_CPU_INTEL_CORE2:
-	case PMC_CPU_INTEL_CORE2EXTREME:
-		PMC_MDEP_INIT_INTEL_V2(core2);
-		break;
-	case PMC_CPU_INTEL_COREI7:
-		pmc_class_table[n++] = &ucf_class_table_descr;
-		pmc_class_table[n++] = &corei7uc_class_table_descr;
-		PMC_MDEP_INIT_INTEL_V2(corei7);
-		break;
-	case PMC_CPU_INTEL_HASWELL:
-		pmc_class_table[n++] = &ucf_class_table_descr;
-		pmc_class_table[n++] = &haswelluc_class_table_descr;
-		PMC_MDEP_INIT_INTEL_V2(haswell);
-		break;
-	case PMC_CPU_INTEL_IVYBRIDGE:
-		PMC_MDEP_INIT_INTEL_V2(ivybridge);
-		break;
-	case PMC_CPU_INTEL_IVYBRIDGE_XEON:
-		PMC_MDEP_INIT_INTEL_V2(ivybridge_xeon);
-		break;
-	case PMC_CPU_INTEL_SANDYBRIDGE:
-		pmc_class_table[n++] = &ucf_class_table_descr;
-		pmc_class_table[n++] = &sandybridgeuc_class_table_descr;
-		PMC_MDEP_INIT_INTEL_V2(sandybridge);
-		break;
-	case PMC_CPU_INTEL_SANDYBRIDGE_XEON:
-		PMC_MDEP_INIT_INTEL_V2(sandybridge_xeon);
-		break;
-	case PMC_CPU_INTEL_WESTMERE:
-		pmc_class_table[n++] = &ucf_class_table_descr;
-		pmc_class_table[n++] = &westmereuc_class_table_descr;
-		PMC_MDEP_INIT_INTEL_V2(westmere);
-		break;
-	case PMC_CPU_INTEL_PIV:
-		PMC_MDEP_INIT(p4);
-		pmc_class_table[n] = &p4_class_table_descr;
 		break;
 #endif
 	case PMC_CPU_GENERIC:
 		PMC_MDEP_INIT(generic);
 		break;
-#if defined(__XSCALE__)
-	case PMC_CPU_INTEL_XSCALE:
-		PMC_MDEP_INIT(xscale);
-		pmc_class_table[n] = &xscale_class_table_descr;
+#if defined(__arm__)
+	case PMC_CPU_ARMV7_CORTEX_A8:
+		PMC_MDEP_INIT(cortex_a8);
+		break;
+	case PMC_CPU_ARMV7_CORTEX_A9:
+		PMC_MDEP_INIT(cortex_a9);
 		break;
 #endif
-#if defined(__mips__)
-	case PMC_CPU_MIPS_24K:
-		PMC_MDEP_INIT(mips24k);
-		pmc_class_table[n] = &mips24k_class_table_descr;
+#if defined(__aarch64__)
+	case PMC_CPU_ARMV8_CORTEX_A53:
+		PMC_MDEP_INIT(cortex_a53);
 		break;
-#endif /* __mips__ */
+	case PMC_CPU_ARMV8_CORTEX_A57:
+		PMC_MDEP_INIT(cortex_a57);
+		break;
+	case PMC_CPU_ARMV8_CORTEX_A76:
+		PMC_MDEP_INIT(cortex_a76);
+		break;
+#endif
 #if defined(__powerpc__)
 	case PMC_CPU_PPC_7450:
 		PMC_MDEP_INIT(ppc7450);
-		pmc_class_table[n] = &ppc7450_class_table_descr;
+		break;
+	case PMC_CPU_PPC_970:
+		PMC_MDEP_INIT(ppc970);
+		break;
+	case PMC_CPU_PPC_E500:
+		PMC_MDEP_INIT(e500);
 		break;
 #endif
 	default:
@@ -3088,6 +1841,9 @@ pmc_init(void)
 		 * about.  This shouldn't happen since the abi version check
 		 * should have caught this.
 		 */
+#if defined(__amd64__) || defined(__i386__) || defined(__powerpc64__)
+		break;
+#endif
 		errno = ENXIO;
 		return (pmc_syscall = -1);
 	}
@@ -3117,9 +1873,11 @@ pmc_name_of_capability(enum pmc_caps cap)
 const char *
 pmc_name_of_class(enum pmc_class pc)
 {
-	if ((int) pc >= PMC_CLASS_FIRST &&
-	    pc <= PMC_CLASS_LAST)
-		return (pmc_class_names[pc]);
+	size_t n;
+
+	for (n = 0; n < PMC_TABLE_SIZE(pmc_class_names); n++)
+		if (pc == pmc_class_names[n].pm_class)
+			return (pmc_class_names[n].pm_name);
 
 	errno = EINVAL;
 	return (NULL);
@@ -3155,102 +1913,75 @@ _pmc_name_of_event(enum pmc_event pe, enum pmc_cputype cpu)
 	const struct pmc_event_descr *ev, *evfence;
 
 	ev = evfence = NULL;
-	if (pe >= PMC_EV_IAF_FIRST && pe <= PMC_EV_IAF_LAST) {
-		ev = iaf_event_table;
-		evfence = iaf_event_table + PMC_EVENT_TABLE_SIZE(iaf);
-	} else if (pe >= PMC_EV_IAP_FIRST && pe <= PMC_EV_IAP_LAST) {
-		switch (cpu) {
-		case PMC_CPU_INTEL_ATOM:
-			ev = atom_event_table;
-			evfence = atom_event_table + PMC_EVENT_TABLE_SIZE(atom);
-			break;
-		case PMC_CPU_INTEL_CORE:
-			ev = core_event_table;
-			evfence = core_event_table + PMC_EVENT_TABLE_SIZE(core);
-			break;
-		case PMC_CPU_INTEL_CORE2:
-		case PMC_CPU_INTEL_CORE2EXTREME:
-			ev = core2_event_table;
-			evfence = core2_event_table + PMC_EVENT_TABLE_SIZE(core2);
-			break;
-		case PMC_CPU_INTEL_COREI7:
-			ev = corei7_event_table;
-			evfence = corei7_event_table + PMC_EVENT_TABLE_SIZE(corei7);
-			break;
-		case PMC_CPU_INTEL_HASWELL:
-			ev = haswell_event_table;
-			evfence = haswell_event_table + PMC_EVENT_TABLE_SIZE(haswell);
-			break;
-		case PMC_CPU_INTEL_IVYBRIDGE:
-			ev = ivybridge_event_table;
-			evfence = ivybridge_event_table + PMC_EVENT_TABLE_SIZE(ivybridge);
-			break;
-		case PMC_CPU_INTEL_IVYBRIDGE_XEON:
-			ev = ivybridge_xeon_event_table;
-			evfence = ivybridge_xeon_event_table + PMC_EVENT_TABLE_SIZE(ivybridge_xeon);
-			break;
-		case PMC_CPU_INTEL_SANDYBRIDGE:
-			ev = sandybridge_event_table;
-			evfence = sandybridge_event_table + PMC_EVENT_TABLE_SIZE(sandybridge);
-			break;
-		case PMC_CPU_INTEL_SANDYBRIDGE_XEON:
-			ev = sandybridge_xeon_event_table;
-			evfence = sandybridge_xeon_event_table + PMC_EVENT_TABLE_SIZE(sandybridge_xeon);
-			break;
-		case PMC_CPU_INTEL_WESTMERE:
-			ev = westmere_event_table;
-			evfence = westmere_event_table + PMC_EVENT_TABLE_SIZE(westmere);
-			break;
-		default:	/* Unknown CPU type. */
-			break;
-		}
-	} else if (pe >= PMC_EV_UCF_FIRST && pe <= PMC_EV_UCF_LAST) {
-		ev = ucf_event_table;
-		evfence = ucf_event_table + PMC_EVENT_TABLE_SIZE(ucf);
-	} else if (pe >= PMC_EV_UCP_FIRST && pe <= PMC_EV_UCP_LAST) {
-		switch (cpu) {
-		case PMC_CPU_INTEL_COREI7:
-			ev = corei7uc_event_table;
-			evfence = corei7uc_event_table + PMC_EVENT_TABLE_SIZE(corei7uc);
-			break;
-		case PMC_CPU_INTEL_SANDYBRIDGE:
-			ev = sandybridgeuc_event_table;
-			evfence = sandybridgeuc_event_table + PMC_EVENT_TABLE_SIZE(sandybridgeuc);
-			break;
-		case PMC_CPU_INTEL_WESTMERE:
-			ev = westmereuc_event_table;
-			evfence = westmereuc_event_table + PMC_EVENT_TABLE_SIZE(westmereuc);
-			break;
-		default:	/* Unknown CPU type. */
-			break;
-		}
-	} else if (pe >= PMC_EV_K7_FIRST && pe <= PMC_EV_K7_LAST) {
-		ev = k7_event_table;
-		evfence = k7_event_table + PMC_EVENT_TABLE_SIZE(k7);
-	} else if (pe >= PMC_EV_K8_FIRST && pe <= PMC_EV_K8_LAST) {
+	if (pe >= PMC_EV_K8_FIRST && pe <= PMC_EV_K8_LAST) {
 		ev = k8_event_table;
 		evfence = k8_event_table + PMC_EVENT_TABLE_SIZE(k8);
-	} else if (pe >= PMC_EV_P4_FIRST && pe <= PMC_EV_P4_LAST) {
-		ev = p4_event_table;
-		evfence = p4_event_table + PMC_EVENT_TABLE_SIZE(p4);
-	} else if (pe >= PMC_EV_P5_FIRST && pe <= PMC_EV_P5_LAST) {
-		ev = p5_event_table;
-		evfence = p5_event_table + PMC_EVENT_TABLE_SIZE(p5);
-	} else if (pe >= PMC_EV_P6_FIRST && pe <= PMC_EV_P6_LAST) {
-		ev = p6_event_table;
-		evfence = p6_event_table + PMC_EVENT_TABLE_SIZE(p6);
-	} else if (pe >= PMC_EV_XSCALE_FIRST && pe <= PMC_EV_XSCALE_LAST) {
-		ev = xscale_event_table;
-		evfence = xscale_event_table + PMC_EVENT_TABLE_SIZE(xscale);
-	} else if (pe >= PMC_EV_MIPS24K_FIRST && pe <= PMC_EV_MIPS24K_LAST) {
-		ev = mips24k_event_table;
-		evfence = mips24k_event_table + PMC_EVENT_TABLE_SIZE(mips24k);
+	} else if (pe >= PMC_EV_IBS_FIRST && pe <= PMC_EV_IBS_LAST) {
+		ev = ibs_event_table;
+		evfence = ibs_event_table + PMC_EVENT_TABLE_SIZE(ibs);
+	} else if (pe >= PMC_EV_ARMV7_FIRST && pe <= PMC_EV_ARMV7_LAST) {
+		switch (cpu) {
+		case PMC_CPU_ARMV7_CORTEX_A8:
+			ev = cortex_a8_event_table;
+			evfence = cortex_a8_event_table + PMC_EVENT_TABLE_SIZE(cortex_a8);
+			break;
+		case PMC_CPU_ARMV7_CORTEX_A9:
+			ev = cortex_a9_event_table;
+			evfence = cortex_a9_event_table + PMC_EVENT_TABLE_SIZE(cortex_a9);
+			break;
+		default:	/* Unknown CPU type. */
+			break;
+		}
+	} else if (pe >= PMC_EV_ARMV8_FIRST && pe <= PMC_EV_ARMV8_LAST) {
+		switch (cpu) {
+		case PMC_CPU_ARMV8_CORTEX_A53:
+			ev = cortex_a53_event_table;
+			evfence = cortex_a53_event_table + PMC_EVENT_TABLE_SIZE(cortex_a53);
+			break;
+		case PMC_CPU_ARMV8_CORTEX_A57:
+			ev = cortex_a57_event_table;
+			evfence = cortex_a57_event_table + PMC_EVENT_TABLE_SIZE(cortex_a57);
+			break;
+		case PMC_CPU_ARMV8_CORTEX_A76:
+			ev = cortex_a76_event_table;
+			evfence = cortex_a76_event_table + PMC_EVENT_TABLE_SIZE(cortex_a76);
+			break;
+		default:	/* Unknown CPU type. */
+			break;
+		}
+	} else if (pe >= PMC_EV_CMN600_PMU_FIRST &&
+	    pe <= PMC_EV_CMN600_PMU_LAST) {
+		ev = cmn600_pmu_event_table;
+		evfence = cmn600_pmu_event_table +
+		    PMC_EVENT_TABLE_SIZE(cmn600_pmu);
+	} else if (pe >= PMC_EV_DMC620_PMU_CD2_FIRST &&
+	    pe <= PMC_EV_DMC620_PMU_CD2_LAST) {
+		ev = dmc620_pmu_cd2_event_table;
+		evfence = dmc620_pmu_cd2_event_table +
+		    PMC_EVENT_TABLE_SIZE(dmc620_pmu_cd2);
+	} else if (pe >= PMC_EV_DMC620_PMU_C_FIRST &&
+	    pe <= PMC_EV_DMC620_PMU_C_LAST) {
+		ev = dmc620_pmu_c_event_table;
+		evfence = dmc620_pmu_c_event_table +
+		    PMC_EVENT_TABLE_SIZE(dmc620_pmu_c);
 	} else if (pe >= PMC_EV_PPC7450_FIRST && pe <= PMC_EV_PPC7450_LAST) {
 		ev = ppc7450_event_table;
 		evfence = ppc7450_event_table + PMC_EVENT_TABLE_SIZE(ppc7450);
+	} else if (pe >= PMC_EV_PPC970_FIRST && pe <= PMC_EV_PPC970_LAST) {
+		ev = ppc970_event_table;
+		evfence = ppc970_event_table + PMC_EVENT_TABLE_SIZE(ppc970);
+	} else if (pe >= PMC_EV_E500_FIRST && pe <= PMC_EV_E500_LAST) {
+		ev = e500_event_table;
+		evfence = e500_event_table + PMC_EVENT_TABLE_SIZE(e500);
 	} else if (pe == PMC_EV_TSC_TSC) {
 		ev = tsc_event_table;
 		evfence = tsc_event_table + PMC_EVENT_TABLE_SIZE(tsc);
+	} else if (pe >= PMC_EV_RAPL_FIRST && pe <= PMC_EV_RAPL_LAST) {
+		ev = rapl_event_table;
+		evfence = rapl_event_table + PMC_EVENT_TABLE_SIZE(rapl);
+	} else if (pe >= PMC_EV_PERF_FIRST && pe <= PMC_EV_PERF_LAST) {
+		ev = perf_event_table;
+		evfence = perf_event_table + PMC_EVENT_TABLE_SIZE(perf);
 	} else if ((int)pe >= PMC_EV_SOFT_FIRST && (int)pe <= PMC_EV_SOFT_LAST) {
 		ev = soft_event_table;
 		evfence = soft_event_table + soft_event_info.pm_nevent;
@@ -3341,7 +2072,7 @@ pmc_pmcinfo(int cpu, struct pmc_pmcinfo **ppmci)
 
 	pmci->pm_cpu  = cpu;
 
-	if (PMC_CALL(GETPMCINFO, pmci) < 0) {
+	if (PMC_CALL(PMC_OP_GETPMCINFO, pmci) < 0) {
 		free(pmci);
 		return (-1);
 	}
@@ -3360,7 +2091,7 @@ pmc_read(pmc_id_t pmc, pmc_value_t *value)
 	pmc_read_op.pm_flags = PMC_F_OLDVALUE;
 	pmc_read_op.pm_value = -1;
 
-	if (PMC_CALL(PMCRW, &pmc_read_op) < 0)
+	if (PMC_CALL(PMC_OP_PMCRW, &pmc_read_op) < 0)
 		return (-1);
 
 	*value = pmc_read_op.pm_value;
@@ -3373,7 +2104,7 @@ pmc_release(pmc_id_t pmc)
 	struct pmc_op_simple	pmc_release_args;
 
 	pmc_release_args.pm_pmcid = pmc;
-	return (PMC_CALL(PMCRELEASE, &pmc_release_args));
+	return (PMC_CALL(PMC_OP_PMCRELEASE, &pmc_release_args));
 }
 
 int
@@ -3385,7 +2116,7 @@ pmc_rw(pmc_id_t pmc, pmc_value_t newvalue, pmc_value_t *oldvaluep)
 	pmc_rw_op.pm_flags = PMC_F_NEWVALUE | PMC_F_OLDVALUE;
 	pmc_rw_op.pm_value = newvalue;
 
-	if (PMC_CALL(PMCRW, &pmc_rw_op) < 0)
+	if (PMC_CALL(PMC_OP_PMCRW, &pmc_rw_op) < 0)
 		return (-1);
 
 	*oldvaluep = pmc_rw_op.pm_value;
@@ -3400,7 +2131,7 @@ pmc_set(pmc_id_t pmc, pmc_value_t value)
 	sc.pm_pmcid = pmc;
 	sc.pm_count = value;
 
-	if (PMC_CALL(PMCSETCOUNT, &sc) < 0)
+	if (PMC_CALL(PMC_OP_PMCSETCOUNT, &sc) < 0)
 		return (-1);
 	return (0);
 }
@@ -3411,7 +2142,7 @@ pmc_start(pmc_id_t pmc)
 	struct pmc_op_simple	pmc_start_args;
 
 	pmc_start_args.pm_pmcid = pmc;
-	return (PMC_CALL(PMCSTART, &pmc_start_args));
+	return (PMC_CALL(PMC_OP_PMCSTART, &pmc_start_args));
 }
 
 int
@@ -3420,7 +2151,7 @@ pmc_stop(pmc_id_t pmc)
 	struct pmc_op_simple	pmc_stop_args;
 
 	pmc_stop_args.pm_pmcid = pmc;
-	return (PMC_CALL(PMCSTOP, &pmc_stop_args));
+	return (PMC_CALL(PMC_OP_PMCSTOP, &pmc_stop_args));
 }
 
 int
@@ -3447,7 +2178,7 @@ pmc_write(pmc_id_t pmc, pmc_value_t value)
 	pmc_write_op.pm_pmcid = pmc;
 	pmc_write_op.pm_flags = PMC_F_NEWVALUE;
 	pmc_write_op.pm_value = value;
-	return (PMC_CALL(PMCRW, &pmc_write_op));
+	return (PMC_CALL(PMC_OP_PMCRW, &pmc_write_op));
 }
 
 int
@@ -3456,5 +2187,5 @@ pmc_writelog(uint32_t userdata)
 	struct pmc_op_writelog wl;
 
 	wl.pm_userdata = userdata;
-	return (PMC_CALL(WRITELOG, &wl));
+	return (PMC_CALL(PMC_OP_WRITELOG, &wl));
 }

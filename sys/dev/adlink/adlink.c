@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2003-2004 Poul-Henning Kamp
  * All rights reserved.
  *
@@ -42,8 +44,6 @@
  */
 
 #ifdef _KERNEL
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -135,7 +135,7 @@ adlink_intr(void *arg)
 	sc = arg;
 	u = bus_read_4(sc->res[0], 0x38);
 	if (!(u & 0x00800000))
-		return; // XXX - FILTER_STRAY?
+		return (FILTER_STRAY);
 	bus_write_4(sc->res[0], 0x38, u | 0x003f4000);
 
 	sc->sample += sc->p0->chunksize / 2;
@@ -148,7 +148,7 @@ adlink_intr(void *arg)
 
 	if (sc->p0->state != STATE_RUN) {
 		printf("adlink: stopping %d\n", sc->p0->state);
-		return; // XXX - FILTER_STRAY?
+		return (FILTER_STRAY);
 	}
 
 	pg = pg->next;
@@ -197,7 +197,7 @@ adlink_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag, struct threa
 	u_int u;
 	struct pgstat *pg;
 	uint64_t *sample;
-	
+
 	sc = dev->si_drv1;
 	u = *(u_int*)data;
 	error = 0;
@@ -342,16 +342,32 @@ adlink_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag, struct threa
 	return (error);
 }
 
-static devclass_t adlink_devclass;
+struct pci_id
+{
+	uint16_t	vendor;
+	uint16_t	device;
+	const char	*desc;
+} adlink_id[] = {
+	{ .vendor = 0x10e8, .device = 0x80da,
+	  .desc ="Adlink PCI-9812 4 ch 12 bit 20 msps" }
+};
 
 static int
 adlink_probe(device_t self)
 {
+	int i;
+	uint16_t vendor, device;
 
-	if (pci_get_devid(self) != 0x80da10e8)
-		return (ENXIO);
-	device_set_desc(self, "Adlink PCI-9812 4 ch 12 bit 20 msps");
-	return (BUS_PROBE_DEFAULT);
+	vendor = pci_get_vendor(self);
+	device = pci_get_device(self);
+	for (i = 0; i < nitems(adlink_id); i++) {
+		if (adlink_id[i].vendor == vendor &&
+		    adlink_id[i].device == device) {
+			device_set_desc(self, adlink_id[i].desc);
+			return (BUS_PROBE_DEFAULT);
+		}
+	}
+	return (ENXIO);
 }
 
 static struct resource_spec adlink_res_spec[] = {
@@ -407,15 +423,17 @@ static device_method_t adlink_methods[] = {
 	DEVMETHOD(device_suspend,	bus_generic_suspend),
 	DEVMETHOD(device_resume,	bus_generic_resume),
 	DEVMETHOD(device_shutdown,	bus_generic_shutdown),
-	{0, 0}
+
+	DEVMETHOD_END
 };
- 
+
 static driver_t adlink_driver = {
 	"adlink",
 	adlink_methods,
 	sizeof(struct softc)
 };
 
-DRIVER_MODULE(adlink, pci, adlink_driver, adlink_devclass, 0, 0);
-
+DRIVER_MODULE(adlink, pci, adlink_driver, 0, 0);
+MODULE_PNP_INFO("U16:vendor;U16:device;D:#", pci, adlink, adlink_id,
+    nitems(adlink_id));
 #endif /* _KERNEL */

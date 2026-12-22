@@ -27,9 +27,7 @@
 .\"
 .\" $OpenBSD: urndis.4,v 1.15 2013/07/16 16:05:49 schwarze Exp $
 .\"
-.\" $FreeBSD$
-.\"
-.Dd April 21, 2014
+.Dd November 24, 2015
 .Dt URNDIS 4
 .Os
 .Sh NAME
@@ -45,6 +43,8 @@ kernel configuration file:
 .Cd "device ohci"
 .Cd "device xhci"
 .Cd "device usb"
+.Cd "device miibus"
+.Cd "device uether"
 .Cd "device urndis"
 .Ed
 .Pp
@@ -68,8 +68,17 @@ such as those commonly found on Android devices.
 It does not support different media types or options.
 For more information on configuring this device, see
 .Xr ifconfig 8 .
+.Sh HARDWARE
+The
+.Nm
+driver supports the
+.Qq tethering
+functionality of many Android devices.
 .Sh SEE ALSO
 .Xr arp 4 ,
+.Xr cdce 4 ,
+.Xr cdceem 4 ,
+.Xr ipheth 4 ,
 .Xr netintro 4 ,
 .Xr usb 4 ,
 .Xr ifconfig 8
@@ -94,4 +103,4 @@ and
 It was ported to
 .Fx
 by
-.An Hans Petter Selasky Aq Mt hps@FreeBSD.org .
+.An Hans Petter Selasky Aq Mt hselasky@FreeBSD.org .

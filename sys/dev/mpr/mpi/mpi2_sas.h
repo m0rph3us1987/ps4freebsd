@@ -1,6 +1,5 @@
 /*-
- * Copyright (c) 2013 LSI Corp.
- * All rights reserved.
+ *  Copyright 2000-2020 Broadcom Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -26,20 +25,18 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * LSI MPT-Fusion Host Adapter FreeBSD
- *
- * $FreeBSD$
+ * Broadcom Inc. (LSI) MPT-Fusion Host Adapter FreeBSD
  */
 
 /*
- *  Copyright (c) 2000-2013 LSI Corporation.
+ *  Copyright 2000-2020 Broadcom Inc. All rights reserved.
  *
  *
  *           Name:  mpi2_sas.h
  *          Title:  MPI Serial Attached SCSI structures and definitions
  *  Creation Date:  February 9, 2007
  *
- *  mpi2_sas.h Version:  02.00.08
+ *  mpi2_sas.h Version:  02.00.10
  *
  *  NOTE: Names (typedefs, defines, etc.) beginning with an MPI25 or Mpi25
  *        prefix are for use only on MPI v2.5 products, and must not be used
@@ -65,6 +62,9 @@
  *                      Passthrough Request message.
  *  08-19-13  02.00.08  Made MPI2_SAS_OP_TRANSMIT_PORT_SELECT_SIGNAL obsolete
  *                      for anything newer than MPI v2.0.
+ *  11-18-14  02.00.09  Updated copyright information.
+ *  03-16-15  02.00.10  Updated for MPI v2.6.
+ *                      Added MPI2_SATA_PT_REQ_PT_FLAGS_FPDMA.
  *  --------------------------------------------------------------------------
  */
 
@@ -96,7 +96,6 @@
 #define MPI2_SASSTATUS_SDSF_CONNECTION_FAILED           (0x13)
 #define MPI2_SASSTATUS_INITIATOR_RESPONSE_TIMEOUT       (0x14)
 
-
 /*
  * Values for the SAS DeviceInfo field used in SAS Device Status Change Event
  * data and SAS Configuration pages.
@@ -119,7 +118,6 @@
 #define MPI2_SAS_DEVICE_INFO_END_DEVICE         (0x00000001)
 #define MPI2_SAS_DEVICE_INFO_EDGE_EXPANDER      (0x00000002)
 #define MPI2_SAS_DEVICE_INFO_FANOUT_EXPANDER    (0x00000003)
-
 
 /*****************************************************************************
 *
@@ -157,7 +155,6 @@ typedef struct _MPI2_SMP_PASSTHROUGH_REQUEST
 
 /* MPI v2.0: use MPI2_SGLFLAGS_ defines from mpi2.h for the SGLFlags field */
 
-
 /* SMP Passthrough Reply Message */
 typedef struct _MPI2_SMP_PASSTHROUGH_REPLY
 {
@@ -185,7 +182,6 @@ typedef struct _MPI2_SMP_PASSTHROUGH_REPLY
 
 /* values for SASStatus field are at the top of this file */
 
-
 /****************************************************************************
 *  SATA Passthrough messages
 ****************************************************************************/
@@ -199,7 +195,6 @@ typedef union _MPI2_SATA_PT_SGE_UNION
     MPI25_IEEE_SGE_CHAIN64      IeeeChain64;    /* MPI v2.5 only */
 } MPI2_SATA_PT_SGE_UNION, MPI2_POINTER PTR_MPI2_SATA_PT_SGE_UNION,
   Mpi2SataPTSGEUnion_t, MPI2_POINTER pMpi2SataPTSGEUnion_t;
-
 
 /* SATA Passthrough Request Message */
 typedef struct _MPI2_SATA_PASSTHROUGH_REQUEST
@@ -224,6 +219,7 @@ typedef struct _MPI2_SATA_PASSTHROUGH_REQUEST
 
 /* values for PassthroughFlags field */
 #define MPI2_SATA_PT_REQ_PT_FLAGS_EXECUTE_DIAG      (0x0100)
+#define MPI2_SATA_PT_REQ_PT_FLAGS_FPDMA             (0x0040) /* MPI v2.6 and newer */
 #define MPI2_SATA_PT_REQ_PT_FLAGS_DMA               (0x0020)
 #define MPI2_SATA_PT_REQ_PT_FLAGS_PIO               (0x0010)
 #define MPI2_SATA_PT_REQ_PT_FLAGS_UNSPECIFIED_VU    (0x0004)
@@ -231,7 +227,6 @@ typedef struct _MPI2_SATA_PASSTHROUGH_REQUEST
 #define MPI2_SATA_PT_REQ_PT_FLAGS_READ              (0x0001)
 
 /* MPI v2.0: use MPI2_SGLFLAGS_ defines from mpi2.h for the SGLFlags field */
-
 
 /* SATA Passthrough Reply Message */
 typedef struct _MPI2_SATA_PASSTHROUGH_REPLY
@@ -257,9 +252,10 @@ typedef struct _MPI2_SATA_PASSTHROUGH_REPLY
 
 /* values for SASStatus field are at the top of this file */
 
-
 /****************************************************************************
 *  SAS IO Unit Control messages
+*  (MPI v2.5 and earlier only.
+*  Replaced by IO Unit Control messages in MPI v2.6 and later.)
 ****************************************************************************/
 
 /* SAS IO Unit Control Request Message */
@@ -319,7 +315,6 @@ typedef struct _MPI2_SAS_IOUNIT_CONTROL_REQUEST
 #define MPI2_SAS_LOOKUP_METHOD_SAS_ENCLOSURE_SLOT   (0x02)
 #define MPI2_SAS_LOOKUP_METHOD_SAS_DEVICE_NAME      (0x03)
 
-
 /* SAS IO Unit Control Reply Message */
 typedef struct _MPI2_SAS_IOUNIT_CONTROL_REPLY
 {
@@ -340,7 +335,4 @@ typedef struct _MPI2_SAS_IOUNIT_CONTROL_REPLY
   MPI2_POINTER PTR_MPI2_SAS_IOUNIT_CONTROL_REPLY,
   Mpi2SasIoUnitControlReply_t, MPI2_POINTER pMpi2SasIoUnitControlReply_t;
 
-
 #endif
-
-

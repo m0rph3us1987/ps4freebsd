@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2007-2009 Bruce Simpson.
  * Copyright (c) 2000 Wilbert De Graaf.
  * All rights reserved.
@@ -35,9 +37,6 @@
  * TODO: Use IPv4 link-local address when source address selection
  * is implemented; use MCAST_JOIN_SOURCE for IPv4.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/types.h>
 #include <sys/param.h>
@@ -204,12 +203,12 @@ main(int argc, char **argv)
 	s6 = -1;
 #ifdef INET
 	s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	if (s == -1 && errno != EPROTONOSUPPORT)
+	if (s == -1 && errno != EAFNOSUPPORT)
 		err(1, "can't open IPv4 socket");
 #endif
 #ifdef INET6
 	s6 = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-	if (s6 == -1 && errno != EPROTONOSUPPORT)
+	if (s6 == -1 && errno != EAFNOSUPPORT)
 		err(1, "can't open IPv6 socket");
 #endif
 	if (s == -1 && s6 == -1)
@@ -386,6 +385,7 @@ process_cmd(char *cmd, int s, int s6, FILE *fp __unused)
 	void			*optval;
 	uint32_t		 fmode, ifindex;
 	socklen_t		 optlen;
+	size_t			 j;
 	int			 af, error, f, flags, i, level, n, optname;
 
 	af = AF_UNSPEC;
@@ -396,6 +396,7 @@ process_cmd(char *cmd, int s, int s6, FILE *fp __unused)
 	while (isblank(*++line))
 		;	/* Skip whitespace. */
 
+	n = 0;
 	switch (*cmd) {
 	case '?':
 		usage();
@@ -611,7 +612,6 @@ process_cmd(char *cmd, int s, int s6, FILE *fp __unused)
 		}
 
 		/* First determine our current filter mode. */
-		n = 0;
 		if (getsourcefilter(af2sock(af, s, s6), ifindex,
 		    &su.sa, su.sa.sa_len, &fmode, &n, NULL) != 0) {
 			warn("getsourcefilter");
@@ -734,8 +734,8 @@ process_cmd(char *cmd, int s, int s6, FILE *fp __unused)
 		nsrc = MIN(nreqsrc, nsrc);
 		fprintf(stderr, "hexdump of sources:\n");
 		uint8_t *bp = (uint8_t *)&sources[0];
-		for (i = 0; i < (nsrc * sizeof(sources[0])); i++) {
-			fprintf(stderr, "%02x", bp[i]);
+		for (j = 0; j < (nsrc * sizeof(sources[0])); j++) {
+			fprintf(stderr, "%02x", bp[j]);
 		}
 		fprintf(stderr, "\nend hexdump\n");
 

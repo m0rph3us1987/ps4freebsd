@@ -1,9 +1,7 @@
-# $FreeBSD$
-
 LIB=	gssapi_ntlm
-LDFLAGS= -Wl,-Bsymbolic -Wl,--no-undefined
-LDADD=	-lcrypto -lgssapi -lkrb5 -lhx509 -lheimntlm -lroken
-DPADD=	${LIBCRYPTO} ${LIBGSSAPI} ${LIBKRB5} ${LIBHX509} ${LIBHEIMNTLM} ${LIBROKEN}
+LDFLAGS+= -Wl,-Bsymbolic -Wl,--no-undefined
+LIBADD=	crypto gssapi krb5 heimntlm roken
+SHLIB_MAJOR=	10
 
 SRCS=	accept_sec_context.c \
 	acquire_cred.c \
@@ -11,6 +9,7 @@ SRCS=	accept_sec_context.c \
 	canonicalize_name.c \
 	compare_name.c \
 	context_time.c \
+	creds.c \
 	crypto.c \
 	delete_sec_context.c \
 	display_name.c \
@@ -19,26 +18,30 @@ SRCS=	accept_sec_context.c \
 	export_name.c \
 	export_sec_context.c \
 	external.c \
-	ntlm.h \
-	ntlm-private.h \
 	import_name.c \
 	import_sec_context.c \
 	indicate_mechs.c \
 	init_sec_context.c \
 	inquire_context.c \
-	inquire_cred.c \
 	inquire_cred_by_mech.c \
 	inquire_mechs_for_name.c \
 	inquire_names_for_mech.c \
+	inquire_sec_context_by_oid.c \
+	iter_cred.c \
+	kdc.c \
 	prefix.c \
 	process_context_token.c \
 	release_cred.c \
 	release_name.c \
-	digest.c
+	gss_oid.c
 
 CFLAGS+=-I${KRB5DIR}/lib/gssapi
+CFLAGS+=-I${KRB5DIR}/lib/gssapi/gssapi
+CFLAGS+=-I${KRB5DIR}/lib/gssapi/ntlm
+CFLAGS+=-I${KRB5DIR}/lib/krb5
 CFLAGS+=-I${KRB5DIR}/lib/ntlm
+CFLAGS+=-DOPENSSL_API_COMPAT=0x10100000L
 
 .include <bsd.lib.mk>
 
-.PATH: ${KRB5DIR}/lib/gssapi/ntlm ${.CURDIR}/../../../lib/libgssapi
+.PATH: ${KRB5DIR}/lib/gssapi/ntlm ${SRCTOP}/lib/libgssapi ${.CURDIR:H}/libgssapi_krb5

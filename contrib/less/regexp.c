@@ -25,6 +25,8 @@
  * *** NOTE: this code has been altered slightly for use in Tcl. ***
  * Slightly modified by David MacKenzie to undo most of the changes for TCL.
  * Added regexec2 with notbol parameter. -- 4/19/99 Mark Nudelman
+ * Change functions style from K&R to C89 -- 2023-09 Avi Halachmi
+ * Add support for character classes [:NAME:] -- 2026-02 Avi Halachmi
  */
 
 #include "less.h"
@@ -47,16 +49,13 @@
  * regstart	char that must begin a match; '\0' if none obvious
  * reganch	is the match anchored (at beginning-of-line only)?
  * regmust	string (pointer into program) that match must include, or NULL
- * regmlen	length of regmust string
  *
  * Regstart and reganch permit very fast decisions on suitable starting points
  * for a match, cutting down the work a lot.  Regmust permits fast rejection
  * of lines that cannot possibly match.  The regmust tests are costly enough
  * that regcomp() supplies a regmust only if the r.e. contains something
  * potentially expensive (at present, the only such thing detected is * or +
- * at the start of the r.e., which can involve a lot of backup).  Regmlen is
- * supplied because the test in regexec() needs it and regcomp() is
- * computing it anyway.
+ * at the start of the r.e., which can involve a lot of backup).
  */
 
 /*
@@ -158,7 +157,7 @@
 /*
  * Global work variables for regcomp().
  */
-static char *regparse;		/* Input-scan pointer. */
+static constant char *regparse;		/* Input-scan pointer. */
 static int regnpar;		/* () count. */
 static char regdummy;
 static char *regcode;		/* Code-emit pointer; &regdummy = don't. */
@@ -177,18 +176,18 @@ static long regsize;		/* Code size. */
 #ifndef STATIC
 #define	STATIC	static
 #endif
-STATIC char *reg();
-STATIC char *regbranch();
-STATIC char *regpiece();
-STATIC char *regatom();
-STATIC char *regnode();
-STATIC char *regnext();
-STATIC void regc();
-STATIC void reginsert();
-STATIC void regtail();
-STATIC void regoptail();
+STATIC char *reg(int, int *);
+STATIC char *regbranch(int *);
+STATIC char *regpiece(int *);
+STATIC char *regatom(int *);
+STATIC char *regnode(char);
+STATIC char *regnext(register char *);
+STATIC void regc(char);
+STATIC void reginsert(char, char *);
+STATIC void regtail(char *, char *);
+STATIC void regoptail(char *, char *);
 #ifdef STRCSPN
-STATIC int strcspn();
+STATIC int strcspn(constant char *, constant char *);
 #endif
 
 /*
@@ -207,8 +206,7 @@ STATIC int strcspn();
  * of the structure of the compiled regexp.
  */
 regexp *
-regcomp(exp)
-char *exp;
+regcomp(constant char *exp)
 {
 	register regexp *r;
 	register char *scan;
@@ -252,7 +250,6 @@ char *exp;
 	r->regstart = '\0';	/* Worst-case defaults. */
 	r->reganch = 0;
 	r->regmust = NULL;
-	r->regmlen = 0;
 	scan = r->program+1;			/* First BRANCH. */
 	if (OP(regnext(scan)) == END) {		/* Only one top-level choice. */
 		scan = OPERAND(scan);
@@ -277,10 +274,10 @@ char *exp;
 			for (; scan != NULL; scan = regnext(scan))
 				if (OP(scan) == EXACTLY && ((int) strlen(OPERAND(scan))) >= len) {
 					longest = OPERAND(scan);
+					/* redundant strlen, not critical in regcomp */
 					len = (int) strlen(OPERAND(scan));
 				}
 			r->regmust = longest;
-			r->regmlen = len;
 		}
 	}
 
@@ -297,9 +294,7 @@ char *exp;
  * follows makes it hard to avoid.
  */
 static char *
-reg(paren, flagp)
-int paren;			/* Parenthesized? */
-int *flagp;
+reg(int paren, int *flagp)
 {
 	register char *ret;
 	register char *br;
@@ -369,8 +364,7 @@ int *flagp;
  * Implements the concatenation operator.
  */
 static char *
-regbranch(flagp)
-int *flagp;
+regbranch(int *flagp)
 {
 	register char *ret;
 	register char *chain;
@@ -408,8 +402,7 @@ int *flagp;
  * endmarker role is not redundant.
  */
 static char *
-regpiece(flagp)
-int *flagp;
+regpiece(int *flagp)
 {
 	register char *ret;
 	register char op;
@@ -464,6 +457,126 @@ int *flagp;
 }
 
 /*
+ * Handling of character classes [:NAME:]
+ *
+ * - We only cover C/POSIX locale (ASCII).
+ * - We identify the 12 POSIX classes.
+ * - We error on unknown [:THING:].
+ * - [=EQUIV=] or [.COLLATE.] are NOT detected, and considered non-special.
+ * - [:NAME:] errors on either side of '-' range (but not if the '-' is
+ *   literal - at the beginning or end of the [...]).
+ * - The logic is confined to regbracket(), and only used during regcomp.
+ *
+ * POSIX regex, classes, collation, etc:
+ * https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap09.html
+ * https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap07.html
+ */
+
+typedef struct cclass {
+	constant size_t len;  /* of id */
+	constant char *id;
+	constant char *chars;
+} cclass;
+
+static constant cclass cclasses[] = {
+	/* first two chars of id are ignored, and expected to be "[:" */
+	{9,  "[:alnum:]",  "0-9A-Za-z"},
+	{9,  "[:alpha:]",  "A-Za-z"},
+	{9,  "[:blank:]",  "\t "},
+	{9,  "[:cntrl:]",  "\x01-\x1f\x7f"},
+	{9,  "[:digit:]",  "0-9"},
+	{9,  "[:graph:]",  "\x21-\x7e"},
+	{9,  "[:lower:]",  "a-z"},
+	{9,  "[:print:]",  "\x20-\x7e"},
+	{9,  "[:punct:]",  "!-/:-@[-`{|}~"},
+	{9,  "[:space:]",  "\t\n\v\f\r "},
+	{9,  "[:upper:]",  "A-Z"},
+	{10, "[:xdigit:]", "0-9A-Fa-f"},
+};
+
+/* returns index>=0 in cclasses if s starts with known [:NAME:],
+ *    else -2 on error (s starts with unknown [:THING:]),
+ *    else -1 (not-special).
+ *
+ * we could create a wrapper macro which tests '[' and ':' before
+ * calling cclass_idx(s) - to avoid a function call on early abort,
+ * and/or replace the string search in cclass_idx with binary search
+ * or something else, but this is not hot code, so keep it simple.
+ */
+static int
+cclass_idx(constant char *s)
+{
+	int i;
+	constant char *p;
+
+	if (*s++ != '[' || *s++ != ':')
+		return -1;
+
+	/* s is past the "[:" prefix */
+	for (i = 0; i < countof(cclasses); ++i)
+		if (strncmp(s, cclasses[i].id + 2, cclasses[i].len - 2) == 0)
+			return i;  /* found */
+
+	p = strchr(s, ']');
+	if (p && p != s && p[-1] == ':')
+		return -2;  /* unrecognized [:THING:] */
+
+	return -1;  /* not special as far as we can tell */
+}
+
+/* Calls regc(c) for each char which a bracket expression matches,
+ * without touching the global regparse.
+ *
+ * The caller should ensure that ANYOF or ANYBUT node was already added
+ * (depending on whether it starts with "[" or "[^"), and "in" should
+ * point to the first data char after this prefix.
+ *
+ * calls FAIL(...) and returns NULL on failure,
+ * or returns a pointer to the first unprocessed char (']' or '\0').
+ * the caller may then update the global regparse, and add final regc(0).
+ */
+static constant char *
+regbracket(constant char *in)
+{
+	register int clss;
+	register int classend;
+	int idx;
+
+	if (*in == ']' || *in == '-')
+		regc(*in++);
+	while (*in != '\0' && *in != ']') {
+		if (*in == '-') {
+			in++;
+			if (cclass_idx(in) != -1)
+				FAIL("invalid [] range end"); /* X-[:NAME:] */
+			if (*in == ']' || *in == '\0')
+				regc('-');
+			else {
+				clss = UCHARAT(in-2)+1;
+				classend = UCHARAT(in);
+				if (clss > classend+1)
+					FAIL("invalid [] range");
+				for (; clss <= classend; clss++)
+					regc(clss);
+				in++;
+			}
+		} else if ((idx = cclass_idx(in)) == -1) {
+			regc(*in++);
+		} else if (idx == -2) {
+			FAIL("unknown [:CLASS:] name");
+		} else {  /* idx is a valid index, add class chars */
+			if (regbracket(cclasses[idx].chars) == NULL)
+				return(NULL); /* should be unreachable */
+			in += cclasses[idx].len;
+
+			if (*in == '-' && in[1] != '\0' && in[1] != ']')
+				FAIL("invalid [] range start"); /* [:NAME:]-X */
+		}
+	}
+	return in;
+}
+
+/*
  - regatom - the lowest level
  *
  * Optimization:  gobbles an entire sequence of ordinary characters so that
@@ -472,8 +585,7 @@ int *flagp;
  * separate node; the code is simpler that way and it's not worth fixing.
  */
 static char *
-regatom(flagp)
-int *flagp;
+regatom(int *flagp)
 {
 	register char *ret;
 	int flags;
@@ -491,40 +603,22 @@ int *flagp;
 		ret = regnode(ANY);
 		*flagp |= HASWIDTH|SIMPLE;
 		break;
-	case '[': {
-			register int clss;
-			register int classend;
-
-			if (*regparse == '^') {	/* Complement of range. */
-				ret = regnode(ANYBUT);
-				regparse++;
-			} else
-				ret = regnode(ANYOF);
-			if (*regparse == ']' || *regparse == '-')
-				regc(*regparse++);
-			while (*regparse != '\0' && *regparse != ']') {
-				if (*regparse == '-') {
-					regparse++;
-					if (*regparse == ']' || *regparse == '\0')
-						regc('-');
-					else {
-						clss = UCHARAT(regparse-2)+1;
-						classend = UCHARAT(regparse);
-						if (clss > classend+1)
-							FAIL("invalid [] range");
-						for (; clss <= classend; clss++)
-							regc(clss);
-						regparse++;
-					}
-				} else
-					regc(*regparse++);
-			}
-			regc('\0');
-			if (*regparse != ']')
-				FAIL("unmatched []");
+	case '[':
+		if (*regparse == '^') {	/* Complement of range. */
+			ret = regnode(ANYBUT);
 			regparse++;
-			*flagp |= HASWIDTH|SIMPLE;
-		}
+		} else
+			ret = regnode(ANYOF);
+
+		regparse = regbracket(regparse);
+		if (regparse == NULL)
+			return(NULL);
+
+		regc('\0');
+		if (*regparse != ']')
+			FAIL("unmatched []");
+		regparse++;
+		*flagp |= HASWIDTH|SIMPLE;
 		break;
 	case '(':
 		ret = reg(1, &flags);
@@ -583,8 +677,7 @@ int *flagp;
  - regnode - emit a node
  */
 static char *			/* Location. */
-regnode(op)
-char op;
+regnode(char op)
 {
 	register char *ret;
 	register char *ptr;
@@ -608,8 +701,7 @@ char op;
  - regc - emit (if appropriate) a byte of code
  */
 static void
-regc(b)
-char b;
+regc(char b)
 {
 	if (regcode != &regdummy)
 		*regcode++ = b;
@@ -623,11 +715,9 @@ char b;
  * Means relocating the operand.
  */
 static void
-reginsert(op, opnd)
-char op;
-char *opnd;
+reginsert(char op, char *opnd)
 {
-	register char *src;
+	register constant char *src;
 	register char *dst;
 	register char *place;
 
@@ -652,9 +742,7 @@ char *opnd;
  - regtail - set the next-pointer at the end of a node chain
  */
 static void
-regtail(p, val)
-char *p;
-char *val;
+regtail(char *p, char *val)
 {
 	register char *scan;
 	register char *temp;
@@ -684,9 +772,7 @@ char *val;
  - regoptail - regtail on operand of first argument; nop if operandless
  */
 static void
-regoptail(p, val)
-char *p;
-char *val;
+regoptail(char *p, char *val)
 {
 	/* "Operandless" and "op != BRANCH" are synonymous in practice. */
 	if (p == NULL || p == &regdummy || OP(p) != BRANCH)
@@ -701,34 +787,30 @@ char *val;
 /*
  * Global work variables for regexec().
  */
-static char *reginput;		/* String-input pointer. */
-static char *regbol;		/* Beginning of input, for ^ check. */
-static char **regstartp;	/* Pointer to startp array. */
-static char **regendp;		/* Ditto for endp. */
+static constant char *reginput;		/* String-input pointer. */
+static constant char *regbol;		/* Beginning of input, for ^ check. */
+static constant char **regstartp;	/* Pointer to startp array. */
+static constant char **regendp;		/* Ditto for endp. */
 
 /*
  * Forwards.
  */
-STATIC int regtry();
-STATIC int regmatch();
-STATIC int regrepeat();
+STATIC int regtry(regexp *, constant char *);
+STATIC int regmatch(char *);
+STATIC int regrepeat(char *);
 
 #ifdef DEBUG
 int regnarrate = 0;
-void regdump();
-STATIC char *regprop();
+STATIC constant char *regprop(constant char *);
 #endif
 
 /*
  - regexec - match a regexp against a string
  */
 int
-regexec2(prog, string, notbol)
-register regexp *prog;
-register char *string;
-int notbol;
+regexec2(register regexp *prog, register constant char *string, int notbol)
 {
-	register char *s;
+	register constant char *s;
 
 	/* Be paranoid... */
 	if (prog == NULL || string == NULL) {
@@ -743,16 +825,8 @@ int notbol;
 	}
 
 	/* If there is a "must appear" string, look for it. */
-	if (prog->regmust != NULL) {
-		s = string;
-		while ((s = strchr(s, prog->regmust[0])) != NULL) {
-			if (strncmp(s, prog->regmust, prog->regmlen) == 0)
-				break;	/* Found it. */
-			s++;
-		}
-		if (s == NULL)	/* Not present. */
-			return(0);
-	}
+	if (prog->regmust != NULL && strstr(string, prog->regmust) == NULL)
+		return(0);  /* Not present. */
 
 	/* Mark beginning of line for ^ . */
 	if (notbol)
@@ -785,9 +859,7 @@ int notbol;
 }
 
 int
-regexec(prog, string)
-register regexp *prog;
-register char *string;
+regexec(register regexp *prog, register constant char *string)
 {
 	return regexec2(prog, string, 0);
 }
@@ -796,13 +868,11 @@ register char *string;
  - regtry - try match at specific point
  */
 static int			/* 0 failure, 1 success */
-regtry(prog, string)
-regexp *prog;
-char *string;
+regtry(regexp *prog, constant char *string)
 {
 	register int i;
-	register char **sp;
-	register char **ep;
+	register constant char **sp;
+	register constant char **ep;
 
 	reginput = string;
 	regstartp = prog->startp;
@@ -833,8 +903,7 @@ char *string;
  * by recursion.
  */
 static int			/* 0 failure, 1 success */
-regmatch(prog)
-char *prog;
+regmatch(char *prog)
 {
 	register char *scan;	/* Current node. */
 	char *next;		/* Next node. */
@@ -903,7 +972,7 @@ char *prog;
 		case OPEN+8:
 		case OPEN+9: {
 				register int no;
-				register char *save;
+				register constant char *save;
 
 				no = OP(scan) - OPEN;
 				save = reginput;
@@ -932,7 +1001,7 @@ char *prog;
 		case CLOSE+8:
 		case CLOSE+9: {
 				register int no;
-				register char *save;
+				register constant char *save;
 
 				no = OP(scan) - CLOSE;
 				save = reginput;
@@ -952,7 +1021,7 @@ char *prog;
 			/* NOTREACHED */
 			break;
 		case BRANCH: {
-				register char *save;
+				register constant char *save;
 
 				if (OP(next) != BRANCH)		/* No choice. */
 					next = OPERAND(scan);	/* Avoid recursion. */
@@ -974,7 +1043,7 @@ char *prog;
 		case PLUS: {
 				register char nextch;
 				register int no;
-				register char *save;
+				register constant char *save;
 				register int min;
 
 				/*
@@ -1026,11 +1095,10 @@ char *prog;
  - regrepeat - repeatedly match something simple, report how many
  */
 static int
-regrepeat(p)
-char *p;
+regrepeat(char *p)
 {
 	register int count = 0;
-	register char *scan;
+	register constant char *scan;
 	register char *opnd;
 
 	scan = reginput;
@@ -1072,8 +1140,7 @@ char *p;
  - regnext - dig the "next" pointer out of a node
  */
 static char *
-regnext(p)
-register char *p;
+regnext(register char *p)
 {
 	register int offset;
 
@@ -1092,14 +1159,11 @@ register char *p;
 
 #ifdef DEBUG
 
-STATIC char *regprop();
-
 /*
  - regdump - dump a regexp onto stdout in vaguely comprehensible form
  */
 void
-regdump(r)
-regexp *r;
+regdump(regexp *r)
 {
 	register char *s;
 	register char op = EXACTLY;	/* Arbitrary non-END op. */
@@ -1109,12 +1173,13 @@ regexp *r;
 	s = r->program + 1;
 	while (op != END) {	/* While that wasn't END last time... */
 		op = OP(s);
-		printf("%2d%s", s-r->program, regprop(s));	/* Where, what. */
+		/* prints ADDRESS:... where the ":..." is from regprop(s) */
+		printf("%2ld%s", (long)(s - r->program), regprop(s));
 		next = regnext(s);
 		if (next == NULL)		/* Next ptr. */
 			printf("(0)");
 		else 
-			printf("(%d)", (s-r->program)+(next-s));
+			printf("(%ld)", (long)((s - r->program)+(next-s)));
 		s += 3;
 		if (op == ANYOF || op == ANYBUT || op == EXACTLY) {
 			/* Literal string, where present. */
@@ -1140,9 +1205,8 @@ regexp *r;
 /*
  - regprop - printable representation of opcode
  */
-static char *
-regprop(op)
-char *op;
+static constant char *
+regprop(constant char *op)
 {
 	register char *p;
 	static char buf[50];
@@ -1233,9 +1297,7 @@ char *op;
  */
 
 static int
-strcspn(s1, s2)
-char *s1;
-char *s2;
+strcspn(constant char *s1, constant char *s2)
 {
 	register char *scan1;
 	register char *scan2;

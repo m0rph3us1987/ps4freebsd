@@ -23,9 +23,7 @@
 .\" out of the use of this software, even if advised of the possibility of
 .\" such damage.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd May 16, 2014
+.Dd August 14, 2026
 .Dt PMCSTAT 8
 .Os
 .Sh NAME
@@ -33,11 +31,14 @@
 .Nd "performance measurement with performance monitoring hardware"
 .Sh SYNOPSIS
 .Nm
+.Op Fl A
 .Op Fl C
 .Op Fl D Ar pathname
 .Op Fl E
 .Op Fl F Ar pathname
 .Op Fl G Ar pathname
+.Op Fl I
+.Op Fl L
 .Op Fl M Ar mapfilename
 .Op Fl N
 .Op Fl O Ar logfilename
@@ -45,12 +46,15 @@
 .Op Fl R Ar logfilename
 .Op Fl S Ar event-spec
 .Op Fl T
+.Op Fl U
 .Op Fl W
+.Op Fl a Ar pathname
 .Op Fl c Ar cpu-spec
 .Op Fl d
+.Op Fl e
 .Op Fl f Ar pluginopt
 .Op Fl g
-.Op Fl k Ar kerneldir
+.Op Fl i Ar lwp
 .Op Fl l Ar secs
 .Op Fl m Ar pathname
 .Op Fl n Ar rate
@@ -60,6 +64,7 @@
 .Op Fl r Ar fsroot
 .Op Fl s Ar event-spec
 .Op Fl t Ar process-spec
+.Op Fl u Ar event-spec
 .Op Fl v
 .Op Fl w Ar secs
 .Op Fl z Ar graphdepth
@@ -99,6 +104,10 @@ counting and sampling flavors.
 The values of all counting PMCs are printed in human readable form
 at regular intervals by
 .Nm .
+The format of
+.Nm Ns 's
+human-readable textual output is not stable, and could change
+in the future.
 The output of sampling PMCs may be configured to go to a log file for
 subsequent offline analysis, or, at the expense of greater
 overhead, may be configured to be printed in text form on the fly.
@@ -116,6 +125,8 @@ process' current and future children.
 .Sh OPTIONS
 The following options are available:
 .Bl -tag -width indent
+.It Fl A
+Skip symbol lookup and display address instead.
 .It Fl C
 Toggle between showing cumulative or incremental counts for
 subsequent counting mode PMCs specified on the command line.
@@ -153,6 +164,10 @@ is a
 this information is sent to the output file specified by the
 .Fl o
 option.
+.It Fl I
+Show the offset of the instruction pointer into the symbol.
+.It Fl L
+List all event names.
 .It Fl M Ar mapfilename
 Write the mapping between executable objects encountered in the event
 log and the abbreviated pathnames used for
@@ -210,11 +225,44 @@ Allocate a system mode sampling PMC measuring hardware events
 specified in
 .Ar event-spec .
 .It Fl T
-Use a top like mode for sampling PMCs. The following hotkeys
-can be used: 'c+a' switch to accumulative mode, 'c+d' switch
-to delta mode, 'm' merge PMCs, 'n' change view, 'p' show next
-PMC, ' ' pause, 'q' quit. calltree only: 'f' cost under threshold
-is seen as a dot.
+Use a
+.Xr top 1 Ns -like
+mode for sampling PMCs.
+The following hotkeys can be used:
+.Pp
+.Bl -tag -compact -width "Ctrl+a" -offset 4n
+.It Ic A
+Toggle symbol resolution
+.Sm off
+.It Ic Ctrl + a
+.Sm on
+Switch to accumulative mode
+.Sm off
+.It Ic Ctrl + d
+.Sm on
+Switch to delta mode
+.It Ic f
+Represent the
+.Dq f
+cost under
+threshold as a dot (calltree only)
+.It Ic I
+Toggle showing offsets into symbols
+.It Ic m
+Merge PMCs
+.It Ic n
+Change view
+.It Ic p
+Show next PMC
+.It Ic q
+Quit
+.It Ic Space
+Pause
+.El
+.It Fl U
+Toggle capturing user-space call traces while in kernel mode.
+The default is for sampling PMCs to capture user-space callchain information
+while in user-space mode, and kernel callchain information while in kernel mode.
 .It Fl W
 Toggle logging the incremental counts seen by the threads of a
 tracked process each time they are scheduled on a CPU.
@@ -222,6 +270,21 @@ This is an experimental feature intended to help analyse the
 dynamic behaviour of processes in the system.
 It may incur substantial overhead if enabled.
 The default is for this feature to be disabled.
+.It Fl a Ar pathname
+Perform a symbol and file:line lookup for each address in each
+callgraph and save the output to
+.Ar pathname .
+Unlike
+.Fl m
+that only resolves the first symbol in the graph, this resolves
+every node in the callgraph, or prints out addresses if no
+lookup information is available.
+This option requires the
+.Fl R
+option to read in samples that were previously collected and
+saved with the
+.Fl O
+option.
 .It Fl c Ar cpu-spec
 Set the cpus for subsequent system mode PMCs specified on the
 command line to
@@ -230,14 +293,26 @@ Argument
 .Ar cpu-spec
 is a comma separated list of CPU numbers, or the literal
 .Sq *
-denoting all unhalted CPUs.
-The default is to allocate system mode PMCs on all unhalted
+denoting all available CPUs.
+The default is to allocate system mode PMCs on all available
 CPUs.
 .It Fl d
 Toggle between process mode PMCs measuring events for the target
 process' current and future children or only measuring events for
 the target process.
 The default is to measure events for the target process alone.
+(it has to be passed in the command line prior to
+.Fl p ,
+.Fl s ,
+.Fl P ,
+or
+.Fl S ) .
+.It Fl e
+Specify that the gprof profile files will use a wide history counter.
+These files are produced in a format compatible with
+.Xr gprof 1 .
+However, other tools that cannot fully parse a BSD-style
+gmon header might be unable to correctly parse these files.
 .It Fl f Ar pluginopt
 Pass option string to the active plugin.
 .br
@@ -251,14 +326,13 @@ A separate profile file is generated for each executable object
 encountered.
 Profile files are placed in sub-directories named by their PMC
 event name.
-.It Fl k Ar kerneldir
-Set the pathname of the kernel directory to argument
-.Ar kerneldir .
-This directory specifies where
-.Nm
-should look for the kernel and its modules.
-The default is
-.Pa /boot/kernel .
+.It Fl i Ar lwp
+Filter on thread ID
+.Ar lwp ,
+which you can get from
+.Xr ps 1
+.Fl o
+.Li lwp .
 .It Fl l Ar secs
 Set system-wide performance measurement duration for
 .Ar secs
@@ -271,7 +345,7 @@ Print the sampled PCs with the name, the start and ending addresses
 of the function within they live.
 The
 .Ar pathname
-argument is mandatory and indicates where informations will be stored.
+argument is mandatory and indicates where the information will be stored.
 If argument
 .Ar pathname
 is a
@@ -322,6 +396,8 @@ Argument
 .Ar process-spec
 may be a non-negative integer denoting a specific process id, or a
 regular expression for selecting processes based on their command names.
+.It Fl u Ar event-spec
+Provide short description of event.
 .It Fl v
 Increase verbosity.
 .It Fl w Ar secs
@@ -402,23 +478,23 @@ If option
 is specified,
 .Nm
 may issue the following diagnostic messages:
-.Bl -diag -width indent
+.Bl -diag
 .It "#callchain/dubious-frames"
 The number of callchain records that had an
 .Dq impossible
 value for a return address.
 .It "#exec handling errors"
 The number of
-.Xr exec 2
+.Xr execve 2
 events in the log file that named executables that could not be
 analyzed.
 .It "#exec/elf"
 The number of
-.Xr exec 2
+.Xr execve 2
 events that named ELF executables.
 .It "#exec/unknown"
 The number of
-.Xr exec 2
+.Xr execve 2
 events that named executables with unrecognized formats.
 .It "#samples/total"
 The total number of samples in the log file.
@@ -430,7 +506,7 @@ kernel or the runtime loader).
 The number of samples that were associated with an executable
 with an unrecognized object format.
 .El
-.Pp
+.Sh ERRORS
 .Ex -std
 .Sh COMPATIBILITY
 Due to the limitations of the
@@ -458,10 +534,8 @@ The
 .Nm
 utility first appeared in
 .Fx 6.0 .
-It is
-.Ud
 .Sh AUTHORS
-.An Joseph Koshy Aq jkoshy@FreeBSD.org
+.An Joseph Koshy Aq Mt jkoshy@FreeBSD.org
 .Sh BUGS
 The
 .Nm

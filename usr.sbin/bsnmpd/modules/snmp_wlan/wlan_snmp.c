@@ -1,6 +1,7 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 The FreeBSD Foundation
- * All rights reserved.
  *
  * This software was developed by Shteryana Sotirova Shopova under
  * sponsorship from the FreeBSD Foundation.
@@ -25,8 +26,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/queue.h>
@@ -50,6 +49,7 @@
 #include <bsnmp/snmpmod.h>
 #include <bsnmp/snmp_mibII.h>
 
+#define	SNMPTREE_TYPES
 #include "wlan_tree.h"
 #include "wlan_snmp.h"
 #include "wlan_oid.h"
@@ -1841,7 +1841,7 @@ op_wlan_wep_iface(struct snmp_context *ctx, struct snmp_value *val,
 	default:
 		abort();
 	}
-	
+
 	return (SNMP_ERR_NOERROR);
 }
 
@@ -3435,7 +3435,7 @@ wlan_get_channel_type(struct ieee80211_channel *c)
 		return (WlanChannelType_turbo);
 	if (IEEE80211_IS_CHAN_HT(c))
 		return (WlanChannelType_ht);
-		
+
 	return (-1);
 }
 
@@ -3740,7 +3740,7 @@ wlan_scan_add_result(struct wlan_iface *wif, struct wlan_scan_result *sr)
 	    	SLIST_INSERT_HEAD(&wif->scanlist, sr, wsr);
 	    	return (0);
 	}
-	
+
 	SLIST_FOREACH(temp, &wif->scanlist, wsr) {
 		if (wlan_scan_compare_result(sr, temp) < 0)
 			break;

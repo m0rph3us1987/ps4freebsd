@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2008 by Nathan Whitehorn. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -25,15 +27,11 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("* $FreeBSD$");
-
 /*
  * Common routines for the DMA engine on both the Apple Kauai and MacIO
  * ATA controllers.
  */
 
-#include "opt_ata.h"
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -41,9 +39,9 @@ __FBSDID("* $FreeBSD$");
 #include <sys/bus.h>
 #include <sys/malloc.h>
 #include <sys/sema.h>
+#include <sys/stdarg.h>
 #include <sys/taskqueue.h>
 #include <vm/uma.h>
-#include <machine/stdarg.h>
 #include <machine/resource.h>
 #include <machine/bus.h>
 #include <sys/rman.h>
@@ -174,7 +172,7 @@ ata_dbdma_stop(struct ata_request *request)
 	struct ata_dbdma_channel *sc = device_get_softc(request->parent);
 
 	uint16_t status;
-	
+
 	status = dbdma_get_chan_status(sc->dbdma);
 
 	dbdma_pause(sc->dbdma);
@@ -259,9 +257,8 @@ void
 ata_dbdma_dmainit(device_t dev)
 {
 	struct ata_dbdma_channel *sc = device_get_softc(dev);
-	int error;
 
-	error = dbdma_allocate_channel(sc->dbdma_regs, sc->dbdma_offset,
+	dbdma_allocate_channel(sc->dbdma_regs, sc->dbdma_offset,
 	    bus_get_dma_tag(dev), 256, &sc->dbdma);
 
 	dbdma_set_wait_selector(sc->dbdma,1 << 7, 1 << 7);

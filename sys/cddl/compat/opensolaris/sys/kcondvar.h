@@ -23,8 +23,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _OPENSOLARIS_SYS_CONDVAR_H_
@@ -37,7 +35,6 @@
 
 #include <sys/mutex.h>
 #include <sys/condvar.h>
-#include <sys/kernel.h>
 #include <sys/time.h>
 
 typedef struct cv	kcondvar_t;
@@ -58,18 +55,14 @@ typedef enum {
 		_name = #cv;						\
 	cv_init((cv), _name);						\
 } while (0)
-#define	cv_init(cv, name, type, arg)	zfs_cv_init((cv), (name), (type), (arg))
+#define	cv_init(cv, name, type, arg)	zfs_cv_init(cv, name, type, arg)
 
 static clock_t
 cv_timedwait_hires(kcondvar_t *cvp, kmutex_t *mp, hrtime_t tim, hrtime_t res,
     int flag)
 {
-	/* XXX real hires is not available. */
 
-	/* We do not attempt to support any flags yet. */
-	ASSERT(flag == 0);
-
-	return (cv_timedwait(cvp, mp, NSEC_TO_TICK(tim)));
+	return (cv_timedwait_sbt(cvp, mp, nstosbt(tim), nstosbt(res), 0));
 }
 
 #endif	/* _KERNEL */

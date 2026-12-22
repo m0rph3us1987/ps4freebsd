@@ -1,8 +1,8 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+PACKAGE=	telnet
 
-TELNETDIR=	${.CURDIR}/../../contrib/telnet
+TELNETDIR=	${SRCTOP}/contrib/telnet
 .PATH:		${TELNETDIR}/telnet
 
 PROG=		telnet
@@ -19,34 +19,21 @@ CFLAGS+=	-DINET6
 
 WARNS?=		2
 
-LIBTELNET=	${.OBJDIR}/../../lib/libtelnet/libtelnet.a
+LIBADD=		telnet tinfow
 
-DPADD=		${LIBTERMCAP} ${LIBTELNET}
-LDADD=		-ltermcap ${LIBTELNET}
-
-.if !defined(RELEASE_CRUNCH)
 CFLAGS+=	-DIPSEC
-DPADD+=		${LIBIPSEC}
-LDADD+=		-lipsec
-.else
-.PATH:         ${TELNETDIR}/libtelnet
-SRCS+=		genget.c getent.c misc.c
-CFLAGS+=	-DHAS_CGETENT
-.endif
+LIBADD+=	ipsec
 
-.if !defined(RELEASE_CRUNCH)
 .if ${MK_OPENSSL} != "no"
-SRCS+=		authenc.c 
+SRCS+=		authenc.c
 CFLAGS+=	-DENCRYPTION -DAUTHENTICATION -DIPSEC
-DPADD+=		${LIBMP} ${LIBCRYPTO} ${LIBCRYPT} ${LIBIPSEC} ${LIBPAM}
-LDADD+=		-lmp -lcrypto -lcrypt -lipsec ${MINUSLPAM}
+LIBADD+=	mp crypto ipsec pam
 .endif
 
-.if ${MK_KERBEROS_SUPPORT} != "no"
+.if ${MK_KERBEROS_SUPPORT} != "no" && ${MK_MITKRB5} != "yes"
+# MIT KRB5 deprecated and removed 3DES. Therefore no telnet support.
 CFLAGS+=	-DKRB5 -DFORWARD -Dnet_write=telnet_net_write
-DPADD+=		${LIBKRB5} ${LIBHX509} ${LIBASN1} ${LIBCOM_ERR} ${LIBROKEN}
-LDADD+=		-lkrb5 -lhx509 -lasn1 -lcom_err -lroken
-.endif
+LIBADD+=	krb5 roken
 .endif
 
 .include <bsd.prog.mk>

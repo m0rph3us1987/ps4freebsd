@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1989, 1993, 1994
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -28,8 +30,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <err.h>
 #include <locale.h>
 #include <stdio.h>
@@ -39,7 +39,7 @@ __FBSDID("$FreeBSD$");
 
 #include "calendar.h"
 
-time_t			time1, time2;
+static time_t		time1, time2;
 const struct tm		tm0;
 char			dayname[100];
 int			year1, year2;
@@ -48,7 +48,6 @@ int			year1, year2;
 void
 settimes(time_t now, int before, int after, int friday, struct tm *tp1, struct tm *tp2)
 {
-	char *oldl, *lbufp;
 	struct tm tp;
 
 	localtime_r(&now, &tp);
@@ -65,15 +64,6 @@ settimes(time_t now, int before, int after, int friday, struct tm *tp1, struct t
 	year2 = 1900 + tp2->tm_year;
 
 	strftime(dayname, sizeof(dayname) - 1, "%A, %d %B %Y", tp1);
-
-	oldl = NULL;
-	lbufp = setlocale(LC_TIME, NULL);
-	if (lbufp != NULL && (oldl = strdup(lbufp)) == NULL)
-		errx(1, "cannot allocate memory");
-	(void)setlocale(LC_TIME, "C");
-	(void)setlocale(LC_TIME, (oldl != NULL ? oldl : ""));
-	if (oldl != NULL)
-		free(oldl);
 
 	setnnames();
 }

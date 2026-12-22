@@ -23,15 +23,13 @@
 .\" SUCH DAMAGE.
 .\"
 .\" $Id: ng_hci.4,v 1.3 2003/05/21 19:37:35 max Exp $
-.\" $FreeBSD$
 .\"
-.Dd June 25, 2002
+.Dd September 13, 2026
 .Dt NG_HCI 4
 .Os
 .Sh NAME
 .Nm ng_hci
-.Nd Netgraph node type that is also a Bluetooth Host Controller Interface
-(HCI) layer
+.Nd Bluetooth Host Controller Interface layer netgraph node
 .Sh SYNOPSIS
 .In sys/types.h
 .In netgraph/bluetooth/include/ng_hci.h
@@ -191,7 +189,7 @@ Host Controller.
 .Sh HCI INITIALIZATION
 On initialization, HCI control application must issue the following HCI
 commands (in any order).
-.Bl -tag -width indent
+.Bl -tag -width foo
 .It Dv Read_BD_ADDR
 To obtain BD_ADDR of the Bluetooth unit.
 .It Dv Read_Local_Supported_Features
@@ -250,23 +248,23 @@ typedef struct {
 .Ed
 .Sh HOOKS
 This node type supports the following hooks:
-.Bl -tag -width indent
-.It Dv drv
+.Bl -tag -width ".Va drv"
+.It Va drv
 Bluetooth Host Controller Transport Layer hook.
 Single HCI packet contained in single
 .Vt mbuf
 structure.
-.It Dv acl
+.It Va acl
 Upper layer protocol/node is connected to the hook.
 Single HCI ACL data packet contained in single
 .Vt mbuf
 structure.
-.It Dv sco
+.It Va sco
 Upper layer protocol/node is connected to the hook.
 Single HCI SCO data packet contained in single
 .Vt mbuf
 structure.
-.It Dv raw
+.It Va raw
 Raw hook.
 Every HCI frame (including HCI command frame) that goes in
 or out will be delivered to the hook.
@@ -276,7 +274,7 @@ Single HCI frame contained in single
 structure.
 .El
 .Sh BLUETOOTH UPPER LAYER PROTOCOLS INTERFACE (LP CONTROL MESSAGES)
-.Bl -tag -width indent
+.Bl -tag -width foo
 .It Dv NGM_HCI_LP_CON_REQ
 Requests the lower protocol to create a connection.
 If a physical link
@@ -311,7 +309,7 @@ agreement.
 .El
 .Sh NETGRAPH CONTROL MESSAGES
 This node type supports the generic control messages, plus the following:
-.Bl -tag -width indent
+.Bl -tag -width foo
 .It Dv NGM_HCI_NODE_GET_STATE
 Returns current state for the node.
 .It Dv NGM_HCI_NODE_INIT
@@ -381,7 +379,7 @@ The
 node type was implemented in
 .Fx 5.0 .
 .Sh AUTHORS
-.An Maksim Yevmenkin Aq m_evmenkin@yahoo.com
+.An Maksim Yevmenkin Aq Mt m_evmenkin@yahoo.com
 .Sh BUGS
 Most likely.
 Please report if found.

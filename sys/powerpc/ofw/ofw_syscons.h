@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2003 Peter Grehan
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _OFW_SYSCONS_H_
@@ -32,6 +32,7 @@
 struct ofwfb_softc {
 	video_adapter_t	sc_va;
 	struct cdev *sc_si;
+	bus_space_tag_t sc_tag;
 	phandle_t	sc_node;
 	int	       	sc_console;
 

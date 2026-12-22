@@ -1,4 +1,3 @@
-/*	$FreeBSD$	*/
 
 /*-
  * Copyright (c) 2005, 2006
@@ -114,7 +113,6 @@
 #define RT2560_ARTCSR2		0x0154	/* ACK/CTS padload consume time */
 #define RT2560_SECCSR1		0x0158	/* WEP control */
 #define RT2560_BBPCSR1		0x015c	/* BBP TX Configuration */
-
 
 /* possible flags for register RXCSR0 */
 #define RT2560_DISABLE_RX		(1 << 0)
@@ -268,7 +266,7 @@ struct rt2560_rx_desc {
 #define RT2560_BBP_BUSY		(1 << 15)
 #define RT2560_BBP_WRITE	(1 << 16)
 #define RT2560_RF_20BIT		(20 << 24)
-#define RT2560_RF_BUSY		(1 << 31)
+#define RT2560_RF_BUSY		(1U << 31)
 
 #define RT2560_RF_2522	0x00
 #define RT2560_RF_2523	0x01

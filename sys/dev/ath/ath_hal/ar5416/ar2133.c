@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: ISC
+ *
  * Copyright (c) 2002-2009 Sam Leffler, Errno Consulting
  * Copyright (c) 2002-2008 Atheros Communications, Inc.
  *
@@ -13,8 +15,6 @@
  * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
- *
- * $FreeBSD$
  */
 #include "opt_ah.h"
 
@@ -163,6 +163,33 @@ ar2133SetChannel(struct ath_hal *ah, const struct ieee80211_channel *chan)
 			OS_REG_WRITE(ah, AR_PHY_CCK_TX_CTRL,
  			txctl &~ AR_PHY_CCK_TX_CTRL_JAPAN);
 		}
+	/*
+	 * Handle programming the RF synth for odd frequencies in the
+	 * 4.9->5GHz range.  This matches the programming from the
+	 * later model 802.11abg RF synths.
+	 *
+	 * This interoperates on the quarter rate channels with the
+	 * AR5112 and later RF synths.  Please note that the synthesiser
+	 * isn't able to completely accurately represent these frequencies
+	 * (as the resolution in this reference is 2.5MHz) and thus it will
+	 * be slightly "off centre."  This matches the same slightly
+	 * incorrect * centre frequency behaviour that the AR5112 and later
+	 * channel selection code has.
+	 *
+	 * This is disabled because it hasn't been tested for regulatory
+	 * compliance and neither have the NICs which would use it.
+	 * So if you enable this code, you must first ensure that you've
+	 * re-certified the NICs in question beforehand or you will be
+	 * violating your local regulatory rules and breaking the law.
+	 */
+#if 0
+	} else if (((freq % 5) == 2) && (freq <= 5435)) {
+		freq = freq - 2;
+		channelSel = ath_hal_reverseBits(
+		    (uint32_t) (((freq - 4800) * 10) / 25 + 1), 8);
+		/* XXX what about for Howl/Sowl? */
+		aModeRefSel = ath_hal_reverseBits(0, 2);
+#endif
 	} else if ((freq % 20) == 0 && freq >= 5120) {
 		channelSel = ath_hal_reverseBits(((freq - 4800) / 20 << 2), 8);
 		if (AR_SREV_HOWL(ah) || AR_SREV_SOWL_10_OR_LATER(ah))
@@ -179,7 +206,8 @@ ar2133SetChannel(struct ath_hal *ah, const struct ieee80211_channel *chan)
 		channelSel = ath_hal_reverseBits((freq - 4800) / 5, 8);
 		aModeRefSel = ath_hal_reverseBits(1, 2);
 	} else {
-		HALDEBUG(ah, HAL_DEBUG_ANY, "%s: invalid channel %u MHz\n",
+		HALDEBUG(ah, HAL_DEBUG_UNMASKABLE,
+		    "%s: invalid channel %u MHz\n",
 		    __func__, freq);
 		return AH_FALSE;
 	}
@@ -248,7 +276,7 @@ ar2133SetRfRegs(struct ath_hal *ah, const struct ieee80211_channel *chan,
 
 	/* Setup Bank 6 Write */
 	ath_hal_ini_bank_setup(priv->Bank6Data, &AH5416(ah)->ah_ini_bank6, modesIndex);
-	
+
 	/* Only the 5 or 2 GHz OB/DB need to be set for a mode */
 	if (IEEE80211_IS_CHAN_2GHZ(chan)) {
 		HALDEBUG(ah, HAL_DEBUG_EEPROM, "%s: 2ghz: OB_2:%d, DB_2:%d\n",
@@ -389,6 +417,7 @@ ar2133GetChannelMaxMinPower(struct ath_hal *ah,
             return(AH_FALSE);
     }
 #else
+    // XXX TODO: actually go implement for 11n chips!
     *maxPow = *minPow = 0;
 	return AH_FALSE;
 #endif
@@ -442,7 +471,6 @@ ar2133GetNoiseFloor(struct ath_hal *ah, int16_t nfarray[])
 		    "NF calibrated [ctl] [chain 1] is %d\n", nf);
 		nfarray[1] = nf;
 
-
 		nf = MS(OS_REG_READ(ah, AR_PHY_CH1_EXT_CCA), AR_PHY_CH1_EXT_MINCCA_PWR);
 		if (nf & 0x100)
 			nf = 0 - ((nf ^ 0x1ff) + 1);
@@ -491,7 +519,7 @@ ar2133RfDetach(struct ath_hal *ah)
 	ath_hal_free(ahp->ah_rfHal);
 	ahp->ah_rfHal = AH_NULL;
 }
-	
+
 /*
  * Allocate memory for analog bank scratch buffers
  * Scratch Buffer will be reinitialized every reset so no need to zero now
@@ -549,3 +577,11 @@ ar2133RfAttach(struct ath_hal *ah, HAL_STATUS *status)
 
 	return AH_TRUE;
 }
+
+static HAL_BOOL
+ar2133Probe(struct ath_hal *ah)
+{
+	return (AR_SREV_OWL(ah) || AR_SREV_HOWL(ah) || AR_SREV_SOWL(ah));
+}
+
+AH_RF(RF2133, ar2133Probe, ar2133RfAttach);

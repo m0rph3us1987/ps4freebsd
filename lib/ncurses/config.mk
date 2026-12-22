@@ -1,29 +1,25 @@
-# $FreeBSD$
 
 # This Makefile is shared by libncurses, libform, libmenu, libpanel.
 
-NCURSES_DIR=	${.CURDIR}/../../../contrib/ncurses
+NCURSES_DIR=	${SRCTOP}/contrib/ncurses
+NCURSES_MAJOR=	6
+NCURSES_MINOR=	5
+NCURSES_PATCH=	20240407
 
-.if defined(ENABLE_WIDEC)
-LIB_SUFFIX=	w
-CFLAGS+=	-D_XOPEN_SOURCE_EXTENDED -DENABLE_WIDEC
-NCURSES_CFG_H=	${.CURDIR}/../ncurses/ncurses_cfg.h
-.else
-LIB_SUFFIX=
+TINFO_OBJDIR?=	${.OBJDIR:H}/tinfo
+
+CFLAGS+=	-D_XOPEN_SOURCE_EXTENDED
 NCURSES_CFG_H=	${.CURDIR}/ncurses_cfg.h
-.endif
 
 CFLAGS+=	-I.
-.if exists(${.OBJDIR}/../ncurses${LIB_SUFFIX})
-CFLAGS+=	-I${.OBJDIR}/../ncurses${LIB_SUFFIX}
-.endif
-CFLAGS+=	-I${.CURDIR}/../ncurses${LIB_SUFFIX}
+CFLAGS+=	-I${.CURDIR:H}/tinfo
 
 # for ${NCURSES_CFG_H}
-CFLAGS+=	-I${.CURDIR}/../ncurses
+CFLAGS+=	-I${.CURDIR:H}/ncurses
 
 CFLAGS+=	-I${NCURSES_DIR}/include
 CFLAGS+=	-I${NCURSES_DIR}/ncurses
+CFLAGS+=	-I${TINFO_OBJDIR}
 
 CFLAGS+=	-Wall
 
@@ -33,6 +29,7 @@ CFLAGS+=	-DHAVE_CONFIG_H
 
 # everyone needs this
 .PATH:		${NCURSES_DIR}/include
+.PATH:		${TINFO_OBJDIR}
 
 # tools and directories
 AWK?=		awk
@@ -50,5 +47,13 @@ MANFILTER=	sed -e 's%@TERMINFO@%${TERMINFODIR}/terminfo%g' \
 		    -e 's%@NCURSES_MAJOR@%${NCURSES_MAJOR}%g' \
 		    -e 's%@NCURSES_MINOR@%${NCURSES_MINOR}%g' \
 		    -e 's%@NCURSES_PATCH@%${NCURSES_PATCH}%g' \
+		    -e 's%@TPUT@%tput%g' \
+		    -e 's%@TSET@%tset%g' \
+		    -e 's%@RESET@%reset%g' \
+		    -e 's%@CLEAR@%clear%g' \
+		    -e 's%@TABS@%tabs%g' \
 		    -e 's%@TIC@%tic%g' \
-		    -e 's%@INFOCMP@%infocmp%g'
+		    -e 's%@TOE@%toe%g' \
+		    -e 's%@INFOCMP@%infocmp%g' \
+		    -e 's%@CAPTOINFO@%captoinfo%g' \
+		    -e 's%@INFOTOCAP@%infotocap%g'

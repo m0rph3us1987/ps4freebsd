@@ -25,8 +25,6 @@
  * IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGES.
- *
- * $FreeBSD$
  */
 #ifndef _ATH_AH_OSDEP_H_
 #define _ATH_AH_OSDEP_H_
@@ -35,12 +33,15 @@
  */
 #include <sys/param.h>
 
+#include <strings.h>
+
 /*
  * Bus i/o type definitions.
  */
 typedef void *HAL_SOFTC;
 typedef int HAL_BUS_TAG;
 typedef void *HAL_BUS_HANDLE;
+typedef uint32_t HAL_DMA_ADDR;
 
 #define	OS_DELAY(_n)	DELAY(_n)
 #define	OS_INLINE	__inline

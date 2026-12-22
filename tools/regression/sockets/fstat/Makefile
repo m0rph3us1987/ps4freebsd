@@ -1,9 +1,7 @@
 #
-# $FreeBSD$
 #
 
 PROG=	fstat
-NO_MAN=
-WARNS?=	2
+MAN=
 
 .include <bsd.prog.mk>

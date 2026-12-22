@@ -23,10 +23,12 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-# $FreeBSD$
 #
 
+PACKAGE=runtime
 PROG=	kldstat
 MAN=	kldstat.8
+
+LIBADD=	util
 
 .include <bsd.prog.mk>

@@ -1,7 +1,7 @@
-# $FreeBSD$
-
 PROG=	wlanwds
 BINDIR=	/usr/local/bin
-NO_MAN=
+MAN=
+
+LIBADD=	util
 
 .include <bsd.prog.mk>

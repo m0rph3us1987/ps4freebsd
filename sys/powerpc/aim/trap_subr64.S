@@ -1,4 +1,3 @@
-/* $FreeBSD$ */
 /* $NetBSD: trap_subr.S,v 1.20 2002/04/22 23:20:08 kleink Exp $	*/
 
 /*-
@@ -39,9 +38,14 @@
  *	#include <powerpc/aim/trap_subr.S>
  */
 
-/*
- * Save/restore segment registers
- */
+/* Locate the per-CPU data structure */
+#define GET_CPUINFO(r)  \
+        mfsprg0  r
+#define GET_TOCBASE(r)  \
+	lis	r,DMAP_BASE_ADDRESS@highesta;	/* To real-mode alias/dmap */ \
+	sldi	r,r,32;							\
+	ori	r,r,TRAP_TOCBASE;	/* Magic address for TOC */	\
+	ld	r,0(r)
 
 /*
  * Restore SRs for a pmap
@@ -51,10 +55,13 @@
 
 /*
  * User SRs are loaded through a pointer to the current pmap.
+ * PCPU already in %r3
  */
 restore_usersrs:
-	GET_CPUINFO(%r28)
-	ld	%r28,PC_USERSLB(%r28)
+	ld	%r28,PC_USERSLB(%r3)
+	cmpdi	%r28, 0			/* If user SLB pointer NULL, exit */
+	beqlr
+
 	li	%r29, 0			/* Set the counter to zero */
 
 	slbia
@@ -62,7 +69,7 @@ restore_usersrs:
 	clrrdi	%r31,%r31,28
 	slbie	%r31
 1:	ld	%r31, 0(%r28)		/* Load SLB entry pointer */
-	cmpli	0, %r31, 0		/* If NULL, stop */
+	cmpdi	%r31, 0			/* If NULL, stop */
 	beqlr
 
 	ld	%r30, 0(%r31)		/* Load SLBV */
@@ -76,28 +83,37 @@ restore_usersrs:
 
 /*
  * Kernel SRs are loaded directly from the PCPU fields
+ * PCPU in %r1
  */
 restore_kernsrs:
-	GET_CPUINFO(%r28)
-	addi	%r28,%r28,PC_KERNSLB
+	lwz	%r29, PC_FLAGS(%r1)
+	mtcr	%r29
+	btlr	0
+	addi	%r28,%r1,PC_KERNSLB
+	ld	%r29,16(%r28)		/* One past USER_SLB_SLOT */
+	cmpdi	%r29,0
+	beqlr				/* If first kernel entry is invalid,
+					 * SLBs not in use, so exit early */
+
+	/* Otherwise, set up SLBs */
 	li	%r29, 0			/* Set the counter to zero */
 
 	slbia
 	slbmfee	%r31,%r29		
 	clrrdi	%r31,%r31,28
 	slbie	%r31
-1:	cmpli	0, %r29, USER_SLB_SLOT	/* Skip the user slot */
+1:	cmpdi	%r29, USER_SLB_SLOT	/* Skip the user slot */
 	beq-	2f
 
 	ld	%r31, 8(%r28)		/* Load SLBE */
-	cmpli	0, %r31, 0		/* If SLBE is not valid, stop */
+	cmpdi	%r31, 0			/* If SLBE is not valid, stop */
 	beqlr
 	ld	%r30, 0(%r28)		/* Load SLBV  */
 	slbmte	%r30, %r31		/* Install SLB entry */
 
 2:	addi	%r28, %r28, 16		/* Advance pointer */
 	addi	%r29, %r29, 1
-	cmpli	0, %r29, 64		/* Repeat if we are not at the end */
+	cmpdi	%r29, 64		/* Repeat if we are not at the end */
 	blt	1b 
 	blr
 
@@ -252,6 +268,9 @@ restore_kernsrs:
 /* Restore user SRs */							\
 	GET_CPUINFO(%r3);						\
 	std	%r27,(savearea+CPUSAVE_R27)(%r3);			\
+	lwz	%r27,PC_FLAGS(%r3);					\
+	mtcr	%r27;							\
+	bt	0, 0f;	/* Check to skip restoring SRs. */		\
 	std	%r28,(savearea+CPUSAVE_R28)(%r3);			\
 	std	%r29,(savearea+CPUSAVE_R29)(%r3);			\
 	std	%r30,(savearea+CPUSAVE_R30)(%r3);			\
@@ -263,6 +282,7 @@ restore_kernsrs:
 	ld	%r30,(savearea+CPUSAVE_R30)(%r3);			\
 	ld	%r29,(savearea+CPUSAVE_R29)(%r3);			\
 	ld	%r28,(savearea+CPUSAVE_R28)(%r3);			\
+0:									\
 	ld	%r27,(savearea+CPUSAVE_R27)(%r3);			\
 1:	mfsprg2	%r3;			/* restore cr */		\
 	mtcr	%r3;							\
@@ -274,7 +294,19 @@ restore_kernsrs:
 	mtsrr1	%r3;							\
 	mfsprg3	%r3			/* restore r3 */
 
-#ifdef SMP
+#ifdef KDTRACE_HOOKS
+	.data
+	.globl	dtrace_invop_calltrap_addr
+	.align	8
+	.type	dtrace_invop_calltrap_addr, @object
+        .size	dtrace_invop_calltrap_addr, 8
+dtrace_invop_calltrap_addr:
+	.word	0
+	.word	0
+
+	.text
+#endif
+
 /*
  * Processor reset exception handler. These are typically
  * the first instructions the processor executes after a
@@ -282,82 +314,227 @@ restore_kernsrs:
  * not still hanging around in the trap handling region
  * once the MMU is turned on.
  */
-	.globl	CNAME(rstcode), CNAME(rstsize)
+	.globl	CNAME(rstcode), CNAME(rstcodeend), CNAME(cpu_reset_handler)
+	.globl	CNAME(cpu_wakeup_handler)
+	.p2align 3
 CNAME(rstcode):
+#ifdef __LITTLE_ENDIAN__
+	/*
+	 * XXX This shouldn't be necessary.
+	 *
+	 * According to the ISA documentation, LE should be set from HILE
+	 * or the LPCR ILE bit automatically. However, the entry into this
+	 * vector from OPAL_START_CPU does not honor this correctly.
+	 *
+	 * We should be able to define an alternate entry for opal's
+	 * start_kernel_secondary asm code to branch to.
+	 */
+	RETURN_TO_NATIVE_ENDIAN
+#endif
+	/*
+	 * Check if this is software reset or
+	 * processor is waking up from power saving mode
+	 * It is software reset when 46:47 = 0b00
+	 */
+	/* 0x00 */
+	ld	%r2,TRAP_GENTRAP(0)	/* Real-mode &generictrap */
+	mfsrr1	%r9			/* Load SRR1 into r9 */
+	andis.	%r9,%r9,0x3		/* Logic AND with 46:47 bits */
+
+	beq	2f			/* Branch if software reset */
+	/* 0x10 */
+	/* Reset was wakeup */
+	addi	%r9,%r2,(cpu_wakeup_handler-generictrap)
+	b	1f			/* Was power save, do the wakeup */
+
+	/* Reset was software reset */
 	/* Explicitly set MSR[SF] */
-	mfmsr	%r9
+2:	mfmsr	%r9
 	li	%r8,1
+	/* 0x20 */
 	insrdi	%r9,%r8,1,0
 	mtmsrd	%r9
 	isync
 
-	ba	cpu_reset
-CNAME(rstsize) = . - CNAME(rstcode)
+	addi	%r9,%r2,(cpu_reset_handler-generictrap)
 
-cpu_reset:
-	lis	%r1,(tmpstk+TMPSTKSZ-48)@ha	/* get new SP */
-	addi	%r1,%r1,(tmpstk+TMPSTKSZ-48)@l
+	/* 0x30 */
+1:	mtlr	%r9
+	blr				/* Branch to either cpu_reset_handler
+					 * or cpu_wakeup_handler.
+					 */
+CNAME(rstcodeend):
 
-	lis	%r3,tocbase@ha
-	ld	%r2,tocbase@l(%r3)
-	lis	%r3,1@l
+cpu_reset_handler:
+	GET_TOCBASE(%r2)
+
+	addis	%r1,%r2,TOC_REF(tmpstk)@ha
+	ld	%r1,TOC_REF(tmpstk)@l(%r1)	/* get new SP */
+	addi	%r1,%r1,(TMPSTKSZ-48)
+
 	bl	CNAME(cpudep_ap_early_bootstrap) /* Set PCPU */
 	nop
+	lis	%r3,1@l
 	bl	CNAME(pmap_cpu_bootstrap)	/* Turn on virtual memory */
 	nop
 	bl	CNAME(cpudep_ap_bootstrap)	/* Set up PCPU and stack */
 	nop
 	mr	%r1,%r3				/* Use new stack */
+	bl	CNAME(cpudep_ap_setup)
+	nop
+	GET_CPUINFO(%r5)
+	ld	%r3,(PC_RESTORE)(%r5)
+	cmpldi	%cr0,%r3,0
+	beq	%cr0,2f
+	nop
+	li	%r4,1
+	bl	CNAME(longjmp)
+	nop
+2:
+#ifdef SMP
 	bl	CNAME(machdep_ap_bootstrap)	/* And away! */
 	nop
+#endif
 
 	/* Should not be reached */
 9:
 	b	9b
-#endif
+
+cpu_wakeup_handler:
+	GET_TOCBASE(%r2)
+
+	/* Check for false wake up due to badly SRR1 set (eg. by OPAL) */
+	addis	%r3,%r2,TOC_REF(can_wakeup)@ha
+	ld	%r3,TOC_REF(can_wakeup)@l(%r3)
+	ld	%r3,0(%r3)
+	cmpdi	%r3,0
+	beq	cpu_reset_handler
+
+	/* Turn on MMU after return from interrupt */
+	mfsrr1	%r3
+	ori	%r3,%r3,(PSL_IR | PSL_DR)
+	mtsrr1	%r3
+
+	/* Turn on MMU (needed to access PCB) */
+	mfmsr	%r3
+	ori	%r3,%r3,(PSL_IR | PSL_DR)
+	mtmsr	%r3
+	isync
+
+	mfsprg0	%r3
+
+	ld	%r3,PC_CURTHREAD(%r3)	/* Get current thread */
+	ld	%r3,TD_PCB(%r3)		/* Get PCB of current thread */
+	ld	%r12,PCB_CONTEXT(%r3)	/* Load the non-volatile GP regs. */
+	ld	%r13,PCB_CONTEXT+1*8(%r3)
+	ld	%r14,PCB_CONTEXT+2*8(%r3)
+	ld	%r15,PCB_CONTEXT+3*8(%r3)
+	ld	%r16,PCB_CONTEXT+4*8(%r3)
+	ld	%r17,PCB_CONTEXT+5*8(%r3)
+	ld	%r18,PCB_CONTEXT+6*8(%r3)
+	ld	%r19,PCB_CONTEXT+7*8(%r3)
+	ld	%r20,PCB_CONTEXT+8*8(%r3)
+	ld	%r21,PCB_CONTEXT+9*8(%r3)
+	ld	%r22,PCB_CONTEXT+10*8(%r3)
+	ld	%r23,PCB_CONTEXT+11*8(%r3)
+	ld	%r24,PCB_CONTEXT+12*8(%r3)
+	ld	%r25,PCB_CONTEXT+13*8(%r3)
+	ld	%r26,PCB_CONTEXT+14*8(%r3)
+	ld	%r27,PCB_CONTEXT+15*8(%r3)
+	ld	%r28,PCB_CONTEXT+16*8(%r3)
+	ld	%r29,PCB_CONTEXT+17*8(%r3)
+	ld	%r30,PCB_CONTEXT+18*8(%r3)
+	ld	%r31,PCB_CONTEXT+19*8(%r3)
+	ld	%r5,PCB_CR(%r3)		/* Load the condition register */
+	mtcr	%r5
+	ld	%r5,PCB_LR(%r3)		/* Load the link register */
+	mtsrr0	%r5
+	ld	%r1,PCB_SP(%r3)		/* Load the stack pointer */
+	ld	%r2,PCB_TOC(%r3)	/* Load the TOC pointer */
+
+	rfid
 
 /*
  * This code gets copied to all the trap vectors
- * (except ISI/DSI, ALI, and the interrupts)
+ * (except ISI/DSI, ALI, and the interrupts). Has to fit in 8 instructions!
  */
 
-	.globl	CNAME(trapcode),CNAME(trapsize)
+	.globl	CNAME(trapcode),CNAME(trapcodeend)
+	.p2align 3
 CNAME(trapcode):
 	mtsprg1	%r1			/* save SP */
 	mflr	%r1			/* Save the old LR in r1 */
 	mtsprg2 %r1			/* And then in SPRG2 */
-	li	%r1, 0xA0		/* How to get the vector from LR */
-	bla	generictrap		/* LR & SPRG3 is exception # */
-CNAME(trapsize) = .-CNAME(trapcode)
+	ld	%r1,TRAP_ENTRY(0)
+	mtlr	%r1
+	li	%r1, 0xe0		/* How to get the vector from LR */
+	blrl				/* Branch to generictrap */
+CNAME(trapcodeend):
+
+/* Same thing for traps setting HSRR0/HSRR1 */
+	.globl	CNAME(hypertrapcode),CNAME(hypertrapcodeend)
+	.p2align 3
+CNAME(hypertrapcode):
+	mtsprg1	%r1			/* save SP */
+	mflr	%r1			/* Save the old LR in r1 */
+	mtsprg2 %r1			/* And then in SPRG2 */
+	ld	%r1,TRAP_GENTRAP(0)
+	addi	%r1,%r1,(generichypertrap-generictrap)
+	mtlr	%r1
+	li	%r1, 0xe0		/* How to get the vector from LR */
+	blrl				/* Branch to generichypertrap */
+CNAME(hypertrapcodeend):
 
 /*
  * For SLB misses: do special things for the kernel
  *
- * Note: SPRG1 is always safe to overwrite any time the MMU is on, which is
+ * Note: SPRG1 is always safe to overwrite any time the MMU was on, which is
  * the only time this can be called.
  */
-	.globl	CNAME(slbtrap),CNAME(slbtrapsize)
+	.globl	CNAME(slbtrap),CNAME(slbtrapend)
+	.p2align 3
 CNAME(slbtrap):
+	/* 0x00 */
 	mtsprg1	%r1			/* save SP */
 	GET_CPUINFO(%r1)
-	std	%r2,(PC_SLBSAVE+16)(%r1)
-	mfcr	%r2			/* save CR */
-	std	%r2,(PC_SLBSAVE+104)(%r1)
+	std	%r2,(PC_SLBSAVE+16)(%r1)	/* save r2 */
+	mfcr	%r2
+	/* 0x10 */
+	std	%r2,(PC_SLBSAVE+104)(%r1)	/* save CR */
 	mfsrr1	%r2			/* test kernel mode */
 	mtcr	%r2
-	bf	17,1f			/* branch if PSL_PR is false */
+	bf	17,2f			/* branch if PSL_PR is false */
+	/* 0x20 */
 	/* User mode */
-	ld	%r2,(PC_SLBSAVE+104)(%r1) /* Restore CR */
-	mtcr	%r2
-	ld	%r2,(PC_SLBSAVE+16)(%r1) /* Restore R2 */
-	mflr	%r1			/* Save the old LR in r1 */
-	mtsprg2 %r1			/* And then in SPRG2 */
+	ld	%r2,(PC_SLBSAVE+104)(%r1)
+	mtcr	%r2				/* restore CR */
+	ld	%r2,(PC_SLBSAVE+16)(%r1) 	/* restore r2 */
+	mflr	%r1
+	/* 0x30 */
+	mtsprg2 %r1				/* save LR in SPRG2 */
+	ld	%r1,TRAP_ENTRY(0)		/* real-mode &generictrap */
+	mtlr	%r1
 	li	%r1, 0x80		/* How to get the vector from LR */
-	bla	generictrap		/* LR & SPRG3 is exception # */
-1:	mflr	%r2			/* Save the old LR in r2 */
-	bla	kern_slbtrap
-CNAME(slbtrapsize) = .-CNAME(slbtrap)
+	/* 0x40 */
+	blrl				/* Branch to generictrap */
+2:	mflr	%r2			/* Save the old LR in r2 */
+	/* Kernel mode */
+	ld	%r1,TRAP_GENTRAP(0)		/* Real-mode &generictrap */
+	addi    %r1,%r1,(kern_slbtrap-generictrap)
+	/* 0x50 */
+	mtlr	%r1
+	GET_CPUINFO(%r1)
+	blrl					/* Branch to kern_slbtrap */
+/* must fit in 128 bytes! */
+CNAME(slbtrapend):
 
+/*
+ * On entry:
+ * SPRG1: SP
+ * r1: pcpu
+ * r2: LR
+ * LR: branch address in trap region
+ */
 kern_slbtrap:
 	std	%r2,(PC_SLBSAVE+136)(%r1) /* old LR */
 	std	%r3,(PC_SLBSAVE+24)(%r1) /* save R3 */
@@ -365,7 +542,7 @@ kern_slbtrap:
 	/* Check if this needs to be handled as a regular trap (userseg miss) */
 	mflr	%r2
 	andi.	%r2,%r2,0xff80
-	cmpwi	%r2,0x380
+	cmpwi	%r2,EXC_DSE
 	bne	1f
 	mfdar	%r2
 	b	2f
@@ -421,8 +598,7 @@ kern_slbtrap:
 	addi	%r1,%r1,PC_SLBSTACK-48+1024
 	li	%r2,~15
 	and	%r1,%r1,%r2
-	lis	%r3,tocbase@ha
-	ld	%r2,tocbase@l(%r3)
+	GET_TOCBASE(%r2)
 	mflr	%r3
 	andi.	%r3,%r3,0xff80
 	mfdar	%r4
@@ -478,7 +654,7 @@ kern_slbtrap:
 /*
  * For ALI: has to save DSISR and DAR
  */
-	.globl	CNAME(alitrap),CNAME(alisize)
+	.globl	CNAME(alitrap),CNAME(aliend)
 CNAME(alitrap):
 	mtsprg1	%r1			/* save SP */
 	GET_CPUINFO(%r1)
@@ -495,6 +671,10 @@ CNAME(alitrap):
 	mflr	%r28			/* save LR */
 	mfcr	%r29			/* save CR */
 
+	ld	%r31,TRAP_GENTRAP(0)
+	addi	%r31,%r31,(s_trap - generictrap)
+	mtlr	%r31
+
 	/* Put our exception vector in SPRG3 */
 	li	%r31, EXC_ALI
 	mtsprg3	%r31
@@ -502,15 +682,15 @@ CNAME(alitrap):
 	/* Test whether we already had PR set */
 	mfsrr1	%r31
 	mtcr	%r31
-	bla	s_trap
-CNAME(alisize) = .-CNAME(alitrap)
+	blrl				/* Branch to s_trap */
+CNAME(aliend):
 
 /*
  * Similar to the above for DSI
- * Has to handle BAT spills
- * and standard pagetable spills
+ * Has to handle standard pagetable spills
  */
-	.globl	CNAME(dsitrap),CNAME(dsisize)
+	.globl	CNAME(dsitrap),CNAME(dsiend)
+	.p2align 3
 CNAME(dsitrap):
 	mtsprg1	%r1			/* save SP */
 	GET_CPUINFO(%r1)
@@ -519,15 +699,17 @@ CNAME(dsitrap):
 	std	%r29,(PC_DISISAVE+CPUSAVE_R29)(%r1)
 	std	%r30,(PC_DISISAVE+CPUSAVE_R30)(%r1)
 	std	%r31,(PC_DISISAVE+CPUSAVE_R31)(%r1)
-	mfsprg1	%r1			/* restore SP */
 	mfcr	%r29			/* save CR */
 	mfxer	%r30			/* save XER */
 	mtsprg2	%r30			/* in SPRG2 */
 	mfsrr1	%r31			/* test kernel mode */
 	mtcr	%r31
 	mflr	%r28			/* save LR (SP already saved) */
-	bla	disitrap
-CNAME(dsisize) = .-CNAME(dsitrap)
+	ld	%r1,TRAP_GENTRAP(0)
+	addi	%r1,%r1,(disitrap-generictrap)
+	mtlr	%r1
+	blrl				/* Branch to disitrap */
+CNAME(dsiend):
 
 /*
  * Preamble code for DSI/ISI traps
@@ -555,11 +737,12 @@ disitrap:
 	std	%r31,(PC_TEMPSAVE+CPUSAVE_AIM_DSISR)(%r1)
 
 #ifdef KDB
-	/* Try and detect a kernel stack overflow */
+	/* Try to detect a kernel stack overflow */
 	mfsrr1	%r31
 	mtcr	%r31
 	bt	17,realtrap		/* branch is user mode */
 	mfsprg1	%r31			/* get old SP */
+	clrrdi	%r31,%r31,12		/* Round SP down to nearest page */
 	sub.	%r30,%r31,%r30		/* SP - DAR */
 	bge	1f
 	neg	%r30,%r30		/* modulo value */
@@ -594,13 +777,13 @@ realtrap:
 					   overwritten) */
 	bf	17,k_trap		/* branch if PSL_PR is false */
 	GET_CPUINFO(%r1)
-	ld	%r1,PC_CURPCB(%r1)
 	mr	%r27,%r28		/* Save LR, r29 */
 	mtsprg2	%r29
 	bl	restore_kernsrs		/* enable kernel mapping */
 	mfsprg2	%r29
 	mr	%r28,%r27
-	ba s_trap
+	ld	%r1,PC_CURPCB(%r1)
+	b	s_trap
 
 /*
  * generictrap does some standard setup for trap handling to minimize
@@ -612,6 +795,14 @@ realtrap:
  * SPRG2 - Original LR
  */
 
+generichypertrap:
+	mtsprg3 %r1
+	mfspr	%r1, SPR_HSRR0
+	mtsrr0	%r1
+	mfspr	%r1, SPR_HSRR1
+	mtsrr1	%r1
+	mfsprg3	%r1
+	.globl	CNAME(generictrap)
 generictrap:
 	/* Save R1 for computing the exception vector */
 	mtsprg3 %r1
@@ -625,6 +816,8 @@ generictrap:
 	std	%r31,(PC_TEMPSAVE+CPUSAVE_R31)(%r1)
 	mfdar	%r30
 	std	%r30,(PC_TEMPSAVE+CPUSAVE_AIM_DAR)(%r1)
+	mfdsisr	%r30
+	std	%r30,(PC_TEMPSAVE+CPUSAVE_AIM_DSISR)(%r1)
 	mfsprg1	%r1			/* restore SP, in case of branch */
 	mfsprg2	%r28			/* save LR */
 	mfcr	%r29			/* save CR */
@@ -633,6 +826,7 @@ generictrap:
 	mfsprg3 %r31
 	ori	%r31,%r31,0xff00
 	mflr	%r30
+	addi	%r30,%r30,-4 /* The branch instruction, not the next */
 	and	%r30,%r30,%r31
 	mtsprg3	%r30
 
@@ -644,12 +838,12 @@ s_trap:
 	bf	17,k_trap		/* branch if PSL_PR is false */
 	GET_CPUINFO(%r1)
 u_trap:
-	ld	%r1,PC_CURPCB(%r1)
 	mr	%r27,%r28		/* Save LR, r29 */
 	mtsprg2	%r29
 	bl	restore_kernsrs		/* enable kernel mapping */
 	mfsprg2	%r29
 	mr	%r28,%r27
+	ld	%r1,PC_CURPCB(%r1)
 
 /*
  * Now the common trap catching code.
@@ -658,8 +852,7 @@ k_trap:
 	FRAME_SETUP(PC_TEMPSAVE)
 /* Call C interrupt dispatcher: */
 trapagain:
-	lis	%r3,tocbase@ha
-	ld	%r2,tocbase@l(%r3)
+	GET_TOCBASE(%r2)
 	addi	%r3,%r1,48
 	bl	CNAME(powerpc_interrupt)
 	nop
@@ -677,17 +870,14 @@ CNAME(trapexit):
 	bf	17,1f			/* branch if PSL_PR is false */
 
 	GET_CPUINFO(%r3)		/* get per-CPU pointer */
-	lwz	%r4, TD_FLAGS(%r13)	/* get thread flags value */
-	lis	%r5, (TDF_ASTPENDING|TDF_NEEDRESCHED)@h
-	ori	%r5,%r5, (TDF_ASTPENDING|TDF_NEEDRESCHED)@l
-	and.	%r4,%r4,%r5
+	lwz	%r4,TD_AST(%r13)	/* get thread ast value */
+	cmpwi	%r4,0
 	beq	1f
 	mfmsr	%r3			/* re-enable interrupts */
 	ori	%r3,%r3,PSL_EE@l
 	mtmsr	%r3
 	isync
-	lis	%r3,tocbase@ha
-	ld	%r2,tocbase@l(%r3)
+	GET_TOCBASE(%r2)
 	addi	%r3,%r1,48
 	bl	CNAME(ast)
 	nop
@@ -730,13 +920,13 @@ dbtrap:
 	andi.	%r1,%r1,0xff00
 	mtsprg3	%r1
 
-	lis	%r1,(tmpstk+TMPSTKSZ-48)@ha	/* get new SP */
-	addi	%r1,%r1,(tmpstk+TMPSTKSZ-48)@l
+	GET_CPUINFO(%r1)			/* this CPU's trap stack */
+	ld	%r1,PC_AIM_DBSTACK(%r1)
+	addi	%r1,%r1,-48
 
 	FRAME_SETUP(PC_DBSAVE)
 /* Call C trap code: */
-	lis	%r3,tocbase@ha
-	ld	%r2,tocbase@l(%r3)
+	GET_TOCBASE(%r2)
 	addi	%r3,%r1,48
 	bl	CNAME(db_trap_glue)
 	nop
@@ -763,11 +953,13 @@ dbtrap:
 dbleave:
 	FRAME_LEAVE(PC_DBSAVE)
 	rfid
+ASEND(breakpoint)
 
 /*
  * In case of KDB we want a separate trap catcher for it
  */
-	.globl	CNAME(dblow),CNAME(dbsize)
+	.globl	CNAME(dblow),CNAME(dbend)
+	.p2align 3
 CNAME(dblow):
 	mtsprg1	%r1			/* save SP */
 	mtsprg2	%r29			/* save r29 */
@@ -781,11 +973,13 @@ CNAME(dblow):
         mfsprg2	%r29			/* ... and r29 */
         mflr	%r1			/* save LR */
 	mtsprg2 %r1			/* And then in SPRG2 */
-	li	%r1, 0	 		/* How to get the vector from LR */
 
-        bla     generictrap		/* and we look like a generic trap */
+	ld	%r1, TRAP_ENTRY(0)	/* Get branch address */
+	mtlr	%r1
+	li	%r1, 0	 		/* How to get the vector from LR */
+	blrl				/* Branch to generictrap */
+	/* No fallthrough */
 1:
-	/* Privileged, so drop to KDB */
 	GET_CPUINFO(%r1)
 	std	%r27,(PC_DBSAVE+CPUSAVE_R27)(%r1)	/* free r27 */
 	std	%r28,(PC_DBSAVE+CPUSAVE_R28)(%r1)	/* free r28 */
@@ -794,6 +988,9 @@ CNAME(dblow):
         std	%r30,(PC_DBSAVE+CPUSAVE_R30)(%r1)	/* free r30 */
         std	%r31,(PC_DBSAVE+CPUSAVE_R31)(%r1)	/* free r31 */
         mflr	%r28					/* save LR */
-	bla	dbtrap
-CNAME(dbsize) = .-CNAME(dblow)
+	ld	%r1,TRAP_GENTRAP(0)
+	addi	%r1,%r1,(dbtrap-generictrap)
+	mtlr	%r1
+	blrl				/* Branch to dbtrap */
+CNAME(dbend):
 #endif /* KDB */

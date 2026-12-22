@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Michael Lorenz
  * Copyright 2008 by Nathan Whitehorn
  * All rights reserved.
@@ -26,16 +28,18 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/module.h>
 #include <sys/bus.h>
 #include <sys/conf.h>
+#include <sys/eventhandler.h>
 #include <sys/kernel.h>
+#include <sys/kthread.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
 #include <sys/clock.h>
+#include <sys/proc.h>
 #include <sys/reboot.h>
 #include <sys/sysctl.h>
 
@@ -43,9 +47,13 @@ __FBSDID("$FreeBSD$");
 #include <dev/ofw/openfirm.h>
 #include <dev/led/led.h>
 
+#include <machine/_inttypes.h>
 #include <machine/bus.h>
+#include <machine/cpu.h>
+#include <machine/hid.h>
 #include <machine/intr_machdep.h>
 #include <machine/md_var.h>
+#include <machine/pcb.h>
 #include <machine/pio.h>
 #include <machine/resource.h>
 
@@ -59,6 +67,11 @@ __FBSDID("$FreeBSD$");
 #include "clock_if.h"
 #include "pmuvar.h"
 #include "viareg.h"
+#include "uninorthvar.h"	/* For unin_chip_sleep()/unin_chip_wake() */
+
+#define PMU_DEFAULTS	PMU_INT_TICK | PMU_INT_ADB | \
+	PMU_INT_PCEJECT | PMU_INT_SNDBRT | \
+	PMU_INT_BATTERY | PMU_INT_ENVIRONMENT
 
 /*
  * Bus interface
@@ -93,6 +106,10 @@ static int	pmu_acline_state(SYSCTL_HANDLER_ARGS);
 static int	pmu_query_battery(struct pmu_softc *sc, int batt, 
 		    struct pmu_battstate *info);
 static int	pmu_battquery_sysctl(SYSCTL_HANDLER_ARGS);
+static int	pmu_battmon(SYSCTL_HANDLER_ARGS);
+static void	pmu_battquery_proc(void);
+static void	pmu_battery_notify(struct pmu_battstate *batt,
+		    struct pmu_battstate *old);
 
 /*
  * List of battery-related sysctls we might ask for
@@ -115,8 +132,6 @@ static device_method_t  pmu_methods[] = {
 	DEVMETHOD(device_attach,	pmu_attach),
         DEVMETHOD(device_detach,        pmu_detach),
         DEVMETHOD(device_shutdown,      bus_generic_shutdown),
-        DEVMETHOD(device_suspend,       bus_generic_suspend),
-        DEVMETHOD(device_resume,        bus_generic_resume),
 
 	/* ADB bus interface */
 	DEVMETHOD(adb_hb_send_raw_packet,   pmu_adb_send),
@@ -136,10 +151,8 @@ static driver_t pmu_driver = {
 	sizeof(struct pmu_softc),
 };
 
-static devclass_t pmu_devclass;
-
-DRIVER_MODULE(pmu, macio, pmu_driver, pmu_devclass, 0, 0);
-DRIVER_MODULE(adb, pmu, adb_driver, adb_devclass, 0, 0);
+EARLY_DRIVER_MODULE(pmu, macio, pmu_driver, 0, 0, BUS_PASS_RESOURCE);
+DRIVER_MODULE(adb, pmu, adb_driver, 0, 0);
 
 static int	pmuextint_probe(device_t);
 static int	pmuextint_attach(device_t);
@@ -148,7 +161,6 @@ static device_method_t  pmuextint_methods[] = {
 	/* Device interface */
 	DEVMETHOD(device_probe,		pmuextint_probe),
 	DEVMETHOD(device_attach,	pmuextint_attach),
-	
 	{0,0}
 };
 
@@ -158,9 +170,8 @@ static driver_t pmuextint_driver = {
 	0
 };
 
-static devclass_t pmuextint_devclass;
-
-DRIVER_MODULE(pmuextint, macgpio, pmuextint_driver, pmuextint_devclass, 0, 0);
+EARLY_DRIVER_MODULE(pmuextint, macgpio, pmuextint_driver, 0, 0,
+    BUS_PASS_RESOURCE);
 
 /* Make sure uhid is loaded, as it turns off some of the ADB emulation */
 MODULE_DEPEND(pmu, usb, 1, 1, 1);
@@ -193,7 +204,7 @@ static signed char pm_send_cmd_type[] = {
 	0x02,   -1,   -1,   -1,   -1,   -1,   -1,   -1,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00,   -1,   -1,
 	0x01, 0x01, 0x01,   -1,   -1,   -1,   -1,   -1,
-	0x00, 0x00,   -1,   -1,   -1,   -1, 0x04, 0x04,
+	0x00, 0x00,   -1,   -1,   -1, 0x05, 0x04, 0x04,
 	0x04,   -1, 0x00,   -1,   -1,   -1,   -1,   -1,
 	0x00,   -1,   -1,   -1,   -1,   -1,   -1,   -1,
 	0x01, 0x02,   -1,   -1,   -1,   -1,   -1,   -1,
@@ -229,7 +240,7 @@ static signed char pm_receive_cmd_type[] = {
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x04, 0x04, 0x03, 0x09,   -1,   -1,   -1,   -1,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-	  -1,   -1,   -1,   -1,   -1,   -1, 0x01, 0x01,
+	  -1,   -1,   -1,   -1,   -1, 0x01, 0x01, 0x01,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x06,   -1,   -1,   -1,   -1,   -1,   -1,   -1,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -246,6 +257,14 @@ static signed char pm_receive_cmd_type[] = {
 	  -1,   -1, 0x02,   -1,   -1,   -1,   -1, 0x00,
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	  -1,   -1,   -1,   -1,   -1,   -1,   -1,   -1,
+};
+
+static int pmu_battmon_enabled = 1;
+static struct proc *pmubattproc;
+static struct kproc_desc pmu_batt_kp = {
+	"pmu_batt",
+	pmu_battquery_proc,
+	&pmubattproc
 };
 
 /* We only have one of each device, so globals are safe */
@@ -275,7 +294,6 @@ pmu_probe(device_t dev)
 	device_set_desc(dev, "Apple PMU99 Controller");
 	return (0);
 }
-
 
 static int
 setup_pmu_intr(device_t dev, device_t extint)
@@ -324,10 +342,10 @@ pmu_attach(device_t dev)
 	phandle_t node,child;
 	struct sysctl_ctx_list *ctx;
 	struct sysctl_oid *tree;
-	
+
 	sc = device_get_softc(dev);
 	sc->sc_dev = dev;
-	
+
 	sc->sc_memrid = 0;
 	sc->sc_memr = bus_alloc_resource_any(dev, SYS_RES_MEMORY, 
 		          &sc->sc_memrid, RF_ACTIVE);
@@ -357,12 +375,13 @@ pmu_attach(device_t dev)
 
 	/* Init PMU */
 
-	reg = PMU_INT_TICK | PMU_INT_ADB | PMU_INT_PCEJECT | PMU_INT_SNDBRT;
-	reg |= PMU_INT_BATTERY;
-	reg |= PMU_INT_ENVIRONMENT;
+	pmu_write_reg(sc, vBufB, pmu_read_reg(sc, vBufB) | vPB4);
+	pmu_write_reg(sc, vDirB, (pmu_read_reg(sc, vDirB) | vPB4) & ~vPB3);
+
+	reg = PMU_DEFAULTS;
 	pmu_send(sc, PMU_SET_IMASK, 1, &reg, 16, resp);
 
-	pmu_write_reg(sc, vIER, 0x90); /* make sure VIA interrupts are on */
+	pmu_write_reg(sc, vIER, 0x94); /* make sure VIA interrupts are on */
 
 	pmu_send(sc, PMU_SYSTEM_READY, 1, cmd, 16, resp);
 	pmu_send(sc, PMU_GET_VERSION, 0, cmd, 16, resp);
@@ -380,7 +399,7 @@ pmu_attach(device_t dev)
 			device_printf(dev, "PMU child <%s>\n",name);
 
 		if (strncmp(name, "adb", 4) == 0) {
-			sc->adb_bus = device_add_child(dev,"adb",-1);
+			sc->adb_bus = device_add_child(dev,"adb",DEVICE_UNIT_ANY);
 		}
 
 		if (strncmp(name, "power-mgt", 9) == 0) {
@@ -404,62 +423,78 @@ pmu_attach(device_t dev)
 	tree = device_get_sysctl_tree(dev);
 
 	SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-	    "server_mode", CTLTYPE_INT | CTLFLAG_RW, sc, 0,
+	    "server_mode", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, sc, 0,
 	    pmu_server_mode, "I", "Enable reboot after power failure");
 
 	if (sc->sc_batteries > 0) {
 		struct sysctl_oid *oid, *battroot;
 		char battnum[2];
 
+		/* Only start the battery monitor if we have a battery. */
+		kproc_start(&pmu_batt_kp);
 		SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-		    "acline", CTLTYPE_INT | CTLFLAG_RD, sc, 0,
-		    pmu_acline_state, "I", "AC Line Status");
+		    "monitor_batteries",
+		    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, sc, 0,
+		    pmu_battmon, "I", "Post battery events to devd");
+
+		SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
+		    "acline", CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+		    0, pmu_acline_state, "I", "AC Line Status");
 
 		battroot = SYSCTL_ADD_NODE(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-		    "batteries", CTLFLAG_RD, 0, "Battery Information");
+		    "batteries", CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+		    "Battery Information");
 
 		for (i = 0; i < sc->sc_batteries; i++) {
 			battnum[0] = i + '0';
 			battnum[1] = '\0';
 
 			oid = SYSCTL_ADD_NODE(ctx, SYSCTL_CHILDREN(battroot),
-			    OID_AUTO, battnum, CTLFLAG_RD, 0, 
+			    OID_AUTO, battnum, CTLFLAG_RD | CTLFLAG_MPSAFE, 0, 
 			    "Battery Information");
 		
 			SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-			    "present", CTLTYPE_INT | CTLFLAG_RD, sc, 
-			    PMU_BATSYSCTL_PRESENT | i, pmu_battquery_sysctl, 
+			    "present",
+			    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+			    PMU_BATSYSCTL_PRESENT | i, pmu_battquery_sysctl,
 			    "I", "Battery present");
 			SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-			    "charging", CTLTYPE_INT | CTLFLAG_RD, sc,
-			    PMU_BATSYSCTL_CHARGING | i, pmu_battquery_sysctl, 
+			    "charging",
+			    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+			    PMU_BATSYSCTL_CHARGING | i, pmu_battquery_sysctl,
 			    "I", "Battery charging");
 			SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-			    "charge", CTLTYPE_INT | CTLFLAG_RD, sc,
-			    PMU_BATSYSCTL_CHARGE | i, pmu_battquery_sysctl, 
+			    "charge",
+			    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+			    PMU_BATSYSCTL_CHARGE | i, pmu_battquery_sysctl,
 			    "I", "Battery charge (mAh)");
 			SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-			    "maxcharge", CTLTYPE_INT | CTLFLAG_RD, sc,
-			    PMU_BATSYSCTL_MAXCHARGE | i, pmu_battquery_sysctl, 
+			    "maxcharge",
+			    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+			    PMU_BATSYSCTL_MAXCHARGE | i, pmu_battquery_sysctl,
 			    "I", "Maximum battery capacity (mAh)");
 			SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-			    "rate", CTLTYPE_INT | CTLFLAG_RD, sc,
-			    PMU_BATSYSCTL_CURRENT | i, pmu_battquery_sysctl, 
+			    "rate",
+			    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+			    PMU_BATSYSCTL_CURRENT | i, pmu_battquery_sysctl,
 			    "I", "Battery discharge rate (mA)");
 			SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-			    "voltage", CTLTYPE_INT | CTLFLAG_RD, sc,
-			    PMU_BATSYSCTL_VOLTAGE | i, pmu_battquery_sysctl, 
+			    "voltage",
+			    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+			    PMU_BATSYSCTL_VOLTAGE | i, pmu_battquery_sysctl,
 			    "I", "Battery voltage (mV)");
 
 			/* Knobs for mental compatibility with ACPI */
 
 			SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-			    "time", CTLTYPE_INT | CTLFLAG_RD, sc,
-			    PMU_BATSYSCTL_TIME | i, pmu_battquery_sysctl, 
+			    "time",
+			    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+			    PMU_BATSYSCTL_TIME | i, pmu_battquery_sysctl,
 			    "I", "Time Remaining (minutes)");
 			SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-			    "life", CTLTYPE_INT | CTLFLAG_RD, sc,
-			    PMU_BATSYSCTL_LIFE | i, pmu_battquery_sysctl, 
+			    "life",
+			    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, sc,
+			    PMU_BATSYSCTL_LIFE | i, pmu_battquery_sysctl,
 			    "I", "Capacity remaining (percent)");
 		}
 	}
@@ -482,13 +517,19 @@ pmu_attach(device_t dev)
 	EVENTHANDLER_REGISTER(shutdown_final, pmu_shutdown, sc,
 	    SHUTDOWN_PRI_LAST);
 
-	return (bus_generic_attach(dev));
+	bus_attach_children(dev);
+	return (0);
 }
 
 static int 
 pmu_detach(device_t dev) 
 {
 	struct pmu_softc *sc;
+	int error;
+
+	error = bus_generic_detach(dev);
+	if (error != 0)
+		return (error);
 
 	sc = device_get_softc(dev);
 
@@ -500,7 +541,7 @@ pmu_detach(device_t dev)
 	bus_release_resource(dev, SYS_RES_MEMORY, sc->sc_memrid, sc->sc_memr);
 	mtx_destroy(&sc->sc_mutex);
 
-	return (bus_generic_detach(dev));
+	return (0);
 }
 
 static uint8_t
@@ -534,9 +575,8 @@ pmu_send_byte(struct pmu_softc *sc, uint8_t data)
 static inline int
 pmu_read_byte(struct pmu_softc *sc, uint8_t *data)
 {
-	volatile uint8_t scratch;
 	pmu_in(sc);
-	scratch = pmu_read_reg(sc, vSR);
+	(void)pmu_read_reg(sc, vSR);
 	pmu_ack_off(sc);
 	/* wait for intr to come up */
 	do {} while (pmu_intr_state(sc) == 0);
@@ -602,7 +642,6 @@ done:
 
 	return rcv_len;
 }
-
 
 static u_int
 pmu_poll(device_t dev)
@@ -705,15 +744,15 @@ pmu_intr(void *arg)
 		/* if the lid was just closed, notify devd. */
 		if ((resp[2] & PMU_ENV_LID_CLOSED) && (!sc->lid_closed)) {
 			sc->lid_closed = 1;
-			if (devctl_process_running())
-				devctl_notify("PMU", "lid", "close", NULL);
+			devctl_notify("PMU", "lid", "close", NULL);
 		}
 		else if (!(resp[2] & PMU_ENV_LID_CLOSED) && (sc->lid_closed)) {
 			/* if the lid was just opened, notify devd. */
-			if (devctl_process_running())
-				devctl_notify("PMU", "lid", "open", NULL);
 			sc->lid_closed = 0;
+			devctl_notify("PMU", "lid", "open", NULL);
 		}
+		if (resp[2] & PMU_ENV_POWER)
+			devctl_notify("PMU", "Button", "pressed", NULL);
 	}
 }
 
@@ -722,7 +761,7 @@ pmu_adb_send(device_t dev, u_char command_byte, int len, u_char *data,
     u_char poll)
 {
 	struct pmu_softc *sc = device_get_softc(dev);
-	int i,replen;
+	int i;
 	uint8_t packet[16], resp[16];
 
 	/* construct an ADB command packet and send it */
@@ -735,7 +774,7 @@ pmu_adb_send(device_t dev, u_char command_byte, int len, u_char *data,
 		packet[i + 3] = data[i];
 
 	mtx_lock(&sc->sc_mutex);
-	replen = pmu_send(sc, PMU_ADB_CMD, len + 3, packet, 16, resp);
+	pmu_send(sc, PMU_ADB_CMD, len + 3, packet, 16, resp);
 	mtx_unlock(&sc->sc_mutex);
 
 	if (poll)
@@ -768,7 +807,7 @@ pmu_adb_autopoll(device_t dev, uint16_t mask)
 		pmu_send(sc, PMU_ADB_POLL_OFF, 0, NULL, 16, resp);
 
 	mtx_unlock(&sc->sc_mutex);
-	
+
 	return 0;
 }
 
@@ -777,11 +816,13 @@ pmu_shutdown(void *xsc, int howto)
 {
 	struct pmu_softc *sc = xsc;
 	uint8_t cmd[] = {'M', 'A', 'T', 'T'};
-	
-	if (howto & RB_HALT)
+
+	if ((howto & RB_POWEROFF) != 0)
 		pmu_send(sc, PMU_POWER_OFF, 4, cmd, 0, NULL);
-	else
+	else if ((howto & RB_HALT) == 0)
 		pmu_send(sc, PMU_RESET_CPU, 0, NULL, 0, NULL);
+	else
+		return;
 
 	for (;;);
 }
@@ -793,7 +834,7 @@ pmu_set_sleepled(void *xsc, int onoff)
 	uint8_t cmd[] = {4, 0, 0};
 
 	cmd[2] = onoff;
-	
+
 	mtx_lock(&sc->sc_mutex);
 	pmu_send(sc, PMU_SET_SLEEPLED, 3, cmd, 0, NULL);
 	mtx_unlock(&sc->sc_mutex);
@@ -803,7 +844,7 @@ static int
 pmu_server_mode(SYSCTL_HANDLER_ARGS)
 {
 	struct pmu_softc *sc = arg1;
-	
+
 	u_int server_mode = 0;
 	uint8_t getcmd[] = {PMU_PWR_GET_POWERUP_EVENTS};
 	uint8_t setcmd[] = {0, 0, PMU_PWR_WAKEUP_AC_INSERT};
@@ -905,6 +946,65 @@ pmu_query_battery(struct pmu_softc *sc, int batt, struct pmu_battstate *info)
 	return (0);
 }
 
+static void
+pmu_battery_notify(struct pmu_battstate *batt, struct pmu_battstate *old)
+{
+	char notify_buf[16];
+	int new_acline, old_acline;
+
+	new_acline = (batt->state & PMU_PWR_AC_PRESENT) ? 1 : 0;
+	old_acline = (old->state & PMU_PWR_AC_PRESENT) ? 1 : 0;
+
+	if (new_acline != old_acline) {
+		snprintf(notify_buf, sizeof(notify_buf),
+		    "notify=0x%02x", new_acline);
+		devctl_notify("PMU", "POWER", "ACLINE", notify_buf);
+	}
+}
+
+static void
+pmu_battquery_proc(void)
+{
+	struct pmu_softc *sc;
+	struct pmu_battstate batt;
+	struct pmu_battstate cur_batt;
+	int error;
+
+	sc = device_get_softc(pmu);
+
+	bzero(&cur_batt, sizeof(cur_batt));
+	while (1) {
+		kproc_suspend_check(curproc);
+		error = pmu_query_battery(sc, 0, &batt);
+		if (error == 0) {
+			pmu_battery_notify(&batt, &cur_batt);
+			cur_batt = batt;
+		}
+		pause("pmu_batt", hz);
+	}
+}
+
+static int
+pmu_battmon(SYSCTL_HANDLER_ARGS)
+{
+	int error, result;
+
+	result = pmu_battmon_enabled;
+
+	error = sysctl_handle_int(oidp, &result, 0, req);
+
+	if (error || !req->newptr)
+		return (error);
+
+	if (!result && pmu_battmon_enabled)
+		error = kproc_suspend(pmubattproc, hz);
+	else if (result && pmu_battmon_enabled == 0)
+		error = kproc_resume(pmubattproc);
+	pmu_battmon_enabled = (result != 0);
+
+	return (error);
+}
+
 static int
 pmu_acline_state(SYSCTL_HANDLER_ARGS)
 {
@@ -919,7 +1019,7 @@ pmu_acline_state(SYSCTL_HANDLER_ARGS)
 
 	if (error != 0)
 		return (error);
-	
+
 	result = (batt.state & PMU_PWR_AC_PRESENT) ? 1 : 0;
 	error = sysctl_handle_int(oidp, &result, 0, req);
 
@@ -976,7 +1076,7 @@ pmu_battquery_sysctl(SYSCTL_HANDLER_ARGS)
 	default:
 		/* This should never happen */
 		result = -1;
-	};
+	}
 
 	error = sysctl_handle_int(oidp, &result, 0, req);
 
@@ -1018,3 +1118,29 @@ pmu_settime(device_t dev, struct timespec *ts)
 	return (0);
 }
 
+int
+pmu_set_speed(int low_speed)
+{
+	struct pmu_softc *sc;
+	uint8_t sleepcmd[] = {'W', 'O', 'O', 'F', 0};
+	uint8_t resp[16];
+
+	sc = device_get_softc(pmu);
+	pmu_write_reg(sc, vIER, 0x10);
+	spinlock_enter();
+	mtdec(0x7fffffff);
+	mb();
+	mtdec(0x7fffffff);
+
+	sleepcmd[4] = low_speed;
+	pmu_send(sc, PMU_CPU_SPEED, 5, sleepcmd, 16, resp);
+	unin_chip_sleep(NULL, 1);
+	platform_sleep();
+	unin_chip_wake(NULL);
+
+	mtdec(1);	/* Force a decrementer exception */
+	spinlock_exit();
+	pmu_write_reg(sc, vIER, 0x90);
+
+	return (0);
+}

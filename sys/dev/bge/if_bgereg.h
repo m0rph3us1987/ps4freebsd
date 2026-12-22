@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 2001 Wind River Systems
  * Copyright (c) 1997, 1998, 1999, 2001
  *	Bill Paul <wpaul@windriver.com>.  All rights reserved.
@@ -29,8 +31,6 @@
  * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -142,7 +142,6 @@
 #define	BGE_AVAIL_REGION2_END		0x0001FFFF
 #define	BGE_EXT_SSRAM			0x00020000
 #define	BGE_EXT_SSRAM_END		0x000FFFFF
-
 
 /*
  * BCM570x register offsets. These are memory mapped registers
@@ -329,6 +328,7 @@
 #define	BGE_CHIPID_BCM57780_A1		0x57780001
 #define	BGE_CHIPID_BCM5717_A0		0x05717000
 #define	BGE_CHIPID_BCM5717_B0		0x05717100
+#define	BGE_CHIPID_BCM5717_C0		0x05717200
 #define	BGE_CHIPID_BCM5719_A0		0x05719000
 #define	BGE_CHIPID_BCM5720_A0		0x05720000
 #define	BGE_CHIPID_BCM5762_A0		0x05762000
@@ -458,7 +458,6 @@
 #define	BGE_PCICLOCKCTL_PCIPLL_DISABLE	0x00004000
 #define	BGE_PCICLOCKCTL_SYSPLL_DISABLE	0x00008000
 #define	BGE_PCICLOCKCTL_BIST_ENABLE	0x00010000
-
 
 #ifndef PCIM_CMD_MWIEN
 #define	PCIM_CMD_MWIEN			0x0010
@@ -791,11 +790,11 @@
 #define	BGE_LEDCTL_10MBPS_LED		0x00000008
 #define	BGE_LEDCTL_TRAFLED_OVERRIDE	0x00000010
 #define	BGE_LEDCTL_TRAFLED_BLINK	0x00000020
-#define	BGE_LEDCTL_TREFLED_BLINK_2	0x00000040
+#define	BGE_LEDCTL_TRAFLED_BLINK_2	0x00000040
 #define	BGE_LEDCTL_1000MBPS_STS		0x00000080
 #define	BGE_LEDCTL_100MBPS_STS		0x00000100
 #define	BGE_LEDCTL_10MBPS_STS		0x00000200
-#define	BGE_LEDCTL_TRADLED_STS		0x00000400
+#define	BGE_LEDCTL_TRAFLED_STS		0x00000400
 #define	BGE_LEDCTL_BLINKPERIOD		0x7FF80000
 #define	BGE_LEDCTL_BLINKPERIOD_OVERRIDE	0x80000000
 
@@ -841,6 +840,7 @@
 #define	BGE_RXMODE_RX_NO_CRC_CHECK	0x00000200
 #define	BGE_RXMODE_RX_KEEP_VLAN_DIAG	0x00000400
 #define	BGE_RXMODE_IPV6_ENABLE		0x01000000
+#define	BGE_RXMODE_IPV4_FRAG_FIX	0x02000000
 
 /* Receive MAC status register */
 #define	BGE_RXSTAT_REMOTE_XOFFED	0x00000001
@@ -898,7 +898,6 @@
 #define	BGE_SGDIGSTS_PAUSE_CAP		0x00080000
 #define	BGE_SGDIGSTS_ASYM_PAUSE		0x00100000
 
-
 /* MI communication register */
 #define	BGE_MICOMM_DATA			0x0000FFFF
 #define	BGE_MICOMM_REG			0x001F0000
@@ -922,7 +921,6 @@
 #define	BGE_MIMODE_CLKCNT		0x001F0000
 #define	BGE_MIMODE_500KHZ_CONST		0x00008000
 #define	BGE_MIMODE_BASE			0x000C0000
-
 
 /*
  * Send data initiator control registers.
@@ -1153,7 +1151,6 @@
 #define	BGE_RXLP_LOCSTAT_IFIN_ERRORS	0x2254
 #define	BGE_RXLP_LOCSTAT_RXTHRESH_HIT	0x2258
 
-
 /* Receive List Placement mode register */
 #define	BGE_RXLPMODE_RESET		0x00000001
 #define	BGE_RXLPMODE_ENABLE		0x00000002
@@ -1204,7 +1201,6 @@
 #define	BGE_RDBDI_RETURN_PROD15		0x24BC
 #define	BGE_RDBDI_HWDIAG		0x24C0
 
-
 /* Receive Data and Receive BD Initiator Mode register */
 #define	BGE_RDBDIMODE_RESET		0x00000001
 #define	BGE_RDBDIMODE_ENABLE		0x00000002
@@ -1216,7 +1212,6 @@
 #define	BGE_RDBDISTAT_JUMBO_ATTN	0x00000004
 #define	BGE_RDBDISTAT_GIANT_ATTN	0x00000008
 #define	BGE_RDBDISTAT_BADRINGSZ_ATTN	0x00000010
-
 
 /*
  * Receive Data Completion Control registers
@@ -1406,7 +1401,6 @@
 #define	BGE_HCC_TX_BD_CONS14		0x3CF8
 #define	BGE_HCC_TX_BD_CONS15		0x3CFC
 
-
 /* Host coalescing mode register */
 #define	BGE_HCCMODE_RESET		0x00000001
 #define	BGE_HCCMODE_ENABLE		0x00000002
@@ -1540,7 +1534,6 @@
 #define	BGE_BMANSTAT_ERRO		0x00000004
 #define	BGE_BMANSTAT_LOWMBUF_ERROR	0x00000010
 
-
 /*
  * Read DMA Control registers
  */
@@ -1648,7 +1641,6 @@
 #define	BGE_WDMASTAT_PCI_FIFOOREAD_ATTN	0x00000100
 #define	BGE_WDMASTAT_LOCREAD_TOOBIG	0x00000200
 
-
 /*
  * RX CPU registers
  */
@@ -1743,7 +1735,6 @@
 #define	BGE_TXCPUSTAT_MA_DATAMASK_OFLOW	0x20000000
 #define	BGE_TXCPUSTAT_MA_REQ_FIFOOFLOW	0x40000000
 #define	BGE_TXCPUSTAT_BLOCKING_READ	0x80000000
-
 
 /*
  * Low priority mailbox registers
@@ -1920,7 +1911,6 @@
 #define	BGE_MSISTAT_MSI_FIFOUFLOW_ATTN	0x00000020
 #define	BGE_MSISTAT_MSI_FIFOOFLOW_ATTN	0x00000040
 
-
 /*
  * DMA Completion registers
  */
@@ -1929,7 +1919,6 @@
 /* DMA Completion mode register */
 #define	BGE_DMACMODE_RESET		0x00000001
 #define	BGE_DMACMODE_ENABLE		0x00000002
-
 
 /*
  * General control registers.
@@ -2423,7 +2412,6 @@ struct bge_status_block {
 #define	BGE_STATFLAG_LINKSTATE_CHANGED	0x00000002
 #define	BGE_STATFLAG_ERROR		0x00000004
 
-
 /*
  * Broadcom Vendor ID
  * (Note: the BCM570x still defaults to the Alteon PCI vendor ID
@@ -2451,6 +2439,7 @@ struct bge_status_block {
 #define	BCOM_DEVICEID_BCM5715		0x1678
 #define	BCOM_DEVICEID_BCM5715S		0x1679
 #define	BCOM_DEVICEID_BCM5717		0x1655
+#define	BCOM_DEVICEID_BCM5717C		0x1665
 #define	BCOM_DEVICEID_BCM5718		0x1656
 #define	BCOM_DEVICEID_BCM5719		0x1657
 #define	BCOM_DEVICEID_BCM5720_PP	0x1658	/* Not released to public. */
@@ -2561,17 +2550,11 @@ struct bge_status_block {
 #define	APPLE_DEVICE_BCM5701		0x1645
 
 /*
- * Sun PCI vendor ID
- */
-#define	SUN_VENDORID			0x108e
-
-/*
  * Fujitsu vendor/device IDs
  */
 #define	FJTSU_VENDORID			0x10cf
 #define	FJTSU_DEVICEID_PW008GE5		0x11a1
 #define	FJTSU_DEVICEID_PW008GE4		0x11a2
-#define	FJTSU_DEVICEID_PP250450		0x11cc		/* PRIMEPOWER250/450 LAN */
 
 /*
  * Offset of MAC address inside EEPROM.
@@ -2660,7 +2643,6 @@ struct bge_rx_mac_stats {
 	bge_hostaddr		etherStatsPkts4096Octetsto8191Octets;
 	bge_hostaddr		etherStatsPkts8192Octetsto9022Octets;
 };
-
 
 /* Statistics maintained MAC Transmit block. */
 struct bge_tx_mac_stats {
@@ -2861,14 +2843,10 @@ struct bge_gib {
 #define	BGE_DMA_MAXADDR		0xFFFFFFFFFF
 #endif
 
-#ifdef PAE
-#define	BGE_DMA_BNDRY		0x80000000
-#else
-#if (BUS_SPACE_MAXADDR > 0xFFFFFFFF)
+#if (BUS_SPACE_MAXSIZE > 0xFFFFFFFF)
 #define	BGE_DMA_BNDRY		0x100000000
 #else
 #define	BGE_DMA_BNDRY		0
-#endif
 #endif
 
 /*
@@ -2962,7 +2940,7 @@ struct bge_bcom_hack {
 #define	ASF_STACKUP		4
 
 struct bge_softc {
-	struct ifnet		*bge_ifp;	/* interface info */
+	if_t			bge_ifp;	/* interface info */
 	device_t		bge_dev;
 	struct mtx		bge_mtx;
 	device_t		bge_miibus;

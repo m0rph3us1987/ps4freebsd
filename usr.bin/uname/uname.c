@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 2002 Juli Mallett.
  * Copyright (c) 1993
  *	The Regents of the University of California.  All rights reserved.
@@ -32,20 +34,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-
-__FBSDID("$FreeBSD$");
-
-#ifndef lint
-static const char copyright[] =
-"@(#) Copyright (c) 1993\n\
-	The Regents of the University of California.  All rights reserved.\n";
-#endif
-
-#ifndef lint
-static const char sccsid[] = "@(#)uname.c	8.2 (Berkeley) 5/4/95";
-#endif
-
 #include <sys/param.h>
 #include <sys/sysctl.h>
 
@@ -65,26 +53,29 @@ static const char sccsid[] = "@(#)uname.c	8.2 (Berkeley) 5/4/95";
 #define	IFLAG	0x40
 #define	UFLAG	0x80
 #define	KFLAG	0x100
+#define	BFLAG	0x200
 
 typedef void (*get_t)(void);
-get_t get_ident, get_platform, get_hostname, get_arch, get_release, get_sysname, get_version;
-get_t get_kernvers, get_uservers;
+static get_t get_buildid, get_ident, get_platform, get_hostname, get_arch,
+    get_release, get_sysname, get_kernvers, get_uservers, get_version;
 
-void native_ident(void);
-void native_platform(void);
-void native_hostname(void);
-void native_arch(void);
-void native_release(void);
-void native_sysname(void);
-void native_version(void);
-void native_kernvers(void);
-void native_uservers(void);
-void print_uname(u_int);
-void setup_get(void);
-void usage(void);
+static void native_ident(void);
+static void native_platform(void);
+static void native_hostname(void);
+static void native_arch(void);
+static void native_release(void);
+static void native_sysname(void);
+static void native_version(void);
+static void native_kernvers(void);
+static void native_uservers(void);
+static void native_buildid(void);
+static void print_uname(u_int);
+static void setup_get(void);
+static void usage(void) __dead2;
 
-char *ident, *platform, *hostname, *arch, *release, *sysname, *version, *kernvers, *uservers;
-int space;
+static char *buildid, *ident, *platform, *hostname, *arch, *release, *sysname,
+    *version, *kernvers, *uservers;
+static int space;
 
 int
 main(int argc, char *argv[])
@@ -95,10 +86,13 @@ main(int argc, char *argv[])
 	setup_get();
 	flags = 0;
 
-	while ((ch = getopt(argc, argv, "aiKmnoprsUv")) != -1)
+	while ((ch = getopt(argc, argv, "abiKmnoprsUv")) != -1)
 		switch(ch) {
 		case 'a':
 			flags |= (MFLAG | NFLAG | RFLAG | SFLAG | VFLAG);
+			break;
+		case 'b':
+			flags |= BFLAG;
 			break;
 		case 'i':
 			flags |= IFLAG;
@@ -155,7 +149,7 @@ do {							\
 	}						\
 } while (0)
 
-void
+static void
 setup_get(void)
 {
 	CHECK_ENV("s", sysname);
@@ -167,6 +161,7 @@ setup_get(void)
 	CHECK_ENV("i", ident);
 	CHECK_ENV("K", kernvers);
 	CHECK_ENV("U", uservers);
+	CHECK_ENV("b", buildid);
 }
 
 #define	PRINT_FLAG(flags,flag,var)		\
@@ -180,7 +175,7 @@ setup_get(void)
 		printf("%s", var);		\
 	}
 
-void
+static void
 print_uname(u_int flags)
 {
 	PRINT_FLAG(flags, SFLAG, sysname);
@@ -192,11 +187,12 @@ print_uname(u_int flags)
 	PRINT_FLAG(flags, IFLAG, ident);
 	PRINT_FLAG(flags, KFLAG, kernvers);
 	PRINT_FLAG(flags, UFLAG, uservers);
+	PRINT_FLAG(flags, BFLAG, buildid);
 	printf("\n");
 }
 
 #define	NATIVE_SYSCTL2_GET(var,mib0,mib1)	\
-void						\
+static void					\
 native_##var(void)				\
 {						\
 	int mib[] = { (mib0), (mib1) };		\
@@ -210,7 +206,7 @@ native_##var(void)				\
 		err(1, "sysctl");
 
 #define	NATIVE_SYSCTLNAME_GET(var,name)		\
-void						\
+static void					\
 native_##var(void)				\
 {						\
 	size_t len;				\
@@ -246,8 +242,12 @@ NATIVE_SYSCTL2_GET(version, CTL_KERN, KERN_VERSION) {
 	p = NATIVE_BUFFER;
 	n = NATIVE_LENGTH;
 	for (; n--; ++p)
-		if (*p == '\n' || *p == '\t')
-			*p = ' ';
+		if (*p == '\n' || *p == '\t') {
+			if (n > 1)
+				*p = ' ';
+			else
+				*p = '\0';
+		}
 } NATIVE_SET;
 
 NATIVE_SYSCTL2_GET(platform, CTL_HW, HW_MACHINE) {
@@ -259,7 +259,10 @@ NATIVE_SYSCTL2_GET(arch, CTL_HW, HW_MACHINE_ARCH) {
 NATIVE_SYSCTLNAME_GET(ident, "kern.ident") {
 } NATIVE_SET;
 
-void
+NATIVE_SYSCTLNAME_GET(buildid, "kern.build_id") {
+} NATIVE_SET;
+
+static void
 native_uservers(void)
 {
 	static char buf[128];
@@ -268,7 +271,7 @@ native_uservers(void)
 	uservers = buf;
 }
 
-void
+static void
 native_kernvers(void)
 {
 	static char buf[128];
@@ -277,9 +280,9 @@ native_kernvers(void)
 	kernvers = buf;
 }
 
-void
+static void
 usage(void)
 {
-	fprintf(stderr, "usage: uname [-aiKmnoprsUv]\n");
+	fprintf(stderr, "usage: uname [-abiKmnoprsUv]\n");
 	exit(1);
 }

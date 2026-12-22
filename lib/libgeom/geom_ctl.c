@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2003 Poul-Henning Kamp
  * All rights reserved.
  *
@@ -25,27 +27,24 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
-#include <stdio.h>
+#include <sys/types.h>
+#include <sys/queue.h>
 #include <fcntl.h>
 #include <errno.h>
-#include <stdint.h>
-#include <sys/types.h>
-#include <stdarg.h>
-#include <unistd.h>
-#include <string.h>
-#include <stdlib.h>
 #include <paths.h>
-
-#include <sys/queue.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #define GCTL_TABLE 1
 #include <libgeom.h>
 
-/* 
+/*
  * Global pointer to a string that is used to avoid an errorneous free in
  * gctl_free.
  */
@@ -150,8 +149,8 @@ gctl_new_arg(struct gctl_req *req)
 	return (ap);
 }
 
-static void
-gctl_param_add(struct gctl_req *req, const char *name, int len, void *value,
+void
+gctl_add_param(struct gctl_req *req, const char *name, int len, void *value,
     int flag)
 {
 	struct gctl_req_arg *ap;
@@ -172,7 +171,7 @@ gctl_param_add(struct gctl_req *req, const char *name, int len, void *value,
 		ap->len = len;
 	else if (len < 0) {
 		ap->flag |= GCTL_PARAM_ASCII;
-		ap->len = strlen(value) + 1;	
+		ap->len = strlen(value) + 1;
 	}
 }
 
@@ -180,20 +179,20 @@ void
 gctl_ro_param(struct gctl_req *req, const char *name, int len, const void* value)
 {
 
-	gctl_param_add(req, name, len, __DECONST(void *, value), GCTL_PARAM_RD);
+	gctl_add_param(req, name, len, __DECONST(void *, value), GCTL_PARAM_RD);
 }
 
 void
 gctl_rw_param(struct gctl_req *req, const char *name, int len, void *value)
 {
 
-	gctl_param_add(req, name, len, value, GCTL_PARAM_RW);
+	gctl_add_param(req, name, len, value, GCTL_PARAM_RW);
 }
 
 const char *
 gctl_issue(struct gctl_req *req)
 {
-	int fd, error;
+	int fd;
 
 	if (req == NULL)
 		return ("NULL request pointer");
@@ -208,15 +207,17 @@ gctl_issue(struct gctl_req *req)
 		return (req->error);
 	}
 	req->lerror--;
-	fd = open(_PATH_DEV PATH_GEOM_CTL, O_RDONLY);
+	fd = open(_PATH_DEV PATH_GEOM_CTL, O_RDWR);
+	if (fd < 0 && errno == EACCES)
+		fd = open(_PATH_DEV PATH_GEOM_CTL, O_RDONLY);
 	if (fd < 0)
-		return(strerror(errno));
-	error = ioctl(fd, GEOM_CTL, req);
+		return (strerror(errno));
+	req->nerror = ioctl(fd, GEOM_CTL, req);
 	close(fd);
 	if (req->error[0] != '\0')
 		return (req->error);
-	if (error != 0)
-		return(strerror(errno));
+	if (req->nerror == -1)
+		return (strerror(errno));
 	return (NULL);
 }
 

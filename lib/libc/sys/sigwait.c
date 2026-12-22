@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 davidxu@freebsd.org
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,24 +25,12 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include <errno.h>
 #include <signal.h>
+#include "libc_private.h"
 
-int __sys_sigwait(const sigset_t * restrict, int * restrict);
-
-__weak_reference(__sigwait, sigwait);
-
+#pragma weak sigwait
 int
-__sigwait(const sigset_t * restrict set, int * restrict sig)
+sigwait(const sigset_t *set, int *sig)
 {
-	int ret;
-
-	/* POSIX does not allow EINTR to be returned */
-	do  {
-		ret = __sys_sigwait(set, sig);
-	} while (ret == EINTR);
-	return (ret);
+	return (INTERPOS_SYS(sigwait, set, sig));
 }

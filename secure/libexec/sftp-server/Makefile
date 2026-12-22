@@ -1,24 +1,11 @@
-# $FreeBSD$
+.include <src.opts.mk>
+.include "${SRCTOP}/secure/ssh.mk"
 
-.include <bsd.own.mk>
-
-PROG=   sftp-server
-SRCS=   sftp-server.c sftp-common.c sftp-server-main.c
+PROG=	sftp-server
+SRCS=	sftp-common.c sftp-server.c sftp-server-main.c ssherr-nolibcrypto.c $(SKSRCS)
 MAN=	sftp-server.8
-CFLAGS+=-I${SSHDIR} -include ssh_namespace.h
-SRCS+=	ssh_namespace.h
 
-.if !defined(NO_SHARED)
-# required when linking with a dynamic libssh
-SRCS+=	roaming_dummy.c
-.endif
-
-DPADD=	${LIBSSH}
-LDADD=  -lssh
-USEPRIVATELIB= ssh
-
-DPADD+=	${LIBCRYPT} ${LIBCRYPTO} ${LIBZ}
-LDADD+=	-lcrypt -lcrypto -lz
+LIBADD=	ssh
 
 .include <bsd.prog.mk>
 

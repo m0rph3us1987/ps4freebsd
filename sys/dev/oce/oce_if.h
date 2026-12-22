@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (C) 2013 Emulex
  * All rights reserved.
  *
@@ -36,14 +38,17 @@
  * Costa Mesa, CA 92626
  */
 
-/* $FreeBSD$ */
 
 #include <sys/param.h>
 #include <sys/endian.h>
+#include <sys/epoch.h>
+#include <sys/eventhandler.h>
+#include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/kernel.h>
 #include <sys/bus.h>
 #include <sys/mbuf.h>
+#include <sys/priv.h>
 #include <sys/rman.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
@@ -64,6 +69,7 @@
 #include <net/bpf.h>
 #include <net/ethernet.h>
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_types.h>
 #include <net/if_media.h>
 #include <net/if_vlan_var.h>
@@ -82,13 +88,14 @@
 #include <netinet/tcp.h>
 #include <netinet/sctp.h>
 #include <netinet/tcp_lro.h>
+#include <netinet/icmp6.h>
 
 #include <machine/bus.h>
 
 #include "oce_hw.h"
 
 /* OCE device driver module component revision informaiton */
-#define COMPONENT_REVISION "10.0.664.0"
+#define COMPONENT_REVISION "11.0.50.0"
 
 /* OCE devices supported by this driver */
 #define PCI_VENDOR_EMULEX		0x10df	/* Emulex */
@@ -112,7 +119,6 @@
 				(sc->function_mode & FNM_VNIC_MODE))
 #define OCE_FUNCTION_CAPS_SUPER_NIC	0x40
 #define IS_PROFILE_SUPER_NIC(sc) (sc->function_caps & OCE_FUNCTION_CAPS_SUPER_NIC)
-
 
 /* proportion Service Level Interface queues */
 #define OCE_MAX_UNITS			2
@@ -139,7 +145,6 @@ extern int mp_ncpus;			/* system's total active cpu cores */
 
 #define OCE_DEFAULT_WQ_EQD		16
 #define OCE_MAX_PACKET_Q		16
-#define OCE_RQ_BUF_SIZE			2048
 #define OCE_LSO_MAX_SIZE		(64 * 1024)
 #define LONG_TIMEOUT			30
 #define OCE_MAX_JUMBO_FRAME_SIZE	9018
@@ -147,13 +152,16 @@ extern int mp_ncpus;			/* system's total active cpu cores */
 						ETHER_VLAN_ENCAP_LEN - \
 						ETHER_HDR_LEN)
 
+#define OCE_RDMA_VECTORS                2
+
 #define OCE_MAX_TX_ELEMENTS		29
 #define OCE_MAX_TX_DESC			1024
 #define OCE_MAX_TX_SIZE			65535
+#define OCE_MAX_TSO_SIZE		(65535 - ETHER_HDR_LEN)
 #define OCE_MAX_RX_SIZE			4096
 #define OCE_MAX_RQ_POSTS		255
+#define OCE_HWLRO_MAX_RQ_POSTS		64
 #define OCE_DEFAULT_PROMISCUOUS		0
-
 
 #define RSS_ENABLE_IPV4			0x1
 #define RSS_ENABLE_TCP_IPV4		0x2
@@ -167,7 +175,6 @@ extern int mp_ncpus;			/* system's total active cpu cores */
 #define OCE_FC_TX			0x00000001
 #define OCE_FC_RX			0x00000002
 #define OCE_DEFAULT_FLOW_CONTROL	(OCE_FC_TX | OCE_FC_RX)
-
 
 /* Interface capabilities to give device when creating interface */
 #define  OCE_CAPAB_FLAGS 		(MBX_RX_IFACE_FLAGS_BROADCAST    | \
@@ -190,8 +197,6 @@ extern int mp_ncpus;			/* system's total active cpu cores */
 #define OCE_IF_HWASSIST_NONE		0
 #define OCE_IF_CAPABILITIES_NONE 	0
 
-
-#define ETH_ADDR_LEN			6
 #define MAX_VLANFILTER_SIZE		64
 #define MAX_VLANS			4096
 
@@ -214,7 +219,6 @@ extern int mp_ncpus;			/* system's total active cpu cores */
 		for (i = 0, eq = sc->eq[0]; i < sc->neqs; i++, eq = sc->eq[i])
 #define for_all_cq_queues(sc, cq, i) 	\
 		for (i = 0, cq = sc->cq[0]; i < sc->ncqs; i++, cq = sc->cq[i])
-
 
 /* Flash specific */
 #define IOCTL_COOKIE			"SERVERENGINES CORP"
@@ -268,7 +272,6 @@ typedef struct oce_intr_info {
 	char task_name[32];	/* task name */
 	int vector;		/* interrupt vector number */
 } OCE_INTR_INFO, *POCE_INTR_INFO;
-
 
 /* Ring related */
 #define	GET_Q_NEXT(_START, _STEP, _END)	\
@@ -500,7 +503,7 @@ struct oce_drv_stats {
 #define INTR_RATE_LWM                   10000
 
 #define OCE_MAX_EQD 128u
-#define OCE_MIN_EQD 50u
+#define OCE_MIN_EQD 0u
 
 struct oce_set_eqd {
 	uint32_t eq_id;
@@ -515,7 +518,8 @@ struct oce_aic_obj {             /* Adaptive interrupt coalescing (AIC) info */
 	uint32_t  cur_eqd;            /* in usecs */
 	uint32_t  et_eqd;             /* configured value when aic is off */
 	uint64_t  ticks;
-	uint64_t  intr_prev;
+	uint64_t  prev_rxpkts;
+	uint64_t  prev_txreqs;
 };
 
 #define MAX_LOCK_DESC_LEN			32
@@ -606,7 +610,8 @@ struct oce_eq {
 enum cq_len {
 	CQ_LEN_256  = 256,
 	CQ_LEN_512  = 512,
-	CQ_LEN_1024 = 1024
+	CQ_LEN_1024 = 1024,
+	CQ_LEN_2048 = 2048
 };
 
 struct cq_config {
@@ -632,13 +637,11 @@ struct oce_cq {
 	uint32_t ref_count;
 };
 
-
 struct mq_config {
 	uint32_t eqd;
 	uint8_t q_len;
 	uint8_t pad[3];
 };
-
 
 struct oce_mq {
 	void *parent;
@@ -682,6 +685,7 @@ struct oce_tx_queue_stats {
 
 struct oce_wq {
 	OCE_LOCK tx_lock;
+	OCE_LOCK tx_compl_lock;
 	void *parent;
 	oce_ring_buffer_t *ring;
 	struct oce_cq *cq;
@@ -727,8 +731,8 @@ struct oce_rx_queue_stats {
 	uint32_t rx_frags;
 	uint32_t prev_rx_frags;
 	uint32_t rx_fps;
+	uint32_t rx_drops_no_frags;  /* HW has no fetched frags */
 };
-
 
 struct oce_rq {
 	struct rq_config cfg;
@@ -741,8 +745,6 @@ struct oce_rq {
 	void *pad1;
 	bus_dma_tag_t tag;
 	struct oce_packet_desc pckts[OCE_RQ_PACKET_ARRAY_SIZE];
-	uint32_t packets_in;
-	uint32_t packets_out;
 	uint32_t pending;
 #ifdef notdef
 	struct mbuf *head;
@@ -754,6 +756,8 @@ struct oce_rq {
 	struct oce_rx_queue_stats rx_stats;
 	struct lro_ctrl lro;
 	int lro_pkts_queued;
+	int islro;
+	struct nic_hwlro_cqe_part1 *cqe_firstpart;
 
 };
 
@@ -762,8 +766,6 @@ struct link_status {
 	uint8_t logical_link_status;
 	uint16_t qos_link_speed;
 };
-
-
 
 #define OCE_FLAGS_PCIX			0x00000001
 #define OCE_FLAGS_PCIE			0x00000002
@@ -778,6 +780,7 @@ struct link_status {
 #define OCE_FLAGS_XE201			0x00000400
 #define OCE_FLAGS_BE2			0x00000800
 #define OCE_FLAGS_SH			0x00001000
+#define	OCE_FLAGS_OS2BMC		0x00002000
 
 #define OCE_DEV_BE2_CFG_BAR		1
 #define OCE_DEV_CFG_BAR			0
@@ -812,8 +815,9 @@ typedef struct oce_softc {
 
 	OCE_INTR_INFO intrs[OCE_MAX_EQ];
 	int intr_count;
+        int roce_intr_count;
 
-	struct ifnet *ifp;
+	if_t ifp;
 
 	struct ifmedia media;
 	uint8_t link_status;
@@ -821,6 +825,7 @@ typedef struct oce_softc {
 	uint8_t duplex;
 	uint32_t qos_link_speed;
 	uint32_t speed;
+	uint32_t enable_hwlro;
 
 	char fw_version[32];
 	struct mac_address_format macaddr;
@@ -878,10 +883,15 @@ typedef struct oce_softc {
 	uint16_t qnqid;
 	uint32_t pvid;
 	uint32_t max_vlans;
+	uint32_t bmc_filt_mask;
+
+        void *rdma_context;
+        uint32_t rdma_flags;
+        struct oce_softc *next;
 
 } OCE_SOFTC, *POCE_SOFTC;
 
-
+#define OCE_RDMA_FLAG_SUPPORTED         0x00000001
 
 /**************************************************
  * BUS memory read/write macros
@@ -930,7 +940,7 @@ typedef struct oce_softc {
 				: (bus_space_write_1((sc)->devcfg_btag, \
 					(sc)->devcfg_bhandle,o,v)))
 
-
+void oce_rx_flush_lro(struct oce_rq *rq);
 /***********************************************************
  * DMA memory functions
  ***********************************************************/
@@ -980,17 +990,20 @@ uint32_t oce_page_list(oce_ring_buffer_t *ring, struct phys_addr *pa_list);
  * cleanup  functions
  ***********************************************************/
 void oce_stop_rx(POCE_SOFTC sc);
+void oce_discard_rx_comp(struct oce_rq *rq, int num_frags);
+void oce_rx_cq_clean(struct oce_rq *rq);
+void oce_rx_cq_clean_hwlro(struct oce_rq *rq);
 void oce_intr_free(POCE_SOFTC sc);
 void oce_free_posted_rxbuf(struct oce_rq *rq);
 #if defined(INET6) || defined(INET)
 void oce_free_lro(POCE_SOFTC sc);
 #endif
 
-
 /************************************************************
  * Mailbox functions
  ************************************************************/
 int oce_fw_clean(POCE_SOFTC sc);
+int oce_wait_ready(POCE_SOFTC sc);
 int oce_reset_fun(POCE_SOFTC sc);
 int oce_mbox_init(POCE_SOFTC sc);
 int oce_mbox_dispatch(POCE_SOFTC sc, uint32_t tmo_sec);
@@ -1012,7 +1025,8 @@ int oce_rxf_set_promiscuous(POCE_SOFTC sc, uint8_t enable);
 int oce_set_common_iface_rx_filter(POCE_SOFTC sc, POCE_DMA_MEM sgl);
 int oce_get_link_status(POCE_SOFTC sc, struct link_status *link);
 int oce_mbox_get_nic_stats_v0(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem);
-int oce_mbox_get_nic_stats(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem);
+int oce_mbox_get_nic_stats_v1(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem);
+int oce_mbox_get_nic_stats_v2(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem);
 int oce_mbox_get_pport_stats(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem,
 				uint32_t reset_stats);
 int oce_mbox_get_vport_stats(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem,
@@ -1059,14 +1073,13 @@ void mbx_common_req_hdr_init(struct mbx_hdr *hdr,
 			     uint32_t timeout, uint32_t pyld_len,
 			     uint8_t version);
 
-
 uint16_t oce_mq_handler(void *arg);
 
 /************************************************************
  * Transmit functions
  ************************************************************/
 uint16_t oce_wq_handler(void *arg);
-void	 oce_start(struct ifnet *ifp);
+void	 oce_start(if_t ifp);
 void	 oce_tx_task(void *arg, int npending);
 
 /************************************************************
@@ -1075,7 +1088,6 @@ void	 oce_tx_task(void *arg, int npending);
 int	 oce_alloc_rx_bufs(struct oce_rq *rq, int count);
 uint16_t oce_rq_handler(void *arg);
 
-
 /* Sysctl functions */
 void oce_add_sysctls(POCE_SOFTC sc);
 void oce_refresh_queue_stats(POCE_SOFTC sc);
@@ -1083,10 +1095,16 @@ int  oce_refresh_nic_stats(POCE_SOFTC sc);
 int  oce_stats_init(POCE_SOFTC sc);
 void oce_stats_free(POCE_SOFTC sc);
 
+/* hw lro functions */
+int oce_mbox_nic_query_lro_capabilities(POCE_SOFTC sc, uint32_t *lro_rq_cnt, uint32_t *lro_flags);
+int oce_mbox_nic_set_iface_lro_config(POCE_SOFTC sc, int enable);
+int oce_mbox_create_rq_v2(struct oce_rq *rq);
+
 /* Capabilities */
 #define OCE_MODCAP_RSS			1
 #define OCE_MAX_RSP_HANDLED		64
 extern uint32_t oce_max_rsp_handled;	/* max responses */
+extern uint32_t oce_rq_buf_size;
 
 #define OCE_MAC_LOOPBACK		0x0
 #define OCE_PHY_LOOPBACK		0x1
@@ -1110,9 +1128,9 @@ extern uint32_t oce_max_rsp_handled;	/* max responses */
 #define ADDR_HI(x)			((uint32_t)((uint64_t)(x) >> 32))
 #define ADDR_LO(x)			((uint32_t)((uint64_t)(x) & 0xffffffff));
 
-#define IF_LRO_ENABLED(sc)  (((sc)->ifp->if_capenable & IFCAP_LRO) ? 1:0)
-#define IF_LSO_ENABLED(sc)  (((sc)->ifp->if_capenable & IFCAP_TSO4) ? 1:0)
-#define IF_CSUM_ENABLED(sc) (((sc)->ifp->if_capenable & IFCAP_HWCSUM) ? 1:0)
+#define IF_LRO_ENABLED(sc)  ((if_getcapenable((sc)->ifp) & IFCAP_LRO) ? 1:0)
+#define IF_LSO_ENABLED(sc)  ((if_getcapenable((sc)->ifp) & IFCAP_TSO4) ? 1:0)
+#define IF_CSUM_ENABLED(sc) ((if_getcapenable((sc)->ifp) & IFCAP_HWCSUM) ? 1:0)
 
 #define OCE_LOG2(x) 			(oce_highbit(x))
 static inline uint32_t oce_highbit(uint32_t x)
@@ -1155,4 +1173,79 @@ static inline int MPU_EP_SEMAPHORE(POCE_SOFTC sc)
 #define PAGE_NUM_A2 0xa2
 #define IS_QNQ_OR_UMC(sc) ((sc->pvid && (sc->function_mode & FNM_UMC_MODE ))\
 		     || (sc->qnqid && (sc->function_mode & FNM_FLEX10_MODE)))
+extern uint8_t sfp_vpd_dump_buffer[TRANSCEIVER_DATA_SIZE];
 
+struct oce_rdma_info;
+extern struct oce_rdma_if *oce_rdma_if;
+
+/* OS2BMC related */
+
+#define DHCP_CLIENT_PORT        68
+#define DHCP_SERVER_PORT        67
+#define NET_BIOS_PORT1          137
+#define NET_BIOS_PORT2          138
+#define DHCPV6_RAS_PORT         547
+
+#define BMC_FILT_BROADCAST_ARP                          ((uint32_t)(1))
+#define BMC_FILT_BROADCAST_DHCP_CLIENT                  ((uint32_t)(1 << 1))
+#define BMC_FILT_BROADCAST_DHCP_SERVER                  ((uint32_t)(1 << 2))
+#define BMC_FILT_BROADCAST_NET_BIOS                     ((uint32_t)(1 << 3))
+#define BMC_FILT_BROADCAST                              ((uint32_t)(1 << 4))
+#define BMC_FILT_MULTICAST_IPV6_NEIGH_ADVER             ((uint32_t)(1 << 5))
+#define BMC_FILT_MULTICAST_IPV6_RA                      ((uint32_t)(1 << 6))
+#define BMC_FILT_MULTICAST_IPV6_RAS                     ((uint32_t)(1 << 7))
+#define BMC_FILT_MULTICAST                              ((uint32_t)(1 << 8))
+
+#define	ND_ROUTER_ADVERT	134
+#define	ND_NEIGHBOR_ADVERT	136
+
+#define is_mc_allowed_on_bmc(sc, eh)       \
+	(!is_multicast_filt_enabled(sc) && \
+	ETHER_IS_MULTICAST(eh->ether_dhost) && \
+	!ETHER_IS_BROADCAST(eh->ether_dhost))
+
+#define is_bc_allowed_on_bmc(sc, eh)       \
+	(!is_broadcast_filt_enabled(sc) && \
+	ETHER_IS_BROADCAST(eh->ether_dhost))
+
+#define is_arp_allowed_on_bmc(sc, et)     \
+	(is_arp(et) && is_arp_filt_enabled(sc))
+
+#define is_arp(et)     (et == ETHERTYPE_ARP)
+
+#define is_arp_filt_enabled(sc)    \
+	(sc->bmc_filt_mask & (BMC_FILT_BROADCAST_ARP))
+
+#define is_dhcp_client_filt_enabled(sc)    \
+	(sc->bmc_filt_mask & BMC_FILT_BROADCAST_DHCP_CLIENT)
+
+#define is_dhcp_srvr_filt_enabled(sc)      \
+	(sc->bmc_filt_mask & BMC_FILT_BROADCAST_DHCP_SERVER)
+
+#define is_nbios_filt_enabled(sc)  \
+	(sc->bmc_filt_mask & BMC_FILT_BROADCAST_NET_BIOS)
+
+#define is_ipv6_na_filt_enabled(sc)        \
+	(sc->bmc_filt_mask &       \
+	BMC_FILT_MULTICAST_IPV6_NEIGH_ADVER)
+
+#define is_ipv6_ra_filt_enabled(sc)        \
+	(sc->bmc_filt_mask & BMC_FILT_MULTICAST_IPV6_RA)
+
+#define is_ipv6_ras_filt_enabled(sc)       \
+	(sc->bmc_filt_mask & BMC_FILT_MULTICAST_IPV6_RAS)
+
+#define is_broadcast_filt_enabled(sc)      \
+	(sc->bmc_filt_mask & BMC_FILT_BROADCAST)
+
+#define is_multicast_filt_enabled(sc)      \
+	(sc->bmc_filt_mask & BMC_FILT_MULTICAST)
+
+#define is_os2bmc_enabled(sc) (sc->flags & OCE_FLAGS_OS2BMC)
+
+#define LRO_FLAGS_HASH_MODE 0x00000001
+#define LRO_FLAGS_RSS_MODE 0x00000004
+#define LRO_FLAGS_CLSC_IPV4 0x00000010
+#define LRO_FLAGS_CLSC_IPV6 0x00000020
+#define NIC_RQ_FLAGS_RSS 0x0001
+#define NIC_RQ_FLAGS_LRO 0x0020

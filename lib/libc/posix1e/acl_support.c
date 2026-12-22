@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999-2001, 2008 Robert N. M. Watson
  * All rights reserved.
  *
@@ -27,9 +29,6 @@
  * Support functionality for the POSIX.1e ACL interface
  * These calls are intended only to be called within the library.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/types.h>
 #include "namespace.h"
@@ -60,8 +59,6 @@ _acl_differs(const acl_t a, const acl_t b)
 	struct acl_entry *entrya, *entryb;
 
 	assert(_acl_brand(a) == _acl_brand(b));
-	assert(_acl_brand(a) != ACL_BRAND_UNKNOWN);
-	assert(_acl_brand(b) != ACL_BRAND_UNKNOWN);
 
 	if (a->ats_acl.acl_cnt != b->ats_acl.acl_cnt)
 		return (1);
@@ -367,7 +364,7 @@ _posix1e_acl_add_entry(acl_t acl, acl_tag_t tag, uid_t id, acl_perm_t perm)
 
 /*
  * Convert "old" type - ACL_TYPE_{ACCESS,DEFAULT}_OLD - into its "new"
- * counterpart.  It's neccessary for the old (pre-NFSv4 ACLs) binaries
+ * counterpart.  It's necessary for the old (pre-NFSv4 ACLs) binaries
  * to work with new libc and kernel.  Fixing 'type' for old binaries with
  * old libc and new kernel is being done by kern/vfs_acl.c:type_unold().
  */

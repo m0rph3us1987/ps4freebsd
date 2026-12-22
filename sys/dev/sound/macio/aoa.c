@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright 2008 by Marco Trillo. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -21,8 +23,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -60,21 +60,21 @@ struct aoa_dma {
 	bus_dma_tag_t 		 tag; 		/* bus_dma tag */
 	struct pcm_channel 	*pcm;		/* PCM channel */
 	struct snd_dbuf		*buf; 		/* PCM buffer */
-	u_int 			 slots; 	/* # of slots */
-	u_int 			 slot;		/* current slot */
-	u_int 			 bufsz; 	/* buffer size */
-	u_int 			 blksz; 	/* block size */
+	unsigned int 			 slots; 	/* # of slots */
+	unsigned int 			 slot;		/* current slot */
+	unsigned int 			 bufsz; 	/* buffer size */
+	unsigned int 			 blksz; 	/* block size */
 	int 			 running;
 };
 
 static void
 aoa_dma_set_program(struct aoa_dma *dma)
 {
-	u_int32_t 		 addr;
+	uint32_t 		 addr;
 	int 			 i;
 
-	addr = (u_int32_t) sndbuf_getbufaddr(dma->buf);
-	KASSERT(dma->bufsz == sndbuf_getsize(dma->buf), ("bad size"));
+	addr = (uint32_t)dma->buf->buf_addr;
+	KASSERT(dma->bufsz == dma->buf->bufsize, ("bad size"));
 
 	dma->slots = dma->bufsz / dma->blksz;
 
@@ -128,7 +128,7 @@ aoa_dma_create(struct aoa_softc *sc)
 	dma->tag = tag;
 	dma->bufsz = AOA_BUFFER_SIZE;
 	dma->blksz = PAGE_SIZE; /* initial blocksize */
-	
+
 	mtx_init(&dma->mutex, "AOA", NULL, MTX_DEF);
 
 	sc->sc_intrp = dma;
@@ -144,8 +144,8 @@ aoa_dma_delete(struct aoa_dma *dma)
 	free(dma, M_DEVBUF);
 }
 
-static u_int32_t
-aoa_chan_setblocksize(kobj_t obj, void *data, u_int32_t blocksz)
+static uint32_t
+aoa_chan_setblocksize(kobj_t obj, void *data, uint32_t blocksz)
 {
 	struct aoa_dma 		*dma = data;
 	int 			 err, lz;
@@ -188,7 +188,7 @@ aoa_chan_setblocksize(kobj_t obj, void *data, u_int32_t blocksz)
 }
 
 static int
-aoa_chan_setformat(kobj_t obj, void *data, u_int32_t format)
+aoa_chan_setformat(kobj_t obj, void *data, uint32_t format)
 {
 	DPRINTF(("aoa_chan_setformat: format = %u\n", format));
 
@@ -198,22 +198,22 @@ aoa_chan_setformat(kobj_t obj, void *data, u_int32_t format)
 	return (0);
 }
 
-static u_int32_t
-aoa_chan_setspeed(kobj_t obj, void *data, u_int32_t speed)
+static uint32_t
+aoa_chan_setspeed(kobj_t obj, void *data, uint32_t speed)
 {
 	DPRINTF(("aoa_chan_setspeed: speed = %u\n", speed));
 
 	return (44100);
 }
 
-static u_int32_t
+static uint32_t
 aoa_chan_getptr(kobj_t obj, void *data)
 {
 	struct aoa_dma 	 *dma = data;
 
 	if (!dma->running)
 		return (0);
-	
+
 	return (dma->slot * dma->blksz);
 }
 
@@ -325,7 +325,6 @@ aoa_interrupt(void *xsc)
 	mtx_lock(&dma->mutex);
 
 	while (dbdma_get_cmd_status(dma->channel, dma->slot)) {
-
 		dbdma_clear_cmd_status(dma->channel, dma->slot);
 		dma->slot = (dma->slot + 1) % dma->slots;
 
@@ -337,7 +336,7 @@ aoa_interrupt(void *xsc)
 	mtx_unlock(&dma->mutex);
 }
 
-static u_int32_t sc_fmt[] = {
+static uint32_t sc_fmt[] = {
 	SND_FORMAT(AFMT_S16_BE, 2, 0),
 	0
 };
@@ -363,18 +362,21 @@ static kobj_method_t aoa_chan_methods[] = {
 CHANNEL_DECLARE(aoa_chan);
 
 int
-aoa_attach(void *xsc)
+aoa_attach(void *xsc, kobj_class_t mixer_class, void *mixer_devinfo)
 {
 	char status[SND_STATUSLEN];
 	struct aoa_softc *sc;
 	device_t self;
-	int err;
+	int err __unused;
 
 	sc = xsc;
 	self = sc->sc_dev;
 
-	if (pcm_register(self, sc, 1, 0))
-		return (ENXIO);
+	pcm_init(self, sc);
+
+	/* Install the codec's mixer, if we have one. */
+	if (mixer_class != NULL)
+		mixer_init(self, mixer_class, mixer_devinfo);
 
 	err = pcm_getbuffersize(self, AOA_BUFFER_SIZE, AOA_BUFFER_SIZE,
 	    AOA_BUFFER_SIZE);
@@ -383,8 +385,6 @@ aoa_attach(void *xsc)
 	pcm_addchan(self, PCMDIR_PLAY, &aoa_chan_class, sc);
 
 	snprintf(status, sizeof(status), "at %s", ofw_bus_get_name(self)); 
-	pcm_setstatus(self, status);
 
-	return (0);
+	return (pcm_register(self, status));
 }
-

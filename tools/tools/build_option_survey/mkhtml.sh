@@ -1,6 +1,5 @@
 #!/bin/sh
 # This file is in the public domain
-# $FreeBSD$
 
 set -e
 
@@ -219,6 +218,3 @@ echo '
 
 ' >> $H
 echo "</HTML>" >> $H
-
-echo "rsync phk"
-rsync -r $HDIR/. phk@phk:www/misc/build_options

@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)dumpfs.8	8.1 (Berkeley) 6/5/93
-.\" $FreeBSD$
-.\"
-.Dd May 16, 2013
+.Dd July 2, 2021
 .Dt DUMPFS 8
 .Os
 .Sh NAME
@@ -39,6 +36,7 @@
 .Op Fl f
 .Op Fl l
 .Op Fl m
+.Op Fl s
 .Ar filesys | device
 .Sh DESCRIPTION
 The
@@ -46,9 +44,10 @@ The
 utility prints out the UFS super block and cylinder group information
 for the file system or special device specified, unless the
 .Fl f ,
-.Fl l
+.Fl l ,
+.Fl m ,
 or
-.Fl m
+.Fl s
 flag is specified.
 The listing is very long and detailed.
 This
@@ -87,7 +86,8 @@ and
 are not handled and
 .Fl p
 is not useful in this case so is omitted.
-.Xr Newfs 8
+The
+.Xr newfs 8
 options
 .Fl n
 and
@@ -97,11 +97,14 @@ The
 .Fl r
 flag is needed if the filesystem uses
 .Xr gjournal 8 .
+.Pp
+If
+.Fl s
+is specified, only the super block information is printed.
 .Sh SEE ALSO
-.Xr disktab 5 ,
 .Xr fs 5 ,
-.Xr disklabel 8 ,
 .Xr fsck 8 ,
+.Xr gpart 8 ,
 .Xr newfs 8 ,
 .Xr tunefs 8
 .Sh HISTORY

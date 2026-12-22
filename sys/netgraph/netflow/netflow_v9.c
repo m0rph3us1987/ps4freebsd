@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Alexander V. Chernikov <melifaro@ipfw.ru>
  * All rights reserved.
  *
@@ -22,26 +24,22 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * 	$FreeBSD$
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_inet6.h"
 #include "opt_route.h"
 #include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/counter.h>
 #include <sys/kernel.h>
+#include <sys/ktr.h>
 #include <sys/limits.h>
+#include <sys/malloc.h>
 #include <sys/mbuf.h>
 #include <sys/syslog.h>
-#include <sys/systm.h>
 #include <sys/socket.h>
-#include <sys/endian.h>
-
-#include <machine/atomic.h>
-#include <machine/stdarg.h>
+#include <vm/uma.h>
 
 #include <net/if.h>
 #include <net/route.h>
@@ -229,12 +227,11 @@ export9_send(priv_p priv, fib_export_p fe, item_p item, struct netflow_v9_packet
 	else
 		NG_FREE_ITEM(item);
 
+	fe->sent_packets++;
 	free(t, M_NETFLOW_GENERAL);
 
 	return (error);
 }
-
-
 
 /* Add V9 record to dgram. */
 int
@@ -386,7 +383,7 @@ get_export9_dgram(priv_p priv, fib_export_p fe, struct netflow_v9_packet_opt **t
 		uint16_t mtu = priv->mtu;
 
 		/* Allocate entire packet at once, allowing easy m_append() calls */
-		m = m_getm(NULL, mtu, M_DONTWAIT, MT_DATA);
+		m = m_getm(NULL, mtu, M_NOWAIT, MT_DATA);
 		if (m == NULL)
 			return (NULL);
 
@@ -411,16 +408,15 @@ get_export9_dgram(priv_p priv, fib_export_p fe, struct netflow_v9_packet_opt **t
 		t->count = 0;
 		t->mtu = mtu;
 		t->flow_header = m->m_len;
-	
+
 		/*
 		 * Check if we need to insert templates into packet
 		 */
 		
 		struct netflow_v9_flowset_header	*fl;
-	
+
 		if ((time_uptime >= priv->templ_time + fe->templ_last_ts) ||
 				(fe->sent_packets >= priv->templ_packets + fe->templ_last_pkt)) {
-
 			fe->templ_last_ts = time_uptime;
 			fe->templ_last_pkt = fe->sent_packets;
 
@@ -429,7 +425,6 @@ get_export9_dgram(priv_p priv, fib_export_p fe, struct netflow_v9_packet_opt **t
 			t->flow_header = m->m_len;
 			t->count += priv->flowset_records[0];
 		}
-
 	}
 
 	*tt = t;
@@ -490,4 +485,3 @@ ng_netflow_copyv9info(priv_p priv, struct ng_netflow_v9info *i)
 	i->templ_packets = priv->templ_packets;
 	i->mtu = priv->mtu;
 }
-

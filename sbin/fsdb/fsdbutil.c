@@ -1,6 +1,8 @@
 /*	$NetBSD: fsdbutil.c,v 1.2 1995/10/08 23:18:12 thorpej Exp $	*/
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  *  Copyright (c) 1995 John T. Kohl
  *  All rights reserved.
  * 
@@ -28,11 +30,6 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef lint
-static const char rcsid[] =
-  "$FreeBSD$";
-#endif /* not lint */
-
 #include <sys/param.h>
 #include <ctype.h>
 #include <err.h>
@@ -51,9 +48,7 @@ static const char rcsid[] =
 #include "fsdb.h"
 #include "fsck.h"
 
-static int charsperline(void);
-static void printindir(ufs2_daddr_t blk, int level, char *bufp);
-static void printblocks(ino_t inum, union dinode *dp);
+void prtblknos(struct fs *fs, union dinode *dp);
 
 char **
 crack(char *line, int *argc)
@@ -126,23 +121,18 @@ printstat(const char *cp, ino_t inum, union dinode *dp)
 	puts("regular file");
 	break;
     case IFBLK:
-	printf("block special (%d,%d)",
-	       major(DIP(dp, di_rdev)), minor(DIP(dp, di_rdev)));
+	printf("block special (%#jx)", (uintmax_t)DIP(dp, di_rdev));
 	break;
     case IFCHR:
-	printf("character special (%d,%d)",
-	       major(DIP(dp, di_rdev)), minor(DIP(dp, di_rdev)));
+	printf("character special (%#jx)", DIP(dp, di_rdev));
 	break;
     case IFLNK:
 	fputs("symlink",stdout);
 	if (DIP(dp, di_size) > 0 &&
 	    DIP(dp, di_size) < sblock.fs_maxsymlinklen &&
 	    DIP(dp, di_blocks) == 0) {
-	    if (sblock.fs_magic == FS_UFS1_MAGIC)
-		p = (caddr_t)dp->dp1.di_db;
-	    else
-		p = (caddr_t)dp->dp2.di_db;
-	    printf(" to `%.*s'\n", (int) DIP(dp, di_size), p);
+	    printf(" to `%.*s'\n", (int) DIP(dp, di_size),
+		DIP(dp, di_shortlink));
 	} else {
 	    putchar('\n');
 	}
@@ -154,7 +144,7 @@ printstat(const char *cp, ino_t inum, union dinode *dp)
 	puts("fifo");
 	break;
     }
-    printf("I=%lu MODE=%o SIZE=%ju", (u_long)inum, DIP(dp, di_mode),
+    printf("I=%ju MODE=%o SIZE=%ju", (uintmax_t)inum, DIP(dp, di_mode),
 	(uintmax_t)DIP(dp, di_size));
     if (sblock.fs_magic != FS_UFS1_MAGIC) {
 	t = _time64_to_time(dp->dp2.di_birthtime);
@@ -200,127 +190,6 @@ printstat(const char *cp, ino_t inum, union dinode *dp)
 }
 
 
-/*
- * Determine the number of characters in a
- * single line.
- */
-
-static int
-charsperline(void)
-{
-	int columns;
-	char *cp;
-	struct winsize ws;
-
-	columns = 0;
-	if (ioctl(0, TIOCGWINSZ, &ws) != -1)
-		columns = ws.ws_col;
-	if (columns == 0 && (cp = getenv("COLUMNS")))
-		columns = atoi(cp);
-	if (columns == 0)
-		columns = 80;	/* last resort */
-	return (columns);
-}
-
-
-/*
- * Recursively print a list of indirect blocks.
- */
-static void
-printindir(ufs2_daddr_t blk, int level, char *bufp)
-{
-    struct bufarea buf, *bp;
-    char tempbuf[32];		/* enough to print an ufs2_daddr_t */
-    int i, j, cpl, charssofar;
-    ufs2_daddr_t blkno;
-
-    if (blk == 0)
-	return;
-    printf("%jd (%d) =>\n", (intmax_t)blk, level);
-    if (level == 0) {
-	/* for the final indirect level, don't use the cache */
-	bp = &buf;
-	bp->b_un.b_buf = bufp;
-	initbarea(bp, BT_UNKNOWN);
-
-	getblk(bp, blk, sblock.fs_bsize);
-    } else
-	bp = getdatablk(blk, sblock.fs_bsize, BT_UNKNOWN);
-
-    cpl = charsperline();
-    for (i = charssofar = 0; i < NINDIR(&sblock); i++) {
-	if (sblock.fs_magic == FS_UFS1_MAGIC)
-		blkno = bp->b_un.b_indir1[i];
-	else
-		blkno = bp->b_un.b_indir2[i];
-	if (blkno == 0)
-	    continue;
-	j = sprintf(tempbuf, "%jd", (intmax_t)blkno);
-	if (level == 0) {
-	    charssofar += j;
-	    if (charssofar >= cpl - 2) {
-		putchar('\n');
-		charssofar = j;
-	    }
-	}
-	fputs(tempbuf, stdout);
-	if (level == 0) {
-	    printf(", ");
-	    charssofar += 2;
-	} else {
-	    printf(" =>\n");
-	    printindir(blkno, level - 1, bufp);
-	    printf("\n");
-	    charssofar = 0;
-	}
-    }
-    if (level == 0)
-	putchar('\n');
-    return;
-}
-
-
-/*
- * Print the block pointers for one inode.
- */
-static void
-printblocks(ino_t inum, union dinode *dp)
-{
-    char *bufp;
-    int i, nfrags;
-    long ndb, offset;
-    ufs2_daddr_t blkno;
-
-    printf("Blocks for inode %d:\n", inum);
-    printf("Direct blocks:\n");
-    ndb = howmany(DIP(dp, di_size), sblock.fs_bsize);
-    for (i = 0; i < NDADDR && i < ndb; i++) {
-	if (i > 0)
-	    printf(", ");
-	blkno = DIP(dp, di_db[i]);
-	printf("%jd", (intmax_t)blkno);
-    }
-    if (ndb <= NDADDR) {
-	offset = blkoff(&sblock, DIP(dp, di_size));
-	if (offset != 0) {
-	    nfrags = numfrags(&sblock, fragroundup(&sblock, offset));
-	    printf(" (%d frag%s)", nfrags, nfrags > 1? "s": "");
-	}
-    }
-    putchar('\n');
-    if (ndb <= NDADDR)
-	return;
-
-    bufp = malloc((unsigned int)sblock.fs_bsize);
-    if (bufp == 0)
-	errx(EEXIT, "cannot allocate indirect block buffer");
-    printf("Indirect blocks:\n");
-    for (i = 0; i < NIADDR; i++)
-	printindir(DIP(dp, di_ib[i]), i, bufp);
-    free(bufp);
-}
-
-
 int
 checkactive(void)
 {
@@ -339,7 +208,7 @@ checkactivedir(void)
 	return 0;
     }
     if ((DIP(curinode, di_mode) & IFMT) != IFDIR) {
-	warnx("inode %d not a directory", curinum);
+	warnx("inode %ju not a directory", (uintmax_t)curinum);
 	return 0;
     }
     return 1;
@@ -359,16 +228,17 @@ printactive(int doblocks)
     case IFSOCK:
     case IFIFO:
 	if (doblocks)
-	    printblocks(curinum, curinode);
+	    prtblknos(&sblock, curinode);
 	else
 	    printstat("current inode", curinum, curinode);
 	break;
     case 0:
-	printf("current inode %d: unallocated inode\n", curinum);
+	printf("current inode %ju: unallocated inode\n", (uintmax_t)curinum);
 	break;
     default:
-	printf("current inode %d: screwy itype 0%o (mode 0%o)?\n",
-	       curinum, DIP(curinode, di_mode) & IFMT, DIP(curinode, di_mode));
+	printf("current inode %ju: screwy itype 0%o (mode 0%o)?\n",
+	    (uintmax_t)curinum, DIP(curinode, di_mode) & IFMT,
+	    DIP(curinode, di_mode));
 	break;
     }
     return 0;

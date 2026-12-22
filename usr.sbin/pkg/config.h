@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2013 Baptiste Daroussin <bapt@FreeBSD.org>
  * All rights reserved.
  *
@@ -22,14 +24,14 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _PKG_CONFIG_H
 #define _PKG_CONFIG_H
 
-#define _LOCALBASE "/usr/local"
+#include <paths.h>
+#include <sys/queue.h>
+
 #define URL_SCHEME_PREFIX "pkg+"
 
 typedef enum {
@@ -41,6 +43,7 @@ typedef enum {
 	FINGERPRINTS,
 	REPOS_DIR,
 	PUBKEY,
+	PKG_ENV,
 	CONFIG_SIZE
 } pkg_config_key;
 
@@ -48,6 +51,7 @@ typedef enum {
 	PKG_CONFIG_STRING=0,
 	PKG_CONFIG_BOOL,
 	PKG_CONFIG_LIST,
+	PKG_CONFIG_OBJECT
 } pkg_config_t;
 
 typedef enum {
@@ -55,9 +59,32 @@ typedef enum {
 	CONFFILE_REPO,
 } pkg_conf_file_t;
 
-int config_init(void);
+typedef enum {
+	SIGNATURE_NONE = 0,
+	SIGNATURE_FINGERPRINT,
+	SIGNATURE_PUBKEY,
+} signature_t;
+
+typedef enum {
+	MIRROR_NONE = 0,
+	MIRROR_SRV,
+} mirror_t;
+
+struct repository {
+	char *name;
+	char *url;
+	mirror_t mirror_type;
+	signature_t signature_type;
+	char *fingerprints;
+	char *pubkey;
+	STAILQ_ENTRY(repository) next;
+};
+STAILQ_HEAD(repositories, repository);
+
+int config_init(const char *);
 void config_finish(void);
 int config_string(pkg_config_key, const char **);
 int config_bool(pkg_config_key, bool *);
+struct repositories *config_get_repositories(void);
 
 #endif

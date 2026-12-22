@@ -1,4 +1,5 @@
-# $FreeBSD$
+.include <bsd.own.mk>
 
 CSMAPPERDIR?= /usr/share/i18n/csmapper
-MKCSMAPPER?= ${.OBJDIR}/../../../usr.bin/mkcsmapper_static/mkcsmapper_static
+# mkcsmapper builds as part of bootstrap-tools and can therefore be found in $PATH
+MKCSMAPPER?=	mkcsmapper

@@ -25,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -53,7 +51,7 @@
  * subtype := STRING
  *
  * enum := ENUM '(' value ')'
- * 
+ *
  * bits := BITS '(' value ')'
  *
  * value := INT STRING | INT STRING value
@@ -81,6 +79,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <paths.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,7 +147,7 @@ static int32_t pbchar = -1;
 
 static const char *paths[MAX_PATHS + 1] = {
 	"/usr/share/snmp/defs",
-	"/usr/local/share/snmp/defs",
+	_PATH_LOCALBASE "/share/snmp/defs",
 	NULL
 };
 
@@ -483,7 +482,7 @@ snmp_import_update_table(enum snmp_tbl_entry te, struct snmp_index_entry *tbl)
 	switch (te) {
 		case ENTRY_NONE:
 			if (table_data.tbl_type == ENTRY_NONE)
-				return (NULL);	
+				return (NULL);
 			if (table_data.tbl_type == ENTRY_INDEX)
 				table_data.table_idx = NULL;
 			table_data.tbl_type--;
@@ -539,7 +538,7 @@ parse_subtype(struct snmp_toolinfo *snmptoolctx, int32_t *tok,
 		warnx("subtype expected after '|'");
 		return (-1);
 	}
-	
+
 	*tc = snmp_get_tc(nexttok);
 	*tok = gettoken(snmptoolctx);
 
@@ -806,7 +805,7 @@ snmp_import_object(struct snmp_toolinfo *snmptoolctx)
 		if (snmp_suboid_append(&current_oid, (asn_subid_t) val) < 0)
 			goto error;
 
-		/* 
+		/*
 		 * Ignore the error for nodes since the .def files currently
 		 * contain different strings for 1.3.6.1.2.1 - mibII. Only make
 		 * sure the memory is freed and don't complain.

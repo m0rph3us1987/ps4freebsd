@@ -1,7 +1,9 @@
-/*	$FreeBSD$ */
 /*	$NetBSD: pfil.h,v 1.22 2003/06/23 12:57:08 martin Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Copyright (c) 2019 Gleb Smirnoff <glebius@FreeBSD.org>
  * Copyright (c) 1996 Matthew R. Green
  * All rights reserved.
  *
@@ -32,90 +34,163 @@
 #ifndef _NET_PFIL_H_
 #define _NET_PFIL_H_
 
-#include <sys/systm.h>
-#include <sys/queue.h>
-#include <sys/_lock.h>
-#include <sys/_mutex.h>
-#include <sys/lock.h>
-#include <sys/rmlock.h>
+#include <sys/ioccom.h>
 
+enum pfil_types {
+	PFIL_TYPE_IP4,
+	PFIL_TYPE_IP6,
+	PFIL_TYPE_ETHERNET,
+};
+
+#define	MAXPFILNAME	64
+
+struct pfilioc_head {
+	char		pio_name[MAXPFILNAME];
+	int		pio_nhooksin;
+	int		pio_nhooksout;
+	enum pfil_types	pio_type;
+};
+
+struct pfilioc_hook {
+	char		pio_module[MAXPFILNAME];
+	char		pio_ruleset[MAXPFILNAME];
+	int		pio_flags;
+	enum pfil_types pio_type;
+};
+
+struct pfilioc_list {
+	u_int			 pio_nheads;
+	u_int			 pio_nhooks;
+	struct pfilioc_head	*pio_heads;
+	struct pfilioc_hook	*pio_hooks;
+};
+
+struct pfilioc_link {
+	char		pio_name[MAXPFILNAME];
+	char		pio_module[MAXPFILNAME];
+	char		pio_ruleset[MAXPFILNAME];
+	int		pio_flags;
+};
+
+#define	PFILDEV			"pfil"
+#define	PFILIOC_LISTHEADS	_IOWR('P', 1, struct pfilioc_list)
+#define	PFILIOC_LISTHOOKS	_IOWR('P', 2, struct pfilioc_list)
+#define	PFILIOC_LINK		_IOW('P', 3, struct pfilioc_link)
+
+#define	PFIL_IN		0x00010000
+#define	PFIL_OUT	0x00020000
+#define	PFIL_FWD	0x00040000
+#define	PFIL_DIR(f)	((f) & (PFIL_IN|PFIL_OUT))
+#define	PFIL_HEADPTR	0x00100000
+#define	PFIL_HOOKPTR	0x00200000
+#define	PFIL_APPEND	0x00400000
+#define	PFIL_UNLINK	0x00800000
+
+#ifdef _KERNEL
 struct mbuf;
 struct ifnet;
 struct inpcb;
 
+typedef enum {
+	PFIL_PASS = 0,
+	PFIL_DROPPED,
+	PFIL_CONSUMED,
+	PFIL_REALLOCED,
+} pfil_return_t;
+
+typedef	pfil_return_t	(*pfil_mbuf_chk_t)(struct mbuf **, struct ifnet *, int,
+			    void *, struct inpcb *);
+typedef pfil_return_t	(*pfil_mem_chk_t)(void *, u_int, int, struct ifnet *,
+			    void *, struct mbuf **);
+
 /*
- * The packet filter hooks are designed for anything to call them to
- * possibly intercept the packet.
+ * A pfil head is created by a packet intercept point.
+ *
+ * A pfil hook is created by a packet filter.
+ *
+ * Hooks are chained on heads.  Historically some hooking happens
+ * automatically, e.g. ipfw(4), pf(4) and ipfilter(4) would register
+ * theirselves on IPv4 and IPv6 input/output.
  */
-struct packet_filter_hook {
-        TAILQ_ENTRY(packet_filter_hook) pfil_link;
-	int	(*pfil_func)(void *, struct mbuf **, struct ifnet *, int,
-		    struct inpcb *);
-	void	*pfil_arg;
+
+typedef struct pfil_hook *	pfil_hook_t;
+typedef struct pfil_head *	pfil_head_t;
+
+/*
+ * Give us a chance to modify pfil_xxx_args structures in future.
+ */
+#define	PFIL_VERSION	2
+
+/* Argument structure used by packet filters to register themselves. */
+struct pfil_hook_args {
+	int		 pa_version;
+	int		 pa_flags;
+	enum pfil_types	 pa_type;
+	pfil_mbuf_chk_t	 pa_mbuf_chk;
+	pfil_mem_chk_t	 pa_mem_chk;
+	void		*pa_ruleset;
+	const char	*pa_modname;
+	const char	*pa_rulname;
 };
 
-#define PFIL_IN		0x00000001
-#define PFIL_OUT	0x00000002
-#define PFIL_WAITOK	0x00000004
-#define PFIL_ALL	(PFIL_IN|PFIL_OUT)
+/* Public functions for pfil hook management by packet filters. */
+pfil_hook_t	pfil_add_hook(struct pfil_hook_args *);
+void		pfil_remove_hook(pfil_hook_t);
 
-typedef	TAILQ_HEAD(pfil_list, packet_filter_hook) pfil_list_t;
-
-#define	PFIL_TYPE_AF		1	/* key is AF_* type */
-#define	PFIL_TYPE_IFNET		2	/* key is ifnet pointer */
-
-struct pfil_head {
-	pfil_list_t	ph_in;
-	pfil_list_t	ph_out;
-	int		ph_type;
-	int		ph_nhooks;
-#if defined( __linux__ ) || defined( _WIN32 )
-	rwlock_t	ph_mtx;
-#else
-	struct rmlock	ph_lock;
-#endif
+/* Argument structure used by ioctl() and packet filters to set filters. */
+struct pfil_link_args {
+	int		pa_version;
+	int		pa_flags;
 	union {
-		u_long		phu_val;
-		void		*phu_ptr;
-	} ph_un;
-#define	ph_af		ph_un.phu_val
-#define	ph_ifnet	ph_un.phu_ptr
-	LIST_ENTRY(pfil_head) ph_list;
+		const char	*pa_headname;
+		pfil_head_t	 pa_head;
+	};
+	union {
+		struct {
+			const char	*pa_modname;
+			const char	*pa_rulname;
+		};
+		pfil_hook_t	 pa_hook;
+	};
 };
 
-int	pfil_add_hook(int (*func)(void *, struct mbuf **, struct ifnet *,
-	    int, struct inpcb *), void *, int, struct pfil_head *);
-int	pfil_remove_hook(int (*func)(void *, struct mbuf **, struct ifnet *,
-	    int, struct inpcb *), void *, int, struct pfil_head *);
-int	pfil_run_hooks(struct pfil_head *, struct mbuf **, struct ifnet *,
-	    int, struct inpcb *inp);
+/* Public function to configure filter chains.  Used by ioctl() and filters. */
+int	pfil_link(struct pfil_link_args *);
 
-int	pfil_head_register(struct pfil_head *);
-int	pfil_head_unregister(struct pfil_head *);
+/* Argument structure used by inspection points to register themselves. */
+struct pfil_head_args {
+	int		 pa_version;
+	int		 pa_flags;
+	enum pfil_types	 pa_type;
+	const char	*pa_headname;
+};
 
-struct pfil_head *pfil_head_get(int, u_long);
+/* Public functions for pfil head management by inspection points. */
+pfil_head_t	pfil_head_register(struct pfil_head_args *);
+void		pfil_head_unregister(pfil_head_t);
 
-#define	PFIL_HOOKED(p) ((p)->ph_nhooks > 0)
-#define	PFIL_LOCK_INIT(p) \
-    rm_init_flags(&(p)->ph_lock, "PFil hook read/write mutex", RM_RECURSE)
-#define	PFIL_LOCK_DESTROY(p) rm_destroy(&(p)->ph_lock)
-#define PFIL_RLOCK(p, t) rm_rlock(&(p)->ph_lock, (t))
-#define PFIL_WLOCK(p) rm_wlock(&(p)->ph_lock)
-#define PFIL_RUNLOCK(p, t) rm_runlock(&(p)->ph_lock, (t))
-#define PFIL_WUNLOCK(p) rm_wunlock(&(p)->ph_lock)
-#define PFIL_LIST_LOCK() mtx_lock(&pfil_global_lock)
-#define PFIL_LIST_UNLOCK() mtx_unlock(&pfil_global_lock)
+/* Public functions to run the packet inspection by inspection points. */
+int	pfil_mem_in(struct pfil_head *, void *, u_int, struct ifnet *,
+    struct mbuf **);
+int	pfil_mem_out(struct pfil_head *, void *, u_int, struct ifnet *,
+    struct mbuf **);
+int	pfil_mbuf_in(struct pfil_head *, struct mbuf **, struct ifnet *,
+    struct inpcb *inp);
+int	pfil_mbuf_out(struct pfil_head *, struct mbuf **, struct ifnet *,
+    struct inpcb *inp);
+int	pfil_mbuf_fwd(struct pfil_head *, struct mbuf **, struct ifnet *,
+    struct inpcb *);
 
-static __inline struct packet_filter_hook *
-pfil_hook_get(int dir, struct pfil_head *ph)
-{
+/*
+ * Minimally exposed structure to avoid function call in case of absence
+ * of any filters by protocols and macros to do the check.
+ */
+struct _pfil_head {
+	int	head_nhooksin;
+	int	head_nhooksout;
+};
+#define	PFIL_HOOKED_IN(p) (((struct _pfil_head *)(p))->head_nhooksin > 0)
+#define	PFIL_HOOKED_OUT(p) (((struct _pfil_head *)(p))->head_nhooksout > 0)
 
-	if (dir == PFIL_IN)
-		return (TAILQ_FIRST(&ph->ph_in));
-	else if (dir == PFIL_OUT)
-		return (TAILQ_FIRST(&ph->ph_out));
-	else
-		return (NULL);
-}
-
+#endif /* _KERNEL */
 #endif /* _NET_PFIL_H_ */

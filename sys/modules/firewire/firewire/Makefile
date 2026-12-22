@@ -1,8 +1,6 @@
-# $FreeBSD$
-
 # Makefile for the IEEE1394 OHCI chipset
 
-.PATH: ${.CURDIR}/../../../dev/firewire
+.PATH: ${SRCTOP}/sys/dev/firewire
 
 KMOD= firewire
 SRCS	= bus_if.h device_if.h pci_if.h \
@@ -10,5 +8,7 @@ SRCS	= bus_if.h device_if.h pci_if.h \
 	  fwohci.c fwohci_pci.c fwohcireg.h fwohcivar.h \
 	  iec13213.h iec68113.h \
 	  fwcrom.c fwdev.c fwmem.c fwmem.h fwdma.c fwdma.h
+
+EXPORT_SYMS=	YES
 
 .include <bsd.kmod.mk>

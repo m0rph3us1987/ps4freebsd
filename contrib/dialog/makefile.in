@@ -1,7 +1,7 @@
-# $Id: makefile.in,v 1.79 2011/06/25 00:27:56 tom Exp $
+# $Id: makefile.in,v 1.103 2021/01/11 09:03:36 tom Exp $
 # template makefile for DIALOG
 ##############################################################################
-# Copyright (c) 1999-2010,2011 Thomas E. Dickey                              #
+# Copyright (c) 1999-2020,2021 Thomas E. Dickey                              #
 #                                                                            #
 # Permission is hereby granted, free of charge, to any person obtaining a    #
 # copy of this software and associated documentation files (the "Software"), #
@@ -31,23 +31,46 @@
 SHELL		= /bin/sh
 
 srcdir		= @srcdir@
+top_srcdir	= @top_srcdir@
 VPATH		= @srcdir@
 
 prefix		= @prefix@
 exec_prefix	= @exec_prefix@
+datarootdir	= @datarootdir@
 
 top_builddir	= .
 
 x		= @EXEEXT@
 o		= .@OBJEXT@
-a		= @LIB_SUFFIX@
 
-DESTDIR		=
+DESTDIR		= @DESTDIR@
+
+THIS		= dialog
+
+CFG_ROOTNAME	= @CFG_ROOTNAME@
+HDR_ROOTNAME	= @HDR_ROOTNAME@
+LIB_ROOTNAME	= @LIB_ROOTNAME@
+LIB_PREFIX	= @LIB_PREFIX@
+LIB_SUFFIX	= @LIB_SUFFIX@
+
+VERSION_MAJOR	= @VERSION_MAJOR@
+VERSION_MINOR	= @VERSION_MINOR@
+VERSION		= $(VERSION_MAJOR).$(VERSION_MINOR)
+REL_VERSION	= @REL_VERSION@
+ABI_VERSION	= @ABI_VERSION@
+LIB_ROOTNAME	= @LIB_ROOTNAME@
+
+RESULTING_SYMS	= @RESULTING_SYMS@
+VERSIONED_SYMS	= @VERSIONED_SYMS@
+
+@SET_SHLIB_VARS@
 
 bindir		= @bindir@
 includedir	= @includedir@
 libdir		= @libdir@
 mandir		= @mandir@
+manext		= 1
+libext		= 3
 
 BINDIR		= $(DESTDIR)$(bindir)
 INCLUDEDIR	= $(DESTDIR)$(includedir)
@@ -66,16 +89,20 @@ EXTRA_CFLAGS	= @EXTRA_CFLAGS@
 CC		= @CC@
 CPP		= @CPP@
 AR		= @AR@
+ARFLAGS		= @ARFLAGS@
 LDFLAGS		= @EXTRA_LDFLAGS@ @LDFLAGS@
 LIBS		= @LIBS@ @INTLLIBS@
 RANLIB		= @LIB_PREP@
 
 RM		= rm -f
-LINT		= lint
+LN_S		= @LN_S@
+LINT		= @LINT@
+LINT_OPTS	= @LINT_OPTS@
 
 CTAGS		= @CTAGS@
 ETAGS		= @ETAGS@
 
+RPATH_LIST	= @RPATH_LIST@
 LIBTOOL		= @LIBTOOL@ @ECHO_LT@
 LIBTOOL_OPTS	= @LIBTOOL_OPTS@
 LIBTOOL_CLEAN	= @LIB_CLEAN@
@@ -84,6 +111,7 @@ LIBTOOL_CREATE	= @LIB_CREATE@
 LIBTOOL_LINK	= @LIB_LINK@
 LIBTOOL_INSTALL	= @LIB_INSTALL@
 LIBTOOL_UNINSTALL = @LIB_UNINSTALL@
+LIBTOOL_VERSION = @LIBTOOL_VERSION@
 
 INSTALL		= @INSTALL@
 INSTALL_PROGRAM	= $(LIBTOOL_INSTALL) @INSTALL_PROGRAM@
@@ -96,16 +124,16 @@ LINK		= $(LIBTOOL_LINK)
 # renamed at install time, starting with the package name.
 PACKAGE		= @PACKAGE@
 ACTUAL_PROG	= `echo $(PACKAGE) |sed @program_transform_name@`
-LIB_CONFIG	= @PACKAGE@-config
+LIB_CONFIG	= $(CFG_ROOTNAME)-config
 
 # The library name $(LIB) is set at configure/make time, since it is used as a
 # makefile target.  Ditto for $(PROG).
-LIB		= @LIB_PREFIX@@PACKAGE@$a
-PROG		= dialog$x
+LIB		= @LIB_TARGET@
+PROG		= @PACKAGE@$x
 #
 # Standard .c to .o compile line.
 #
-.SUFFIXES: .c .i $o .html .1 .3 .man .ps .pdf .txt
+.SUFFIXES: .c .i $o .1 .man .txt @MAN2HTML_NOTE@ .html @GROFF_NOTE@ .ps .pdf 
 .c.i :
 	@RULE_CC@
 	@ECHO_CC@$(CPP) $(CPPFLAGS) -c $< >$@
@@ -113,17 +141,17 @@ PROG		= dialog$x
 	@RULE_CC@
 	@ECHO_CC@$(LIBTOOL_COMPILE) $(CC) $(CFLAGS) $(EXTRA_CFLAGS) $(CPPFLAGS) -c $<
 
-.1.html :
-	GROFF_NO_SGR=stupid $(SHELL) -c "tbl $< | groff -Thtml -man" >$@
+@NROFF_NOTE@.1.txt :
+@NROFF_NOTE@	GROFF_NO_SGR=stupid $(SHELL) -c "tbl $< | nroff -rHY=0 -Tascii -man | col -bx" >$@
 
-.1.ps :
-	$(SHELL) -c "tbl $< | groff -man" >$@
-
-.1.txt :
-	GROFF_NO_SGR=stupid $(SHELL) -c "tbl $< | nroff -Tascii -man | col -bx" >$@
-
-.ps.pdf :
-	ps2pdf $*.ps
+@MAN2HTML_NOTE@.1.html :
+@MAN2HTML_NOTE@	./@MAN2HTML_TEMP@ $* 1 man >$@
+@MAN2HTML_NOTE@
+@GROFF_NOTE@.1.ps :
+@GROFF_NOTE@	$(SHELL) -c "tbl $< | groff -man" >$@
+@GROFF_NOTE@
+@GROFF_NOTE@.ps.pdf :
+@GROFF_NOTE@	ps2pdf $*.ps
 
 EXTRAOBJS = @EXTRAOBJS@
 OBJECTS = $(EXTRAOBJS) \
@@ -142,6 +170,7 @@ OBJECTS = $(EXTRAOBJS) \
 	mousewget$o \
 	msgbox$o \
 	textbox$o \
+	ttysize$o \
 	ui_getc$o \
 	util$o \
 	version$o \
@@ -175,12 +204,8 @@ all	:: $(ALL)
 dialog$o \
 $(OBJECTS) : $(srcdir)/dialog.h $(srcdir)/dlg_keys.h dlg_config.h VERSION
 
-$(LIB) : $(LIB_OBJECT)
-	$(LIBTOOL_CREATE) $(LIB) $(LIB_OBJECT)
-	$(RANLIB) $@
-
-dialog$x : $(LIB) dialog$o @INTLDIR_MAKE@ @INTLLIBS@
-	$(LINK) -o $@ dialog$o -L. -l@PACKAGE@ $(LDFLAGS) $(LIBS)
+$(PROG) : $(LIB) dialog$o @INTLDIR_MAKE@ @INTLLIBS@
+	$(LINK) -o $@ dialog$o -L. -l@PACKAGE@ $(CFLAGS) $(LDFLAGS) $(LIBS)
 
 clean	\
 distclean \
@@ -205,7 +230,12 @@ distclean :: clean
 	$(RM) makefile dlg_config.h config.cache config.log config.status
 	$(RM) samples/install/makefile
 	$(RM) headers-sh
+	$(RM) man2html.*
 	$(RM) dialog-config
+
+check :
+	@echo "Verify that create-rc works"
+	$(SHELL) -c "DIALOG=./$(PROG) ./run_test.sh $(srcdir)/samples"
 
 install :: install-bin install-man
 	@echo "made $@"
@@ -229,16 +259,16 @@ uninstall-bin :
 	$(RM) $(BINDIR)/$(ACTUAL_PROG)$x
 
 install-man :: $(MAN1DIR)
-	@ echo "** installing $(ACTUAL_PROG).1"
+	@ echo "** installing $(ACTUAL_PROG).$(manext)"
 	@ $(SHELL) $(srcdir)/rename.sh \
 		$(srcdir)/dialog.1 \
-		$(MAN1DIR)/$(ACTUAL_PROG).1 \
+		$(MAN1DIR)/$(ACTUAL_PROG).$(manext) \
 		$(ACTUAL_PROG) \
 		@PACKAGE@ \
 		$(INSTALL_DATA)
 
 uninstall-man ::
-	$(RM) $(MAN1DIR)/$(ACTUAL_PROG).1
+	$(RM) $(MAN1DIR)/$(ACTUAL_PROG).$(manext)
 
 # most users do not want/need the library, so the install rules are distinct.
 install-lib :: $(BINDIR) dialog-config
@@ -249,42 +279,43 @@ install-lib :: $(LIB_DIRS) $(LIB) headers.sed
 	@ echo "** installing library in $(LIBDIR)"
 	@ $(LIBTOOL_INSTALL) $(INSTALL_DATA) $(LIB) $(LIBDIR)
 	@ echo "** installing headers in $(INCLUDEDIR)"
-	@ $(SHELL) $(srcdir)/headers-sh $(INSTALL_DATA) $(INCLUDEDIR) $(srcdir) dialog.h
-	@ $(SHELL) $(srcdir)/headers-sh $(INSTALL_DATA) $(INCLUDEDIR) $(srcdir) dlg_colors.h
-	@ $(SHELL) $(srcdir)/headers-sh $(INSTALL_DATA) $(INCLUDEDIR) $(srcdir) dlg_keys.h
-	@ $(SHELL) $(srcdir)/headers-sh $(INSTALL_DATA) $(INCLUDEDIR) .         dlg_config.h
+	@ $(SHELL) headers-sh $(INSTALL_DATA) $(INCLUDEDIR) $(srcdir) dialog.h
+	@ $(SHELL) headers-sh $(INSTALL_DATA) $(INCLUDEDIR) $(srcdir) dlg_colors.h
+	@ $(SHELL) headers-sh $(INSTALL_DATA) $(INCLUDEDIR) $(srcdir) dlg_keys.h
+	@ $(SHELL) headers-sh $(INSTALL_DATA) $(INCLUDEDIR) .         dlg_config.h
 
 uninstall-lib :: $(BINDIR)
 	$(RM) $(BINDIR)/$(LIB_CONFIG)
 
 uninstall-lib :: $(LIB_DIRS)
 	- $(LIBTOOL_UNINSTALL) $(RM) $(LIBDIR)/$(LIB)
-	@ $(SHELL) $(srcdir)/headers-sh $(RM) $(INCLUDEDIR) $(srcdir) dialog.h
-	@ $(SHELL) $(srcdir)/headers-sh $(RM) $(INCLUDEDIR) $(srcdir) dlg_colors.h
-	@ $(SHELL) $(srcdir)/headers-sh $(RM) $(INCLUDEDIR) $(srcdir) dlg_keys.h
-	@ $(SHELL) $(srcdir)/headers-sh $(RM) $(INCLUDEDIR) .         dlg_config.h
+	@ $(SHELL) headers-sh $(RM) $(INCLUDEDIR) $(srcdir) dialog.h
+	@ $(SHELL) headers-sh $(RM) $(INCLUDEDIR) $(srcdir) dlg_colors.h
+	@ $(SHELL) headers-sh $(RM) $(INCLUDEDIR) $(srcdir) dlg_keys.h
+	@ $(SHELL) headers-sh $(RM) $(INCLUDEDIR) .         dlg_config.h
 
 install-lib :: $(MAN3DIR)
-	@ echo "** installing @PACKAGE@.3"
+	@ echo "** installing @PACKAGE@.$(libext)"
 	@ $(SHELL) $(srcdir)/rename.sh \
 		$(srcdir)/dialog.3 \
-		$(MAN3DIR)/@PACKAGE@.3 \
+		$(MAN3DIR)/@PACKAGE@.$(libext) \
 		$(ACTUAL_PROG) \
 		@PACKAGE@ \
 		$(INSTALL_DATA)
 
 uninstall-lib ::
-	$(RM) $(MAN3DIR)/@PACKAGE@.3
+	$(RM) $(MAN3DIR)/@PACKAGE@.$(libext)
 
-headers.sed : $(srcdir)/headers-sh
-	$(SHELL) $(srcdir)/headers-sh $(INCLUDEDIR) $(srcdir)
+headers.sed : headers-sh
+	$(SHELL) headers-sh $(INCLUDEDIR) $(srcdir)
 
 ################################################################################
 TOP_DOCS = \
-	dialog.html \
-	dialog.pdf \
-	dialog.ps \
-	dialog.txt
+@NROFF_NOTE@	dialog.txt \
+@MAN2HTML_NOTE@	dialog.html \
+@GROFF_NOTE@	dialog.pdf \
+@GROFF_NOTE@	dialog.ps
+
 dialog.html : dialog.1
 dialog.pdf : dialog.ps
 dialog.ps : dialog.1
@@ -297,10 +328,11 @@ dialog_lib.1 : dialog.3
 
 LIB_DOCS = \
 	dialog_lib.1 \
-	dialog_lib.html \
-	dialog_lib.pdf \
-	dialog_lib.ps \
-	dialog_lib.txt
+@NROFF_NOTE@	dialog_lib.txt \
+@MAN2HTML_NOTE@	dialog_lib.html \
+@GROFF_NOTE@	dialog_lib.pdf \
+@GROFF_NOTE@	dialog_lib.ps
+
 dialog_lib.html : dialog_lib.1
 dialog_lib.pdf : dialog_lib.ps
 dialog_lib.ps : dialog_lib.1
@@ -328,4 +360,4 @@ update-po:
 	test -f $(PO_DIR)/makefile && cd $(PO_DIR) && $(MAKE) $@
 
 lint:
-	$(LINT) $(CPPFLAGS) *.c
+	$(LINT) $(LINT_OPTS) $(CPPFLAGS) *.c

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Isilon Inc http://www.isilon.com/
  * Authors: Doug Rabson <dfr@rabson.org>
  * Developed with Red Inc: Alfred Perlstein <alfred@freebsd.org>
@@ -27,9 +29,6 @@
 
 #include "opt_inet6.h"
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/fail.h>
 #include <sys/fcntl.h>
@@ -38,10 +37,9 @@ __FBSDID("$FreeBSD$");
 #include <sys/lockf.h>
 #include <sys/malloc.h>
 #include <sys/mount.h>
-#if __FreeBSD_version >= 700000
 #include <sys/priv.h>
-#endif
 #include <sys/proc.h>
+#include <sys/jail.h>
 #include <sys/socket.h>
 #include <sys/socketvar.h>
 #include <sys/syscall.h>
@@ -84,24 +82,19 @@ MALLOC_DEFINE(M_NLM, "NLM", "Network Lock Manager");
 /*
  * Support for sysctl vfs.nlm.sysid
  */
-static SYSCTL_NODE(_vfs, OID_AUTO, nlm, CTLFLAG_RW, NULL,
+static SYSCTL_NODE(_vfs, OID_AUTO, nlm, CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
     "Network Lock Manager");
-static SYSCTL_NODE(_vfs_nlm, OID_AUTO, sysid, CTLFLAG_RW, NULL, "");
+static SYSCTL_NODE(_vfs_nlm, OID_AUTO, sysid,
+    CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    "");
 
 /*
  * Syscall hooks
  */
-static int nlm_syscall_offset = SYS_nlm_syscall;
-static struct sysent nlm_syscall_prev_sysent;
-#if __FreeBSD_version < 700000
-static struct sysent nlm_syscall_sysent = {
-	(sizeof(struct nlm_syscall_args) / sizeof(register_t)) | SYF_MPSAFE,
-	(sy_call_t *) nlm_syscall
+static struct syscall_helper_data nlm_syscalls[] = {
+	SYSCALL_INIT_HELPER(nlm_syscall),
+	SYSCALL_INIT_LAST
 };
-#else
-MAKE_SYSENT(nlm_syscall);
-#endif
-static bool_t nlm_syscall_registered = FALSE;
 
 /*
  * Debug level passed in from userland. We also support a sysctl hook
@@ -171,7 +164,6 @@ struct timeval nlm_zero_tv = { 0, 0 };
  * The local NSM state number
  */
 int nlm_nsm_state;
-
 
 /*
  * A lock to protect the host list and waiting lock list.
@@ -285,8 +277,8 @@ ng_cookie(struct netobj *src)
 /*
  * Initialise NLM globals.
  */
-static void
-nlm_init(void *dummy)
+static int
+nlm_init(void)
 {
 	int error;
 
@@ -294,24 +286,18 @@ nlm_init(void *dummy)
 	TAILQ_INIT(&nlm_waiting_locks);
 	TAILQ_INIT(&nlm_hosts);
 
-	error = syscall_register(&nlm_syscall_offset, &nlm_syscall_sysent,
-	    &nlm_syscall_prev_sysent);
-	if (error)
+	error = syscall_helper_register(nlm_syscalls, SY_THR_STATIC_KLD);
+	if (error != 0)
 		NLM_ERR("Can't register NLM syscall\n");
-	else
-		nlm_syscall_registered = TRUE;
+	return (error);
 }
-SYSINIT(nlm_init, SI_SUB_LOCK, SI_ORDER_FIRST, nlm_init, NULL);
 
 static void
-nlm_uninit(void *dummy)
+nlm_uninit(void)
 {
 
-	if (nlm_syscall_registered)
-		syscall_deregister(&nlm_syscall_offset,
-		    &nlm_syscall_prev_sysent);
+	syscall_helper_unregister(nlm_syscalls);
 }
-SYSUNINIT(nlm_uninit, SI_SUB_LOCK, SI_ORDER_FIRST, nlm_uninit, NULL);
 
 /*
  * Create a netobj from an arbitrary source.
@@ -337,7 +323,6 @@ nlm_copy_netobj(struct netobj *dst, struct netobj *src,
 	nlm_make_netobj(dst, src->n_bytes, src->n_len, type);
 }
 
-
 /*
  * Create an RPC client handle for the given (address,prog,vers)
  * triple using UDP.
@@ -346,7 +331,6 @@ static CLIENT *
 nlm_get_rpc(struct sockaddr *sa, rpcprog_t prog, rpcvers_t vers)
 {
 	char *wchan = "nlmrcv";
-	const char* protofmly;
 	struct sockaddr_storage ss;
 	struct socket *so;
 	CLIENT *rpcb;
@@ -359,6 +343,12 @@ nlm_get_rpc(struct sockaddr *sa, rpcprog_t prog, rpcvers_t vers)
 	bool_t tryagain = FALSE;
 	struct portmap mapping;
 	u_short port = 0;
+	struct sockaddr_in *sin4;
+	char namebuf[INET_ADDRSTRLEN];
+#ifdef INET6
+	struct sockaddr_in6 *sin6;
+	char namebuf6[INET6_ADDRSTRLEN];
+#endif
 
 	/*
 	 * First we need to contact the remote RPCBIND service to find
@@ -368,14 +358,11 @@ nlm_get_rpc(struct sockaddr *sa, rpcprog_t prog, rpcvers_t vers)
 	switch (ss.ss_family) {
 	case AF_INET:
 		((struct sockaddr_in *)&ss)->sin_port = htons(111);
-		protofmly = "inet";
 		so = nlm_socket;
 		break;
-		
 #ifdef INET6
 	case AF_INET6:
 		((struct sockaddr_in6 *)&ss)->sin6_port = htons(111);
-		protofmly = "inet6";
 		so = nlm_socket6;
 		break;
 #endif
@@ -508,8 +495,26 @@ again:
 		}
 
 		/* Otherwise, bad news. */
-		NLM_ERR("NLM: failed to contact remote rpcbind, "
-		    "stat = %d, port = %d\n", (int) stat, port);
+		switch (ss.ss_family) {
+			case AF_INET:
+				sin4 = (struct sockaddr_in *)&ss;
+				inet_ntop(ss.ss_family, &sin4->sin_addr,
+				    namebuf, sizeof namebuf);
+				NLM_ERR("NLM: failed to contact remote rpcbind, "
+				    "stat = %d, host = %s, port = %d\n",
+				    (int) stat, namebuf, htons(port));
+				break;
+#ifdef INET6
+			case AF_INET6:
+				sin6 = (struct sockaddr_in6 *)&ss;
+				inet_ntop(ss.ss_family, &sin6->sin6_addr,
+				    namebuf6, sizeof namebuf6);
+				NLM_ERR("NLM: failed to contact remote rpcbind, "
+				    "stat = %d, host = %s, port = %d\n",
+				    (int) stat, namebuf6, htons(port));
+				break;
+#endif
+		}
 		CLNT_DESTROY(rpcb);
 		return (NULL);
 	}
@@ -659,7 +664,7 @@ nlm_cancel_async_lock(struct nlm_async_lock *af)
 	}
 
 	mtx_lock(&host->nh_lock);
-	
+
 	if (!error) {
 		NLM_DEBUG(2, "NLM: async lock %p for %s (sysid %d) "
 		    "cancelled\n", af, host->nh_caller_name, host->nh_sysid);
@@ -846,7 +851,7 @@ nlm_create_host(const char* caller_name)
 	if (!host)
 		return (NULL);
 	mtx_init(&host->nh_lock, "nh_lock", NULL, MTX_DEF);
-	host->nh_refs = 1;
+	refcount_init(&host->nh_refs, 1);
 	strlcpy(host->nh_caller_name, caller_name, MAXNAMELEN);
 	host->nh_sysid = nlm_next_sysid++;
 	snprintf(host->nh_sysid_string, sizeof(host->nh_sysid_string),
@@ -865,7 +870,8 @@ nlm_create_host(const char* caller_name)
 	sysctl_ctx_init(&host->nh_sysctl);
 	oid = SYSCTL_ADD_NODE(&host->nh_sysctl,
 	    SYSCTL_STATIC_CHILDREN(_vfs_nlm_sysid),
-	    OID_AUTO, host->nh_sysid_string, CTLFLAG_RD, NULL, "");
+	    OID_AUTO, host->nh_sysid_string, CTLFLAG_RD | CTLFLAG_MPSAFE,
+	    NULL, "");
 	SYSCTL_ADD_STRING(&host->nh_sysctl, SYSCTL_CHILDREN(oid), OID_AUTO,
 	    "hostname", CTLFLAG_RD, host->nh_caller_name, 0, "");
 	SYSCTL_ADD_UINT(&host->nh_sysctl, SYSCTL_CHILDREN(oid), OID_AUTO,
@@ -873,11 +879,11 @@ nlm_create_host(const char* caller_name)
 	SYSCTL_ADD_UINT(&host->nh_sysctl, SYSCTL_CHILDREN(oid), OID_AUTO,
 	    "monitored", CTLFLAG_RD, &host->nh_monstate, 0, "");
 	SYSCTL_ADD_PROC(&host->nh_sysctl, SYSCTL_CHILDREN(oid), OID_AUTO,
-	    "lock_count", CTLTYPE_INT | CTLFLAG_RD, host, 0,
-	    nlm_host_lock_count_sysctl, "I", "");
+	    "lock_count", CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, host,
+	    0, nlm_host_lock_count_sysctl, "I", "");
 	SYSCTL_ADD_PROC(&host->nh_sysctl, SYSCTL_CHILDREN(oid), OID_AUTO,
-	    "client_lock_count", CTLTYPE_INT | CTLFLAG_RD, host, 0,
-	    nlm_host_client_lock_count_sysctl, "I", "");
+	    "client_lock_count", CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE,
+	    host, 0, nlm_host_client_lock_count_sysctl, "I", "");
 
 	mtx_lock(&nlm_global_lock);
 
@@ -1074,7 +1080,6 @@ nlm_find_host_by_addr(const struct sockaddr *addr, int vers)
 	default:
 		strlcpy(tmp, "<unknown>", sizeof(tmp));
 	}
-
 
 	mtx_lock(&nlm_global_lock);
 
@@ -1348,7 +1353,7 @@ nlm_deregister_wait_lock(void *handle)
 	mtx_lock(&nlm_global_lock);
 	TAILQ_REMOVE(&nlm_waiting_locks, nw, nw_link);
 	mtx_unlock(&nlm_global_lock);
-	
+
 	free(nw, M_NLM);
 }
 
@@ -1356,7 +1361,7 @@ int
 nlm_wait_lock(void *handle, int timo)
 {
 	struct nlm_waiting_lock *nw = handle;
-	int error;
+	int error, stops_deferred;
 
 	/*
 	 * If the granted message arrived before we got here,
@@ -1364,8 +1369,11 @@ nlm_wait_lock(void *handle, int timo)
 	 */
 	mtx_lock(&nlm_global_lock);
 	error = 0;
-	if (nw->nw_waiting)
+	if (nw->nw_waiting) {
+		stops_deferred = sigdeferstop(SIGDEFERSTOP_ERESTART);
 		error = msleep(nw, &nlm_global_lock, PCATCH, "nlmlock", timo);
+		sigallowstop(stops_deferred);
+	}
 	TAILQ_REMOVE(&nlm_waiting_locks, nw, nw_link);
 	if (error) {
 		/*
@@ -1405,7 +1413,6 @@ nlm_cancel_wait(struct vnode *vp)
 	mtx_unlock(&nlm_global_lock);
 }
 
-
 /**********************************************************************/
 
 /*
@@ -1426,7 +1433,6 @@ nlm_register_services(SVCPOOL *pool, int addr_count, char **addrs)
 	static void (*dispatchers[])(struct svc_req *, SVCXPRT *) = {
 		nlm_prog_0, nlm_prog_1, nlm_prog_3, nlm_prog_4
 	};
-	static const int version_count = sizeof(versions) / sizeof(versions[0]);
 
 	SVCXPRT **xprts;
 	char netid[16];
@@ -1439,8 +1445,14 @@ nlm_register_services(SVCPOOL *pool, int addr_count, char **addrs)
 		return (EINVAL);
 	}
 
+	if (addr_count < 0 || addr_count > 256 ) {
+		NLM_ERR("NLM:  too many service addresses (%d) given, "
+		    "max 256 - can't start server\n", addr_count);
+		return (EINVAL);
+	}
+
 	xprts = malloc(addr_count * sizeof(SVCXPRT *), M_NLM, M_WAITOK|M_ZERO);
-	for (i = 0; i < version_count; i++) {
+	for (i = 0; i < nitems(versions); i++) {
 		for (j = 0; j < addr_count; j++) {
 			/*
 			 * Create transports for the first version and
@@ -1692,11 +1704,7 @@ sys_nlm_syscall(struct thread *td, struct nlm_syscall_args *uap)
 {
 	int error;
 
-#if __FreeBSD_version >= 700000
 	error = priv_check(td, PRIV_NFS_LOCKD);
-#else
-	error = suser(td);
-#endif
 	if (error)
 		return (error);
 
@@ -1704,7 +1712,11 @@ sys_nlm_syscall(struct thread *td, struct nlm_syscall_args *uap)
 	nlm_grace_threshold = time_uptime + uap->grace_period;
 	nlm_next_idle_check = time_uptime + NLM_IDLE_PERIOD;
 
-	return nlm_server_main(uap->addr_count, uap->addrs);
+	CURVNET_SET(TD_TO_VNET(td));
+	error = nlm_server_main(uap->addr_count, uap->addrs);
+	CURVNET_RESTORE();
+
+	return (error);
 }
 
 /**********************************************************************/
@@ -1712,7 +1724,6 @@ sys_nlm_syscall(struct thread *td, struct nlm_syscall_args *uap)
 /*
  * NLM implementation details, called from the RPC stubs.
  */
-
 
 void
 nlm_sm_notify(struct nlm_sm_status *argp)
@@ -1738,7 +1749,6 @@ nlm_convert_to_fhandle_t(fhandle_t *fhp, struct netobj *p)
 struct vfs_state {
 	struct mount	*vs_mp;
 	struct vnode	*vs_vp;
-	int		vs_vfslocked;
 	int		vs_vnlocked;
 };
 
@@ -1746,16 +1756,16 @@ static int
 nlm_get_vfs_state(struct nlm_host *host, struct svc_req *rqstp,
     fhandle_t *fhp, struct vfs_state *vs, accmode_t accmode)
 {
-	int error, exflags;
+	int error;
+	uint64_t exflags;
 	struct ucred *cred = NULL, *credanon = NULL;
-	
+
 	memset(vs, 0, sizeof(*vs));
 
 	vs->vs_mp = vfs_getvfs(&fhp->fh_fsid);
 	if (!vs->vs_mp) {
 		return (ESTALE);
 	}
-	vs->vs_vfslocked = VFS_LOCK_GIANT(vs->vs_mp);
 
 	/* accmode == 0 means don't check, since it is an unlock. */
 	if (accmode != 0) {
@@ -1803,11 +1813,7 @@ nlm_get_vfs_state(struct nlm_host *host, struct svc_req *rqstp,
 			goto out;
 	}
 
-#if __FreeBSD_version < 800011
-	VOP_UNLOCK(vs->vs_vp, 0, curthread);
-#else
-	VOP_UNLOCK(vs->vs_vp, 0);
-#endif
+	VOP_UNLOCK(vs->vs_vp);
 	vs->vs_vnlocked = FALSE;
 
 out:
@@ -1831,7 +1837,6 @@ nlm_release_vfs_state(struct vfs_state *vs)
 	}
 	if (vs->vs_mp)
 		vfs_rel(vs->vs_mp);
-	VFS_UNLOCK_GIANT(vs->vs_vfslocked);
 }
 
 static nlm4_stats
@@ -1856,7 +1861,7 @@ nlm_do_test(nlm4_testargs *argp, nlm4_testres *result, struct svc_req *rqstp,
 	int error, sysid;
 	struct flock fl;
 	accmode_t accmode;
-	
+
 	memset(result, 0, sizeof(*result));
 	memset(&vs, 0, sizeof(vs));
 
@@ -1954,7 +1959,7 @@ nlm_do_lock(nlm4_lockargs *argp, nlm4_res *result, struct svc_req *rqstp,
 	int error, sysid;
 	struct flock fl;
 	accmode_t accmode;
-	
+
 	memset(result, 0, sizeof(*result));
 	memset(&vs, 0, sizeof(vs));
 
@@ -2143,7 +2148,7 @@ nlm_do_cancel(nlm4_cancargs *argp, nlm4_res *result, struct svc_req *rqstp,
 	int error, sysid;
 	struct flock fl;
 	struct nlm_async_lock *af;
-	
+
 	memset(result, 0, sizeof(*result));
 	memset(&vs, 0, sizeof(vs));
 
@@ -2232,7 +2237,7 @@ nlm_do_unlock(nlm4_unlockargs *argp, nlm4_res *result, struct svc_req *rqstp,
 	struct nlm_host *host;
 	int error, sysid;
 	struct flock fl;
-	
+
 	memset(result, 0, sizeof(*result));
 	memset(&vs, 0, sizeof(vs));
 
@@ -2292,7 +2297,7 @@ nlm_do_granted(nlm4_testargs *argp, nlm4_res *result, struct svc_req *rqstp,
 {
 	struct nlm_host *host;
 	struct nlm_waiting_lock *nw;
-	
+
 	memset(result, 0, sizeof(*result));
 
 	host = nlm_find_host_by_addr(svc_getrpccaller(rqstp), rqstp->rq_vers);
@@ -2409,8 +2414,10 @@ nfslockd_modevent(module_t mod, int type, void *data)
 
 	switch (type) {
 	case MOD_LOAD:
-		return (0);
+		return (nlm_init());
+
 	case MOD_UNLOAD:
+		nlm_uninit();
 		/* The NLM module cannot be safely unloaded. */
 		/* FALLTHROUGH */
 	default:
@@ -2425,6 +2432,7 @@ static moduledata_t nfslockd_mod = {
 DECLARE_MODULE(nfslockd, nfslockd_mod, SI_SUB_VFS, SI_ORDER_ANY);
 
 /* So that loader and kldload(2) can find us, wherever we are.. */
+MODULE_DEPEND(nfslockd, xdr, 1, 1, 1);
 MODULE_DEPEND(nfslockd, krpc, 1, 1, 1);
-MODULE_DEPEND(nfslockd, nfslock, 1, 1, 1);
+MODULE_DEPEND(nfslockd, nfscommon, 1, 1, 1);
 MODULE_VERSION(nfslockd, 1);

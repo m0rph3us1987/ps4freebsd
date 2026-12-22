@@ -1,4 +1,4 @@
-.\" Copyright (c) 2013 Hiren Panchasara <hiren.panchasara@gmail.com> 
+.\" Copyright (c) 2013 Hiren Panchasara <hiren.panchasara@gmail.com>
 .\" All rights reserved.
 .\"
 .\" Redistribution and use in source and binary forms, with or without
@@ -21,8 +21,6 @@
 .\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
-.\"
-.\" $FreeBSD$
 .\"
 .Dd March 22, 2013
 .Dt PMC.HASWELLUC 3
@@ -141,7 +139,7 @@ Filter on cross-core snoops initiated by this Cbox due
 to LLC eviction.
 .It Li UNC_CBO_CACHE_LOOKUP.M
 .Pq Event 34H , Umask 01H
-LLC lookup request that access cache and found line in 
+LLC lookup request that access cache and found line in
 M-state.
 .It Li UNC_CBO_CACHE_LOOKUP.ES
 .Pq Event 34H , Umask 06H
@@ -154,22 +152,21 @@ I-state.
 .It Li UNC_CBO_CACHE_LOOKUP.READ_FILTER
 .Pq Event 34H , Umask 10H
 Filter on processor core initiated cacheable read
-requests. Must combine with at least one of 01H, 02H,
-04H, 08H.
+requests.
+Must combine with at least one of 01H, 02H, 04H, 08H.
 .It Li UNC_CBO_CACHE_LOOKUP.WRITE_FILTER
 .Pq Event 34H , Umask 20H
-Filter on processor core initiated cacheable write
-requests. Must combine with at least one of 01H, 02H,
-04H, 08H.
+Filter on processor core initiated cacheable write requests.
+Must combine with at least one of 01H, 02H, 04H, 08H.
 .It Li UNC_CBO_CACHE_LOOKUP.EXTSNP_FILTER
 .Pq Event 34H , Umask 40H
-Filter on external snoop requests. Must combine with
-at least one of 01H, 02H, 04H, 08H.
+Filter on external snoop requests.
+Must combine with at least one of 01H, 02H, 04H, 08H.
 .It Li UNC_CBO_CACHE_LOOKUP.ANY_REQUEST_FILTER
 .Pq Event 34H , Umask 80H
 Filter on any IRQ or IPQ initiated requests including
-uncacheable, non-coherent requests. Must combine
-with at least one of 01H, 02H, 04H, 08H.
+uncacheable, non-coherent requests.
+Must combine with at least one of 01H, 02H, 04H, 08H.
 .It Li UNC_ARB_TRK_OCCUPANCY.ALL
 .Pq Event 80H , Umask 01H
 Counts cycles weighted by the number of requests
@@ -198,17 +195,13 @@ Number of requests allocated in Coherency Tracker.
 .El
 .Sh SEE ALSO
 .Xr pmc 3 ,
+.Xr pmc.amd 3 ,
 .Xr pmc.atom 3 ,
 .Xr pmc.core 3 ,
 .Xr pmc.corei7 3 ,
 .Xr pmc.corei7uc 3 ,
 .Xr pmc.haswell 3 ,
 .Xr pmc.iaf 3 ,
-.Xr pmc.k7 3 ,
-.Xr pmc.k8 3 ,
-.Xr pmc.p4 3 ,
-.Xr pmc.p5 3 ,
-.Xr pmc.p6 3 ,
 .Xr pmc.sandybridge 3 ,
 .Xr pmc.sandybridgeuc 3 ,
 .Xr pmc.sandybridgexeon 3 ,
@@ -226,12 +219,11 @@ The
 library first appeared in
 .Fx 6.0 .
 .Sh AUTHORS
+.An -nosplit
 The
 .Lb libpmc
 library was written by
-.An "Joseph Koshy"
-.Aq jkoshy@FreeBSD.org .
-The support for the Haswell 
+.An Joseph Koshy Aq Mt jkoshy@FreeBSD.org .
+The support for the Haswell
 microarchitecture was added by
-.An "Hiren Panchasara"
-.Aq hiren.panchasara@gmail.com .
+.An Hiren Panchasara Aq Mt hiren.panchasara@gmail.com .

@@ -1,7 +1,6 @@
-# $FreeBSD$
-
 PROG=	ifinfo
 SRCS=	ifinfo.c rfc1650.c
-NO_MAN=
+MAN=
+BINDIR?= /usr/bin
 
 .include <bsd.prog.mk>

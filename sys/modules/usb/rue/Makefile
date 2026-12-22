@@ -1,5 +1,4 @@
 #
-# $FreeBSD$
 #
 # Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
 #
@@ -25,12 +24,12 @@
 # SUCH DAMAGE.
 #
 
-S=     ${.CURDIR}/../../..
+S=     ${SRCTOP}/sys
 
 .PATH: $S/dev/usb/net
 
 KMOD=	if_rue
 SRCS=	bus_if.h device_if.h miibus_if.h miidevs.h if_rue.c opt_bus.h
-SRCS+=	opt_inet.h opt_usb.h ruephy.c usb_if.h usbdevs.h
+SRCS+=	opt_inet.h opt_usb.h ruephy.c usb_if.h usbdevs.h opt_platform.h
 
 .include <bsd.kmod.mk>

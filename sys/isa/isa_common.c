@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause AND MIT
+ *
  * Copyright (c) 1999 Doug Rabson
  * All rights reserved.
  *
@@ -58,18 +60,19 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_isa.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/bus.h>
+#include <sys/endian.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <machine/bus.h>
 #include <sys/rman.h>
+#include <sys/sbuf.h>
+#include <sys/sysctl.h>
 
 #include <machine/resource.h>
 
@@ -150,8 +153,8 @@ isa_find_memory(device_t child, struct isa_config *config,
 		     start += MAX(align, 1)) {
 			bus_set_resource(child, SYS_RES_MEMORY, i,
 					 start, size);
-			res[i] = bus_alloc_resource(child,
-			    SYS_RES_MEMORY, &i, 0, ~0, 1,
+			res[i] = bus_alloc_resource_any(child,
+			    SYS_RES_MEMORY, &i,
 			    rman_make_alignment_flags(align) /* !RF_ACTIVE */);
 			if (res[i]) {
 				result->ic_mem[i].ir_start = start;
@@ -224,8 +227,8 @@ isa_find_port(device_t child, struct isa_config *config,
 		     start += align) {
 			bus_set_resource(child, SYS_RES_IOPORT, i,
 					 start, size);
-			res[i] = bus_alloc_resource(child,
-			    SYS_RES_IOPORT, &i, 0, ~0, 1,
+			res[i] = bus_alloc_resource_any(child,
+			    SYS_RES_IOPORT, &i,
 			    rman_make_alignment_flags(align) /* !RF_ACTIVE */);
 			if (res[i]) {
 				result->ic_port[i].ir_start = start;
@@ -270,12 +273,7 @@ find_first_bit(uint32_t mask)
 static int
 find_next_bit(uint32_t mask, int bit)
 {
-	bit++;
-	while (bit < 32 && !(mask & (1 << bit)))
-		bit++;
-	if (bit != 32)
-		return (bit);
-	return (-1);
+	return (find_first_bit(mask & (-2 << bit)));
 }
 
 /*
@@ -483,7 +481,7 @@ isa_claim_resources(device_t dev, device_t child)
 		if (!rle->res) {
 			rid = rle->rid;
 			resource_list_alloc(rl, dev, child, rle->type, &rid,
-			    0ul, ~0ul, 1, 0);
+			    0, ~0, 1, 0);
 		}
 	}
 }
@@ -497,13 +495,13 @@ isa_probe_children(device_t dev)
 	struct isa_device *idev;
 	device_t *children, child;
 	struct isa_config *cfg;
-	int nchildren, i;
+	int nchildren, i, err;
 
 	/*
 	 * Create all the non-hinted children by calling drivers'
 	 * identify methods.
 	 */
-	bus_generic_probe(dev);
+	bus_identify_children(dev);
 
 	if (device_get_children(dev, &children, &nchildren))
 		return;
@@ -567,7 +565,12 @@ isa_probe_children(device_t dev)
 		    !TAILQ_EMPTY(&idev->id_configs))
 			continue;
 
-		device_probe_and_attach(child);
+		err = device_probe_and_attach(child);
+		if (err == 0 && idev->id_vendorid == 0 &&
+		    strcmp(kern_ident, "GENERIC") == 0 &&
+		    device_is_attached(child))
+			device_printf(child,
+			    "non-PNP ISA device will be removed from GENERIC in FreeBSD 16.\n");
 	}
 
 	/*
@@ -619,6 +622,12 @@ isa_add_child(device_t dev, u_int order, const char *name, int unit)
 	return (child);
 }
 
+static void
+isa_child_deleted(device_t dev, device_t child)
+{
+	free(device_get_ivars(child), M_ISADEV);
+}
+
 static int
 isa_print_all_resources(device_t dev)
 {
@@ -629,16 +638,14 @@ isa_print_all_resources(device_t dev)
 	if (STAILQ_FIRST(rl) || device_get_flags(dev))
 		retval += printf(" at");
 	
-	retval += resource_list_print_type(rl, "port", SYS_RES_IOPORT, "%#lx");
-	retval += resource_list_print_type(rl, "iomem", SYS_RES_MEMORY, "%#lx");
-	retval += resource_list_print_type(rl, "irq", SYS_RES_IRQ, "%ld");
-	retval += resource_list_print_type(rl, "drq", SYS_RES_DRQ, "%ld");
+	retval += resource_list_print_type(rl, "port", SYS_RES_IOPORT, "%#jx");
+	retval += resource_list_print_type(rl, "iomem", SYS_RES_MEMORY, "%#jx");
+	retval += resource_list_print_type(rl, "irq", SYS_RES_IRQ, "%jd");
+	retval += resource_list_print_type(rl, "drq", SYS_RES_DRQ, "%jd");
 	if (device_get_flags(dev))
 		retval += printf(" flags %#x", device_get_flags(dev));
-#ifdef ISAPNP
 	if (idev->id_vendorid)
 		retval += printf(" pnpid %s", pnp_eisaformat(idev->id_vendorid));
-#endif
 
 	return (retval);
 }
@@ -908,8 +915,6 @@ isa_driver_added(device_t dev, driver_t *driver)
 		STAILQ_FOREACH(rle, &idev->id_resources, link) {
 			if (rle->res)
 				resource_list_release(rl, dev, child,
-						      rle->type,
-						      rle->rid,
 						      rle->res);
 		}
 
@@ -928,7 +933,7 @@ isa_driver_added(device_t dev, driver_t *driver)
 
 static int
 isa_set_resource(device_t dev, device_t child, int type, int rid,
-    u_long start, u_long count)
+    rman_res_t start, rman_res_t count)
 {
 	struct isa_device* idev = DEVTOISA(child);
 	struct resource_list *rl = &idev->id_resources;
@@ -1025,32 +1030,26 @@ isa_pnp_probe(device_t dev, device_t child, struct isa_pnp_id *ids)
 }
 
 static int
-isa_child_pnpinfo_str(device_t bus, device_t child, char *buf,
-    size_t buflen)
+isa_child_pnpinfo(device_t bus, device_t child, struct sbuf *sb)
 {
-#ifdef ISAPNP
 	struct isa_device *idev = DEVTOISA(child);
 
 	if (idev->id_vendorid)
-		snprintf(buf, buflen, "pnpid=%s",
+		sbuf_printf(sb, "pnpid=%s",
 		    pnp_eisaformat(idev->id_vendorid));
-#endif
 	return (0);
 }
 
 static int
-isa_child_location_str(device_t bus, device_t child, char *buf,
-    size_t buflen)
+isa_child_location(device_t bus, device_t child, struct sbuf *sb)
 {
 #if 0
 	/* id_pnphandle isn't there yet */
 	struct isa_device *idev = DEVTOISA(child);
 
 	if (idev->id_vendorid)
-		snprintf(buf, buflen, "pnphandle=%d", idev->id_pnphandle);
+		sbuf_printf(sbuf, "pnphandle=%d", idev->id_pnphandle);
 #endif
-	/* Nothing here yet */
-	*buf = '\0';
 	return (0);
 }
 
@@ -1065,6 +1064,7 @@ static device_method_t isa_methods[] = {
 
 	/* Bus interface */
 	DEVMETHOD(bus_add_child,	isa_add_child),
+	DEVMETHOD(bus_child_deleted,	isa_child_deleted),
 	DEVMETHOD(bus_print_child,	isa_print_child),
 	DEVMETHOD(bus_probe_nomatch,	isa_probe_nomatch),
 	DEVMETHOD(bus_read_ivar,	isa_read_ivar),
@@ -1082,8 +1082,8 @@ static device_method_t isa_methods[] = {
 	DEVMETHOD(bus_delete_resource,	bus_generic_rl_delete_resource),
 	DEVMETHOD(bus_activate_resource, bus_generic_activate_resource),
 	DEVMETHOD(bus_deactivate_resource, bus_generic_deactivate_resource),
-	DEVMETHOD(bus_child_pnpinfo_str, isa_child_pnpinfo_str),
-	DEVMETHOD(bus_child_location_str, isa_child_location_str),
+	DEVMETHOD(bus_child_pnpinfo,	isa_child_pnpinfo),
+	DEVMETHOD(bus_child_location,	isa_child_location),
 	DEVMETHOD(bus_hinted_child,	isa_hinted_child),
 	DEVMETHOD(bus_hint_device_unit,	isa_hint_device_unit),
 
@@ -1097,29 +1097,46 @@ static device_method_t isa_methods[] = {
 
 DEFINE_CLASS_0(isa, isa_driver, isa_methods, 0);
 
-devclass_t isa_devclass;
-
 /*
  * ISA can be attached to a PCI-ISA bridge, or other locations on some
  * platforms.
  */
-DRIVER_MODULE(isa, isab, isa_driver, isa_devclass, 0, 0);
-DRIVER_MODULE(isa, eisab, isa_driver, isa_devclass, 0, 0);
+DRIVER_MODULE(isa, isab, isa_driver, 0, 0);
+DRIVER_MODULE(isa, eisab, isa_driver, 0, 0);
 MODULE_VERSION(isa, 1);
 
 /*
  * Code common to ISA bridges.
  */
 
-devclass_t isab_devclass;
-
 int
 isab_attach(device_t dev)
 {
 	device_t child;
 
-	child = device_add_child(dev, "isa", 0);
-	if (child != NULL)
-		return (bus_generic_attach(dev));
-	return (ENXIO);
+	child = device_add_child(dev, "isa", DEVICE_UNIT_ANY);
+	if (child == NULL)
+		return (ENXIO);
+	bus_attach_children(dev);
+	return (0);
+}
+
+char *
+pnp_eisaformat(uint32_t id)
+{
+	uint8_t *data;
+	static char idbuf[8];
+	const char  hextoascii[] = "0123456789abcdef";
+
+	id = htole32(id);
+	data = (uint8_t *)&id;
+	idbuf[0] = '@' + ((data[0] & 0x7c) >> 2);
+	idbuf[1] = '@' + (((data[0] & 0x3) << 3) + ((data[1] & 0xe0) >> 5));
+	idbuf[2] = '@' + (data[1] & 0x1f);
+	idbuf[3] = hextoascii[(data[2] >> 4)];
+	idbuf[4] = hextoascii[(data[2] & 0xf)];
+	idbuf[5] = hextoascii[(data[3] >> 4)];
+	idbuf[6] = hextoascii[(data[3] & 0xf)];
+	idbuf[7] = 0;
+	return(idbuf);
 }

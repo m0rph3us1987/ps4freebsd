@@ -29,13 +29,7 @@
  * Mountain View, California  94043
  */
 
-#if defined(LIBC_SCCS) && !defined(lint)
-static char *sccsid2 = "@(#)xdr.c 1.35 87/08/12";
-static char *sccsid = "@(#)xdr.c	2.1 88/07/29 4.0 RPCSRC";
-#endif
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * xdr.c, Generic XDR routines implementation.
  *
@@ -50,7 +44,10 @@ __FBSDID("$FreeBSD$");
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
+#include <sys/module.h>
 
+#include <rpc/rpc.h>
+#include <rpc/rpc_com.h>
 #include <rpc/types.h>
 #include <rpc/xdr.h>
 
@@ -62,7 +59,8 @@ typedef u_quad_t        u_longlong_t;   /* ANSI unsigned long long type */
  */
 #define XDR_FALSE	((long) 0)
 #define XDR_TRUE	((long) 1)
-#define LASTUNSIGNED	((u_int) 0-1)
+
+MALLOC_DEFINE(M_RPC, "rpc", "Remote Procedure Call");
 
 /*
  * for unit alignment
@@ -77,7 +75,7 @@ void
 xdr_free(xdrproc_t proc, void *objp)
 {
 	XDR x;
-	
+
 	x.x_op = XDR_FREE;
 	(*proc)(&x, objp);
 }
@@ -86,12 +84,10 @@ xdr_free(xdrproc_t proc, void *objp)
  * XDR nothing
  */
 bool_t
-xdr_void(void)
+xdr_void(XDR *xrds __unused, void *ptr __unused)
 {
-
 	return (TRUE);
 }
-
 
 /*
  * XDR integers
@@ -102,7 +98,6 @@ xdr_int(XDR *xdrs, int *ip)
 	long l;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		l = (long) *ip;
 		return (XDR_PUTLONG(xdrs, &l));
@@ -130,7 +125,6 @@ xdr_u_int(XDR *xdrs, u_int *up)
 	u_long l;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		l = (u_long) *up;
 		return (XDR_PUTLONG(xdrs, (long *)&l));
@@ -148,7 +142,6 @@ xdr_u_int(XDR *xdrs, u_int *up)
 	/* NOTREACHED */
 	return (FALSE);
 }
-
 
 /*
  * XDR long integers
@@ -188,7 +181,6 @@ xdr_u_long(XDR *xdrs, u_long *ulp)
 	return (FALSE);
 }
 
-
 /*
  * XDR 32-bit integers
  * same as xdr_uint32_t - open coded to save a proc call!
@@ -199,7 +191,6 @@ xdr_int32_t(XDR *xdrs, int32_t *int32_p)
 	long l;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		l = (long) *int32_p;
 		return (XDR_PUTLONG(xdrs, &l));
@@ -228,7 +219,6 @@ xdr_uint32_t(XDR *xdrs, uint32_t *uint32_p)
 	u_long l;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		l = (u_long) *uint32_p;
 		return (XDR_PUTLONG(xdrs, (long *)&l));
@@ -247,7 +237,6 @@ xdr_uint32_t(XDR *xdrs, uint32_t *uint32_p)
 	return (FALSE);
 }
 
-
 /*
  * XDR short integers
  */
@@ -257,7 +246,6 @@ xdr_short(XDR *xdrs, short *sp)
 	long l;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		l = (long) *sp;
 		return (XDR_PUTLONG(xdrs, &l));
@@ -285,7 +273,6 @@ xdr_u_short(XDR *xdrs, u_short *usp)
 	u_long l;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		l = (u_long) *usp;
 		return (XDR_PUTLONG(xdrs, (long *)&l));
@@ -304,7 +291,6 @@ xdr_u_short(XDR *xdrs, u_short *usp)
 	return (FALSE);
 }
 
-
 /*
  * XDR 16-bit integers
  */
@@ -314,7 +300,6 @@ xdr_int16_t(XDR *xdrs, int16_t *int16_p)
 	long l;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		l = (long) *int16_p;
 		return (XDR_PUTLONG(xdrs, &l));
@@ -342,7 +327,6 @@ xdr_uint16_t(XDR *xdrs, uint16_t *uint16_p)
 	u_long l;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		l = (u_long) *uint16_p;
 		return (XDR_PUTLONG(xdrs, (long *)&l));
@@ -361,20 +345,19 @@ xdr_uint16_t(XDR *xdrs, uint16_t *uint16_p)
 	return (FALSE);
 }
 
-
 /*
  * XDR a char
  */
 bool_t
 xdr_char(XDR *xdrs, char *cp)
 {
-	int i;
+	u_int i;
 
-	i = (*cp);
-	if (!xdr_int(xdrs, &i)) {
+	i = *((unsigned char *)cp);
+	if (!xdr_u_int(xdrs, &i)) {
 		return (FALSE);
 	}
-	*cp = i;
+	*((unsigned char *)cp) = i;
 	return (TRUE);
 }
 
@@ -403,7 +386,6 @@ xdr_bool(XDR *xdrs, bool_t *bp)
 	long lb;
 
 	switch (xdrs->x_op) {
-
 	case XDR_ENCODE:
 		lb = *bp ? XDR_TRUE : XDR_FALSE;
 		return (XDR_PUTLONG(xdrs, &lb));
@@ -503,6 +485,7 @@ xdr_bytes(XDR *xdrs, char **cpp, u_int *sizep, u_int maxsize)
 {
 	char *sp = *cpp;  /* sp is the actual string pointer */
 	u_int nodesize;
+	bool_t ret, allocated = FALSE;
 
 	/*
 	 * first deal with the length since xdr bytes are counted
@@ -519,13 +502,13 @@ xdr_bytes(XDR *xdrs, char **cpp, u_int *sizep, u_int maxsize)
 	 * now deal with the actual bytes
 	 */
 	switch (xdrs->x_op) {
-
 	case XDR_DECODE:
 		if (nodesize == 0) {
 			return (TRUE);
 		}
 		if (sp == NULL) {
 			*cpp = sp = mem_alloc(nodesize);
+			allocated = TRUE;
 		}
 		if (sp == NULL) {
 			printf("xdr_bytes: out of memory");
@@ -534,7 +517,14 @@ xdr_bytes(XDR *xdrs, char **cpp, u_int *sizep, u_int maxsize)
 		/* FALLTHROUGH */
 
 	case XDR_ENCODE:
-		return (xdr_opaque(xdrs, sp, nodesize));
+		ret = xdr_opaque(xdrs, sp, nodesize);
+		if ((xdrs->x_op == XDR_DECODE) && (ret == FALSE)) {
+			if (allocated == TRUE) {
+				mem_free(sp, nodesize);
+				*cpp = NULL;
+			}
+		}
+		return (ret);
 
 	case XDR_FREE:
 		if (sp != NULL) {
@@ -601,12 +591,10 @@ xdr_union(XDR *xdrs,
 	    (*dfault)(xdrs, unp));
 }
 
-
 /*
  * Non-portable xdr primitives.
  * Care should be taken when moving these routines to new architectures.
  */
-
 
 /*
  * XDR null terminated ASCII strings
@@ -622,6 +610,7 @@ xdr_string(XDR *xdrs, char **cpp, u_int maxsize)
 	char *sp = *cpp;  /* sp is the actual string pointer */
 	u_int size;
 	u_int nodesize;
+	bool_t ret, allocated = FALSE;
 
 	/*
 	 * first deal with the length since xdr strings are counted-strings
@@ -631,6 +620,13 @@ xdr_string(XDR *xdrs, char **cpp, u_int maxsize)
 		if (sp == NULL) {
 			return(TRUE);	/* already free */
 		}
+		/*
+		 * XXX: buggy software may call this without a third
+		 * argument via xdr_free().  Ignore maxsize since it may
+		 * be invalid.  Otherwise, if it's very small, we might
+		 * fail to free the string.
+		 */
+		maxsize = ~0U;
 		/* FALLTHROUGH */
 	case XDR_ENCODE:
 		size = strlen(sp);
@@ -650,13 +646,14 @@ xdr_string(XDR *xdrs, char **cpp, u_int maxsize)
 	 * now deal with the actual bytes
 	 */
 	switch (xdrs->x_op) {
-
 	case XDR_DECODE:
 		if (nodesize == 0) {
 			return (TRUE);
 		}
-		if (sp == NULL)
+		if (sp == NULL) {
 			*cpp = sp = mem_alloc(nodesize);
+			allocated = TRUE;
+		}
 		if (sp == NULL) {
 			printf("xdr_string: out of memory");
 			return (FALSE);
@@ -665,7 +662,14 @@ xdr_string(XDR *xdrs, char **cpp, u_int maxsize)
 		/* FALLTHROUGH */
 
 	case XDR_ENCODE:
-		return (xdr_opaque(xdrs, sp, size));
+		ret = xdr_opaque(xdrs, sp, size);
+		if ((xdrs->x_op == XDR_DECODE) && (ret == FALSE)) {
+			if (allocated == TRUE) {
+				mem_free(sp, nodesize);
+				*cpp = NULL;
+			}
+		}
+		return (ret);
 
 	case XDR_FREE:
 		mem_free(sp, nodesize);
@@ -683,7 +687,7 @@ xdr_string(XDR *xdrs, char **cpp, u_int maxsize)
 bool_t
 xdr_wrapstring(XDR *xdrs, char **cpp)
 {
-	return xdr_string(xdrs, cpp, LASTUNSIGNED);
+	return (xdr_string(xdrs, cpp, RPC_MAXDATASIZE));
 }
 
 /*
@@ -724,7 +728,6 @@ xdr_int64_t(XDR *xdrs, int64_t *llp)
 	return (FALSE);
 }
 
-
 /*
  * XDR unsigned 64-bit integers
  */
@@ -755,7 +758,6 @@ xdr_uint64_t(XDR *xdrs, uint64_t *ullp)
 	return (FALSE);
 }
 
-
 /*
  * XDR hypers
  */
@@ -769,7 +771,6 @@ xdr_hyper(XDR *xdrs, longlong_t *llp)
 	 */
 	return (xdr_int64_t(xdrs, (int64_t *)llp));
 }
-
 
 /*
  * XDR unsigned hypers
@@ -785,7 +786,6 @@ xdr_u_hyper(XDR *xdrs, u_longlong_t *ullp)
 	return (xdr_uint64_t(xdrs, (uint64_t *)ullp));
 }
 
-
 /*
  * XDR longlong_t's
  */
@@ -800,7 +800,6 @@ xdr_longlong_t(XDR *xdrs, longlong_t *llp)
 	return (xdr_int64_t(xdrs, (int64_t *)llp));
 }
 
-
 /*
  * XDR u_longlong_t's
  */
@@ -814,3 +813,20 @@ xdr_u_longlong_t(XDR *xdrs, u_longlong_t *ullp)
 	 */
 	return (xdr_uint64_t(xdrs, (uint64_t *)ullp));
 }
+
+/*
+ * Kernel module glue
+ */
+static int
+xdr_modevent(module_t mod, int type, void *data)
+{
+
+        return (0);
+}
+static moduledata_t xdr_mod = {
+        "xdr",
+        xdr_modevent,
+        NULL,
+};
+DECLARE_MODULE(xdr, xdr_mod, SI_SUB_VFS, SI_ORDER_ANY);
+MODULE_VERSION(xdr, 1);

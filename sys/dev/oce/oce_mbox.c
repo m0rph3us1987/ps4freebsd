@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (C) 2013 Emulex
  * All rights reserved.
  *
@@ -36,10 +38,37 @@
  * Costa Mesa, CA 92626
  */
 
-/* $FreeBSD$ */
 
 #include "oce_if.h"
-extern uint32_t sfp_vpd_dump_buffer[TRANSCEIVER_DATA_NUM_ELE];
+#include <net/rss_config.h>
+
+int
+oce_wait_ready(POCE_SOFTC sc)
+{
+#define SLIPORT_READY_TIMEOUT 30000
+	uint32_t sliport_status, i;
+
+	if (!IS_XE201(sc)) 
+		return (-1);
+
+	for (i = 0; i < SLIPORT_READY_TIMEOUT; i++) {
+		sliport_status = OCE_READ_REG32(sc, db, SLIPORT_STATUS_OFFSET);
+		if (sliport_status & SLIPORT_STATUS_RDY_MASK)
+			return 0;
+
+		if (sliport_status & SLIPORT_STATUS_ERR_MASK &&
+			!(sliport_status & SLIPORT_STATUS_RN_MASK)) {
+			device_printf(sc->dev, "Error detected in the card\n");
+			return EIO;
+		}
+
+		DELAY(1000);
+	}
+
+	device_printf(sc->dev, "Firmware wait timed out\n");
+
+	return (-1);
+}
 
 /**
  * @brief Reset (firmware) common function
@@ -54,33 +83,42 @@ oce_reset_fun(POCE_SOFTC sc)
 	struct ioctl_common_function_reset *fwcmd;
 	int rc = 0;
 
-	if (sc->flags & OCE_FLAGS_FUNCRESET_RQD) {
-		mb = OCE_DMAPTR(&sc->bsmbx, struct oce_bmbx);
-		mbx = &mb->mbx;
-		bzero(mbx, sizeof(struct oce_mbx));
+	if (IS_XE201(sc)) {
+		OCE_WRITE_REG32(sc, db, SLIPORT_CONTROL_OFFSET,
+					SLI_PORT_CONTROL_IP_MASK);
 
-		fwcmd = (struct ioctl_common_function_reset *)&mbx->payload;
-		mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0,
-					MBX_SUBSYSTEM_COMMON,
-					OPCODE_COMMON_FUNCTION_RESET,
-					10,	/* MBX_TIMEOUT_SEC */
-					sizeof(struct
-					    ioctl_common_function_reset),
-					OCE_MBX_VER_V0);
+		rc = oce_wait_ready(sc);
+		if (rc) {
+			device_printf(sc->dev, "Firmware reset Failed\n");
+		}
 
-		mbx->u0.s.embedded = 1;
-		mbx->payload_length =
-		    sizeof(struct ioctl_common_function_reset);
-
-		rc = oce_mbox_dispatch(sc, 2);
+		return rc;
 	}
+
+	mb = OCE_DMAPTR(&sc->bsmbx, struct oce_bmbx);
+	mbx = &mb->mbx;
+	bzero(mbx, sizeof(struct oce_mbx));
+
+	fwcmd = (struct ioctl_common_function_reset *)&mbx->payload;
+	mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0,
+			MBX_SUBSYSTEM_COMMON,
+			OPCODE_COMMON_FUNCTION_RESET,
+			10,	/* MBX_TIMEOUT_SEC */
+			sizeof(struct
+				ioctl_common_function_reset),
+			OCE_MBX_VER_V0);
+
+	mbx->u0.s.embedded = 1;
+	mbx->payload_length =
+		sizeof(struct ioctl_common_function_reset);
+
+	rc = oce_mbox_dispatch(sc, 2);
 
 	return rc;
 }
 
-
 /**
- * @brief  		This funtions tells firmware we are
+ * @brief  		This functions tells firmware we are
  *			done with commands.
  * @param sc            software handle to the device
  * @returns             0 on success, ETIMEDOUT on failure
@@ -106,10 +144,9 @@ oce_fw_clean(POCE_SOFTC sc)
 	*ptr = 0xff;
 
 	ret = oce_mbox_dispatch(sc, 2);
-	
+
 	return ret;
 }
-
 
 /**
  * @brief Mailbox wait
@@ -140,7 +177,6 @@ oce_mbox_wait(POCE_SOFTC sc, uint32_t tmo_sec)
 
 	return ETIMEDOUT;
 }
-
 
 /**
  * @brief Mailbox dispatch
@@ -184,8 +220,6 @@ oce_mbox_dispatch(POCE_SOFTC sc, uint32_t tmo_sec)
 	return rc;
 }
 
-
-
 /**
  * @brief 		Mailbox common request header initialization
  * @param hdr		mailbox header
@@ -212,8 +246,6 @@ mbx_common_req_hdr_init(struct mbx_hdr *hdr,
 	hdr->u0.req.request_length = pyld_len - sizeof(struct mbx_hdr);
 	hdr->u0.req.version = version;
 }
-
-
 
 /**
  * @brief Function to initialize the hw with host endian information
@@ -243,10 +275,9 @@ oce_mbox_init(POCE_SOFTC sc)
 
 		ret = oce_mbox_dispatch(sc, 0);
 	}
-	
+
 	return ret;
 }
-
 
 /**
  * @brief 		Function to get the firmware version
@@ -290,7 +321,6 @@ error:
 	return ret;
 }
 
-
 /**
  * @brief	Firmware will send gracious notifications during
  *		attach only after sending first mcc commnad. We  
@@ -308,7 +338,7 @@ oce_first_mcc_cmd(POCE_SOFTC sc)
 
 	mbx = RING_GET_PRODUCER_ITEM_VA(mq->ring, struct oce_mbx);
 	bzero(mbx, sizeof(struct oce_mbx));
-	
+
 	fwcmd = (struct mbx_get_common_fw_version *)&mbx->payload;
 	mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0,
 				MBX_SUBSYSTEM_COMMON,
@@ -343,7 +373,6 @@ oce_mbox_post(POCE_SOFTC sc, struct oce_mbx *mbx, struct oce_mbx_ctx *mbxctx)
 	int rc = 0;
 	uint32_t tmo = 0;
 	uint32_t cstatus = 0;
-	uint32_t xstatus = 0;
 
 	LOCK(&sc->bmbx_lock);
 
@@ -366,13 +395,12 @@ oce_mbox_post(POCE_SOFTC sc, struct oce_mbx *mbx, struct oce_mbx_ctx *mbxctx)
 		 */
 		mb_cqe = &mb->cqe;
 		DW_SWAP(u32ptr(&mb_cqe->u0.dw[0]), sizeof(struct oce_mq_cqe));
-	
+
 		/* copy mbox mbx back */
 		bcopy(mb_mbx, mbx, sizeof(struct oce_mbx));
 
 		/* pick up the mailbox status */
 		cstatus = mb_cqe->u0.s.completion_status;
-		xstatus = mb_cqe->u0.s.extended_status;
 
 		/*
 		 * store the mbx context in the cqe tag section so that
@@ -444,7 +472,7 @@ oce_read_mac_addr(POCE_SOFTC sc, uint32_t if_id,
 		goto error;
 	}
 
-	/* copy the mac addres in the output parameter */
+	/* copy the mac address in the output parameter */
 	mac->size_of_struct = fwcmd->params.rsp.mac.size_of_struct;
 	bcopy(&fwcmd->params.rsp.mac.mac_addr[0], &mac->mac_addr[0],
 		mac->size_of_struct);
@@ -495,6 +523,10 @@ oce_get_fw_config(POCE_SOFTC sc)
 	sc->asic_revision = HOST_32(fwcmd->params.rsp.asic_revision);
 	sc->port_id	  = HOST_32(fwcmd->params.rsp.port_id);
 	sc->function_mode = HOST_32(fwcmd->params.rsp.function_mode);
+	if ((sc->function_mode & (ULP_NIC_MODE | ULP_RDMA_MODE)) ==
+	    (ULP_NIC_MODE | ULP_RDMA_MODE)) {
+	  sc->rdma_flags = OCE_RDMA_FLAG_SUPPORTED;
+	}
 	sc->function_caps = HOST_32(fwcmd->params.rsp.function_caps);
 
 	if (fwcmd->params.rsp.ulp[0].ulp_mode & ULP_NIC_MODE) {
@@ -504,7 +536,7 @@ oce_get_fw_config(POCE_SOFTC sc)
 		sc->max_tx_rings = HOST_32(fwcmd->params.rsp.ulp[1].nic_wq_tot);
 		sc->max_rx_rings = HOST_32(fwcmd->params.rsp.ulp[1].lro_rqid_tot);
 	}
-	
+
 error:
 	return ret;
 
@@ -751,7 +783,6 @@ oce_rss_itbl_init(POCE_SOFTC sc, struct mbx_config_nic_rss *fwcmd)
 	uint8_t *tbl = fwcmd->params.req.cputable;
 	struct oce_rq *rq = NULL;
 
-
 	for (j = 0; j < INDIRECTION_TABLE_ENTRIES ; j += (sc->nrqs - 1)) {
 		for_all_rss_queues(sc, rq, i) {
 			if ((j + i) >= INDIRECTION_TABLE_ENTRIES)
@@ -764,10 +795,10 @@ oce_rss_itbl_init(POCE_SOFTC sc, struct mbx_config_nic_rss *fwcmd)
 		rc = ENXIO;
 
 	} 
-	
+
 	/* fill log2 value indicating the size of the CPU table */
 	if (rc == 0)
-		fwcmd->params.req.cpu_tbl_sz_log2 = LE_16(OCE_LOG2(i));
+		fwcmd->params.req.cpu_tbl_sz_log2 = LE_16(OCE_LOG2(INDIRECTION_TABLE_ENTRIES));
 
 	return rc;
 }
@@ -808,12 +839,18 @@ oce_config_nic_rss(POCE_SOFTC sc, uint32_t if_id, uint16_t enable_rss)
 					         RSS_ENABLE_TCP_IPV4 |
 						 RSS_ENABLE_IPV6 |
 						 RSS_ENABLE_TCP_IPV6);
-	fwcmd->params.req.flush = OCE_FLUSH;
+
+	if(!sc->enable_hwlro) 
+		fwcmd->params.req.flush = OCE_FLUSH;
+	else
+		fwcmd->params.req.flush = 0;
+
 	fwcmd->params.req.if_id = LE_32(if_id);
 
-	srandom(arc4random());	/* random entropy seed */
-	read_random(fwcmd->params.req.hash, sizeof(fwcmd->params.req.hash));
-	
+	_Static_assert(sizeof(fwcmd->params.req.hash) == RSS_KEYSIZE,
+	    "RSS key size mismatch");
+	rss_getkey((uint8_t *)fwcmd->params.req.hash);
+
 	rc = oce_rss_itbl_init(sc, fwcmd);
 	if (rc == 0) {
 		mbx.u0.s.embedded = 1;
@@ -865,16 +902,15 @@ oce_rxf_set_promiscuous(POCE_SOFTC sc, uint8_t enable)
 		req->iface_flags = MBX_RX_IFACE_FLAGS_PROMISCUOUS;
 
 	if (enable & 0x02)
-		req->iface_flags = MBX_RX_IFACE_FLAGS_VLAN_PROMISCUOUS;
+		req->iface_flags |= MBX_RX_IFACE_FLAGS_VLAN_PROMISCUOUS;
 
 	req->if_id = sc->if_id;
 
 	rc = oce_set_common_iface_rx_filter(sc, &sgl);
 	oce_dma_free(sc, &sgl);
-	
+
 	return rc;
 }
-
 
 /**
  * @brief 			Function modify and select rx filter options
@@ -968,106 +1004,58 @@ error:
 	return rc;
 }
 
-
-
-int
-oce_mbox_get_nic_stats_v0(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem)
-{
-	struct oce_mbx mbx;
-	struct mbx_get_nic_stats_v0 *fwcmd;
-	int rc = 0;
-
-	bzero(&mbx, sizeof(struct oce_mbx));
-
-	fwcmd = OCE_DMAPTR(pstats_dma_mem, struct mbx_get_nic_stats_v0);
-	bzero(fwcmd, sizeof(struct mbx_get_nic_stats_v0));
-	
-	mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0,
-				MBX_SUBSYSTEM_NIC,
-				NIC_GET_STATS,
-				MBX_TIMEOUT_SEC,
-				sizeof(struct mbx_get_nic_stats_v0),
-				OCE_MBX_VER_V0);
-
-	mbx.u0.s.embedded = 0;
-	mbx.u0.s.sge_count = 1;
-
-	oce_dma_sync(pstats_dma_mem, BUS_DMASYNC_PREWRITE);
-
-	mbx.payload.u0.u1.sgl[0].pa_lo = ADDR_LO(pstats_dma_mem->paddr);
-	mbx.payload.u0.u1.sgl[0].pa_hi = ADDR_HI(pstats_dma_mem->paddr);
-	mbx.payload.u0.u1.sgl[0].length = sizeof(struct mbx_get_nic_stats_v0);
-	
-	mbx.payload_length = sizeof(struct mbx_get_nic_stats_v0);
-
-	DW_SWAP(u32ptr(&mbx), mbx.payload_length + OCE_BMBX_RHDR_SZ);
-	
-	rc = oce_mbox_post(sc, &mbx, NULL);
-
-	oce_dma_sync(pstats_dma_mem, BUS_DMASYNC_POSTWRITE);
-
-	if (!rc)
-                rc = fwcmd->hdr.u0.rsp.status;
-	if (rc)
-		device_printf(sc->dev,
-			      "%s failed - cmd status: %d addi status: %d\n",
-			      __FUNCTION__, rc,
-			      fwcmd->hdr.u0.rsp.additional_status);
-	return rc; 
-}
-
-
-
 /**
  * @brief Function to get NIC statistics
- * @param sc 		software handle to the device
- * @param *stats	pointer to where to store statistics
- * @param reset_stats	resets statistics of set
- * @returns		0 on success, EIO on failure
- * @note		command depricated in Lancer
+ * @param sc            software handle to the device
+ * @param *stats        pointer to where to store statistics
+ * @param reset_stats   resets statistics of set
+ * @returns             0 on success, EIO on failure
+ * @note                command deprecated in Lancer
  */
-int
-oce_mbox_get_nic_stats(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem)
-{
-	struct oce_mbx mbx;
-	struct mbx_get_nic_stats *fwcmd;
-	int rc = 0;
-
-	bzero(&mbx, sizeof(struct oce_mbx));
-	fwcmd = OCE_DMAPTR(pstats_dma_mem, struct mbx_get_nic_stats);
-	bzero(fwcmd, sizeof(struct mbx_get_nic_stats));
-
-	mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0,
-				MBX_SUBSYSTEM_NIC,
-				NIC_GET_STATS,
-				MBX_TIMEOUT_SEC,
-				sizeof(struct mbx_get_nic_stats),
-				OCE_MBX_VER_V1);
-
-
-	mbx.u0.s.embedded = 0;  /* stats too large for embedded mbx rsp */
-	mbx.u0.s.sge_count = 1; /* using scatter gather instead */
-
-	oce_dma_sync(pstats_dma_mem, BUS_DMASYNC_PREWRITE);
-	mbx.payload.u0.u1.sgl[0].pa_lo = ADDR_LO(pstats_dma_mem->paddr);
-	mbx.payload.u0.u1.sgl[0].pa_hi = ADDR_HI(pstats_dma_mem->paddr);
-	mbx.payload.u0.u1.sgl[0].length = sizeof(struct mbx_get_nic_stats);
-
-	mbx.payload_length = sizeof(struct mbx_get_nic_stats);
-	DW_SWAP(u32ptr(&mbx), mbx.payload_length + OCE_BMBX_RHDR_SZ);
-
-	rc = oce_mbox_post(sc, &mbx, NULL);
-	oce_dma_sync(pstats_dma_mem, BUS_DMASYNC_POSTWRITE);
-	if (!rc)
-                rc = fwcmd->hdr.u0.rsp.status;
-	if (rc)
-		device_printf(sc->dev,
-			      "%s failed - cmd status: %d addi status: %d\n",
-			      __FUNCTION__, rc,
-			      fwcmd->hdr.u0.rsp.additional_status);
-	return rc; 
+#define OCE_MBOX_GET_NIC_STATS(sc, pstats_dma_mem, version) 				\
+int 											\
+oce_mbox_get_nic_stats_v##version(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem) 		\
+{ 											\
+        struct oce_mbx mbx; 								\
+        struct mbx_get_nic_stats_v##version *fwcmd; 					\
+        int rc = 0; 									\
+											\
+        bzero(&mbx, sizeof(struct oce_mbx)); 						\
+        fwcmd = OCE_DMAPTR(pstats_dma_mem, struct mbx_get_nic_stats_v##version); 	\
+        bzero(fwcmd, sizeof(*fwcmd)); 							\
+											\
+        mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0, 					\
+                                MBX_SUBSYSTEM_NIC, 					\
+                                NIC_GET_STATS, 						\
+                                MBX_TIMEOUT_SEC, 					\
+                                sizeof(*fwcmd), 					\
+                                OCE_MBX_VER_V##version); 				\
+											\
+        mbx.u0.s.embedded = 0;  /* stats too large for embedded mbx rsp */ 		\
+        mbx.u0.s.sge_count = 1; /* using scatter gather instead */ 			\
+											\
+        oce_dma_sync(pstats_dma_mem, BUS_DMASYNC_PREWRITE); 				\
+        mbx.payload.u0.u1.sgl[0].pa_lo = ADDR_LO(pstats_dma_mem->paddr);		\
+        mbx.payload.u0.u1.sgl[0].pa_hi = ADDR_HI(pstats_dma_mem->paddr); 		\
+        mbx.payload.u0.u1.sgl[0].length = sizeof(*fwcmd); 				\
+        mbx.payload_length = sizeof(*fwcmd); 						\
+        DW_SWAP(u32ptr(&mbx), mbx.payload_length + OCE_BMBX_RHDR_SZ); 			\
+											\
+        rc = oce_mbox_post(sc, &mbx, NULL); 						\
+        oce_dma_sync(pstats_dma_mem, BUS_DMASYNC_POSTWRITE); 				\
+        if (!rc) 									\
+                rc = fwcmd->hdr.u0.rsp.status; 						\
+        if (rc) 									\
+                device_printf(sc->dev, 							\
+                              "%s failed - cmd status: %d addi status: %d\n", 		\
+                              __FUNCTION__, rc, 					\
+                              fwcmd->hdr.u0.rsp.additional_status); 			\
+        return rc; 									\
 }
 
+OCE_MBOX_GET_NIC_STATS(sc, pstats_dma_mem, 0);
+OCE_MBOX_GET_NIC_STATS(sc, pstats_dma_mem, 1);
+OCE_MBOX_GET_NIC_STATS(sc, pstats_dma_mem, 2);
 
 /**
  * @brief Function to get pport (physical port) statistics
@@ -1097,7 +1085,7 @@ oce_mbox_get_pport_stats(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem,
 
 	fwcmd->params.req.reset_stats = reset_stats;
 	fwcmd->params.req.port_number = sc->port_id;
-	
+
 	mbx.u0.s.embedded = 0;	/* stats too large for embedded mbx rsp */
 	mbx.u0.s.sge_count = 1; /* using scatter gather instead */
 
@@ -1121,7 +1109,6 @@ oce_mbox_get_pport_stats(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem,
 			      fwcmd->hdr.u0.rsp.additional_status);
 	return rc;
 }
-
 
 /**
  * @brief Function to get vport (virtual port) statistics
@@ -1152,7 +1139,7 @@ oce_mbox_get_vport_stats(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem,
 
 	fwcmd->params.req.reset_stats = reset_stats;
 	fwcmd->params.req.vport_number = sc->if_id;
-	
+
 	mbx.u0.s.embedded = 0;	/* stats too large for embedded mbx rsp */
 	mbx.u0.s.sge_count = 1; /* using scatter gather instead */
 
@@ -1176,7 +1163,6 @@ oce_mbox_get_vport_stats(POCE_SOFTC sc, POCE_DMA_MEM pstats_dma_mem,
 			      fwcmd->hdr.u0.rsp.additional_status);
 	return rc;
 }
-
 
 /**
  * @brief               Function to update the muticast filter with 
@@ -1224,7 +1210,6 @@ oce_update_multicast(POCE_SOFTC sc, POCE_DMA_MEM pdma_mem)
 	return rc;
 }
 
-
 /**
  * @brief               Function to send passthrough Ioctls
  * @param sc            software handle to the device
@@ -1254,7 +1239,6 @@ oce_pass_through_mbox(POCE_SOFTC sc, POCE_DMA_MEM dma_mem, uint32_t req_size)
 	rc = oce_mbox_post(sc, &mbx, NULL);
 	return rc;
 }
-
 
 int
 oce_mbox_macaddr_add(POCE_SOFTC sc, uint8_t *mac_addr,
@@ -1295,7 +1279,6 @@ error:
 	return rc;
 }
 
-
 int
 oce_mbox_macaddr_del(POCE_SOFTC sc, uint32_t if_id, uint32_t pmac_id)
 {
@@ -1330,8 +1313,6 @@ oce_mbox_macaddr_del(POCE_SOFTC sc, uint32_t if_id, uint32_t pmac_id)
 			      fwcmd->hdr.u0.rsp.additional_status);
 	return rc;
 }
-
-
 
 int
 oce_mbox_check_native_mode(POCE_SOFTC sc)
@@ -1376,8 +1357,6 @@ error:
 	return 0;
 }
 
-
-
 int
 oce_mbox_cmd_set_loopback(POCE_SOFTC sc, uint8_t port_num,
 		uint8_t loopback_type, uint8_t enable)
@@ -1385,7 +1364,6 @@ oce_mbox_cmd_set_loopback(POCE_SOFTC sc, uint8_t port_num,
 	struct oce_mbx mbx;
 	struct mbx_lowlevel_set_loopback_mode *fwcmd;
 	int rc = 0;
-
 
 	bzero(&mbx, sizeof(struct oce_mbx));
 
@@ -1424,11 +1402,10 @@ oce_mbox_cmd_test_loopback(POCE_SOFTC sc, uint32_t port_num,
 	uint32_t loopback_type, uint32_t pkt_size, uint32_t num_pkts,
 	uint64_t pattern)
 {
-	
+
 	struct oce_mbx mbx;
 	struct mbx_lowlevel_test_loopback_mode *fwcmd;
 	int rc = 0;
-
 
 	bzero(&mbx, sizeof(struct oce_mbx));
 
@@ -1459,7 +1436,7 @@ oce_mbox_cmd_test_loopback(POCE_SOFTC sc, uint32_t port_num,
 			      "%s failed - cmd status: %d addi status: %d\n",
 			      __FUNCTION__, rc,
 			      fwcmd->hdr.u0.rsp.additional_status);
-	
+
 	return rc;
 }
 
@@ -1506,7 +1483,7 @@ oce_mbox_write_flashrom(POCE_SOFTC sc, uint32_t optype,uint32_t opcode,
 			      "%s failed - cmd status: %d addi status: %d\n",
 			      __FUNCTION__, rc,
 			      fwcmd->hdr.u0.rsp.additional_status);
-	
+
 	return rc;
 
 }
@@ -1606,7 +1583,6 @@ error:
 
 }
 
-
 int
 oce_mbox_lancer_write_flashrom(POCE_SOFTC sc, uint32_t data_size,
 			uint32_t data_offset, POCE_DMA_MEM pdma_mem,
@@ -1663,8 +1639,6 @@ error:
 
 }
 
-
-
 int
 oce_mbox_create_rq(struct oce_rq *rq)
 {
@@ -1688,7 +1662,7 @@ oce_mbox_create_rq(struct oce_rq *rq)
 
 	/* oce_page_list will also prepare pages */
 	num_pages = oce_page_list(rq->ring, &fwcmd->params.req.pages[0]);
-	
+
 	if (IS_XE201(sc)) {
 		fwcmd->params.req.frag_size = rq->cfg.frag_size/2048;
 		fwcmd->params.req.page_size = 1;
@@ -1700,10 +1674,10 @@ oce_mbox_create_rq(struct oce_rq *rq)
 	fwcmd->params.req.if_id = sc->if_id;
 	fwcmd->params.req.max_frame_size = rq->cfg.mtu;
 	fwcmd->params.req.is_rss_queue = rq->cfg.is_rss_queue;
-	
+
 	mbx.u0.s.embedded = 1;
 	mbx.payload_length = sizeof(struct mbx_create_nic_rq);
-	
+
 	rc = oce_mbox_post(sc, &mbx, NULL);
 	if (!rc)
                 rc = fwcmd->hdr.u0.rsp.status;
@@ -1720,8 +1694,6 @@ error:
 	return rc;
 
 }
-
-
 
 int
 oce_mbox_create_wq(struct oce_wq *wq)
@@ -1782,8 +1754,6 @@ error:
 
 }
 
-
-
 int
 oce_mbox_create_eq(struct oce_eq *eq)
 {
@@ -1811,7 +1781,6 @@ oce_mbox_create_eq(struct oce_eq *eq)
 	fwcmd->params.req.ctx.armed = 0;
 	fwcmd->params.req.ctx.delay_mult = eq->eq_cfg.cur_eqd;
 
-
 	mbx.u0.s.embedded = 1;
 	mbx.payload_length = sizeof(struct mbx_create_common_eq);
 
@@ -1830,8 +1799,6 @@ error:
 	return rc;
 }
 
-
-
 int
 oce_mbox_cq_create(struct oce_cq *cq, uint32_t ncoalesce, uint32_t is_eventable)
 {
@@ -1843,7 +1810,6 @@ oce_mbox_cq_create(struct oce_cq *cq, uint32_t ncoalesce, uint32_t is_eventable)
 	uint32_t num_pages, page_size;
 	int rc = 0;
 
-	
 	bzero(&mbx, sizeof(struct oce_mbx));
 
 	fwcmd = (struct mbx_create_common_cq *)&mbx.payload;
@@ -1876,7 +1842,7 @@ oce_mbox_cq_create(struct oce_cq *cq, uint32_t ncoalesce, uint32_t is_eventable)
 		ctx->v2.armed = 0;
 		ctx->v2.eq_id = cq->eq->eq_id;
 		if (ctx->v2.count == 3) {
-			if (cq->cq_cfg.q_len > (4*1024)-1)
+			if ((u_int)cq->cq_cfg.q_len > (4*1024)-1)
 				ctx->v2.cqe_count = (4*1024)-1;
 			else
 				ctx->v2.cqe_count = cq->cq_cfg.q_len;
@@ -1963,15 +1929,15 @@ oce_mbox_read_transrecv_data(POCE_SOFTC sc, uint32_t page_num)
 	if(fwcmd->params.rsp.page_num == PAGE_NUM_A0)
 	{
 		bcopy((char *)fwcmd->params.rsp.page_data, 
-				(char *)&sfp_vpd_dump_buffer[0], 
-				TRANSCEIVER_A0_SIZE);
+		      &sfp_vpd_dump_buffer[0], 
+		      TRANSCEIVER_A0_SIZE);
 	}
 
 	if(fwcmd->params.rsp.page_num == PAGE_NUM_A2)
 	{
 		bcopy((char *)fwcmd->params.rsp.page_data, 
-				(char *)&sfp_vpd_dump_buffer[32], 
-				TRANSCEIVER_A2_SIZE);
+		      &sfp_vpd_dump_buffer[TRANSCEIVER_A0_SIZE],
+		      TRANSCEIVER_A2_SIZE);
 	}
 error:
 	oce_dma_free(sc, &dma);
@@ -2010,7 +1976,6 @@ oce_mbox_eqd_modify_periodic(POCE_SOFTC sc, struct oce_set_eqd *set_eqd,
 		fwcmd->params.req.delay[i].dm =
 		htole32(set_eqd[i].delay_multiplier);
 	}
-	
 
 	/* command post */
 	rc = oce_mbox_post(sc, &mbx, NULL);
@@ -2114,8 +2079,7 @@ oce_get_profile_config(POCE_SOFTC sc, uint32_t max_rss)
 			sc->nrssqs = MIN(sc->nrssqs, max_rss);
 		else
 			sc->nrssqs = max_rss;
-		sc->nrqs =  sc->nrssqs + 1; /* 1 for def RX */;
-
+		sc->nrqs =  sc->nrssqs + 1; /* 1 for def RX */
 	}
 error:
 	oce_dma_free(sc, &dma);
@@ -2137,7 +2101,7 @@ oce_get_func_config(POCE_SOFTC sc)
 	int i;
 	boolean_t nic_desc_valid = FALSE;
 	uint32_t max_rss = 0;
-	
+
 	if ((IS_BE(sc) || IS_SH(sc)) && (!sc->be3_native))
 		max_rss = OCE_LEGACY_MODE_RSS;
 	else
@@ -2214,10 +2178,155 @@ oce_get_func_config(POCE_SOFTC sc)
 			sc->nrssqs = MIN(sc->nrssqs, max_rss);
 		else
 			sc->nrssqs = max_rss;
-		sc->nrqs =  sc->nrssqs + 1; /* 1 for def RX */;
+		sc->nrqs =  sc->nrssqs + 1; /* 1 for def RX */
 	}
 error:
 	oce_dma_free(sc, &dma);
 	return rc;
 
+}
+
+/* hw lro functions */
+
+int
+oce_mbox_nic_query_lro_capabilities(POCE_SOFTC sc, uint32_t *lro_rq_cnt, uint32_t *lro_flags)
+{
+        struct oce_mbx mbx;
+        struct mbx_nic_query_lro_capabilities *fwcmd;
+        int rc = 0;
+
+        bzero(&mbx, sizeof(struct oce_mbx));
+
+        fwcmd = (struct mbx_nic_query_lro_capabilities *)&mbx.payload;
+        mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0,
+                                MBX_SUBSYSTEM_NIC,
+                                0x20,MBX_TIMEOUT_SEC,
+                                sizeof(struct mbx_nic_query_lro_capabilities),
+                                OCE_MBX_VER_V0);
+
+        mbx.u0.s.embedded = 1;
+        mbx.payload_length = sizeof(struct mbx_nic_query_lro_capabilities);
+
+        rc = oce_mbox_post(sc, &mbx, NULL);
+        if (!rc)
+                rc = fwcmd->hdr.u0.rsp.status;
+        if (rc) {
+                device_printf(sc->dev,
+                              "%s failed - cmd status: %d addi status: %d\n",
+                              __FUNCTION__, rc,
+                              fwcmd->hdr.u0.rsp.additional_status);
+
+                return rc;
+        }
+        if(lro_flags)
+                *lro_flags = HOST_32(fwcmd->params.rsp.lro_flags);
+
+        if(lro_rq_cnt)
+                *lro_rq_cnt = HOST_16(fwcmd->params.rsp.lro_rq_cnt);
+
+        return rc;
+}
+
+int
+oce_mbox_nic_set_iface_lro_config(POCE_SOFTC sc, int enable)
+{
+        struct oce_mbx mbx;
+        struct mbx_nic_set_iface_lro_config *fwcmd;
+        int rc = 0;
+
+        bzero(&mbx, sizeof(struct oce_mbx));
+
+        fwcmd = (struct mbx_nic_set_iface_lro_config *)&mbx.payload;
+        mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0,
+                                MBX_SUBSYSTEM_NIC,
+                                0x26,MBX_TIMEOUT_SEC,
+                                sizeof(struct mbx_nic_set_iface_lro_config),
+                                OCE_MBX_VER_V0);
+
+        mbx.u0.s.embedded = 1;
+        mbx.payload_length = sizeof(struct mbx_nic_set_iface_lro_config);
+
+        fwcmd->params.req.iface_id = sc->if_id;
+        fwcmd->params.req.lro_flags = 0;
+
+        if(enable) {
+                fwcmd->params.req.lro_flags = LRO_FLAGS_HASH_MODE | LRO_FLAGS_RSS_MODE;
+                fwcmd->params.req.lro_flags |= LRO_FLAGS_CLSC_IPV4 | LRO_FLAGS_CLSC_IPV6;
+
+                fwcmd->params.req.max_clsc_byte_cnt = 64*1024; /* min = 2974, max = 0xfa59 */
+                fwcmd->params.req.max_clsc_seg_cnt = 43; /* min = 2, max = 64 */
+                fwcmd->params.req.max_clsc_usec_delay = 18; /* min = 1, max = 256 */
+                fwcmd->params.req.min_clsc_frame_byte_cnt = 0; /* min = 1, max = 9014 */
+        }
+
+        rc = oce_mbox_post(sc, &mbx, NULL);
+        if (!rc)
+                rc = fwcmd->hdr.u0.rsp.status;
+        if (rc) {
+                device_printf(sc->dev,
+                              "%s failed - cmd status: %d addi status: %d\n",
+                              __FUNCTION__, rc,
+                              fwcmd->hdr.u0.rsp.additional_status);
+
+                return rc;
+        }
+        return rc;
+}
+
+int
+oce_mbox_create_rq_v2(struct oce_rq *rq)
+{
+        struct oce_mbx mbx;
+        struct mbx_create_nic_rq_v2 *fwcmd;
+        POCE_SOFTC sc = rq->parent;
+        int rc = 0, num_pages = 0;
+
+        if (rq->qstate == QCREATED)
+                return 0;
+
+        bzero(&mbx, sizeof(struct oce_mbx));
+
+        fwcmd = (struct mbx_create_nic_rq_v2 *)&mbx.payload;
+        mbx_common_req_hdr_init(&fwcmd->hdr, 0, 0,
+                                MBX_SUBSYSTEM_NIC,
+                                0x08, MBX_TIMEOUT_SEC,
+                                sizeof(struct mbx_create_nic_rq_v2),
+                                OCE_MBX_VER_V2);
+
+        /* oce_page_list will also prepare pages */
+        num_pages = oce_page_list(rq->ring, &fwcmd->params.req.pages[0]);
+
+        fwcmd->params.req.cq_id = rq->cq->cq_id;
+        fwcmd->params.req.frag_size = rq->cfg.frag_size/2048;
+        fwcmd->params.req.num_pages = num_pages;
+
+        fwcmd->params.req.if_id = sc->if_id;
+
+        fwcmd->params.req.max_frame_size = rq->cfg.mtu;
+        fwcmd->params.req.page_size = 1;
+        if(rq->cfg.is_rss_queue) {
+                fwcmd->params.req.rq_flags = (NIC_RQ_FLAGS_RSS | NIC_RQ_FLAGS_LRO);
+        }else {
+                device_printf(sc->dev,
+                        "non rss lro queue should not be created \n");
+                goto error;
+        }
+        mbx.u0.s.embedded = 1;
+        mbx.payload_length = sizeof(struct mbx_create_nic_rq_v2);
+
+        rc = oce_mbox_post(sc, &mbx, NULL);
+        if (!rc)
+                rc = fwcmd->hdr.u0.rsp.status;
+        if (rc) {
+                device_printf(sc->dev,
+                              "%s failed - cmd status: %d addi status: %d\n",
+                              __FUNCTION__, rc,
+                              fwcmd->hdr.u0.rsp.additional_status);
+                goto error;
+        }
+        rq->rq_id = HOST_16(fwcmd->params.rsp.rq_id);
+        rq->rss_cpuid = fwcmd->params.rsp.rss_cpuid;
+
+error:
+        return rc;
 }

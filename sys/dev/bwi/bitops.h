@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2004, 2005 David Young.  All rights reserved.
  *
  * Programmed for NetBSD by David Young.
@@ -29,7 +31,6 @@
  * OF SUCH DAMAGE.
  *
  * $DragonFly: src/sys/dev/netif/bwi/bitops.h,v 1.1 2007/09/08 06:15:54 sephe Exp $
- * $FreeBSD$
  */
 
 #ifndef _BITOPS_H

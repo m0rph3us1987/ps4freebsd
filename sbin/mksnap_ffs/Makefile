@@ -1,18 +1,16 @@
-# $FreeBSD$
+.PATH:	${.CURDIR:H}/mount
 
-.PATH:	${.CURDIR}/../mount
-
+PACKAGE=ufs
 PROG=	mksnap_ffs
-SRCS=	mksnap_ffs.c getmntopts.c
+LIBADD=	util
 MAN=	mksnap_ffs.8
 
 WARNS?=	2
-CFLAGS+=-I${.CURDIR}/../mount
 
 .if defined(NOSUID)
-BINMODE=550
+BINMODE=554
 .else
-BINMODE=4550
+BINMODE=4554
 BINOWN=	root
 .endif
 BINGRP=	operator

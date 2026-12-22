@@ -13,7 +13,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -29,14 +29,12 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)islower.3	8.1 (Berkeley) 6/4/93
-.\" $FreeBSD$
-.\"
-.Dd July 30, 2012
+.Dd December 19, 2022
 .Dt ISLOWER 3
 .Os
 .Sh NAME
-.Nm islower
+.Nm islower ,
+.Nm islower_l
 .Nd lower-case character test
 .Sh LIBRARY
 .Lb libc
@@ -49,7 +47,9 @@
 .Sh DESCRIPTION
 The
 .Fn islower
-function tests for any lower-case letters.
+and
+.Fn islower_l
+functions test for any lower-case letters.
 The value of the argument must be representable as an
 .Vt "unsigned char"
 or the value of
@@ -57,7 +57,6 @@ or the value of
 .Pp
 In the ASCII character set, this includes the following characters
 (with their numeric values shown in octal):
-.Pp
 .Bl -column \&000_``0''__ \&000_``0''__ \&000_``0''__ \&000_``0''__ \&000_``0''__
 .It "\&141\ ``a''" Ta "142\ ``b''" Ta "143\ ``c''" Ta "144\ ``d''" Ta "145\ ``e''"
 .It "\&146\ ``f''" Ta "147\ ``g''" Ta "150\ ``h''" Ta "151\ ``i''" Ta "152\ ``j''"
@@ -87,11 +86,17 @@ type in locales with large character sets is considered obsolete
 and may not be supported in future releases.
 The
 .Fn iswlower
+or
+.Fn iswlower_l
 function should be used instead.
 .Sh SEE ALSO
 .Xr ctype 3 ,
+.Xr ctype_l 3 ,
 .Xr iswlower 3 ,
+.Xr iswlower_l 3 ,
 .Xr tolower 3 ,
+.Xr tolower_l 3 ,
+.Xr xlocale 3 ,
 .Xr ascii 7
 .Sh STANDARDS
 The
@@ -102,3 +107,8 @@ The
 .Fn islower_l
 function conforms to
 .St -p1003.1-2008 .
+.Sh HISTORY
+The
+.Fn islower
+function first appeared in
+.At v7 .

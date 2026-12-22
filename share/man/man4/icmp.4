@@ -9,11 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 3. All advertising materials mentioning features or use of this software
-.\"    must display the following acknowledgement:
-.\"	This product includes software developed by the University of
-.\"	California, Berkeley and its contributors.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -29,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)icmp.4	8.1 (Berkeley) 6/5/93
-.\" $FreeBSD$
-.\"
-.Dd February 9, 2007
+.Dd May 7, 2026
 .Dt ICMP 4
 .Os
 .Sh NAME
@@ -157,18 +150,57 @@ The following codes are defined:
 .It 2 Ta auth-fail Ta photuris Ta "Authentication failed"
 .It 3 Ta decrypt-fail Ta photuris Ta "Decryption failed"
 .El
-.Ss MIB Variables
+.Ss MIB (sysctl) Variables
 The
 .Tn ICMP
 protocol implements a number of variables in the
 .Va net.inet.icmp
 branch of the
 .Xr sysctl 3
-MIB.
+MIB, which can also be read or modified with
+.Xr sysctl 8 .
 .Bl -tag -width ".Va icmplim_output"
-.It Va maskrepl
+.It Va bmcastecho
 .Pq Vt boolean
-Enable/disable replies to ICMP Address Mask Request packets.
+Enable/disable ICMP replies received via broadcast or multicast.
+Defaults to false.
+.It Va drop_redirect
+.Pq Vt boolean
+Enable/disable dropping of ICMP Redirect packets.
+Defaults to false.
+.It Va icmplim
+.Pq Vt unsigned integer
+Mean rate limit for replies in packets/second.
+The actual limit is
+.Va icmplim
+plus a random jitter limited by
+.Va icmplim_jitter .
+If set to zero, no limiting will occur.
+Defaults to 200.
+.It Va icmplim_jitter
+.Pq Vt unsigned integer
+A random jitter between the negative of
+.Va icmplim_jitter
+and
+.Va icmplim_jitter
+is applied to
+.Va icmplim
+for limiting the sending rate of replies.
+.Va icmplim_jitter
+must be smaller than
+.Va icmplim ,
+if
+.Va icmplim
+is not zero.
+If set to zero, no jitter will be applied.
+Defaults to 16.
+.It Va icmplim_output
+.Pq Vt boolean
+Enable/disable logging of ICMP replies bandwidth limiting.
+Defaults to true.
+.It Va log_redirect
+.Pq Vt boolean
+Enable/disable logging of ICMP Redirect packets.
 Defaults to false.
 .It Va maskfake
 .Pq Vt "unsigned integer"
@@ -178,48 +210,36 @@ is set and this value is non-zero,
 it will be used instead of the real address mask when
 the system replies to an ICMP Address Mask Request packet.
 Defaults to 0.
-.It Va icmplim
+.It Va maskrepl
+.Pq Vt boolean
+Enable/disable replies to ICMP Address Mask Request packets.
+Defaults to false.
+.It Va quotelen
 .Pq Vt integer
-Bandwidth limit for ICMP replies in packets/second.
-Used when
-.Va icmplim_output
-is non-zero.
-Defaults to 200.
-.It Va icmplim_output
-.Pq Vt boolean
-Enable/disable bandwidth limiting of ICMP replies.
-Defaults to true.
-.It Va drop_redirect
-.Pq Vt boolean
-Enable/disable dropping of ICMP Redirect packets.
-Defaults to false.
-.It Va log_redirect
-.Pq Vt boolean
-Enable/disable logging of ICMP Redirect packets.
-Defaults to false.
-.It Va bmcastecho
-.Pq Vt boolean
-Enable/disable ICMP replies received via broadcast or multicast.
-Defaults to false.
-.It Va reply_src
-.Pq Vt str
-An interface name used for the ICMP reply source in response to packets
-which are not directly addressed to us.
-By default continue with normal source selection.
+Number of bytes from original packet to quote in ICMP reply.
+This number is internally enforced to be at least 8 bytes (per RFC792)
+and at most the maximal space left in the ICMP reply mbuf.
+.It Va redirtimeout
+.Pq Vt integer
+Delay in seconds before expiring route created by ICMP redirect.
 .It Va reply_from_interface
 .Pq Vt boolean
-Use the IP address of the interface the packet came through in for
+Use the IP address of the interface the packet came in through for
 responses to packets which are not directly addressed to us.
 If enabled, this rule is processed before all others.
 By default, continue with normal source selection.
 Enabling this option is particularly useful on routers because it
 makes external traceroutes show the actual path a packet has taken
 instead of the possibly different return path.
-.It Va quotelen
-.Pq Vt integer
-Number of bytes from original packet to quote in ICMP reply.
-This number is internally enforced to be at least 8 bytes (per RFC792)
-and at most the maximal space left in the ICMP reply mbuf.
+.It Va reply_src
+.Pq Vt str
+An interface name used for the ICMP reply source in response to packets
+which are not directly addressed to us.
+By default continue with normal source selection.
+.It Va tstamprepl
+.Pq Vt boolean
+Enable/disable replies to ICMP Timestamp packets.
+Defaults to true.
 .El
 .Sh ERRORS
 A socket operation may fail with one of the following errors returned:
@@ -243,12 +263,15 @@ exists.
 .Sh SEE ALSO
 .Xr recv 2 ,
 .Xr send 2 ,
+.Xr sysctl 3 ,
+.Xr dtrace_mib 4 ,
 .Xr inet 4 ,
 .Xr intro 4 ,
 .Xr ip 4 ,
-.Xr pf.conf 5
+.Xr pf.conf 5 ,
+.Xr sysctl 8
 .Sh HISTORY
 The
 .Nm
-protocol appeared in
-.Bx 4.3 .
+protocol implementation appeared in
+.Bx 4.2 .

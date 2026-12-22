@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2004-2009 Pawel Jakub Dawidek <pjd@FreeBSD.org>
  * All rights reserved.
  *
@@ -24,27 +26,25 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
-#include <sys/kernel.h>
-#include <sys/module.h>
-#include <sys/lock.h>
-#include <sys/mutex.h>
 #include <sys/bio.h>
-#include <sys/sysctl.h>
+#include <sys/kernel.h>
+#include <sys/limits.h>
+#include <sys/lock.h>
 #include <sys/malloc.h>
-#include <sys/bitstring.h>
-#include <vm/uma.h>
-#include <machine/atomic.h>
+#include <sys/sbuf.h>
+#include <sys/sx.h>
+
 #include <geom/geom.h>
-#include <sys/proc.h>
-#include <sys/kthread.h>
+#include <geom/geom_dbg.h>
+#include <geom/geom_int.h>
 #include <geom/mirror/g_mirror.h>
 
-
+/*
+ * Configure, Rebuild, Remove, Deactivate, Forget, and Stop operations do not
+ * seem to depend on any particular g_mirror initialization state.
+ */
 static struct g_mirror_softc *
 g_mirror_find_device(struct g_class *mp, const char *name)
 {
@@ -62,11 +62,64 @@ g_mirror_find_device(struct g_class *mp, const char *name)
 		    strcmp(sc->sc_name, name) == 0) {
 			g_topology_unlock();
 			sx_xlock(&sc->sc_lock);
+			if ((sc->sc_flags & G_MIRROR_DEVICE_FLAG_DESTROY) != 0) {
+				sx_xunlock(&sc->sc_lock);
+				return (NULL);
+			}
 			return (sc);
 		}
 	}
 	g_topology_unlock();
 	return (NULL);
+}
+
+/* Insert and Resize operations depend on a launched GEOM (sc_provider). */
+#define	GMFL_VALID_FLAGS	(M_WAITOK | M_NOWAIT)
+static struct g_mirror_softc *
+g_mirror_find_launched_device(struct g_class *mp, const char *name, int flags)
+{
+	struct g_mirror_softc *sc;
+	int error;
+
+	KASSERT((flags & ~GMFL_VALID_FLAGS) == 0 &&
+	    flags != GMFL_VALID_FLAGS && flags != 0,
+	    ("%s: Invalid flags %x\n", __func__, (unsigned)flags));
+#undef	GMFL_VALID_FLAGS
+
+	while (true) {
+		sc = g_mirror_find_device(mp, name);
+		if (sc == NULL)
+			return (NULL);
+		if (sc->sc_provider != NULL)
+			return (sc);
+		if (flags & M_NOWAIT) {
+			sx_xunlock(&sc->sc_lock);
+			return (NULL);
+		}
+
+		/*
+		 * This is a dumb hack.  G_mirror does not expose any real
+		 * wakeup API for observing state changes, and even if it did,
+		 * its "RUNNING" state does not actually reflect all softc
+		 * elements being initialized.
+		 *
+		 * Revamping g_mirror to have a 3rd, ACTUALLY_RUNNING state and
+		 * updating all assertions and sc_state checks is a large work
+		 * and would be easy to introduce regressions.
+		 *
+		 * Revamping g_mirror to have a wakeup for state changes would
+		 * be difficult if one wanted to capture more than just
+		 * sc_state and sc_provider.
+		 *
+		 * For now, just dummy sleep-poll until sc_provider shows up,
+		 * the user cancels, or the g_mirror is destroyed.
+		 */
+		error = sx_sleep(&sc, &sc->sc_lock, PRIBIO | PCATCH | PDROP,
+		    "GM:launched", 1);
+		if (error != 0 && error != EWOULDBLOCK)
+			return (NULL);
+	}
+	__unreachable();
 }
 
 static struct g_mirror_disk *
@@ -75,7 +128,7 @@ g_mirror_find_disk(struct g_mirror_softc *sc, const char *name)
 	struct g_mirror_disk *disk;
 
 	sx_assert(&sc->sc_lock, SX_XLOCKED);
-	if (strncmp(name, "/dev/", 5) == 0)
+	if (strncmp(name, _PATH_DEV, 5) == 0)
 		name += 5;
 	LIST_FOREACH(disk, &sc->sc_disks, d_next) {
 		if (disk->d_consumer == NULL)
@@ -299,6 +352,175 @@ g_mirror_ctl_configure(struct gctl_req *req, struct g_class *mp)
 }
 
 static void
+g_mirror_create_orphan(struct g_consumer *cp)
+{
+
+	KASSERT(1 == 0, ("%s called while creating %s.", __func__,
+	    cp->provider->name));
+}
+
+static void
+g_mirror_ctl_create(struct gctl_req *req, struct g_class *mp)
+{
+	struct g_mirror_metadata md;
+	struct g_geom *gp;
+	struct g_consumer *cp;
+	struct g_provider *pp;
+	struct g_mirror_softc *sc;
+	struct sbuf *sb;
+	const char *name;
+	char param[16];
+	int *nargs;
+	intmax_t *val;
+	int *ival;
+	const char *sval;
+	int bal;
+	unsigned attached, no, sectorsize;
+	off_t mediasize;
+
+	nargs = gctl_get_paraml(req, "nargs", sizeof(*nargs));
+	if (nargs == NULL) {
+		gctl_error(req, "No '%s' argument.", "nargs");
+		return;
+	}
+	if (*nargs <= 2) {
+		gctl_error(req, "Too few arguments.");
+		return;
+	}
+
+	strlcpy(md.md_magic, G_MIRROR_MAGIC, sizeof(md.md_magic));
+	md.md_version = G_MIRROR_VERSION;
+	name = gctl_get_asciiparam(req, "arg0");
+	if (name == NULL) {
+		gctl_error(req, "No 'arg%u' argument.", 0);
+		return;
+	}
+	strlcpy(md.md_name, name, sizeof(md.md_name));
+	md.md_mid = arc4random();
+	md.md_all = *nargs - 1;
+	md.md_genid = 0;
+	md.md_syncid = 1;
+	md.md_sync_offset = 0;
+	val = gctl_get_paraml(req, "slice", sizeof(*val));
+	if (val == NULL) {
+		gctl_error(req, "No slice argument.");
+		return;
+	}
+	md.md_slice = *val;
+	sval = gctl_get_asciiparam(req, "balance");
+	if (sval == NULL) {
+		gctl_error(req, "No balance argument.");
+		return;
+	}
+	bal = balance_id(sval);
+	if (bal < 0) {
+		gctl_error(req, "Invalid balance algorithm.");
+		return;
+	}
+	md.md_balance = bal;
+	md.md_mflags = 0;
+	md.md_dflags = 0;
+	ival = gctl_get_paraml(req, "noautosync", sizeof(*ival));
+	if (ival != NULL && *ival)
+		md.md_mflags |= G_MIRROR_DEVICE_FLAG_NOAUTOSYNC;
+	ival = gctl_get_paraml(req, "nofailsync", sizeof(*ival));
+	if (ival != NULL && *ival)
+		md.md_mflags |= G_MIRROR_DEVICE_FLAG_NOFAILSYNC;
+	/* These fields not used in manual mode. */
+	bzero(md.md_provider, sizeof(md.md_provider));
+	md.md_provsize = 0;
+
+	g_topology_lock();
+	mediasize = OFF_MAX;
+	sectorsize = 0;
+	gp = g_new_geomf(mp, "%s", md.md_name);
+	gp->orphan = g_mirror_create_orphan;
+	cp = g_new_consumer(gp);
+	for (no = 1; no < *nargs; no++) {
+		snprintf(param, sizeof(param), "arg%u", no);
+		pp = gctl_get_provider(req, param);
+		if (pp == NULL) {
+err:
+			g_destroy_consumer(cp);
+			g_destroy_geom(gp);
+			g_topology_unlock();
+			return;
+		}
+		if (g_attach(cp, pp) != 0) {
+			G_MIRROR_DEBUG(1, "Can't attach disk %s.", pp->name);
+			gctl_error(req, "Can't attach disk %s.", pp->name);
+			goto err;
+		}
+		if (g_access(cp, 1, 0, 0) != 0) {
+			G_MIRROR_DEBUG(1, "Can't open disk %s.", pp->name);
+			gctl_error(req, "Can't open disk %s.", pp->name);
+err2:
+			g_detach(cp);
+			goto err;
+		}
+		if (pp->mediasize == 0 || pp->sectorsize == 0) {
+			G_MIRROR_DEBUG(1, "Disk %s has no media.", pp->name);
+			gctl_error(req, "Disk %s has no media.", pp->name);
+			g_access(cp, -1, 0, 0);
+			goto err2;
+		}
+		if (pp->mediasize < mediasize)
+			mediasize = pp->mediasize;
+		if (pp->sectorsize > sectorsize)
+			sectorsize = pp->sectorsize;
+		g_access(cp, -1, 0, 0);
+		g_detach(cp);
+	}
+	g_destroy_consumer(cp);
+	g_destroy_geom(gp);
+	md.md_mediasize = mediasize;
+	md.md_sectorsize = sectorsize;
+	md.md_mediasize -= (md.md_mediasize % md.md_sectorsize);
+
+	gp = g_mirror_create(mp, &md, G_MIRROR_TYPE_MANUAL);
+	if (gp == NULL) {
+		gctl_error(req, "Can't create %s.", md.md_name);
+		g_topology_unlock();
+		return;
+	}
+
+	sc = gp->softc;
+	g_topology_unlock();
+	sx_xlock(&sc->sc_lock);
+	sc->sc_flags |= G_MIRROR_DEVICE_FLAG_TASTING;
+	sb = sbuf_new_auto();
+	sbuf_printf(sb, "Can't attach disk(s) to %s:", gp->name);
+	for (attached = 0, no = 1; no < *nargs; no++) {
+		snprintf(param, sizeof(param), "arg%u", no);
+		pp = gctl_get_provider(req, param);
+		if (pp == NULL) {
+			name = gctl_get_asciiparam(req, param);
+			MPASS(name != NULL);
+			sbuf_printf(sb, " %s", name);
+			continue;
+		}
+		md.md_did = arc4random();
+		md.md_priority = no - 1;
+		if (g_mirror_add_disk(sc, pp, &md) != 0) {
+			G_MIRROR_DEBUG(1, "Disk %u (%s) not attached to %s.",
+			    no, pp->name, gp->name);
+			sbuf_printf(sb, " %s", pp->name);
+			continue;
+		}
+		attached++;
+	}
+	sbuf_finish(sb);
+	sc->sc_flags &= ~G_MIRROR_DEVICE_FLAG_TASTING;
+	if (md.md_all != attached ||
+	    (sc->sc_flags & G_MIRROR_DEVICE_FLAG_DESTROY) != 0) {
+		g_mirror_destroy(gp->softc, G_MIRROR_DESTROY_HARD);
+		gctl_error(req, "%s", sbuf_data(sb));
+	} else
+		sx_xunlock(&sc->sc_lock);
+	sbuf_delete(sb);
+}
+
+static void
 g_mirror_ctl_rebuild(struct gctl_req *req, struct g_class *mp)
 {
 	struct g_mirror_metadata md;
@@ -399,6 +621,7 @@ g_mirror_ctl_insert(struct gctl_req *req, struct g_class *mp)
 		struct g_provider	*provider;
 		struct g_consumer	*consumer;
 	} *disks;
+	off_t mdsize;
 
 	nargs = gctl_get_paraml(req, "nargs", sizeof(*nargs));
 	if (nargs == NULL) {
@@ -429,7 +652,7 @@ g_mirror_ctl_insert(struct gctl_req *req, struct g_class *mp)
 		gctl_error(req, "No 'arg%u' argument.", 0);
 		return;
 	}
-	sc = g_mirror_find_device(mp, name);
+	sc = g_mirror_find_launched_device(mp, name, M_WAITOK);
 	if (sc == NULL) {
 		gctl_error(req, "No such device: %s.", name);
 		return;
@@ -444,42 +667,54 @@ g_mirror_ctl_insert(struct gctl_req *req, struct g_class *mp)
 	g_topology_lock();
 	for (i = 1, n = 0; i < (u_int)*nargs; i++) {
 		snprintf(param, sizeof(param), "arg%u", i);
-		name = gctl_get_asciiparam(req, param);
-		if (name == NULL) {
-			gctl_error(req, "No 'arg%u' argument.", i);
+		pp = gctl_get_provider(req, param);
+		if (pp == NULL)
 			continue;
-		}
-		if (g_mirror_find_disk(sc, name) != NULL) {
-			gctl_error(req, "Provider %s already inserted.", name);
-			continue;
-		}
-		if (strncmp(name, "/dev/", 5) == 0)
-			name += 5;
-		pp = g_provider_by_name(name);
-		if (pp == NULL) {
-			gctl_error(req, "Unknown provider %s.", name);
-			continue;
-		}
-		if (sc->sc_provider->mediasize >
-		    pp->mediasize - pp->sectorsize) {
-			gctl_error(req, "Provider %s too small.", name);
-			continue;
-		}
-		if ((sc->sc_provider->sectorsize % pp->sectorsize) != 0) {
-			gctl_error(req, "Invalid sectorsize of provider %s.",
-			    name);
+		if (g_mirror_find_disk(sc, pp->name) != NULL) {
+			gctl_error(req, "Provider %s already inserted.", pp->name);
 			continue;
 		}
 		cp = g_new_consumer(sc->sc_geom);
 		if (g_attach(cp, pp) != 0) {
 			g_destroy_consumer(cp);
-			gctl_error(req, "Cannot attach to provider %s.", name);
+			gctl_error(req, "Cannot attach to provider %s.", pp->name);
 			continue;
 		}
 		if (g_access(cp, 0, 1, 1) != 0) {
+			gctl_error(req, "Cannot access provider %s.", pp->name);
+err:
 			g_detach(cp);
 			g_destroy_consumer(cp);
-			gctl_error(req, "Cannot access provider %s.", name);
+			continue;
+		}
+		mdsize = (sc->sc_type == G_MIRROR_TYPE_AUTOMATIC) ?
+		    pp->sectorsize : 0;
+		if (sc->sc_provider->mediasize > pp->mediasize - mdsize) {
+			gctl_error(req, "Provider %s too small.", pp->name);
+err2:
+			g_access(cp, 0, -1, -1);
+			goto err;
+		}
+		if ((sc->sc_provider->sectorsize % pp->sectorsize) != 0) {
+			gctl_error(req, "Invalid sectorsize of provider %s.",
+			    pp->name);
+			goto err2;
+		}
+		if (sc->sc_type != G_MIRROR_TYPE_AUTOMATIC) {
+			g_access(cp, 0, -1, -1);
+			g_detach(cp);
+			g_destroy_consumer(cp);
+			g_topology_unlock();
+			sc->sc_ndisks++;
+			g_mirror_fill_metadata(sc, NULL, &md);
+			md.md_priority = *priority;
+			if (*inactive)
+				md.md_dflags |= G_MIRROR_DISK_FLAG_INACTIVE;
+			if (g_mirror_add_disk(sc, pp, &md) != 0) {
+				sc->sc_ndisks--;
+				gctl_error(req, "Disk %s not inserted.", pp->name);
+			}
+			g_topology_lock();
 			continue;
 		}
 		disks[n].provider = pp;
@@ -509,7 +744,7 @@ again:
 			bzero(md.md_provider, sizeof(md.md_provider));
 		}
 		md.md_provsize = pp->mediasize;
-		sector = g_malloc(pp->sectorsize, M_WAITOK);
+		sector = g_malloc(pp->sectorsize, M_WAITOK | M_ZERO);
 		mirror_metadata_encode(&md, sector);
 		error = g_write_data(disks[i].consumer,
 		    pp->mediasize - pp->sectorsize, sector, pp->sectorsize);
@@ -613,6 +848,74 @@ g_mirror_ctl_remove(struct gctl_req *req, struct g_class *mp)
 		g_mirror_event_send(disk, G_MIRROR_DISK_STATE_DESTROY,
 		    G_MIRROR_EVENT_DONTWAIT);
 	}
+	sx_xunlock(&sc->sc_lock);
+}
+
+static void
+g_mirror_ctl_resize(struct gctl_req *req, struct g_class *mp)
+{
+	struct g_mirror_softc *sc;
+	struct g_mirror_disk *disk;
+	uint64_t mediasize;
+	const char *name, *s;
+	char *x;
+	int *nargs;
+
+	nargs = gctl_get_paraml(req, "nargs", sizeof(*nargs));
+	if (nargs == NULL) {
+		gctl_error(req, "No '%s' argument.", "nargs");
+		return;
+	}
+	if (*nargs != 1) {
+		gctl_error(req, "Missing device.");
+		return;
+	}
+	name = gctl_get_asciiparam(req, "arg0");
+	if (name == NULL) {
+		gctl_error(req, "No 'arg%u' argument.", 0);
+		return;
+	}
+	s = gctl_get_asciiparam(req, "size");
+	if (s == NULL) {
+		gctl_error(req, "No '%s' argument.", "size");
+		return;
+	}
+	mediasize = strtouq(s, &x, 0);
+	if (*x != '\0' || mediasize == 0) {
+		gctl_error(req, "Invalid '%s' argument.", "size");
+		return;
+	}
+	sc = g_mirror_find_launched_device(mp, name, M_WAITOK);
+	if (sc == NULL) {
+		gctl_error(req, "No such device: %s.", name);
+		return;
+	}
+	/* Deny shrinking of an opened provider */
+	if ((g_debugflags & G_F_FOOTSHOOTING) == 0 && sc->sc_provider_open > 0) {
+		if (sc->sc_mediasize > mediasize) {
+			gctl_error(req, "Device %s is busy.",
+			    sc->sc_provider->name);
+			sx_xunlock(&sc->sc_lock);
+			return;
+		}
+	}
+	LIST_FOREACH(disk, &sc->sc_disks, d_next) {
+		if (mediasize > disk->d_consumer->provider->mediasize -
+		    disk->d_consumer->provider->sectorsize) {
+			gctl_error(req, "Provider %s is too small.",
+			    disk->d_name);
+			sx_xunlock(&sc->sc_lock);
+			return;
+		}
+	}
+	/* Update the size. */
+	sc->sc_mediasize = mediasize;
+	LIST_FOREACH(disk, &sc->sc_disks, d_next) {
+		g_mirror_update_metadata(disk);
+	}
+	g_topology_lock();
+	g_resize_provider(sc->sc_provider, mediasize);
+	g_topology_unlock();
 	sx_xunlock(&sc->sc_lock);
 }
 
@@ -802,12 +1105,16 @@ g_mirror_config(struct gctl_req *req, struct g_class *mp, const char *verb)
 	g_topology_unlock();
 	if (strcmp(verb, "configure") == 0)
 		g_mirror_ctl_configure(req, mp);
+	else if (strcmp(verb, "create") == 0)
+		g_mirror_ctl_create(req, mp);
 	else if (strcmp(verb, "rebuild") == 0)
 		g_mirror_ctl_rebuild(req, mp);
 	else if (strcmp(verb, "insert") == 0)
 		g_mirror_ctl_insert(req, mp);
 	else if (strcmp(verb, "remove") == 0)
 		g_mirror_ctl_remove(req, mp);
+	else if (strcmp(verb, "resize") == 0)
+		g_mirror_ctl_resize(req, mp);
 	else if (strcmp(verb, "deactivate") == 0)
 		g_mirror_ctl_deactivate(req, mp);
 	else if (strcmp(verb, "forget") == 0)

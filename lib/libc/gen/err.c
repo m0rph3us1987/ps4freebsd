@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,16 +29,13 @@
  * SUCH DAMAGE.
  */
 
-#if defined(LIBC_SCCS) && !defined(lint)
-static char sccsid[] = "@(#)err.c	8.1 (Berkeley) 6/4/93";
-#endif /* LIBC_SCCS and not lint */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "namespace.h"
+#include <sys/exterrvar.h>
 #include <err.h>
 #include <errno.h>
+#include <exterr.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +45,11 @@ __FBSDID("$FreeBSD$");
 
 static FILE *err_file; /* file to use for error output */
 static void (*err_exit)(int);
+
+static void verrci(bool doexterr, int eval, int code, const char *fmt,
+    va_list ap) __printf0like(4, 0) __dead2;
+static void vwarnci(bool doexterr, int code, const char *fmt, va_list ap)
+    __printf0like(3, 0);
 
 /*
  * This is declared to take a `void *' so that the caller is not required
@@ -74,17 +78,14 @@ _err(int eval, const char *fmt, ...)
 {
 	va_list ap;
 	va_start(ap, fmt);
-	verrc(eval, errno, fmt, ap);
+	verrci(true, eval, errno, fmt, ap);
 	va_end(ap);
 }
 
 void
-verr(eval, fmt, ap)
-	int eval;
-	const char *fmt;
-	va_list ap;
+verr(int eval, const char *fmt, va_list ap)
 {
-	verrc(eval, errno, fmt, ap);
+	verrci(true, eval, errno, fmt, ap);
 }
 
 void
@@ -92,21 +93,41 @@ errc(int eval, int code, const char *fmt, ...)
 {
 	va_list ap;
 	va_start(ap, fmt);
-	verrc(eval, code, fmt, ap);
+	verrci(false, eval, code, fmt, ap);
 	va_end(ap);
 }
 
 void
 verrc(int eval, int code, const char *fmt, va_list ap)
 {
-	if (err_file == 0)
-		err_set_file((FILE *)0);
+	verrci(false, eval, code, fmt, ap);
+}
+
+static void
+vexterr(bool doexterr, int code, const char *fmt, va_list ap)
+{
+	char exterr[UEXTERROR_MAXLEN];	/* libc knows the buffer size */
+	int extstatus;
+
+	if (doexterr)
+		extstatus = uexterr_gettext(exterr, sizeof(exterr));
+	if (err_file == NULL)
+		err_set_file(NULL);
 	fprintf(err_file, "%s: ", _getprogname());
 	if (fmt != NULL) {
 		vfprintf(err_file, fmt, ap);
 		fprintf(err_file, ": ");
 	}
-	fprintf(err_file, "%s\n", strerror(code));
+	fprintf(err_file, "%s", strerror(code));
+	if (doexterr && extstatus == 0 && exterr[0] != '\0')
+		fprintf(err_file, " (%s)", exterr);
+	fprintf(err_file, "\n");
+}
+
+static void
+verrci(bool doexterr, int eval, int code, const char *fmt, va_list ap)
+{
+	vexterr(doexterr, code, fmt, ap);
 	if (err_exit)
 		err_exit(eval);
 	exit(eval);
@@ -124,8 +145,8 @@ errx(int eval, const char *fmt, ...)
 void
 verrx(int eval, const char *fmt, va_list ap)
 {
-	if (err_file == 0)
-		err_set_file((FILE *)0);
+	if (err_file == NULL)
+		err_set_file(NULL);
 	fprintf(err_file, "%s: ", _getprogname());
 	if (fmt != NULL)
 		vfprintf(err_file, fmt, ap);
@@ -142,14 +163,14 @@ _warn(const char *fmt, ...)
 {
 	va_list ap;
 	va_start(ap, fmt);
-	vwarnc(errno, fmt, ap);
+	vwarnci(true, errno, fmt, ap);
 	va_end(ap);
 }
 
 void
 vwarn(const char *fmt, va_list ap)
 {
-	vwarnc(errno, fmt, ap);
+	vwarnci(true, errno, fmt, ap);
 }
 
 void
@@ -164,14 +185,17 @@ warnc(int code, const char *fmt, ...)
 void
 vwarnc(int code, const char *fmt, va_list ap)
 {
-	if (err_file == 0)
-		err_set_file((FILE *)0);
-	fprintf(err_file, "%s: ", _getprogname());
-	if (fmt != NULL) {
-		vfprintf(err_file, fmt, ap);
-		fprintf(err_file, ": ");
-	}
-	fprintf(err_file, "%s\n", strerror(code));
+	vwarnci(false, code, fmt, ap);
+}
+
+static void
+vwarnci(bool doexterr, int code, const char *fmt, va_list ap)
+{
+	int saved_errno;
+
+	saved_errno = errno;
+	vexterr(doexterr, code, fmt, ap);
+	errno = saved_errno;
 }
 
 void
@@ -186,10 +210,14 @@ warnx(const char *fmt, ...)
 void
 vwarnx(const char *fmt, va_list ap)
 {
-	if (err_file == 0)
-		err_set_file((FILE *)0);
+	int saved_errno;
+
+	saved_errno = errno;
+	if (err_file == NULL)
+		err_set_file(NULL);
 	fprintf(err_file, "%s: ", _getprogname());
 	if (fmt != NULL)
 		vfprintf(err_file, fmt, ap);
 	fprintf(err_file, "\n");
+	errno = saved_errno;
 }

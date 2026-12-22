@@ -5,7 +5,7 @@
  * Copyright (c) 2000 Whistle Communications, Inc.
  * All rights reserved.
  * Author: Archie Cobbs <archie@freebsd.org>
- * 
+ *
  * Subject to the following obligations and disclaimer of warranty, use and
  * redistribution of this software, in source or object code forms, with or
  * without modifications are expressly permitted by Whistle Communications;
@@ -16,7 +16,7 @@
  *    Communications, Inc. trademarks, including the mark "WHISTLE
  *    COMMUNICATIONS" on advertising, endorsements, or otherwise except as
  *    such appears in the above copyright notice or in the software.
- * 
+ *
  * THIS SOFTWARE IS BEING PROVIDED BY WHISTLE COMMUNICATIONS "AS IS", AND
  * TO THE MAXIMUM EXTENT PERMITTED BY LAW, WHISTLE COMMUNICATIONS MAKES NO
  * REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED, REGARDING THIS SOFTWARE,
@@ -37,8 +37,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Support for the SMBus controller logical device which is part of the
  * Intel 81801AA/AB/BA/CA/DC/EB (ICH/ICH[02345]) I/O controller hub chips.
@@ -67,29 +65,175 @@ __FBSDID("$FreeBSD$");
 #include <dev/ichsmb/ichsmb_reg.h>
 
 /* PCI unique identifiers */
-#define ID_82801AA			0x24138086
-#define ID_82801AB			0x24238086
-#define ID_82801BA			0x24438086
-#define ID_82801CA			0x24838086
-#define ID_82801DC			0x24C38086
-#define ID_82801EB			0x24D38086
-#define ID_82801FB			0x266A8086
-#define ID_82801GB			0x27da8086
-#define ID_82801H			0x283e8086
-#define ID_82801I			0x29308086
-#define ID_82801JI			0x3a308086
-#define ID_PCH				0x3b308086
-#define ID_6300ESB			0x25a48086
-#define	ID_631xESB			0x269b8086
-#define ID_DH89XXCC			0x23308086
-#define ID_PATSBURG			0x1d228086
-#define ID_CPT				0x1c228086
-#define ID_PPT				0x1e228086
-#define ID_COLETOCRK			0x23B08086 
-#define ID_LPT				0x8c228086
-#define ID_WCPT				0x8ca28086
+#define	PCI_VENDOR_INTEL		0x8086
+#define	ID_82801AA			0x2413
+#define	ID_82801AB			0x2423
+#define	ID_82801BA			0x2443
+#define	ID_82801CA			0x2483
+#define	ID_82801DC			0x24C3
+#define	ID_82801EB			0x24D3
+#define	ID_82801FB			0x266A
+#define	ID_82801GB			0x27da
+#define	ID_82801H			0x283e
+#define	ID_82801I			0x2930
+#define	ID_EP80579			0x5032
+#define	ID_82801JI			0x3a30
+#define	ID_82801JD			0x3a60
+#define	ID_PCH				0x3b30
+#define	ID_6300ESB			0x25a4
+#define	ID_631xESB			0x269b
+#define	ID_DH89XXCC			0x2330
+#define	ID_PATSBURG			0x1d22
+#define	ID_CPT				0x1c22
+#define	ID_PPT				0x1e22
+#define	ID_AVOTON			0x1f3c
+#define	ID_COLETOCRK			0x23B0
+#define	ID_LPT				0x8c22
+#define	ID_LPTLP			0x9c22
+#define	ID_WCPT				0x8ca2
+#define	ID_WCPTLP			0x9ca2
+#define	ID_BAYTRAIL			0x0f12
+#define	ID_BRASWELL			0x2292
+#define	ID_WELLSBURG			0x8d22
+#define	ID_SRPT				0xa123
+#define	ID_SRPTLP			0x9d23
+#define	ID_DENVERTON			0x19df
+#define	ID_BROXTON			0x5ad4
+#define	ID_LEWISBURG			0xa1a3
+#define	ID_LEWISBURG2			0xa223
+#define	ID_KABYLAKE			0xa2a3
+#define	ID_CANNONLAKE			0xa323
+#define	ID_COMETLAKE			0x02a3
+#define	ID_COMETLAKE2			0x06a3
+#define	ID_TIGERLAKE			0xa0a3
+#define	ID_TIGERLAKE2			0x43a3
+#define	ID_ELKHARTLAKE			0x4b23
+#define	ID_GEMINILAKE			0x31d4
+#define	ID_CEDARFORK			0x18df
+#define	ID_ICELAKELP			0x34a3
+#define	ID_ICELAKEN			0x38a3
+#define	ID_ALDERLAKE			0x7aa3
+#define	ID_ALDERLAKE2			0x51a3
+#define	ID_ALDERLAKE3			0x54a3
+#define	ID_RAPTORLAKE			0x7a23
+#define	ID_METEORLAKE			0x7e22
+#define	ID_METEORLAKE2			0x7f23
+#define	ID_METEORLAKE3			0xae22
 
-#define PCIS_SERIALBUS_SMBUS_PROGIF	0x00
+static const struct pci_device_table ichsmb_devices[] = {
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801AA),
+	  PCI_DESCR("Intel 82801AA (ICH) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801AB),
+	  PCI_DESCR("Intel 82801AB (ICH0) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801BA),
+	  PCI_DESCR("Intel 82801BA (ICH2) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801CA),
+	  PCI_DESCR("Intel 82801CA (ICH3) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801DC),
+	  PCI_DESCR("Intel 82801DC (ICH4) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801EB),
+	  PCI_DESCR("Intel 82801EB (ICH5) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801FB),
+	  PCI_DESCR("Intel 82801FB (ICH6) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801GB),
+	  PCI_DESCR("Intel 82801GB (ICH7) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801H),
+	  PCI_DESCR("Intel 82801H (ICH8) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801I),
+	  PCI_DESCR("Intel 82801I (ICH9) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801GB),
+	  PCI_DESCR("Intel 82801GB (ICH7) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801H),
+	  PCI_DESCR("Intel 82801H (ICH8) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801I),
+	  PCI_DESCR("Intel 82801I (ICH9) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_EP80579),
+	  PCI_DESCR("Intel EP80579 SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801JI),
+	  PCI_DESCR("Intel 82801JI (ICH10) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_82801JD),
+	  PCI_DESCR("Intel 82801JD (ICH10) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_PCH),
+	  PCI_DESCR("Intel PCH SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_6300ESB),
+	  PCI_DESCR("Intel 6300ESB (ICH) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_631xESB),
+	  PCI_DESCR("Intel 631xESB/6321ESB (ESB2) SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_DH89XXCC),
+	  PCI_DESCR("Intel DH89xxCC SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_PATSBURG),
+	  PCI_DESCR("Intel Patsburg SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_CPT),
+	  PCI_DESCR("Intel Cougar Point SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_PPT),
+	  PCI_DESCR("Intel Panther Point SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_AVOTON),
+	  PCI_DESCR("Intel Avoton SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_LPT),
+	  PCI_DESCR("Intel Lynx Point SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_LPTLP),
+	  PCI_DESCR("Intel Lynx Point-LP SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_WCPT),
+	  PCI_DESCR("Intel Wildcat Point SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_WCPTLP),
+	  PCI_DESCR("Intel Wildcat Point-LP SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_BAYTRAIL),
+	  PCI_DESCR("Intel Baytrail SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_BRASWELL),
+	  PCI_DESCR("Intel Braswell SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_COLETOCRK),
+	  PCI_DESCR("Intel Coleto Creek SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_WELLSBURG),
+	  PCI_DESCR("Intel Wellsburg SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_SRPT),
+	  PCI_DESCR("Intel Sunrise Point-H SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_SRPTLP),
+	  PCI_DESCR("Intel Sunrise Point-LP SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_DENVERTON),
+	  PCI_DESCR("Intel Denverton SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_BROXTON),
+	  PCI_DESCR("Intel Broxton SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_LEWISBURG),
+	  PCI_DESCR("Intel Lewisburg SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_LEWISBURG2),
+	  PCI_DESCR("Intel Lewisburg SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_KABYLAKE),
+	  PCI_DESCR("Intel Kaby Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_CANNONLAKE),
+	  PCI_DESCR("Intel Cannon Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_COMETLAKE),
+	  PCI_DESCR("Intel Comet Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_COMETLAKE2),
+	  PCI_DESCR("Intel Comet Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_TIGERLAKE),
+	  PCI_DESCR("Intel Tiger Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_TIGERLAKE2),
+	  PCI_DESCR("Intel Tiger Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_ELKHARTLAKE),
+	  PCI_DESCR("Intel Elkhart Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_GEMINILAKE),
+	  PCI_DESCR("Intel Gemini Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_CEDARFORK),
+	  PCI_DESCR("Intel Cedar Fork SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_ICELAKELP),
+	  PCI_DESCR("Intel Ice Lake-LP SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_ICELAKEN),
+	  PCI_DESCR("Intel Ice Lake-N SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_ALDERLAKE),
+	  PCI_DESCR("Intel Alder Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_ALDERLAKE2),
+	  PCI_DESCR("Intel Alder Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_ALDERLAKE3),
+	  PCI_DESCR("Intel Alder Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_RAPTORLAKE),
+	  PCI_DESCR("Intel Raptor Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_METEORLAKE),
+	  PCI_DESCR("Intel Meteor Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_METEORLAKE2),
+	  PCI_DESCR("Intel Meteor Lake SMBus controller") },
+	{ PCI_DEV(PCI_VENDOR_INTEL, ID_METEORLAKE3),
+	  PCI_DESCR("Intel Meteor Lake SMBus controller") },
+};
 
 /* Internal functions */
 static int	ichsmb_pci_probe(device_t dev);
@@ -128,83 +272,18 @@ static driver_t ichsmb_pci_driver = {
 	sizeof(struct ichsmb_softc)
 };
 
-static devclass_t ichsmb_pci_devclass;
-
-DRIVER_MODULE(ichsmb, pci, ichsmb_pci_driver, ichsmb_pci_devclass, 0, 0);
+DRIVER_MODULE(ichsmb, pci, ichsmb_pci_driver, 0, 0);
 
 static int
 ichsmb_pci_probe(device_t dev)
 {
-	/* Check PCI identifier */
-	switch (pci_get_devid(dev)) {
-	case ID_82801AA:
-		device_set_desc(dev, "Intel 82801AA (ICH) SMBus controller");
-		break;
-	case ID_82801AB:
-		device_set_desc(dev, "Intel 82801AB (ICH0) SMBus controller");
-		break;
-	case ID_82801BA:
-		device_set_desc(dev, "Intel 82801BA (ICH2) SMBus controller");
-		break;
-	case ID_82801CA:
-		device_set_desc(dev, "Intel 82801CA (ICH3) SMBus controller");
-		break;
-	case ID_82801DC:
-		device_set_desc(dev, "Intel 82801DC (ICH4) SMBus controller");
-		break;
-	case ID_82801EB:
-		device_set_desc(dev, "Intel 82801EB (ICH5) SMBus controller");
-		break;
-	case ID_82801FB:
-		device_set_desc(dev, "Intel 82801FB (ICH6) SMBus controller");
-		break;
-	case ID_82801GB:
-		device_set_desc(dev, "Intel 82801GB (ICH7) SMBus controller");
-		break;
-	case ID_82801H:
-		device_set_desc(dev, "Intel 82801H (ICH8) SMBus controller");
-		break;
-	case ID_82801I:
-		device_set_desc(dev, "Intel 82801I (ICH9) SMBus controller");
-		break;
-	case ID_82801JI:
-		device_set_desc(dev, "Intel 82801JI (ICH10) SMBus controller");
-		break;
-	case ID_PCH:
-		device_set_desc(dev, "Intel PCH SMBus controller");
-		break;
-	case ID_6300ESB:
-		device_set_desc(dev, "Intel 6300ESB (ICH) SMBus controller");
-		break;
-	case ID_631xESB:
-		device_set_desc(dev, "Intel 631xESB/6321ESB (ESB2) SMBus controller");
-		break;
-	case ID_DH89XXCC:
-		device_set_desc(dev, "Intel DH89xxCC SMBus controller");
-		break;
-	case ID_PATSBURG:
-		device_set_desc(dev, "Intel Patsburg SMBus controller");
-		break;
-	case ID_CPT:
-		device_set_desc(dev, "Intel Cougar Point SMBus controller");
-		break;
-	case ID_PPT:
-		device_set_desc(dev, "Intel Panther Point SMBus controller");
-		break;
-	case ID_LPT:
-		device_set_desc(dev, "Intel Lynx Point SMBus controller");
-		break;
-	case ID_WCPT:
-		device_set_desc(dev, "Intel Wildcat Point SMBus controller");
-		break;
-	case ID_COLETOCRK:
-		device_set_desc(dev, "Intel Coleto Creek SMBus controller");
-		break;
-	default:
-		return (ENXIO);
-	}
+	const struct pci_device_table *tbl;
 
-	/* Done */
+	tbl = PCI_MATCH(dev, ichsmb_devices);
+	if (tbl == NULL)
+		return (ENXIO);
+
+	device_set_desc(dev, tbl->descr);
 	return (ichsmb_probe(dev));
 }
 
@@ -221,11 +300,11 @@ ichsmb_pci_attach(device_t dev)
 
 	/* Allocate an I/O range */
 	sc->io_rid = ICH_SMB_BASE;
-	sc->io_res = bus_alloc_resource(dev, SYS_RES_IOPORT,
-	    &sc->io_rid, 0, ~0, 16, RF_ACTIVE);
+	sc->io_res = bus_alloc_resource_anywhere(dev, SYS_RES_IOPORT,
+	    &sc->io_rid, 16, RF_ACTIVE);
 	if (sc->io_res == NULL)
-		sc->io_res = bus_alloc_resource(dev, SYS_RES_IOPORT,
-		    &sc->io_rid, 0ul, ~0ul, 32, RF_ACTIVE);
+		sc->io_res = bus_alloc_resource_anywhere(dev, SYS_RES_IOPORT,
+		    &sc->io_rid, 32, RF_ACTIVE);
 	if (sc->io_res == NULL) {
 		device_printf(dev, "can't map I/O\n");
 		error = ENXIO;
@@ -261,3 +340,4 @@ fail:
 MODULE_DEPEND(ichsmb, pci, 1, 1, 1);
 MODULE_DEPEND(ichsmb, smbus, SMBUS_MINVER, SMBUS_PREFVER, SMBUS_MAXVER);
 MODULE_VERSION(ichsmb, 1);
+PCI_PNP_INFO(ichsmb_devices);

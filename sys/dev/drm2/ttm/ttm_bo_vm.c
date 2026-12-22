@@ -35,9 +35,8 @@
  * <kib@FreeBSD.org> under sponsorship from the FreeBSD Foundation.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
+#include <sys/param.h>
+#include <sys/pctrie.h>
 #include "opt_vm.h"
 
 #include <dev/drm2/drmP.h>
@@ -47,6 +46,8 @@ __FBSDID("$FreeBSD$");
 
 #include <vm/vm.h>
 #include <vm/vm_page.h>
+#include <vm/vm_pageout.h>
+#include <vm/vm_radix.h>
 
 #define TTM_BO_VM_NUM_PREFAULT 16
 
@@ -101,34 +102,30 @@ static int
 ttm_bo_vm_fault(vm_object_t vm_obj, vm_ooffset_t offset,
     int prot, vm_page_t *mres)
 {
-
+	struct pctrie_iter pages;
 	struct ttm_buffer_object *bo = vm_obj->handle;
 	struct ttm_bo_device *bdev = bo->bdev;
 	struct ttm_tt *ttm = NULL;
-	vm_page_t m, m1, oldm;
+	vm_page_t m, m1;
 	int ret;
 	int retval = VM_PAGER_OK;
 	struct ttm_mem_type_manager *man =
 		&bdev->man[bo->mem.mem_type];
 
 	vm_object_pip_add(vm_obj, 1);
-	oldm = *mres;
-	if (oldm != NULL) {
-		vm_page_lock(oldm);
-		vm_page_remove(oldm);
-		vm_page_unlock(oldm);
-		*mres = NULL;
-	} else
-		oldm = NULL;
+	if (*mres != NULL) {
+		(void)vm_page_remove(*mres);
+	}
+	vm_page_iter_init(&pages, vm_obj);
 retry:
-	VM_OBJECT_UNLOCK(vm_obj);
+	VM_OBJECT_WUNLOCK(vm_obj);
 	m = NULL;
 
 reserve:
 	ret = ttm_bo_reserve(bo, false, false, false, 0);
 	if (unlikely(ret != 0)) {
 		if (ret == -EBUSY) {
-			kern_yield(0);
+			kern_yield(PRI_USER);
 			goto reserve;
 		}
 	}
@@ -139,9 +136,9 @@ reserve:
 		case 0:
 			break;
 		case -EBUSY:
-		case -ERESTART:
+		case -ERESTARTSYS:
 		case -EINTR:
-			kern_yield(0);
+			kern_yield(PRI_USER);
 			goto reserve;
 		default:
 			retval = VM_PAGER_ERROR;
@@ -215,8 +212,12 @@ reserve:
 	}
 
 	if (bo->mem.bus.is_iomem) {
-		m = vm_phys_fictitious_to_vm_page(bo->mem.bus.base +
-		    bo->mem.bus.offset + offset);
+		m = PHYS_TO_VM_PAGE(bo->mem.bus.base + bo->mem.bus.offset +
+		    offset);
+		KASSERT((m->flags & PG_FICTITIOUS) != 0,
+		    ("physical address %#jx not fictitious",
+		    (uintmax_t)(bo->mem.bus.base + bo->mem.bus.offset
+		    + offset)));
 		pmap_page_set_memattr(m, ttm_io_prot(bo->mem.placement));
 	} else {
 		ttm = bo->ttm;
@@ -230,30 +231,38 @@ reserve:
 		    VM_MEMATTR_WRITE_BACK : ttm_io_prot(bo->mem.placement));
 	}
 
-	VM_OBJECT_LOCK(vm_obj);
-	if ((m->flags & VPO_BUSY) != 0) {
-		vm_page_sleep(m, "ttmpbs");
+	VM_OBJECT_WLOCK(vm_obj);
+	if (vm_page_busy_acquire(m, VM_ALLOC_WAITFAIL) == 0) {
 		ttm_mem_io_unlock(man);
 		ttm_bo_unreserve(bo);
 		goto retry;
 	}
-	m->valid = VM_PAGE_BITS_ALL;
-	*mres = m;
-	m1 = vm_page_lookup(vm_obj, OFF_TO_IDX(offset));
+	pctrie_iter_reset(&pages);
+	m1 = vm_radix_iter_lookup(&pages, OFF_TO_IDX(offset));
+	/* XXX This looks like it should just be vm_page_replace? */
 	if (m1 == NULL) {
-		vm_page_insert(m, vm_obj, OFF_TO_IDX(offset));
+		if (vm_page_iter_insert(
+		    m, vm_obj, OFF_TO_IDX(offset), &pages) != 0) {
+			vm_page_xunbusy(m);
+			VM_OBJECT_WUNLOCK(vm_obj);
+			vm_wait(vm_obj);
+			VM_OBJECT_WLOCK(vm_obj);
+			ttm_mem_io_unlock(man);
+			ttm_bo_unreserve(bo);
+			goto retry;
+		}
 	} else {
 		KASSERT(m == m1,
 		    ("inconsistent insert bo %p m %p m1 %p offset %jx",
 		    bo, m, m1, (uintmax_t)offset));
 	}
-	vm_page_busy(m);
-
-	if (oldm != NULL) {
-		vm_page_lock(oldm);
-		vm_page_free(oldm);
-		vm_page_unlock(oldm);
+	vm_page_valid(m);
+	if (*mres != NULL) {
+		KASSERT(*mres != m, ("losing %p %p", *mres, m));
+		vm_page_xunbusy(*mres);
+		vm_page_free(*mres);
 	}
+	*mres = m;
 
 out_io_unlock1:
 	ttm_mem_io_unlock(man);
@@ -263,11 +272,11 @@ out_unlock1:
 	return (retval);
 
 out_io_unlock:
-	VM_OBJECT_LOCK(vm_obj);
+	VM_OBJECT_WLOCK(vm_obj);
 	goto out_io_unlock1;
 
 out_unlock:
-	VM_OBJECT_LOCK(vm_obj);
+	VM_OBJECT_WLOCK(vm_obj);
 	goto out_unlock1;
 }
 
@@ -284,7 +293,7 @@ ttm_bo_vm_ctor(void *handle, vm_ooffset_t size, vm_prot_t prot,
 	 * acquired either in ttm_bo_mmap() or ttm_bo_vm_open(). It's
 	 * then released in ttm_bo_vm_close().
 	 *
-	 * Here, this function is called during mmap() intialization.
+	 * Here, this function is called during mmap() initialization.
 	 * Thus, the reference acquired in ttm_bo_mmap_single() is
 	 * sufficient.
 	 */
@@ -324,22 +333,22 @@ ttm_bo_mmap_single(struct ttm_bo_device *bdev, vm_ooffset_t *offset, vm_size_t s
 
 	if (unlikely(bo == NULL)) {
 		printf("[TTM] Could not find buffer object to map\n");
-		return (EINVAL);
+		return (-EINVAL);
 	}
 
 	driver = bo->bdev->driver;
 	if (unlikely(!driver->verify_access)) {
-		ret = EPERM;
+		ret = -EPERM;
 		goto out_unref;
 	}
-	ret = -driver->verify_access(bo);
+	ret = driver->verify_access(bo);
 	if (unlikely(ret != 0))
 		goto out_unref;
 
 	vm_obj = cdev_pager_allocate(bo, OBJT_MGTDEVICE, &ttm_pager_ops,
 	    size, nprot, 0, curthread->td_ucred);
 	if (vm_obj == NULL) {
-		ret = EINVAL;
+		ret = -EINVAL;
 		goto out_unref;
 	}
 	/*
@@ -357,26 +366,12 @@ void
 ttm_bo_release_mmap(struct ttm_buffer_object *bo)
 {
 	vm_object_t vm_obj;
-	vm_page_t m;
-	int i;
 
 	vm_obj = cdev_pager_lookup(bo);
-	if (vm_obj == NULL)
-		return;
-
-	VM_OBJECT_LOCK(vm_obj);
-retry:
-	for (i = 0; i < bo->num_pages; i++) {
-		m = vm_page_lookup(vm_obj, i);
-		if (m == NULL)
-			continue;
-		if (vm_page_sleep_if_busy(m, true, "ttm_unm"))
-			goto retry;
-		cdev_pager_free_page(vm_obj, m);
+	if (vm_obj != NULL) {
+		cdev_mgtdev_pager_free_pages(vm_obj);
+		vm_object_deallocate(vm_obj);
 	}
-	VM_OBJECT_UNLOCK(vm_obj);
-
-	vm_object_deallocate(vm_obj);
 }
 
 #if 0

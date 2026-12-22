@@ -1,6 +1,7 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 The FreeBSD Foundation
- * All rights reserved.
  *
  * This software was developed by Shteryana Sotirova Shopova under
  * sponsorship from the FreeBSD Foundation.
@@ -25,8 +26,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #define	WLAN_IFMODE_MAX				WlanIfaceOperatingModeType_tdma
@@ -182,7 +181,7 @@ struct wlan_iface {
 	enum wlanHWMPRootMode		hwmp_root_mode;
 	uint32_t			hwmp_max_hops;
 	struct wlan_mesh_routes		mesh_routelist;
-		
+
 	SLIST_ENTRY(wlan_iface)		w_if;
 };
 

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Isilon Inc http://www.isilon.com/
  * Authors: Doug Rabson <dfr@rabson.org>
  * Developed with Red Inc: Alfred Perlstein <alfred@freebsd.org>
@@ -24,9 +26,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/kernel.h>
@@ -61,7 +60,7 @@ gss_import_name(OM_uint32 *minor_status,
 
 	args.input_name_buffer = *input_name_buffer;
 	args.input_name_type = input_name_type;
-	
+
 	bzero(&res, sizeof(res));
 	stat = gssd_import_name_1(&args, &res, cl);
 	CLNT_RELEASE(cl);

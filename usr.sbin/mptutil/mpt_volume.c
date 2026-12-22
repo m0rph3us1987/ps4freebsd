@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2008 Yahoo!, Inc.
  * All rights reserved.
  * Written by: John Baldwin <jhb@FreeBSD.org>
@@ -27,9 +29,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__RCSID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/errno.h>
@@ -98,11 +97,14 @@ volume_name(int ac, char **av)
 	if (vnames == NULL) {
 		error = errno;
 		warn("Failed to fetch volume names");
+		close(fd);
 		return (error);
 	}
 
 	if (vnames->Header.PageType != MPI_CONFIG_PAGEATTR_CHANGEABLE) {
 		warnx("Volume name is read only");
+		free(vnames);
+		close(fd);
 		return (EOPNOTSUPP);
 	}
 	printf("mpt%u changing volume %s name from \"%s\" to \"%s\"\n",
@@ -114,6 +116,8 @@ volume_name(int ac, char **av)
 	if (mpt_write_config_page(fd, vnames, NULL) < 0) {
 		error = errno;
 		warn("Failed to set volume name");
+		free(vnames);
+		close(fd);
 		return (error);
 	}
 
@@ -150,6 +154,7 @@ volume_status(int ac, char **av)
 	error = mpt_lookup_volume(fd, av[1], &VolumeBus, &VolumeID);
 	if (error) {
 		warnc(error, "Invalid volume: %s", av[1]);
+		close(fd);
 		return (error);
 	}
 
@@ -158,6 +163,7 @@ volume_status(int ac, char **av)
 	    NULL, NULL, 0);
 	if (error) {
 		warnc(error, "Fetching volume status failed");
+		close(fd);
 		return (error);
 	}
 
@@ -210,7 +216,8 @@ volume_cache(int ac, char **av)
                 *s1 = tolower(*s1);
 	if ((strcmp(av[2], "enable")) && (strcmp(av[2], "enabled")) &&
 	    (strcmp(av[2], "disable")) && (strcmp(av[2], "disabled"))) {
-		warnx("volume cache: invalid flag, must be 'enable' or 'disable'\n");
+		warnx("volume cache: invalid flag; "
+		    "must be 'enable', 'enabled', 'disable', or 'disabled'");
 		return (EINVAL);
 	}
 
@@ -224,23 +231,27 @@ volume_cache(int ac, char **av)
 	error = mpt_lookup_volume(fd, av[1], &VolumeBus, &VolumeID);
 	if (error) {
 		warnc(error, "Invalid volume: %s", av[1]);
+		close(fd);
 		return (error);
 	}
 
 	volume = mpt_vol_info(fd, VolumeBus, VolumeID, NULL);
-	if (volume == NULL)
+	if (volume == NULL) {
+		close(fd);
 		return (errno);
+	}
 
 	Settings = volume->VolumeSettings.Settings;
 
 	NewSettings = Settings;
-	if (strncmp(av[2], "enable", sizeof("enable")) == 0)
+	if (strncmp(av[2], "enable", strlen("enable")) == 0)
 		NewSettings |= 0x01;
-	if (strncmp(av[2], "disable", sizeof("disable")) == 0)
+	else if (strncmp(av[2], "disable", strlen("disable")) == 0)
 		NewSettings &= ~0x01;
 
 	if (NewSettings == Settings) {
 		warnx("volume cache unchanged");
+		free(volume);
 		close(fd);
 		return (0);
 	}

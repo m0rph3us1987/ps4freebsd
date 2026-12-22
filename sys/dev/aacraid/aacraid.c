@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Michael Smith
  * Copyright (c) 2001 Scott Long
  * Copyright (c) 2000 BSDi
@@ -29,8 +31,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Driver for the Adaptec by PMC Series 6,7,8,... families of RAID controllers
  */
@@ -44,7 +44,9 @@ __FBSDID("$FreeBSD$");
 #include <sys/malloc.h>
 #include <sys/kernel.h>
 #include <sys/kthread.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
+#include <sys/sysent.h>
 #include <sys/poll.h>
 #include <sys/ioccom.h>
 
@@ -56,7 +58,6 @@ __FBSDID("$FreeBSD$");
 #include <sys/rman.h>
 
 #include <machine/bus.h>
-#include <sys/bus_dma.h>
 #include <machine/resource.h>
 
 #include <dev/pci/pcireg.h>
@@ -66,6 +67,7 @@ __FBSDID("$FreeBSD$");
 #include <sys/aac_ioctl.h>
 #include <dev/aacraid/aacraid_debug.h>
 #include <dev/aacraid/aacraid_var.h>
+#include <dev/aacraid/aacraid_endian.h>
 
 #ifndef FILTER_HANDLED
 #define FILTER_HANDLED	0x02
@@ -185,11 +187,7 @@ static char	*aac_describe_code(struct aac_code_lookup *table,
 static d_open_t		aac_open;
 static d_ioctl_t	aac_ioctl;
 static d_poll_t		aac_poll;
-#if __FreeBSD_version >= 702000
 static void		aac_cdevpriv_dtor(void *arg);
-#else
-static d_close_t	aac_close;
-#endif
 static int	aac_ioctl_sendfib(struct aac_softc *sc, caddr_t ufib);
 static int	aac_ioctl_send_raw_srb(struct aac_softc *sc, caddr_t arg);
 static void	aac_handle_aif(struct aac_softc *sc, struct aac_fib *fib);
@@ -215,11 +213,8 @@ static u_int32_t
 
 static struct cdevsw aacraid_cdevsw = {
 	.d_version =	D_VERSION,
-	.d_flags =	D_NEEDGIANT,
+	.d_flags =	0,
 	.d_open =	aac_open,
-#if __FreeBSD_version < 702000
-	.d_close =	aac_close,
-#endif
 	.d_ioctl =	aac_ioctl,
 	.d_poll =	aac_poll,
 	.d_name =	"aacraid",
@@ -228,7 +223,8 @@ static struct cdevsw aacraid_cdevsw = {
 MALLOC_DEFINE(M_AACRAIDBUF, "aacraid_buf", "Buffers for the AACRAID driver");
 
 /* sysctl node */
-SYSCTL_NODE(_hw, OID_AUTO, aacraid, CTLFLAG_RD, 0, "AACRAID driver parameters");
+SYSCTL_NODE(_hw, OID_AUTO, aacraid, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "AACRAID driver parameters");
 
 /*
  * Device Interface
@@ -261,7 +257,7 @@ aacraid_attach(struct aac_softc *sc)
 	/*
 	 * Check that the firmware on the card is supported.
 	 */
-	sc->msi_enabled = FALSE;
+	sc->msi_enabled = sc->msi_tupelo = FALSE;
 	if ((error = aac_check_firmware(sc)) != 0)
 		return(error);
 
@@ -272,17 +268,16 @@ aacraid_attach(struct aac_softc *sc)
 	TAILQ_INIT(&sc->aac_container_tqh);
 	TAILQ_INIT(&sc->aac_ev_cmfree);
 
-#if __FreeBSD_version >= 800000
 	/* Initialize the clock daemon callout. */
 	callout_init_mtx(&sc->aac_daemontime, &sc->aac_io_lock, 0);
-#endif
+
 	/*
 	 * Initialize the adapter.
 	 */
 	if ((error = aac_alloc(sc)) != 0)
 		return(error);
+	aac_define_int_mode(sc);
 	if (!(sc->flags & AAC_FLAGS_SYNC_MODE)) {
-		aac_define_int_mode(sc);
 		if ((error = aac_init(sc)) != 0)
 			return(error);
 	}
@@ -340,7 +335,7 @@ aacraid_attach(struct aac_softc *sc)
 		aac_get_bus_info(sc);
 
 	/* poke the bus to actually attach the child devices */
-	bus_generic_attach(sc->aac_dev);
+	bus_attach_children(sc->aac_dev);
 
 	/* mark the controller up */
 	sc->aac_state &= ~AAC_STATE_SUSPEND;
@@ -348,18 +343,9 @@ aacraid_attach(struct aac_softc *sc)
 	/* enable interrupts now */
 	AAC_ACCESS_DEVREG(sc, AAC_ENABLE_INTERRUPT);
 
-#if __FreeBSD_version >= 800000
 	mtx_lock(&sc->aac_io_lock);
 	callout_reset(&sc->aac_daemontime, 60 * hz, aac_daemon, sc);
 	mtx_unlock(&sc->aac_io_lock);
-#else
-	{
-		struct timeval tv;
-		tv.tv_sec = 60;
-		tv.tv_usec = 0;
-		sc->timeout_id = timeout(aac_daemon, (void *)sc, tvtohz(&tv));
-	}
-#endif
 
 	return(0);
 }
@@ -375,14 +361,10 @@ aac_daemon(void *arg)
 	sc = arg;
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
 
-#if __FreeBSD_version >= 800000
 	mtx_assert(&sc->aac_io_lock, MA_OWNED);
 	if (callout_pending(&sc->aac_daemontime) ||
 	    callout_active(&sc->aac_daemontime) == 0)
 		return;
-#else
-	mtx_lock(&sc->aac_io_lock);
-#endif
 	getmicrotime(&tv);
 
 	if (!aacraid_alloc_command(sc, &cm)) {
@@ -403,20 +385,13 @@ aac_daemon(void *arg)
 			AAC_FIBSTATE_ASYNC	 |
 			AAC_FIBSTATE_FAST_RESPONSE;
 		fib->Header.Command = SendHostTime;
-		*(uint32_t *)fib->data = tv.tv_sec;
+		*(uint32_t *)fib->data = htole32(tv.tv_sec);
 
 		aacraid_map_command_sg(cm, NULL, 0, 0);
 		aacraid_release_command(cm);
 	}
 
-#if __FreeBSD_version >= 800000
 	callout_schedule(&sc->aac_daemontime, 30 * 60 * hz);
-#else
-	mtx_unlock(&sc->aac_io_lock);
-	tv.tv_sec = 30 * 60;
-	tv.tv_usec = 0;
-	sc->timeout_id = timeout(aac_daemon, (void *)sc, tvtohz(&tv));
-#endif
 }
 
 void
@@ -470,6 +445,7 @@ aac_get_container_info(struct aac_softc *sc, struct aac_fib *sync_fib, int cid,
 		mi->Command = VM_NameServe;
 	mi->MntType = FT_FILESYS;
 	mi->MntCount = cid;
+	aac_mntinfo_tole(mi);
 
 	if (sync_fib) {
 		if (aac_sync_fib(sc, ContainerCommand, 0, fib,
@@ -500,6 +476,7 @@ aac_get_container_info(struct aac_softc *sc, struct aac_fib *sync_fib, int cid,
 		}
 	}
 	bcopy(&fib->data[0], mir, sizeof(struct aac_mntinforesp));
+	aac_mntinforesp_toh(mir);
 
 	/* UID */
 	*uid = cid;
@@ -514,10 +491,12 @@ aac_get_container_info(struct aac_softc *sc, struct aac_fib *sync_fib, int cid,
 		ccfg->Command = VM_ContainerConfig;
 		ccfg->CTCommand.command = CT_CID_TO_32BITS_UID;
 		ccfg->CTCommand.param[0] = cid;
+		aac_cnt_config_tole(ccfg);
 
 		if (sync_fib) {
 			rval = aac_sync_fib(sc, ContainerCommand, 0, fib,
 				sizeof(struct aac_cnt_config));
+			aac_cnt_config_toh(ccfg);
 			if (rval == 0 && ccfg->Command == ST_OK &&
 				ccfg->CTCommand.param[0] == CT_OK &&
 				mir->MntTable[0].VolType != CT_PASSTHRU)
@@ -536,6 +515,7 @@ aac_get_container_info(struct aac_softc *sc, struct aac_fib *sync_fib, int cid,
 				AAC_FIBSTATE_FAST_RESPONSE;
 			fib->Header.Command = ContainerCommand;
 			rval = aacraid_wait_command(cm);
+			aac_cnt_config_toh(ccfg);
 			if (rval == 0 && ccfg->Command == ST_OK &&
 				ccfg->CTCommand.param[0] == CT_OK &&
 				mir->MntTable[0].VolType != CT_PASSTHRU)
@@ -597,7 +577,7 @@ aac_alloc(struct aac_softc *sc)
 			       BUS_SPACE_MAXADDR_32BIT,	/* lowaddr */
 			       BUS_SPACE_MAXADDR, 	/* highaddr */
 			       NULL, NULL, 		/* filter, filterarg */
-			       sc->aac_max_sectors << 9, /* maxsize */
+			       AAC_MAXIO_SIZE(sc),	/* maxsize */
 			       sc->aac_sg_tablesize,	/* nsegments */
 			       BUS_SPACE_MAXSIZE_32BIT,	/* maxsegsize */
 			       BUS_DMA_ALLOCNOW,	/* flags */
@@ -725,7 +705,7 @@ aacraid_free(struct aac_softc *sc)
 		else
 			break;
 	}
-	if (sc->msi_enabled)
+	if (sc->msi_enabled || sc->msi_tupelo)
 		pci_release_msi(sc->aac_dev);
 
 	/* destroy data-transfer DMA tag */
@@ -759,11 +739,11 @@ aacraid_detach(device_t dev)
 	sc = device_get_softc(dev);
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
 
-#if __FreeBSD_version >= 800000
+	error = bus_generic_detach(dev);
+	if (error != 0)
+		return (error);
+
 	callout_drain(&sc->aac_daemontime);
-#else
-	untimeout(aac_daemon, (void *)sc, sc->timeout_id);
-#endif
 	/* Remove the child containers */
 	while ((co = TAILQ_FIRST(&sc->aac_container_tqh)) != NULL) {
 		TAILQ_REMOVE(&sc->aac_container_tqh, co, co_link);
@@ -773,9 +753,6 @@ aacraid_detach(device_t dev)
 	/* Remove the CAM SIMs */
 	while ((sim = TAILQ_FIRST(&sc->aac_sim_tqh)) != NULL) {
 		TAILQ_REMOVE(&sc->aac_sim_tqh, sim, sim_link);
-		error = device_delete_child(dev, sim->sim_dev);
-		if (error)
-			return (error);
 		free(sim, M_AACRAIDBUF);
 	}
 
@@ -832,8 +809,8 @@ aacraid_shutdown(device_t dev)
 	cc = (struct aac_close_command *)&fib->data[0];
 
 	bzero(cc, sizeof(struct aac_close_command));
-	cc->Command = VM_CloseAll;
-	cc->ContainerId = 0xfffffffe;
+	cc->Command = htole32(VM_CloseAll);
+	cc->ContainerId = htole32(0xfffffffe);
 	if (aac_sync_fib(sc, ContainerCommand, 0, fib,
 	    sizeof(struct aac_close_command)))
 		printf("FAILED.\n");
@@ -921,7 +898,7 @@ aacraid_new_intr_type1(void *arg)
 			AAC_MEM0_SETREG4(sc, AAC_SRC_ODBR_C, bellbits);
 			if (bellbits_shifted & AAC_DB_AIF_PENDING)
 				mode |= AAC_INT_MODE_AIF;
-			else if (bellbits_shifted & AAC_DB_SYNC_COMMAND) 
+			if (bellbits_shifted & AAC_DB_SYNC_COMMAND)
 				mode |= AAC_INT_MODE_SYNC;
 		}
 		/* ODR readback, Prep #238630 */
@@ -931,7 +908,10 @@ aacraid_new_intr_type1(void *arg)
 	if (mode & AAC_INT_MODE_SYNC) {
 		if (sc->aac_sync_cm) {	
 			cm = sc->aac_sync_cm;
+			aac_unmap_command(cm);
 			cm->cm_flags |= AAC_CMD_COMPLETED;
+			aac_fib_header_toh(&cm->cm_fib->Header);
+
 			/* is there a completion handler? */
 			if (cm->cm_complete != NULL) {
 				cm->cm_complete(cm);
@@ -942,7 +922,10 @@ aacraid_new_intr_type1(void *arg)
 			sc->flags &= ~AAC_QUEUE_FRZN;
 			sc->aac_sync_cm = NULL;
 		}
-		mode = 0;
+		if (mode & AAC_INT_MODE_INTX)
+			mode &= ~AAC_INT_MODE_SYNC;
+		else
+			mode = 0;
 	}
 
 	if (mode & AAC_INT_MODE_AIF) {
@@ -952,13 +935,17 @@ aacraid_new_intr_type1(void *arg)
 		} 
 	}
 
+	if (sc->flags & AAC_FLAGS_SYNC_MODE)
+		mode = 0;
+
 	if (mode) {
 		/* handle async. status */
 		index = sc->aac_host_rrq_idx[vector_no];
 		for (;;) {
 			isFastResponse = isAif = noMoreAif = 0;
 			/* remove toggle bit (31) */
-			handle = (sc->aac_common->ac_host_rrq[index] & 0x7fffffff);
+			handle = (le32toh(sc->aac_common->ac_host_rrq[index]) &
+			    0x7fffffff);
 			/* check fast response bit (30) */
 			if (handle & 0x40000000) 
 				isFastResponse = 1;
@@ -971,6 +958,7 @@ aacraid_new_intr_type1(void *arg)
 
 			cm = sc->aac_commands + (handle - 1);
 			fib = cm->cm_fib;
+			aac_fib_header_toh(&fib->Header);
 			sc->aac_rrq_outstanding[vector_no]--;
 			if (isAif) {
 				noMoreAif = (fib->Header.XferState & AAC_FIBSTATE_NOMOREAIF) ? 1:0;
@@ -981,7 +969,7 @@ aacraid_new_intr_type1(void *arg)
 			} else {
 				if (isFastResponse) {
 					fib->Header.XferState |= AAC_FIBSTATE_DONEADAP;
-					*((u_int32_t *)(fib->data)) = ST_OK;
+					*((u_int32_t *)(fib->data)) = htole32(ST_OK);
 					cm->cm_flags |= AAC_CMD_FASTRESP;
 				}
 				aac_remove_busy(cm);
@@ -1034,16 +1022,13 @@ aac_command_thread(struct aac_softc *sc)
 	sc->aifflags = AAC_AIFFLAGS_RUNNING;
 
 	while ((sc->aifflags & AAC_AIFFLAGS_EXIT) == 0) {
-
 		retval = 0;
 		if ((sc->aifflags & AAC_AIFFLAGS_PENDING) == 0)
 			retval = msleep(sc->aifthread, &sc->aac_io_lock, PRIBIO,
 					"aacraid_aifthd", AAC_PERIODIC_INTERVAL * hz);
 
 		/*
-		 * First see if any FIBs need to be allocated.  This needs
-		 * to be called without the driver lock because contigmalloc
-		 * will grab Giant, and would result in an LOR.
+		 * First see if any FIBs need to be allocated.
 		 */
 		if ((sc->aifflags & AAC_AIFFLAGS_ALLOCFIBS) != 0) {
 			aac_alloc_commands(sc);
@@ -1280,7 +1265,6 @@ aac_free_commands(struct aac_softc *sc)
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
 
 	while ((fm = TAILQ_FIRST(&sc->aac_fibmap_tqh)) != NULL) {
-
 		TAILQ_REMOVE(&sc->aac_fibmap_tqh, fm, fm_link);
 		/*
 		 * We check against total_fibs to handle partially
@@ -1312,6 +1296,9 @@ aacraid_map_command_sg(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 	fib = cm->cm_fib;
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "nseg %d", nseg);
 	mtx_assert(&sc->aac_io_lock, MA_OWNED);
+
+	if ((sc->flags & AAC_FLAGS_SYNC_MODE) && sc->aac_sync_cm)
+		return;
 
 	/* copy into the FIB */
 	if (cm->cm_sgtable != NULL) {
@@ -1368,6 +1355,10 @@ aacraid_map_command_sg(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 				raw->flags |= RIO2_SGL_CONFORMANT;
 			}
 
+			for (i = 0; i < nseg; i++)
+				aac_sge_ieee1212_tole(sg + i);
+			aac_raw_io2_tole(raw);
+
 			/* update the FIB size for the s/g count */
 			fib->Header.Size += nseg * 
 				sizeof(struct aac_sge_ieee1212);
@@ -1375,33 +1366,37 @@ aacraid_map_command_sg(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 		} else if (fib->Header.Command == RawIo) {
 			struct aac_sg_tableraw *sg;
 			sg = (struct aac_sg_tableraw *)cm->cm_sgtable;
-			sg->SgCount = nseg;
+			sg->SgCount = htole32(nseg);
 			for (i = 0; i < nseg; i++) {
 				sg->SgEntryRaw[i].SgAddress = segs[i].ds_addr;
 				sg->SgEntryRaw[i].SgByteCount = segs[i].ds_len;
 				sg->SgEntryRaw[i].Next = 0;
 				sg->SgEntryRaw[i].Prev = 0;
 				sg->SgEntryRaw[i].Flags = 0;
+				aac_sg_entryraw_tole(&sg->SgEntryRaw[i]);
 			}
+			aac_raw_io_tole((struct aac_raw_io *)&fib->data[0]);
 			/* update the FIB size for the s/g count */
 			fib->Header.Size += nseg*sizeof(struct aac_sg_entryraw);
 		} else if ((cm->cm_sc->flags & AAC_FLAGS_SG_64BIT) == 0) {
 			struct aac_sg_table *sg;
 			sg = cm->cm_sgtable;
-			sg->SgCount = nseg;
+			sg->SgCount = htole32(nseg);
 			for (i = 0; i < nseg; i++) {
 				sg->SgEntry[i].SgAddress = segs[i].ds_addr;
 				sg->SgEntry[i].SgByteCount = segs[i].ds_len;
+				aac_sg_entry_tole(&sg->SgEntry[i]);
 			}
 			/* update the FIB size for the s/g count */
 			fib->Header.Size += nseg*sizeof(struct aac_sg_entry);
 		} else {
 			struct aac_sg_table64 *sg;
 			sg = (struct aac_sg_table64 *)cm->cm_sgtable;
-			sg->SgCount = nseg;
+			sg->SgCount = htole32(nseg);
 			for (i = 0; i < nseg; i++) {
 				sg->SgEntry64[i].SgAddress = segs[i].ds_addr;
 				sg->SgEntry64[i].SgByteCount = segs[i].ds_len;
+				aac_sg_entry64_tole(&sg->SgEntry64[i]);
 			}
 			/* update the FIB size for the s/g count */
 			fib->Header.Size += nseg*sizeof(struct aac_sg_entry64);
@@ -1430,11 +1425,16 @@ aacraid_map_command_sg(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 
 	cm->cm_flags |= AAC_CMD_MAPPED;
 
-	if (sc->flags & AAC_FLAGS_SYNC_MODE) {
+	if (cm->cm_flags & AAC_CMD_WAIT) {
+		aac_fib_header_tole(&fib->Header);
+		aacraid_sync_command(sc, AAC_MONKER_SYNCFIB,
+			cm->cm_fibphys, 0, 0, 0, NULL, NULL);
+	} else if (sc->flags & AAC_FLAGS_SYNC_MODE) {
 		u_int32_t wait = 0;
-		aacraid_sync_command(sc, AAC_MONKER_SYNCFIB, cm->cm_fibphys, 0, 0, 0, &wait, NULL);
-	} else if (cm->cm_flags & AAC_CMD_WAIT) {
-		aacraid_sync_command(sc, AAC_MONKER_SYNCFIB, cm->cm_fibphys, 0, 0, 0, NULL, NULL);
+		sc->aac_sync_cm = cm;
+		aac_fib_header_tole(&fib->Header);
+		aacraid_sync_command(sc, AAC_MONKER_SYNCFIB,
+			cm->cm_fibphys, 0, 0, 0, &wait, NULL);
 	} else {
 		int count = 10000000L;
 		while (AAC_SEND_COMMAND(sc, cm) != 0) {
@@ -1447,7 +1447,6 @@ aacraid_map_command_sg(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 		}
 	}
 }
-
 
 static int 
 aac_convert_sgraw2(struct aac_softc *sc, struct aac_raw_io2 *raw,
@@ -1484,7 +1483,6 @@ aac_convert_sgraw2(struct aac_softc *sc, struct aac_raw_io2 *raw,
 	raw->sgeNominalSize = pages * PAGE_SIZE;
 	return nseg_new;
 }
-
 
 /*
  * Unmap a command from controller-visible space.
@@ -1614,6 +1612,7 @@ aac_check_firmware(struct aac_softc *sc)
 		options = AAC_GET_MAILBOX(sc, 1);
 		atu_size = AAC_GET_MAILBOX(sc, 2);
 		sc->supported_options = options;
+		sc->doorbell_mask = AAC_GET_MAILBOX(sc, 3);
 
 		if ((options & AAC_SUPPORTED_4GB_WINDOW) != 0 &&
 		    (sc->flags & AAC_FLAGS_NO4GB) == 0)
@@ -1628,13 +1627,13 @@ aac_check_firmware(struct aac_softc *sc)
 			sc->flags |= AAC_FLAGS_SG_64BIT;
 		}
 		if (sc->aac_if.aif_send_command) {
-			if ((options & AAC_SUPPORTED_NEW_COMM_TYPE3) ||
-				(options & AAC_SUPPORTED_NEW_COMM_TYPE4))
-				sc->flags |= AAC_FLAGS_NEW_COMM | AAC_FLAGS_NEW_COMM_TYPE34;
+			if (options & AAC_SUPPORTED_NEW_COMM_TYPE2)
+				sc->flags |= AAC_FLAGS_NEW_COMM | AAC_FLAGS_NEW_COMM_TYPE2;
 			else if (options & AAC_SUPPORTED_NEW_COMM_TYPE1)
 				sc->flags |= AAC_FLAGS_NEW_COMM | AAC_FLAGS_NEW_COMM_TYPE1;
-			else if (options & AAC_SUPPORTED_NEW_COMM_TYPE2)
-				sc->flags |= AAC_FLAGS_NEW_COMM | AAC_FLAGS_NEW_COMM_TYPE2;
+			else if ((options & AAC_SUPPORTED_NEW_COMM_TYPE3) ||
+				(options & AAC_SUPPORTED_NEW_COMM_TYPE4))
+				sc->flags |= AAC_FLAGS_NEW_COMM | AAC_FLAGS_NEW_COMM_TYPE34;
 		}
 		if (options & AAC_SUPPORTED_64BIT_ARRAYSIZE)
 			sc->flags |= AAC_FLAGS_ARRAY_64BIT;
@@ -1663,9 +1662,9 @@ aac_check_firmware(struct aac_softc *sc)
 		bus_release_resource(
 			sc->aac_dev, SYS_RES_MEMORY,
 			sc->aac_regs_rid0, sc->aac_regs_res0);
-		sc->aac_regs_res0 = bus_alloc_resource(
+		sc->aac_regs_res0 = bus_alloc_resource_anywhere(
 			sc->aac_dev, SYS_RES_MEMORY, &sc->aac_regs_rid0,
-			0ul, ~0ul, atu_size, RF_ACTIVE);
+			atu_size, RF_ACTIVE);
 		if (sc->aac_regs_res0 == NULL) {
 			sc->aac_regs_res0 = bus_alloc_resource_any(
 				sc->aac_dev, SYS_RES_MEMORY,
@@ -1807,8 +1806,10 @@ aac_init(struct aac_softc *sc)
 	}
 
 	ip->MaxIoCommands = sc->aac_max_fibs;
-	ip->MaxIoSize = sc->aac_max_sectors << 9;
+	ip->MaxIoSize = AAC_MAXIO_SIZE(sc);
 	ip->MaxFibSize = sc->aac_max_fib_size;
+
+	aac_adapter_init_tole(ip);
 
 	/*
 	 * Do controller-type-specific initialisation
@@ -1845,11 +1846,33 @@ aac_define_int_mode(struct aac_softc *sc)
 	device_t dev;
 	int cap, msi_count, error = 0;
 	uint32_t val;
-	
+
 	dev = sc->aac_dev;
+
+	if (sc->flags & AAC_FLAGS_SYNC_MODE) {
+		device_printf(dev, "using line interrupts\n");
+		sc->aac_max_msix = 1;
+		sc->aac_vector_cap = sc->aac_max_fibs;
+		return;
+	}
 
 	/* max. vectors from AAC_MONKER_GETCOMMPREF */
 	if (sc->aac_max_msix == 0) {
+		if (sc->aac_hwif == AAC_HWIF_SRC) {
+			msi_count = 1;
+			if ((error = pci_alloc_msi(dev, &msi_count)) != 0) {
+				device_printf(dev, "alloc msi failed - err=%d; "
+				    "will use INTx\n", error);
+				pci_release_msi(dev);
+			} else {
+				sc->msi_tupelo = TRUE;
+			}
+		}
+		if (sc->msi_tupelo)
+			device_printf(dev, "using MSI interrupts\n");
+		else
+			device_printf(dev, "using line interrupts\n");
+
 		sc->aac_max_msix = 1;
 		sc->aac_vector_cap = sc->aac_max_fibs;
 		return;
@@ -1955,7 +1978,7 @@ aac_setup_intr(struct aac_softc *sc)
 	void *tag;
 
 	msi_count = sc->aac_max_msix;
-	rid = (sc->msi_enabled ? 1:0);
+	rid = ((sc->msi_enabled || sc->msi_tupelo)? 1:0);
 
 	for (i = 0; i < msi_count; i++, rid++) {
 		if ((res = bus_alloc_resource_any(sc->aac_dev,SYS_RES_IRQ, &rid,
@@ -1996,18 +2019,24 @@ aac_check_config(struct aac_softc *sc)
 	ccfg->CTCommand.command = CT_GET_CONFIG_STATUS;
 	ccfg->CTCommand.param[CNT_SIZE] = sizeof(struct aac_cf_status_hdr);
 
+	aac_cnt_config_tole(ccfg);
 	rval = aac_sync_fib(sc, ContainerCommand, 0, fib,
 		sizeof (struct aac_cnt_config));
+	aac_cnt_config_toh(ccfg);
+
 	cf_shdr = (struct aac_cf_status_hdr *)ccfg->CTCommand.data;
 	if (rval == 0 && ccfg->Command == ST_OK &&
 		ccfg->CTCommand.param[0] == CT_OK) {
-		if (cf_shdr->action <= CFACT_PAUSE) {
+		if (le32toh(cf_shdr->action) <= CFACT_PAUSE) {
 			bzero(ccfg, sizeof (*ccfg) - CT_PACKET_SIZE);
 			ccfg->Command = VM_ContainerConfig;
 			ccfg->CTCommand.command = CT_COMMIT_CONFIG;
 
+			aac_cnt_config_tole(ccfg);
 			rval = aac_sync_fib(sc, ContainerCommand, 0, fib,
 				sizeof (struct aac_cnt_config));
+			aac_cnt_config_toh(ccfg);
+
 			if (rval == 0 && ccfg->Command == ST_OK &&
 				ccfg->CTCommand.param[0] == CT_OK) {
 				/* successful completion */
@@ -2087,6 +2116,8 @@ static int
 aac_sync_fib(struct aac_softc *sc, u_int32_t command, u_int32_t xferstate,
 		 struct aac_fib *fib, u_int16_t datasize)
 {
+	uint32_t ReceiverFibAddress;
+
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
 	mtx_assert(&sc->aac_io_lock, MA_OWNED);
 
@@ -2105,18 +2136,22 @@ aac_sync_fib(struct aac_softc *sc, u_int32_t command, u_int32_t xferstate,
 	fib->Header.Size = sizeof(struct aac_fib_header) + datasize;
 	fib->Header.SenderSize = sizeof(struct aac_fib);
 	fib->Header.SenderFibAddress = 0;	/* Not needed */
-	fib->Header.u.ReceiverFibAddress = sc->aac_common_busaddr +
+	ReceiverFibAddress = sc->aac_common_busaddr +
 		offsetof(struct aac_common, ac_sync_fib);
+	fib->Header.u.ReceiverFibAddress = ReceiverFibAddress;
+	aac_fib_header_tole(&fib->Header);
 
 	/*
 	 * Give the FIB to the controller, wait for a response.
 	 */
 	if (aacraid_sync_command(sc, AAC_MONKER_SYNCFIB,
-		fib->Header.u.ReceiverFibAddress, 0, 0, 0, NULL, NULL)) {
+		ReceiverFibAddress, 0, 0, 0, NULL, NULL)) {
 		fwprintf(sc, HBA_FLAGS_DBG_ERROR_B, "IO error");
+		aac_fib_header_toh(&fib->Header);
 		return(EIO);
 	}
 
+	aac_fib_header_toh(&fib->Header);
 	return (0);
 }
 
@@ -2337,7 +2372,7 @@ aac_src_access_devreg(struct aac_softc *sc, int mode)
 		AAC_MEM0_SETREG4(sc, AAC_SRC_OIMR, 
 			val & (~(PMC_GLOBAL_INT_BIT2)));
 		break;
-	
+
 	default:
 		break;
 	}
@@ -2358,7 +2393,7 @@ aac_src_send_command(struct aac_softc *sc, struct aac_command *cm)
 	if (sc->msi_enabled && cm->cm_fib->Header.Command != AifRequest &&
 		sc->aac_max_msix > 1) { 
 		u_int16_t vector_no, first_choice = 0xffff;
-	
+
 		vector_no = sc->aac_fibs_pushed_no % sc->aac_max_msix;
 		do {
 			vector_no += 1;
@@ -2407,9 +2442,12 @@ aac_src_send_command(struct aac_softc *sc, struct aac_command *cm)
 		pFibX->Handle = cm->cm_fib->Header.Handle;
 		pFibX->HostAddress = cm->cm_fibphys;
 		pFibX->Size = cm->cm_fib->Header.Size;
+		aac_fib_xporthdr_tole(pFibX);
 		address = cm->cm_fibphys - sizeof(struct aac_fib_xporthdr);
 		high_addr = (u_int32_t)(address >> 32);
 	}
+
+	aac_fib_header_tole(&cm->cm_fib->Header);
 
 	if (fibsize > 31) 
 		fibsize = 31;
@@ -2468,8 +2506,8 @@ aac_describe_controller(struct aac_softc *sc)
 
 			supp_info = ((struct aac_supplement_adapter_info *)&fib->data[0]); 
 			adapter_type = (char *)supp_info->AdapterTypeText;
-			sc->aac_feature_bits = supp_info->FeatureBits;
-			sc->aac_support_opt2 = supp_info->SupportedOptions2;
+			sc->aac_feature_bits = le32toh(supp_info->FeatureBits);
+			sc->aac_support_opt2 = le32toh(supp_info->SupportedOptions2);
 		}
 	}
 	device_printf(sc->aac_dev, "%s, aacraid driver %d.%d.%d-%d\n",
@@ -2487,6 +2525,7 @@ aac_describe_controller(struct aac_softc *sc)
 
 	/* save the kernel revision structure for later use */
 	info = (struct aac_adapter_info *)&fib->data[0];
+	aac_adapter_info_toh(info);
 	sc->aac_revision = info->KernelRevision;
 
 	if (bootverbose) {
@@ -2561,10 +2600,8 @@ aac_open(struct cdev *dev, int flags, int fmt, struct thread *td)
 
 	sc = dev->si_drv1;
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
-#if __FreeBSD_version >= 702000
 	device_busy(sc->aac_dev);
 	devfs_set_cdevpriv(sc, aac_cdevpriv_dtor);
-#endif
 	return 0;
 }
 
@@ -2722,6 +2759,18 @@ aac_ioctl_event(struct aac_softc *sc, struct aac_event *event, void *arg)
 
 /*
  * Send a FIB supplied from userspace
+ *
+ * Currently, sending a FIB from userspace in BE hosts is not supported.
+ * There are several things that need to be considered in order to
+ * support this, such as:
+ * - At least the FIB data part from userspace should already be in LE,
+ *   or else the kernel would need to know all FIB types to be able to
+ *   correctly convert it to BE.
+ * - SG tables are converted to BE by aacraid_map_command_sg(). This
+ *   conversion should be supressed if the FIB comes from userspace.
+ * - aacraid_wait_command() calls functions that convert the FIB header
+ *   to LE. But if the header is already in LE, the conversion should not
+ *   be performed.
  */
 static int
 aac_ioctl_sendfib(struct aac_softc *sc, caddr_t ufib)
@@ -2851,14 +2900,14 @@ aac_ioctl_send_raw_srb(struct aac_softc *sc, caddr_t arg)
 
 	fib = cm->cm_fib;
 	srbcmd = (struct aac_srb *)fib->data;
-	if ((error = copyin((void *)&user_srb->data_len, &fibsize, 
-		sizeof (u_int32_t)) != 0)) 
+	if ((error = copyin((void *)&user_srb->data_len, &fibsize,
+	    sizeof (u_int32_t))) != 0)
 		goto out;
 	if (fibsize > (sc->aac_max_fib_size-sizeof(struct aac_fib_header))) {
 		error = EINVAL;
 		goto out;
 	}
-	if ((error = copyin((void *)user_srb, srbcmd, fibsize) != 0)) 
+	if ((error = copyin((void *)user_srb, srbcmd, fibsize)) != 0)
 		goto out;
 
 	srbcmd->function = 0;		/* SRBF_ExecuteScsi */
@@ -2873,22 +2922,29 @@ aac_ioctl_send_raw_srb(struct aac_softc *sc, caddr_t arg)
 	if (fibsize == (sizeof(struct aac_srb) + 
 		srbcmd->sg_map.SgCount * sizeof(struct aac_sg_entry))) {
 		struct aac_sg_entry *sgp = srbcmd->sg_map.SgEntry;
-		srb_sg_bytecount = sgp->SgByteCount;
-		srb_sg_address = (u_int64_t)sgp->SgAddress;
+		struct aac_sg_entry sg;
+
+		if ((error = copyin(sgp, &sg, sizeof(sg))) != 0)
+			goto out;
+
+		srb_sg_bytecount = sg.SgByteCount;
+		srb_sg_address = (u_int64_t)sg.SgAddress;
 	} else if (fibsize == (sizeof(struct aac_srb) + 
 		srbcmd->sg_map.SgCount * sizeof(struct aac_sg_entry64))) {
 #ifdef __LP64__
 		struct aac_sg_entry64 *sgp = 
 			(struct aac_sg_entry64 *)srbcmd->sg_map.SgEntry;
-		srb_sg_bytecount = sgp->SgByteCount;
-		srb_sg_address = sgp->SgAddress;
-		if (srb_sg_address > 0xffffffffull && 
-			!(sc->flags & AAC_FLAGS_SG_64BIT))
-#endif	
-		{
-			error = EINVAL;
+		struct aac_sg_entry64 sg;
+
+		if ((error = copyin(sgp, &sg, sizeof(sg))) != 0)
 			goto out;
-		}
+
+		srb_sg_bytecount = sg.SgByteCount;
+		srb_sg_address = sg.SgAddress;
+#else
+		error = EINVAL;
+		goto out;
+#endif
 	} else {
 		error = EINVAL;
 		goto out;
@@ -2956,6 +3012,8 @@ aac_ioctl_send_raw_srb(struct aac_softc *sc, caddr_t arg)
 		ScsiPortCommandU64 : ScsiPortCommand;
 	cm->cm_sgtable = (struct aac_sg_table *)&srbcmd->sg_map;
 
+	aac_srb_tole(srbcmd);
+
 	/* send command */
 	if (transfer_data) {
 		bus_dmamap_load(cm->cm_passthr_dmat,
@@ -2973,7 +3031,7 @@ aac_ioctl_send_raw_srb(struct aac_softc *sc, caddr_t arg)
 	mtx_unlock(&sc->aac_io_lock);
 
 	/* copy data */
-	if (transfer_data && (srbcmd->flags & AAC_SRB_FLAGS_DATA_IN)) {
+	if (transfer_data && (le32toh(srbcmd->flags) & AAC_SRB_FLAGS_DATA_IN)) {
 		if ((error = copyout(cm->cm_data,
 			(void *)(uintptr_t)srb_sg_address,
 			cm->cm_datalen)) != 0)
@@ -2984,6 +3042,7 @@ aac_ioctl_send_raw_srb(struct aac_softc *sc, caddr_t arg)
 	}
 
 	/* status */
+	aac_srb_response_toh((struct aac_srb_response *)fib->data);
 	error = copyout(fib->data, user_reply, sizeof(struct aac_srb_response));
 
 out:
@@ -3034,13 +3093,11 @@ aac_request_aif(struct aac_softc *sc)
 	/* set AIF marker */
 	fib->Header.Handle = 0x00800000;
 	fib->Header.Command = AifRequest;
-	((struct aac_aif_command *)fib->data)->command = AifReqEvent;
+	((struct aac_aif_command *)fib->data)->command = htole32(AifReqEvent);
 
 	aacraid_map_command_sg(cm, NULL, 0, 0);
 }
 
-
-#if __FreeBSD_version >= 702000
 /*
  * cdevpriv interface private destructor.
  */
@@ -3051,21 +3108,8 @@ aac_cdevpriv_dtor(void *arg)
 
 	sc = arg;
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
-	mtx_lock(&Giant);
 	device_unbusy(sc->aac_dev);
-	mtx_unlock(&Giant);
 }
-#else
-static int
-aac_close(struct cdev *dev, int flags, int fmt, struct thread *td)
-{
-	struct aac_softc *sc;
-
-	sc = dev->si_drv1;
-	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
-	return 0;
-}
-#endif
 
 /*
  * Handle an AIF sent to us by the controller; queue it for later reference.
@@ -3089,9 +3133,9 @@ aac_handle_aif(struct aac_softc *sc, struct aac_fib *fib)
 	aacraid_print_aif(sc, aif);
 
 	/* Is it an event that we should care about? */
-	switch (aif->command) {
+	switch (le32toh(aif->command)) {
 	case AifCmdEventNotify:
-		switch (aif->data.EN.type) {
+		switch (le32toh(aif->data.EN.type)) {
 		case AifEnAddContainer:
 		case AifEnDeleteContainer:
 			/*
@@ -3183,10 +3227,10 @@ aac_handle_aif(struct aac_softc *sc, struct aac_fib *fib)
 			break;
 
 		case AifEnEnclosureManagement:
-			switch (aif->data.EN.data.EEE.eventType) {
+			switch (le32toh(aif->data.EN.data.EEE.eventType)) {
 			case AIF_EM_DRIVE_INSERTION:
 			case AIF_EM_DRIVE_REMOVAL:
-				channel = aif->data.EN.data.EEE.unitID;
+				channel = le32toh(aif->data.EN.data.EEE.unitID);
 				if (sc->cam_rescan_cb != NULL)
 					sc->cam_rescan_cb(sc,
 					    ((channel>>24) & 0xF) + 1,
@@ -3198,7 +3242,7 @@ aac_handle_aif(struct aac_softc *sc, struct aac_fib *fib)
 		case AifEnAddJBOD:
 		case AifEnDeleteJBOD:
 		case AifRawDeviceRemove:
-			channel = aif->data.EN.data.ECE.container;
+			channel = le32toh(aif->data.EN.data.ECE.container);
 			if (sc->cam_rescan_cb != NULL)
 				sc->cam_rescan_cb(sc, ((channel>>24) & 0xF) + 1,
 				    AAC_CAM_TARGET_WILDCARD);
@@ -3218,6 +3262,8 @@ aac_handle_aif(struct aac_softc *sc, struct aac_fib *fib)
 	if (next == 0)
 		sc->aifq_filled = 1;
 	bcopy(fib, &sc->aac_aifq[current], sizeof(struct aac_fib));
+	/* Make aifq's FIB header and data LE */
+	aac_fib_header_tole(&sc->aac_aifq[current].Header);
 	/* modify AIF contexts */
 	if (sc->aifq_filled) {
 		for (ctx = sc->fibctx; ctx; ctx = ctx->next) {
@@ -3370,7 +3416,19 @@ aac_getnext_aif(struct aac_softc *sc, caddr_t arg)
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
 
 	mtx_lock(&sc->aac_io_lock);
-	if ((error = copyin(arg, &agf, sizeof(agf))) == 0) {
+#ifdef COMPAT_FREEBSD32
+	if (SV_CURPROC_FLAG(SV_ILP32)) {
+		struct get_adapter_fib_ioctl32 agf32;
+		error = copyin(arg, &agf32, sizeof(agf32));
+		if (error == 0) {
+			agf.AdapterFibContext = agf32.AdapterFibContext;
+			agf.Wait = agf32.Wait;
+			agf.AifFib = (caddr_t)(uintptr_t)agf32.AifFib;
+		}
+	} else
+#endif
+		error = copyin(arg, &agf, sizeof(agf));
+	if (error == 0) {
 		for (ctx = sc->fibctx; ctx; ctx = ctx->next) {
 			if (agf.AdapterFibContext == ctx->unique)
 				break;
@@ -3550,8 +3608,8 @@ aac_container_bus(struct aac_softc *sc)
 		device_printf(sc->aac_dev,
 	    	"No memory to add container bus\n");
 		panic("Out of memory?!");
-	};
-	child = device_add_child(sc->aac_dev, "aacraidp", -1);
+	}
+	child = device_add_child(sc->aac_dev, "aacraidp", DEVICE_UNIT_ANY);
 	if (child == NULL) {
 		device_printf(sc->aac_dev,
 	    	"device_add_child failed for container bus\n");
@@ -3574,7 +3632,7 @@ aac_container_bus(struct aac_softc *sc)
 	device_set_desc(child, aac_describe_code(aac_container_types,
 			mir->MntTable[0].VolType));
 	*/
-	bus_generic_attach(sc->aac_dev);
+	bus_attach_children(sc->aac_dev);
 }
 
 static void
@@ -3599,6 +3657,7 @@ aac_get_bus_info(struct aac_softc *sc)
 	c_cmd->cmd = CT_GET_SCSI_METHOD;
 	c_cmd->param = 0;
 
+	aac_ctcfg_tole(c_cmd);
 	error = aac_sync_fib(sc, ContainerCommand, 0, fib,
 	    sizeof(struct aac_ctcfg));
 	if (error) {
@@ -3610,6 +3669,7 @@ aac_get_bus_info(struct aac_softc *sc)
 	}
 
 	c_resp = (struct aac_ctcfg_resp *)&fib->data[0];
+	aac_ctcfg_resp_toh(c_resp);
 	if (c_resp->Status != ST_OK) {
 		device_printf(sc->aac_dev, "VM_ContainerConfig returned 0x%x\n",
 		    c_resp->Status);
@@ -3629,6 +3689,7 @@ aac_get_bus_info(struct aac_softc *sc)
 	vmi->ObjId = 0;
 	vmi->IoctlCmd = GetBusInfo;
 
+	aac_vmioctl_tole(vmi);
 	error = aac_sync_fib(sc, ContainerCommand, 0, fib,
 	    sizeof(struct aac_vmi_businf_resp));
 	if (error) {
@@ -3640,6 +3701,7 @@ aac_get_bus_info(struct aac_softc *sc)
 	}
 
 	vmi_resp = (struct aac_vmi_businf_resp *)&fib->data[0];
+	aac_vmi_businf_resp_toh(vmi_resp);
 	if (vmi_resp->Status != ST_OK) {
 		device_printf(sc->aac_dev, "VM_Ioctl returned %d\n",
 		    vmi_resp->Status);
@@ -3662,9 +3724,9 @@ aac_get_bus_info(struct aac_softc *sc)
 			device_printf(sc->aac_dev,
 			    "No memory to add passthrough bus %d\n", i);
 			break;
-		};
+		}
 
-		child = device_add_child(sc->aac_dev, "aacraidp", -1);
+		child = device_add_child(sc->aac_dev, "aacraidp", DEVICE_UNIT_ANY);
 		if (child == NULL) {
 			device_printf(sc->aac_dev,
 			    "device_add_child failed for passthrough bus %d\n",
@@ -3676,7 +3738,7 @@ aac_get_bus_info(struct aac_softc *sc)
 		caminf->TargetsPerBus = businfo.TargetsPerBus;
 		caminf->BusNumber = i+1;
 		caminf->BusType = PASSTHROUGH_BUS;
-		caminf->InitiatorBusId = businfo.InitiatorBusId[i];
+		caminf->InitiatorBusId = -1;
 		caminf->aac_sc = sc;
 		caminf->sim_dev = child;
 		caminf->aac_cam = NULL;
@@ -3720,7 +3782,7 @@ aac_reset_adapter(struct aac_softc *sc)
 	struct aac_fib *fib;
 	struct aac_pause_command *pc;
 	u_int32_t status, reset_mask, waitCount, max_msix_orig;
-	int msi_enabled_orig;
+	int ret, msi_enabled_orig;
 
 	fwprintf(sc, HBA_FLAGS_DBG_FUNCTION_ENTRY_B, "");
 	mtx_assert(&sc->aac_io_lock, MA_OWNED);
@@ -3779,50 +3841,62 @@ aac_reset_adapter(struct aac_softc *sc)
 		AAC_MEM0_SETREG4(sc, AAC_IRCSR, AAC_IRCSR_CORES_RST);
 
 		/* We need to wait for 5 seconds before accessing the MU again
-		 * 10000 * 100us = 1000,000us = 1000ms = 1s  
+		 * 10000 * 100us = 1000,000us = 1000ms = 1s
 		 */
 		waitCount = 5 * 10000;
 		while (waitCount) {
 			DELAY(100);			/* delay 100 microseconds */
 			waitCount--;
 		}
-	} else if ((aacraid_sync_command(sc, 
-		AAC_IOP_RESET_ALWAYS, 0, 0, 0, 0, &status, &reset_mask)) != 0) {
-		/* call IOP_RESET for older firmware */
-		if ((aacraid_sync_command(sc,
-			AAC_IOP_RESET, 0, 0, 0, 0, &status, NULL)) != 0) {
+	} else {
+		ret = aacraid_sync_command(sc, AAC_IOP_RESET_ALWAYS,
+			0, 0, 0, 0, &status, &reset_mask);
+		if (ret && !sc->doorbell_mask) {
+			/* call IOP_RESET for older firmware */
+			if ((aacraid_sync_command(sc, AAC_IOP_RESET, 0,0,0,0,
+			    &status, NULL)) != 0) {
+				if (status == AAC_SRB_STS_INVALID_REQUEST) {
+					device_printf(sc->aac_dev,
+					    "IOP_RESET not supported\n");
+				} else {
+					/* probably timeout */
+					device_printf(sc->aac_dev,
+					    "IOP_RESET failed\n");
+				}
 
-			if (status == AAC_SRB_STS_INVALID_REQUEST)
-				device_printf(sc->aac_dev, "IOP_RESET not supported\n");
-			else
-				/* probably timeout */
-				device_printf(sc->aac_dev, "IOP_RESET failed\n");
+				/* unwind aac_shutdown() */
+				aac_alloc_sync_fib(sc, &fib);
+				pc = (struct aac_pause_command *)&fib->data[0];
+				pc->Command = VM_ContainerConfig;
+				pc->Type = CT_PAUSE_IO;
+				pc->Timeout = 1;
+				pc->Min = 1;
+				pc->NoRescan = 1;
 
-			/* unwind aac_shutdown() */
-			aac_alloc_sync_fib(sc, &fib);
-			pc = (struct aac_pause_command *)&fib->data[0];
-			pc->Command = VM_ContainerConfig;
-			pc->Type = CT_PAUSE_IO;
-			pc->Timeout = 1;
-			pc->Min = 1;
-			pc->NoRescan = 1;
+				aac_pause_command_tole(pc);
+				(void) aac_sync_fib(sc, ContainerCommand, 0,
+				    fib, sizeof (struct aac_pause_command));
+				aac_release_sync_fib(sc);
 
-			(void) aac_sync_fib(sc, ContainerCommand, 0, fib,
-				sizeof (struct aac_pause_command));
-			aac_release_sync_fib(sc);
-
-			goto finish;
+				goto finish;
+			}
+		} else if (sc->doorbell_mask) {
+			ret = 0;
+			reset_mask = sc->doorbell_mask;
 		}
-	} else if (sc->aac_support_opt2 & AAC_SUPPORTED_DOORBELL_RESET) {
-		AAC_MEM0_SETREG4(sc, AAC_SRC_IDBR, reset_mask);
-		/* 
-		 * We need to wait for 5 seconds before accessing the doorbell
-		 * again, 10000 * 100us = 1000,000us = 1000ms = 1s  
-		 */
-		waitCount = 5 * 10000;
-		while (waitCount) {
-			DELAY(100);		/* delay 100 microseconds */
-			waitCount--;
+		if (!ret &&
+		    (sc->aac_support_opt2 & AAC_SUPPORTED_DOORBELL_RESET)) {
+			AAC_MEM0_SETREG4(sc, AAC_SRC_IDBR, reset_mask);
+			/*
+			 * We need to wait for 5 seconds before accessing the
+			 * doorbell again;
+			 * 10000 * 100us = 1000,000us = 1000ms = 1s
+			 */
+			waitCount = 5 * 10000;
+			while (waitCount) {
+				DELAY(100);	/* delay 100 microseconds */
+				waitCount--;
+			}
 		}
 	}
 

@@ -1,7 +1,5 @@
-# $FreeBSD$
-
 PROG=	tabs
-DPADD=	${LIBTERMCAP}
-LDADD=	-ltermcap
+
+LIBADD=	tinfow
 
 .include <bsd.prog.mk>

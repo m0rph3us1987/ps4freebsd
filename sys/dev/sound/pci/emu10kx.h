@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Cameron Grant <gandalf@vilnya.demon.co.uk>
  * Copyright (c) 2003-2006 Yuriy Tsibizov <yuriy.tsibizov@gfk.ru>
  * All rights reserved.
@@ -23,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef EMU10KX_H
@@ -45,12 +45,10 @@
 #define	EMU_MAX_BUFSZ	EMUPAGESIZE*16
 #define	EMU_MAXPAGES	8192
 
-
-#define	EMU_VAR_FUNC		0
-#define	EMU_VAR_ROUTE		1
-#define	EMU_VAR_ISEMU10K1 	2
-#define	EMU_VAR_MCH_DISABLED 	3
-#define	EMU_VAR_MCH_REC 	4
+#define	EMU_VAR_ROUTE		0
+#define	EMU_VAR_ISEMU10K1 	1
+#define	EMU_VAR_MCH_DISABLED 	2
+#define	EMU_VAR_MCH_REC 	3
 
 #define EMU_A_IOCFG_DISABLE_ANALOG	0x0040	/* = 'enable' for Audigy2 */
 #define EMU_A_IOCFG_GPOUT2	0x0001

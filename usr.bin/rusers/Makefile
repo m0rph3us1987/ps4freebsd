@@ -1,8 +1,6 @@
-# $FreeBSD$
+PACKAGE= rcmds
+PROG=	rusers
 
-PROG = rusers
-
-DPADD=	${LIBRPCSVC}
-LDADD=	-lrpcsvc
+LIBADD=	rpcsvc
 
 .include <bsd.prog.mk>

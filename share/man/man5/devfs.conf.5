@@ -22,9 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd November 1, 2015
+.Dd May 25, 2019
 .Dt DEVFS.CONF 5
 .Os
 .Sh NAME
@@ -56,7 +54,7 @@ The action to take for the device.
 The action names are only significant to the first unique character.
 .It Ar devname
 The name of the device created by
-.Xr devfs 5 .
+.Xr devfs 4 .
 .It Ar arg
 The argument of the
 .Ar action .
@@ -70,7 +68,7 @@ This action creates a symbolic link named
 that points to
 .Ar devname ,
 the name of the device created by
-.Xr devfs 5 .
+.Xr devfs 4 .
 .It Ic own
 This action changes the ownership of
 .Ar devname .
@@ -98,20 +96,9 @@ as explained in
 .Sh EXAMPLES
 To create a
 .Pa /dev/cdrom
-link that points to the first
-.Xr SCSI 4
-or
-.Xr atapicam 4
-CD-ROM,
+link that points to the first CD-ROM,
 the following may be added to
 .Nm :
-.Bd -literal -offset indent
-link	cd0	cdrom
-.Ed
-.Pp
-Similarly, to link
-.Pa /dev/cdrom
-to the first SCSI CD-ROM device, the following action may be used:
 .Bd -literal -offset indent
 link	cd0	cdrom
 .Ed
@@ -131,10 +118,10 @@ perm	cd0	0660
 .Ed
 .Sh SEE ALSO
 .Xr chmod 1 ,
+.Xr devfs 4 ,
 .Xr devd.conf 5 ,
-.Xr devfs 5 ,
 .Xr devfs.rules 5 ,
 .Xr chown 8
 .Sh AUTHORS
 This manual page was written by
-.An "Roland Smith" Aq rsmith@xs4all.nl .
+.An Roland Smith Aq Mt rsmith@xs4all.nl .

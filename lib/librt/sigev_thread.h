@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005 David Xu <davidxu@freebsd.org>
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  *
  */
 
@@ -66,8 +66,6 @@ struct sigev_thread {
 #define	SNF_WORKING		0x01
 #define	SNF_REMOVED		0x02
 #define	SNF_SYNC		0x04
-
-#define	SIGSERVICE		(SIGTHR+1)
 
 int	__sigev_check_init();
 struct sigev_node *__sigev_alloc(int, const struct sigevent *,

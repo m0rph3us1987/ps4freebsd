@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,23 +25,20 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)dmesg.8	8.1 (Berkeley) 6/5/93
-.\" $FreeBSD$
-.\"
-.Dd June 5, 1993
+.Dd March 7, 2026
 .Dt DMESG 8
 .Os
 .Sh NAME
 .Nm dmesg
-.Nd "display the system message buffer"
+.Nd display the kernel message buffer
 .Sh SYNOPSIS
 .Nm
-.Op Fl a
+.Op Fl ac
 .Op Fl M Ar core Op Fl N Ar system
 .Sh DESCRIPTION
 The
 .Nm
-utility displays the contents of the system message buffer.
+utility displays the contents of the kernel message buffer.
 If the
 .Fl M
 option is not specified, the buffer is read from the currently running kernel
@@ -59,6 +56,8 @@ Show all data in the message buffer.
 This includes any syslog records and
 .Pa /dev/console
 output.
+.It Fl c
+Clear the kernel buffer after printing.
 .It Fl M
 Extract values associated with the name list from the specified core.
 .It Fl N
@@ -67,6 +66,23 @@ If
 is also specified,
 extract the name list from the specified system instead of the default,
 which is the kernel image the system has booted from.
+.El
+.Sh SYSCTL VARIABLES
+The following
+.Xr sysctl 8
+variables control how the kernel timestamps entries in the message buffer:
+The default value is shown next to each variable.
+.Bl -tag -width indent
+.It Va kern.msgbuf_show_timestamp : No 0
+If set to 0, no timestamps are added.
+If set to 1, then a 1-second granularity timestamp will be added to most lines
+in the message buffer.
+If set to 2, then a microsecond granularity timestamp will be added.
+This may also be set as a boot
+.Xr loader 8
+tunable.
+The timestamps are placed at the start of most lines that the kernel generates.
+Some multi-line messages will have only the first line tagged with a timestamp.
 .El
 .Sh FILES
 .Bl -tag -width ".Pa /var/run/dmesg.boot" -compact
@@ -82,4 +98,4 @@ at startup time
 The
 .Nm
 utility appeared in
-.Bx 4.0 .
+.Bx 3 .

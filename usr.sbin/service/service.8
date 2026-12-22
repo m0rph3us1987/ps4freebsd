@@ -22,9 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd December 11, 2012
+.Dd August 2, 2025
 .Dt SERVICE 8
 .Os
 .Sh NAME
@@ -32,15 +30,26 @@
 .Nd "control (start/stop/etc.) or list system services"
 .Sh SYNOPSIS
 .Nm
+.Op Fl j Ar jail
 .Fl e
 .Nm
+.Op Fl j Ar jail
+.Op Fl q
 .Fl R
 .Nm
+.Op Fl j Ar jail
 .Op Fl v
-.Fl l | r
+.Fl l
 .Nm
+.Op Fl j Ar jail
 .Op Fl v
-.Ar <rc.d script> start|stop|etc.
+.Fl r
+.Nm
+.Op Fl j Ar jail
+.Op Fl dqv
+.Op Fl E Ar var=value
+.Ar script
+.Op Ar command
 .Sh DESCRIPTION
 The
 .Nm
@@ -48,12 +57,32 @@ command is an easy interface to the rc.d system.
 Its primary purpose is to start and stop services provided
 by the rc.d scripts.
 When used for this purpose it will set the same restricted
-environment that is in use at boot time (see below).
+environment that is in use at boot time
+.Po
+see
+.Sx ENVIRONMENT
+.Pc .
 It can also be used to list
 the scripts using various criteria.
 .Pp
+The set of permissible values for
+.Ar command
+depends on the particular rc.d script being invoked.
+For a list of standard commands which are supported by most rc.d
+scripts, see
+.Xr rc 8 .
+.Pp
 The options are as follows:
 .Bl -tag -width F1
+.It Fl d
+Enable debugging.
+.It Fl E Ar var=value
+Set the environment variable
+.Ar var
+to the specified
+.Ar value
+before starting the script.
+This option can be used multiple times.
 .It Fl e
 List services that are enabled.
 The list of scripts to check is compiled using
@@ -64,8 +93,11 @@ then that list of scripts is checked for an
 .Qq rcvar
 assignment.
 If present the script is checked to see if it is enabled.
-.It Fl R
-Restart all enabled local services.
+.It Fl j Ar jail
+Perform the given actions under the named jail.
+The
+.Ar jail
+argument can be either a jail ID or a jail name.
 .It Fl l
 List all files in
 .Pa /etc/rc.d
@@ -76,6 +108,11 @@ this is usually
 .Pa /usr/local/etc/rc.d .
 All files will be listed whether they are an actual
 rc.d script or not.
+.It Fl q
+Be quiet, redirecting output to
+.Pa /dev/null .
+.It Fl R
+Restart all enabled local services.
 .It Fl r
 Generate the
 .Xr rcorder 8
@@ -83,7 +120,7 @@ as in
 .Fl e
 above, but list all of the files, not just what is enabled.
 .It Fl v
-Be slightly more verbose
+Be slightly more verbose.
 .El
 .Sh ENVIRONMENT
 When used to run rc.d scripts the
@@ -99,31 +136,80 @@ to
 which is how they are set in
 .Pa /etc/rc
 at boot time.
+If the
+.Fl E
+option is used, the corresponding variable is set accordingly.
 .Sh EXIT STATUS
 .Ex -std
 .Sh EXAMPLES
-The following are examples of typical usage of the
-.Nm
-command:
+These are some examples of the most common service commands.
+For a full list of commands available in most rc.d scripts, see
+.Xr rc 8 .
 .Pp
-.Dl "service named status"
-.Dl "service -rv"
+Enable a service, then start it:
+.Bd -literal -offset indent
+service sshd enable
+service sshd start
+.Ed
 .Pp
-The following programmable completion entry can be use in
-.Xr bash 1
+Stop a service, then disable it:
+.Bd -literal -offset indent
+service sshd stop
+service sshd disable
+.Ed
+.Pp
+Start a service which is not enabled:
+.Bd -literal -offset indent
+service sshd onestart
+.Ed
+.Pp
+Report the status of a service:
+.Bd -literal -offset indent
+service named status
+.Ed
+.Pp
+Restart a service running in a jail:
+.Bd -literal -offset indent
+service -j dns named restart
+.Ed
+.Pp
+Start a service with a specific environment variable set:
+.Bd -literal -offset indent
+service -E LC_ALL=C.UTF-8 named start
+.Ed
+.Pp
+Report a verbose listing of all available services:
+.Bd -literal -offset indent
+service -rv
+.Ed
+.Pp
+The following programmable completion entry can be used in
+.Xr csh 1
+for the names and common commands of the rc.d scripts:
+.Bd -literal -offset indent
+complete service 'c/-/(e l r v)/' 'p/1/`service -l`/' \e
+		 'n/*/(start stop reload restart \e
+		 status rcvar onestart onestop)/'
+.Ed
+.Pp
+The following programmable completion entry can be used in
+.Xr bash 1 Pq Pa ports/shells/bash
 for the names of the rc.d scripts:
-.Dl "_service () {"
-.Dl "	local cur"
-.Dl "	cur=${COMP_WORDS[COMP_CWORD]}"
-.Dl "	COMPREPLY=( $( compgen -W '$( service -l )' -- $cur ) )"
-.Dl "	return 0"
-.Dl "}"
-.Dl "complete -F _service service"
+.Bd -literal -offset indent
+_service () {
+	local cur
+	cur=${COMP_WORDS[COMP_CWORD]}
+	COMPREPLY=( $( compgen -W '$( service -l )' -- $cur ) )
+	return 0
+}
+complete -F _service service
+.Ed
 .Sh SEE ALSO
 .Xr bash 1 Pq Pa ports/shells/bash ,
 .Xr rc.conf 5 ,
 .Xr rc 8 ,
-.Xr rcorder 8
+.Xr rcorder 8 ,
+.Xr sysrc 8
 .Sh HISTORY
 The
 .Nm
@@ -132,4 +218,4 @@ utility first appeared in
 .Sh AUTHORS
 This
 manual page was written by
-.An Douglas Barton <dougb@FreeBSD.org> .
+.An Douglas Barton Aq Mt dougb@FreeBSD.org .

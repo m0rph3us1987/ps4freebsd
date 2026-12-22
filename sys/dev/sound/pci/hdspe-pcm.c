@@ -1,5 +1,8 @@
 /*-
- * Copyright (c) 2012 Ruslan Bukin <br@bsdpad.com>
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2012-2021 Ruslan Bukin <br@bsdpad.com>
+ * Copyright (c) 2023-2024 Florian Walpen <dev@submerge.ch>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -31,14 +34,13 @@
 
 #include <dev/sound/pcm/sound.h>
 #include <dev/sound/pci/hdspe.h>
-#include <dev/sound/chip.h>
 
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 
 #include <mixer_if.h>
 
-SND_DECLARE_FILE("$FreeBSD$");
+#define HDSPE_MATRIX_MAX	8
 
 struct hdspe_latency {
 	uint32_t n;
@@ -78,15 +80,166 @@ static struct hdspe_rate rate_map[] = {
 	{ 0, 0 },
 };
 
+static uint32_t
+hdspe_channel_play_ports(struct hdspe_channel *hc)
+{
+	return (hc->ports & (HDSPE_CHAN_AIO_ALL | HDSPE_CHAN_RAY_ALL));
+}
+
+static uint32_t
+hdspe_channel_rec_ports(struct hdspe_channel *hc)
+{
+	return (hc->ports & (HDSPE_CHAN_AIO_ALL_REC | HDSPE_CHAN_RAY_ALL));
+}
+
+static unsigned int
+hdspe_adat_width(uint32_t speed)
+{
+	if (speed > 96000)
+		return (2);
+	if (speed > 48000)
+		return (4);
+	return (8);
+}
+
+static uint32_t
+hdspe_port_first(uint32_t ports)
+{
+	return (ports & (~(ports - 1)));	/* Extract first bit set. */
+}
+
+static uint32_t
+hdspe_port_first_row(uint32_t ports)
+{
+	uint32_t ends;
+
+	/* Restrict ports to one set with contiguous slots. */
+	if (ports & HDSPE_CHAN_AIO_ALL)
+		ports &= HDSPE_CHAN_AIO_ALL;	/* All AIO slots. */
+	else if (ports & HDSPE_CHAN_RAY_ALL)
+		ports &= HDSPE_CHAN_RAY_ALL;	/* All RayDAT slots. */
+
+	/* Ends of port rows are followed by a port which is not in the set. */
+	ends = ports & (~(ports >> 1));
+	/* First row of contiguous ports ends in the first row end. */
+	return (ports & (ends ^ (ends - 1)));
+}
+
+static unsigned int
+hdspe_channel_count(uint32_t ports, uint32_t adat_width)
+{
+	unsigned int count = 0;
+
+	if (ports & HDSPE_CHAN_AIO_ALL) {
+		/* AIO ports. */
+		if (ports & HDSPE_CHAN_AIO_LINE)
+			count += 2;
+		if (ports & HDSPE_CHAN_AIO_EXT)
+			count += 4;
+		if (ports & HDSPE_CHAN_AIO_PHONE)
+			count += 2;
+		if (ports & HDSPE_CHAN_AIO_AES)
+			count += 2;
+		if (ports & HDSPE_CHAN_AIO_SPDIF)
+			count += 2;
+		if (ports & HDSPE_CHAN_AIO_ADAT)
+			count += adat_width;
+	} else if (ports & HDSPE_CHAN_RAY_ALL) {
+		/* RayDAT ports. */
+		if (ports & HDSPE_CHAN_RAY_AES)
+			count += 2;
+		if (ports & HDSPE_CHAN_RAY_SPDIF)
+			count += 2;
+		if (ports & HDSPE_CHAN_RAY_ADAT1)
+			count += adat_width;
+		if (ports & HDSPE_CHAN_RAY_ADAT2)
+			count += adat_width;
+		if (ports & HDSPE_CHAN_RAY_ADAT3)
+			count += adat_width;
+		if (ports & HDSPE_CHAN_RAY_ADAT4)
+			count += adat_width;
+	}
+
+	return (count);
+}
+
+static unsigned int
+hdspe_channel_offset(uint32_t subset, uint32_t ports, unsigned int adat_width)
+{
+	uint32_t preceding;
+
+	/* Make sure we have a subset of ports. */
+	subset &= ports;
+	/* Include all ports preceding the first one of the subset. */
+	preceding = ports & (~subset & (subset - 1));
+
+	if (preceding & HDSPE_CHAN_AIO_ALL)
+		preceding &= HDSPE_CHAN_AIO_ALL;	/* Contiguous AIO slots. */
+	else if (preceding & HDSPE_CHAN_RAY_ALL)
+		preceding &= HDSPE_CHAN_RAY_ALL;	/* Contiguous RayDAT slots. */
+
+	return (hdspe_channel_count(preceding, adat_width));
+}
+
+static unsigned int
+hdspe_port_slot_offset(uint32_t port, unsigned int adat_width)
+{
+	/* Exctract the first port (lowest bit) if set of ports. */
+	switch (hdspe_port_first(port)) {
+	/* AIO ports */
+	case HDSPE_CHAN_AIO_LINE:
+		return (0);
+	case HDSPE_CHAN_AIO_EXT:
+		return (2);
+	case HDSPE_CHAN_AIO_PHONE:
+		return (6);
+	case HDSPE_CHAN_AIO_AES:
+		return (8);
+	case HDSPE_CHAN_AIO_SPDIF:
+		return (10);
+	case HDSPE_CHAN_AIO_ADAT:
+		return (12);
+
+	/* RayDAT ports */
+	case HDSPE_CHAN_RAY_AES:
+		return (0);
+	case HDSPE_CHAN_RAY_SPDIF:
+		return (2);
+	case HDSPE_CHAN_RAY_ADAT1:
+		return (4);
+	case HDSPE_CHAN_RAY_ADAT2:
+		return (4 + adat_width);
+	case HDSPE_CHAN_RAY_ADAT3:
+		return (4 + 2 * adat_width);
+	case HDSPE_CHAN_RAY_ADAT4:
+		return (4 + 3 * adat_width);
+	default:
+		return (0);
+	}
+}
+
+static unsigned int
+hdspe_port_slot_width(uint32_t ports, unsigned int adat_width)
+{
+	uint32_t row;
+
+	/* Count number of contiguous slots from the first physical port. */
+	row = hdspe_port_first_row(ports);
+	return (hdspe_channel_count(row, adat_width));
+}
 
 static int
 hdspe_hw_mixer(struct sc_chinfo *ch, unsigned int dst,
     unsigned int src, unsigned short data)
 {
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
-	int offs = 0;
+	struct sc_pcminfo *scp;
+	struct sc_info *sc;
+	int offs;
 
+	scp = ch->parent;
+	sc = scp->sc;
+
+	offs = 0;
 	if (ch->dir == PCMDIR_PLAY)
 		offs = 64;
 
@@ -94,58 +247,85 @@ hdspe_hw_mixer(struct sc_chinfo *ch, unsigned int dst,
 	    ((offs + src + 128 * dst) * sizeof(uint32_t)),
 	    data & 0xFFFF);
 
-	return 0;
+	return (0);
 };
 
 static int
 hdspechan_setgain(struct sc_chinfo *ch)
 {
+	struct sc_info *sc;
+	uint32_t port, ports;
+	unsigned int slot, end_slot;
+	unsigned short volume;
 
-	hdspe_hw_mixer(ch, ch->lslot, ch->lslot,
-	    ch->lvol * HDSPE_MAX_GAIN / 100);
-	hdspe_hw_mixer(ch, ch->rslot, ch->rslot,
-	    ch->rvol * HDSPE_MAX_GAIN / 100);
+	sc = ch->parent->sc;
 
-	return 0;
+	/* Iterate through all physical ports of the channel. */
+	ports = ch->ports;
+	port = hdspe_port_first(ports);
+	while (port != 0) {
+		/* Get slot range of the physical port. */
+		slot =
+		    hdspe_port_slot_offset(port, hdspe_adat_width(sc->speed));
+		end_slot = slot +
+		    hdspe_port_slot_width(port, hdspe_adat_width(sc->speed));
+
+		/* Treat first slot as left channel. */
+		volume = ch->lvol * HDSPE_MAX_GAIN / 100;
+		for (; slot < end_slot; slot++) {
+			hdspe_hw_mixer(ch, slot, slot, volume);
+			/* Subsequent slots all get the right channel volume. */
+			volume = ch->rvol * HDSPE_MAX_GAIN / 100;
+		}
+
+		ports &= ~port;
+		port = hdspe_port_first(ports);
+	}
+
+	return (0);
 }
 
 static int
 hdspemixer_init(struct snd_mixer *m)
 {
-	struct sc_pcminfo *scp = mix_getdevinfo(m);
-	struct sc_info *sc = scp->sc;
+	struct sc_pcminfo *scp;
+	struct sc_info *sc;
 	int mask;
 
+	scp = mix_getdevinfo(m);
+	sc = scp->sc;
 	if (sc == NULL)
-		return -1;
+		return (-1);
 
 	mask = SOUND_MASK_PCM;
 
-	if (scp->hc->play)
+	if (hdspe_channel_play_ports(scp->hc))
 		mask |= SOUND_MASK_VOLUME;
 
-	if (scp->hc->rec)
+	if (hdspe_channel_rec_ports(scp->hc))
 		mask |= SOUND_MASK_RECLEV;
 
-	snd_mtxlock(sc->lock);
+	mtx_lock(&sc->lock);
 	pcm_setflags(scp->dev, pcm_getflags(scp->dev) | SD_F_SOFTPCMVOL);
 	mix_setdevs(m, mask);
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
-	return 0;
+	return (0);
 }
 
 static int
 hdspemixer_set(struct snd_mixer *m, unsigned dev,
     unsigned left, unsigned right)
 {
-	struct sc_pcminfo *scp = mix_getdevinfo(m);
+	struct sc_pcminfo *scp;
 	struct sc_chinfo *ch;
 	int i;
 
+	scp = mix_getdevinfo(m);
+
 #if 0
 	device_printf(scp->dev, "hdspemixer_set() %d %d\n",
-	    left,right);
+	    left, right);
 #endif
 
 	for (i = 0; i < scp->chnum; i++) {
@@ -159,7 +339,7 @@ hdspemixer_set(struct snd_mixer *m, unsigned dev,
 		}
 	}
 
-	return 0;
+	return (0);
 }
 
 static kobj_method_t hdspemixer_methods[] = {
@@ -172,9 +352,14 @@ MIXER_DECLARE(hdspemixer);
 static void
 hdspechan_enable(struct sc_chinfo *ch, int value)
 {
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
+	struct sc_pcminfo *scp;
+	struct sc_info *sc;
+	uint32_t row, ports;
 	int reg;
+	unsigned int slot, end_slot;
+
+	scp = ch->parent;
+	sc = scp->sc;
 
 	if (ch->dir == PCMDIR_PLAY)
 		reg = HDSPE_OUT_ENABLE_BASE;
@@ -183,8 +368,22 @@ hdspechan_enable(struct sc_chinfo *ch, int value)
 
 	ch->run = value;
 
-	hdspe_write_1(sc, reg + (4 * ch->lslot), value);
-	hdspe_write_1(sc, reg + (4 * ch->rslot), value);
+	/* Iterate through rows of ports with contiguous slots. */
+	ports = ch->ports;
+	row = hdspe_port_first_row(ports);
+	while (row != 0) {
+		slot =
+		    hdspe_port_slot_offset(row, hdspe_adat_width(sc->speed));
+		end_slot = slot +
+		    hdspe_port_slot_width(row, hdspe_adat_width(sc->speed));
+
+		for (; slot < end_slot; slot++) {
+			hdspe_write_1(sc, reg + (4 * slot), value);
+		}
+
+		ports &= ~row;
+		row = hdspe_port_first_row(ports);
+	}
 }
 
 static int
@@ -192,29 +391,21 @@ hdspe_running(struct sc_info *sc)
 {
 	struct sc_pcminfo *scp;
 	struct sc_chinfo *ch;
-	int i, j, devcount, err;
-	device_t *devlist;
+	unsigned int i;
+	int j;
 
-	if ((err = device_get_children(sc->dev, &devlist, &devcount)) != 0)
-		goto bad;
-
-	for (i = 0; i < devcount; i++) {
-		scp = device_get_ivars(devlist[i]);
+	for (i = 0; i < HDSPE_MAX_PCMDEV; i++) {
+		scp = sc->pcms[i];
+		if (scp == NULL)
+			continue;
 		for (j = 0; j < scp->chnum; j++) {
 			ch = &scp->chan[j];
 			if (ch->run)
-				goto bad;
+				return (1);
 		}
 	}
 
-	return 0;
-bad:
-
-#if 0
-	device_printf(sc->dev,"hdspe is running\n");
-#endif
-
-	return 1;
+	return (0);
 }
 
 static void
@@ -236,95 +427,301 @@ hdspe_stop_audio(struct sc_info *sc)
 	hdspe_write_4(sc, HDSPE_CONTROL_REG, sc->ctrl_register);
 }
 
-/* Multiplex / demultiplex: 2.0 <-> 2 x 1.0. */
+static void
+buffer_mux_write(uint32_t *dma, uint32_t *pcm, unsigned int pos,
+    unsigned int samples, unsigned int slots, unsigned int channels)
+{
+	int slot;
+
+	for (; samples > 0; samples--) {
+		for (slot = 0; slot < slots; slot++) {
+			dma[slot * HDSPE_CHANBUF_SAMPLES + pos] =
+			    pcm[pos * channels + slot];
+		}
+		pos = (pos + 1) % HDSPE_CHANBUF_SAMPLES;
+	}
+}
+
+static void
+buffer_mux_port(uint32_t *dma, uint32_t *pcm, uint32_t subset, uint32_t ports,
+    unsigned int pos, unsigned int samples, unsigned int adat_width,
+    unsigned int pcm_width)
+{
+	unsigned int slot_offset, slots;
+	unsigned int channels, chan_pos;
+
+	/* Translate DMA slot offset to DMA buffer offset. */
+	slot_offset = hdspe_port_slot_offset(subset, adat_width);
+	dma += slot_offset * HDSPE_CHANBUF_SAMPLES;
+
+	/* Channel position of the port subset and total number of channels. */
+	chan_pos = hdspe_channel_offset(subset, ports, pcm_width);
+	pcm += chan_pos;
+	channels = hdspe_channel_count(ports, pcm_width);
+
+	/* Only copy as much as supported by both hardware and pcm channel. */
+	slots = hdspe_port_slot_width(subset, min(adat_width, pcm_width));
+
+	/* Let the compiler inline and loop unroll common cases. */
+	if (slots == 2)
+		buffer_mux_write(dma, pcm, pos, samples, 2, channels);
+	else if (slots == 4)
+		buffer_mux_write(dma, pcm, pos, samples, 4, channels);
+	else if (slots == 8)
+		buffer_mux_write(dma, pcm, pos, samples, 8, channels);
+	else
+		buffer_mux_write(dma, pcm, pos, samples, slots, channels);
+}
+
+static void
+buffer_demux_read(uint32_t *dma, uint32_t *pcm, unsigned int pos,
+    unsigned int samples, unsigned int slots, unsigned int channels)
+{
+	int slot;
+
+	for (; samples > 0; samples--) {
+		for (slot = 0; slot < slots; slot++) {
+			pcm[pos * channels + slot] =
+			    dma[slot * HDSPE_CHANBUF_SAMPLES + pos];
+		}
+		pos = (pos + 1) % HDSPE_CHANBUF_SAMPLES;
+	}
+}
+
+static void
+buffer_demux_port(uint32_t *dma, uint32_t *pcm, uint32_t subset, uint32_t ports,
+    unsigned int pos, unsigned int samples, unsigned int adat_width,
+    unsigned int pcm_width)
+{
+	unsigned int slot_offset, slots;
+	unsigned int channels, chan_pos;
+
+	/* Translate port slot offset to DMA buffer offset. */
+	slot_offset = hdspe_port_slot_offset(subset, adat_width);
+	dma += slot_offset * HDSPE_CHANBUF_SAMPLES;
+
+	/* Channel position of the port subset and total number of channels. */
+	chan_pos = hdspe_channel_offset(subset, ports, pcm_width);
+	pcm += chan_pos;
+	channels = hdspe_channel_count(ports, pcm_width);
+
+	/* Only copy as much as supported by both hardware and pcm channel. */
+	slots = hdspe_port_slot_width(subset, min(adat_width, pcm_width));
+
+	/* Let the compiler inline and loop unroll common cases. */
+	if (slots == 2)
+		buffer_demux_read(dma, pcm, pos, samples, 2, channels);
+	else if (slots == 4)
+		buffer_demux_read(dma, pcm, pos, samples, 4, channels);
+	else if (slots == 8)
+		buffer_demux_read(dma, pcm, pos, samples, 8, channels);
+	else
+		buffer_demux_read(dma, pcm, pos, samples, slots, channels);
+}
+
+
+/* Copy data between DMA and PCM buffers. */
 static void
 buffer_copy(struct sc_chinfo *ch)
 {
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
-	int length,src,dst;
-	int ssize, dsize;
-	int i;
+	struct sc_pcminfo *scp;
+	struct sc_info *sc;
+	uint32_t row, ports;
+	uint32_t dma_pos;
+	unsigned int pos, length, offset;
+	unsigned int n;
+	unsigned int adat_width, pcm_width;
 
-	length = sndbuf_getready(ch->buffer) /
-	    (4 /* Bytes per sample. */ * 2 /* channels */);
+	scp = ch->parent;
+	sc = scp->sc;
 
+	n = AFMT_CHANNEL(ch->format); /* n channels */
+
+	/* Let pcm formats differ from current hardware ADAT width. */
+	adat_width = hdspe_adat_width(sc->speed);
+	if (n == hdspe_channel_count(ch->ports, 2))
+		pcm_width = 2;
+	else if (n == hdspe_channel_count(ch->ports, 4))
+		pcm_width = 4;
+	else
+		pcm_width = 8;
+
+	/* Derive buffer position and length to be copied. */
 	if (ch->dir == PCMDIR_PLAY) {
-		src = sndbuf_getreadyptr(ch->buffer);
-	} else {
-		src = sndbuf_getfreeptr(ch->buffer);
-	}
-
-	src /= 4; /* Bytes per sample. */
-	dst = src / 2; /* Destination buffer twice smaller. */
-
-	ssize = ch->size / 4;
-	dsize = ch->size / 8;
-
-	/*
-	 * Use two fragment buffer to avoid sound clipping.
-	 */
-
-	for (i = 0; i < sc->period * 2 /* fragments */; i++) {
-		if (ch->dir == PCMDIR_PLAY) {
-			sc->pbuf[dst + HDSPE_CHANBUF_SAMPLES * ch->lslot] =
-			    ch->data[src];
-			sc->pbuf[dst + HDSPE_CHANBUF_SAMPLES * ch->rslot] =
-			    ch->data[src + 1];
-
-		} else {
-			ch->data[src] =
-			    sc->rbuf[dst + HDSPE_CHANBUF_SAMPLES * ch->lslot];
-			ch->data[src+1] =
-			    sc->rbuf[dst + HDSPE_CHANBUF_SAMPLES * ch->rslot];
+		/* Position per channel is n times smaller than PCM. */
+		pos = sndbuf_getreadyptr(ch->buffer) / n;
+		length = sndbuf_getready(ch->buffer) / n;
+		/* Copy no more than 2 periods in advance. */
+		if (length > (sc->period * 4 * 2))
+			length = (sc->period * 4 * 2);
+		/* Skip what was already copied last time. */
+		offset = (ch->position + HDSPE_CHANBUF_SIZE) - pos;
+		offset %= HDSPE_CHANBUF_SIZE;
+		if (offset <= length) {
+			pos = (pos + offset) % HDSPE_CHANBUF_SIZE;
+			length -= offset;
 		}
-
-		dst+=1;
-		dst %= dsize;
-		src+=2;
-		src %= ssize;
+	} else {
+		/* Snapshot the write position before synchronizing the buffer. */
+		pos = sndbuf_getfreeptr(ch->buffer) / n;
+		dma_pos = hdspe_read_2(sc, HDSPE_STATUS_REG);
+		dma_pos &= HDSPE_BUF_POSITION_MASK;
+		length = (dma_pos + HDSPE_CHANBUF_SIZE) - pos;
+		length %= HDSPE_CHANBUF_SIZE;
+		bus_dmamap_sync(sc->dmat, sc->rmap, BUS_DMASYNC_POSTREAD);
 	}
+
+	/* Position and length in samples (4 bytes). */
+	pos /= 4;
+	length /= 4;
+
+	/* Iterate through rows of ports with contiguous slots. */
+	ports = ch->ports;
+	if (pcm_width == adat_width)
+		row = hdspe_port_first_row(ports);
+	else
+		row = hdspe_port_first(ports);
+
+	while (row != 0) {
+		if (ch->dir == PCMDIR_PLAY)
+			buffer_mux_port(sc->pbuf, ch->data, row, ch->ports, pos,
+			    length, adat_width, pcm_width);
+		else
+			buffer_demux_port(sc->rbuf, ch->data, row, ch->ports,
+			    pos, length, adat_width, pcm_width);
+
+		ports &= ~row;
+		if (pcm_width == adat_width)
+			row = hdspe_port_first_row(ports);
+		else
+			row = hdspe_port_first(ports);
+	}
+
+	if (ch->dir == PCMDIR_PLAY && length > 0) {
+		bus_dmamap_sync(sc->dmat, sc->pmap, BUS_DMASYNC_PREWRITE);
+	} else if (ch->dir == PCMDIR_REC) {
+		bus_dmamap_sync(sc->dmat, sc->rmap, BUS_DMASYNC_PREREAD);
+	}
+
+	ch->position = ((pos + length) * 4) % HDSPE_CHANBUF_SIZE;
 }
 
 static int
-clean(struct sc_chinfo *ch){
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
-	uint32_t *buf = sc->rbuf;
+clean(struct sc_chinfo *ch)
+{
+	struct sc_pcminfo *scp;
+	struct sc_info *sc;
+	uint32_t *buf;
+	uint32_t row, ports;
+	unsigned int offset, slots;
 
-	if (ch->dir == PCMDIR_PLAY) {
+	scp = ch->parent;
+	sc = scp->sc;
+	buf = sc->rbuf;
+
+	if (ch->dir == PCMDIR_PLAY)
 		buf = sc->pbuf;
+
+	if (ch->dir == PCMDIR_PLAY)
+		bus_dmamap_sync(sc->dmat, sc->pmap, BUS_DMASYNC_POSTWRITE);
+	else
+		bus_dmamap_sync(sc->dmat, sc->rmap, BUS_DMASYNC_POSTREAD);
+
+	/* Iterate through rows of ports with contiguous slots. */
+	ports = ch->ports;
+	row = hdspe_port_first_row(ports);
+	while (row != 0) {
+		offset = hdspe_port_slot_offset(row,
+		    hdspe_adat_width(sc->speed));
+		slots = hdspe_port_slot_width(row, hdspe_adat_width(sc->speed));
+
+		bzero(buf + offset * HDSPE_CHANBUF_SAMPLES,
+		    slots * HDSPE_CHANBUF_SIZE);
+
+		ports &= ~row;
+		row = hdspe_port_first_row(ports);
 	}
 
-	bzero(buf + HDSPE_CHANBUF_SAMPLES * ch->lslot, HDSPE_CHANBUF_SIZE);
-	bzero(buf + HDSPE_CHANBUF_SAMPLES * ch->rslot, HDSPE_CHANBUF_SIZE);
+	if (ch->dir == PCMDIR_PLAY)
+		bus_dmamap_sync(sc->dmat, sc->pmap, BUS_DMASYNC_PREWRITE);
+	else
+		bus_dmamap_sync(sc->dmat, sc->rmap,
+		    BUS_DMASYNC_PREWRITE | BUS_DMASYNC_PREREAD);
 
-	return 0;
+	ch->position = 0;
+
+	return (0);
 }
 
-
 /* Channel interface. */
+static int
+hdspechan_free(kobj_t obj, void *data)
+{
+	struct sc_pcminfo *scp;
+	struct sc_chinfo *ch;
+	struct sc_info *sc;
+
+	ch = data;
+	scp = ch->parent;
+	sc = scp->sc;
+
+#if 0
+	device_printf(scp->dev, "hdspechan_free()\n");
+#endif
+
+	mtx_lock(&sc->lock);
+	free(ch->data, M_HDSPE);
+	ch->data = NULL;
+	free(ch->caps, M_HDSPE);
+	ch->caps = NULL;
+	mtx_unlock(&sc->lock);
+
+	return (0);
+}
+
 static void *
 hdspechan_init(kobj_t obj, void *devinfo, struct snd_dbuf *b,
-               struct pcm_channel *c, int dir)
+    struct pcm_channel *c, int dir)
 {
-	struct sc_pcminfo *scp = devinfo;
-	struct sc_info *sc = scp->sc;
+	struct sc_pcminfo *scp;
 	struct sc_chinfo *ch;
+	struct sc_info *sc;
+	struct pcmchan_caps *caps;
+	uint32_t *data;
 	int num;
 
-	snd_mtxlock(sc->lock);
+	scp = devinfo;
+	sc = scp->sc;
+	caps = malloc(sizeof(struct pcmchan_caps), M_HDSPE, M_WAITOK);
+
+	mtx_lock(&sc->lock);
 	num = scp->chnum;
 
 	ch = &scp->chan[num];
-	ch->lslot = scp->hc->left;
-	ch->rslot = scp->hc->right;
+
+	if (dir == PCMDIR_PLAY)
+		ch->ports = hdspe_channel_play_ports(scp->hc);
+	else
+		ch->ports = hdspe_channel_rec_ports(scp->hc);
+
 	ch->run = 0;
 	ch->lvol = 0;
 	ch->rvol = 0;
 
-	ch->size = HDSPE_CHANBUF_SIZE * 2 /* slots */;
-	ch->data = malloc(ch->size, M_HDSPE, M_NOWAIT);
+	/* Support all possible ADAT widths as channel formats. */
+	ch->cap_fmts[0] =
+	    SND_FORMAT(AFMT_S32_LE, hdspe_channel_count(ch->ports, 2), 0);
+	ch->cap_fmts[1] =
+	    SND_FORMAT(AFMT_S32_LE, hdspe_channel_count(ch->ports, 4), 0);
+	ch->cap_fmts[2] =
+	    SND_FORMAT(AFMT_S32_LE, hdspe_channel_count(ch->ports, 8), 0);
+	ch->cap_fmts[3] = 0;
+	ch->caps = caps;
+	*(ch->caps) = (struct pcmchan_caps) {32000, 192000, ch->cap_fmts, 0};
+
+	/* Allocate maximum buffer size. */
+	ch->size = HDSPE_CHANBUF_SIZE * hdspe_channel_count(ch->ports, 8);
+	ch->position = 0;
 
 	ch->buffer = b;
 	ch->channel = c;
@@ -332,24 +729,40 @@ hdspechan_init(kobj_t obj, void *devinfo, struct snd_dbuf *b,
 
 	ch->dir = dir;
 
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
+
+	/*
+	 * It is safe to access ch->size here without holding the lock, because
+	 * 1) as of now, ch->size is written only once, here, and 2) ch's
+	 * lifetime is equal to scp's lifetime so it cannot go away yet.
+	 */
+	data = malloc(ch->size, M_HDSPE, M_WAITOK);
+
+	mtx_lock(&sc->lock);
+	ch->data = data;
+	mtx_unlock(&sc->lock);
 
 	if (sndbuf_setup(ch->buffer, ch->data, ch->size) != 0) {
 		device_printf(scp->dev, "Can't setup sndbuf.\n");
-		return NULL;
+		hdspechan_free(obj, ch);
+		return (NULL);
 	}
 
-	return ch;
+	return (ch);
 }
 
 static int
 hdspechan_trigger(kobj_t obj, void *data, int go)
 {
-	struct sc_chinfo *ch = data;
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
+	struct sc_pcminfo *scp;
+	struct sc_chinfo *ch;
+	struct sc_info *sc;
 
-	snd_mtxlock(sc->lock);
+	ch = data;
+	scp = ch->parent;
+	sc = scp->sc;
+
+	mtx_lock(&sc->lock);
 	switch (go) {
 	case PCMTRIG_START:
 #if 0
@@ -365,8 +778,8 @@ hdspechan_trigger(kobj_t obj, void *data, int go)
 #if 0
 		device_printf(scp->dev, "hdspechan_trigger(): stop or abort\n");
 #endif
-		clean(ch);
 		hdspechan_enable(ch, 0);
+		clean(ch);
 		hdspe_stop_audio(sc);
 		break;
 
@@ -377,53 +790,39 @@ hdspechan_trigger(kobj_t obj, void *data, int go)
 		break;
 	}
 
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
-	return 0;
+	return (0);
 }
 
 static uint32_t
 hdspechan_getptr(kobj_t obj, void *data)
 {
-	struct sc_chinfo *ch = data;
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
+	struct sc_pcminfo *scp;
+	struct sc_chinfo *ch;
+	struct sc_info *sc;
 	uint32_t ret, pos;
 
-	snd_mtxlock(sc->lock);
+	ch = data;
+	scp = ch->parent;
+	sc = scp->sc;
+
+	mtx_lock(&sc->lock);
 	ret = hdspe_read_2(sc, HDSPE_STATUS_REG);
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 	pos = ret & HDSPE_BUF_POSITION_MASK;
-	pos *= 2; /* Hardbuf twice bigger. */
+	pos *= AFMT_CHANNEL(ch->format); /* Hardbuf with multiple channels. */
 
-	return pos;
-}
-
-static int
-hdspechan_free(kobj_t obj, void *data)
-{
-	struct sc_chinfo *ch = data;
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
-
-#if 0
-	device_printf(scp->dev, "hdspechan_free()\n");
-#endif
-	snd_mtxlock(sc->lock);
-	if (ch->data != NULL) {
-		free(ch->data, M_HDSPE);
-		ch->data = NULL;
-	}
-	snd_mtxunlock(sc->lock);
-
-	return 0;
+	return (pos);
 }
 
 static int
 hdspechan_setformat(kobj_t obj, void *data, uint32_t format)
 {
-	struct sc_chinfo *ch = data;
+	struct sc_chinfo *ch;
+
+	ch = data;
 
 #if 0
 	struct sc_pcminfo *scp = ch->parent;
@@ -432,26 +831,36 @@ hdspechan_setformat(kobj_t obj, void *data, uint32_t format)
 
 	ch->format = format;
 
-	return 0;
+	return (0);
 }
 
 static uint32_t
 hdspechan_setspeed(kobj_t obj, void *data, uint32_t speed)
 {
-	struct sc_chinfo *ch = data;
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
-	struct hdspe_rate *hr = NULL;
+	struct sc_pcminfo *scp;
+	struct hdspe_rate *hr;
+	struct sc_chinfo *ch;
+	struct sc_info *sc;
 	long long period;
 	int threshold;
 	int i;
+
+	ch = data;
+	scp = ch->parent;
+	sc = scp->sc;
+	hr = NULL;
 
 #if 0
 	device_printf(scp->dev, "hdspechan_setspeed(%d)\n", speed);
 #endif
 
+	mtx_lock(&sc->lock);
+
 	if (hdspe_running(sc) == 1)
 		goto end;
+
+	if (sc->force_speed > 0)
+		speed = sc->force_speed;
 
 	/* First look for equal frequency. */
 	for (i = 0; rate_map[i].speed != 0; i++) {
@@ -471,8 +880,8 @@ hdspechan_setspeed(kobj_t obj, void *data, uint32_t speed)
 	}
 
 	switch (sc->type) {
-	case RAYDAT:
-	case AIO:
+	case HDSPE_RAYDAT:
+	case HDSPE_AIO:
 		period = HDSPE_FREQ_AIO;
 		break;
 	default:
@@ -497,22 +906,32 @@ hdspechan_setspeed(kobj_t obj, void *data, uint32_t speed)
 
 	sc->speed = hr->speed;
 end:
-	return sc->speed;
+	speed = sc->speed;
+	mtx_unlock(&sc->lock);
+
+	return (speed);
 }
 
 static uint32_t
 hdspechan_setblocksize(kobj_t obj, void *data, uint32_t blocksize)
 {
-	struct sc_chinfo *ch = data;
-	struct sc_pcminfo *scp = ch->parent;
-	struct sc_info *sc = scp->sc;
-	struct hdspe_latency *hl = NULL;
+	struct hdspe_latency *hl;
+	struct sc_pcminfo *scp;
+	struct sc_chinfo *ch;
+	struct sc_info *sc;
 	int threshold;
 	int i;
+
+	ch = data;
+	scp = ch->parent;
+	sc = scp->sc;
+	hl = NULL;
 
 #if 0
 	device_printf(scp->dev, "hdspechan_setblocksize(%d)\n", blocksize);
 #endif
+
+	mtx_lock(&sc->lock);
 
 	if (hdspe_running(sc) == 1)
 		goto end;
@@ -524,11 +943,13 @@ hdspechan_setblocksize(kobj_t obj, void *data, uint32_t blocksize)
 
 	blocksize /= 4 /* samples */;
 
+	if (sc->force_period > 0)
+		blocksize = sc->force_period;
+
 	/* First look for equal latency. */
 	for (i = 0; latency_map[i].period != 0; i++) {
-		if (latency_map[i].period == blocksize) {
+		if (latency_map[i].period == blocksize)
 			hl = &latency_map[i];
-		}
 	}
 
 	/* If no match, just find nearest. */
@@ -542,49 +963,60 @@ hdspechan_setblocksize(kobj_t obj, void *data, uint32_t blocksize)
 		}
 	}
 
-	snd_mtxlock(sc->lock);
+	/* sndbuf_resize() may sleep. */
+	mtx_unlock(&sc->lock);
+	if (sndbuf_resize(ch->buffer,
+	    (HDSPE_CHANBUF_SIZE * AFMT_CHANNEL(ch->format)) / (hl->period * 4),
+	    (hl->period * 4)) != 0)
+		return (0);
+
+	mtx_lock(&sc->lock);
+	/* A channel may have started while the lock was dropped. */
+	if (hdspe_running(sc) == 1) {
+		mtx_unlock(&sc->lock);
+		return (0);
+	}
+
 	sc->ctrl_register &= ~HDSPE_LAT_MASK;
 	sc->ctrl_register |= hdspe_encode_latency(hl->n);
 	hdspe_write_4(sc, HDSPE_CONTROL_REG, sc->ctrl_register);
 	sc->period = hl->period;
-	snd_mtxunlock(sc->lock);
+	mtx_unlock(&sc->lock);
 
 #if 0
-	device_printf(scp->dev, "New period=%d\n", sc->period);
+	device_printf(scp->dev, "New period=%d\n", hl->period);
 #endif
 
-	sndbuf_resize(ch->buffer, (HDSPE_CHANBUF_SIZE * 2) / (sc->period * 4),
-	    (sc->period * 4));
+	return (ch->buffer->blksz);
 end:
-	return sndbuf_getblksz(ch->buffer);
+	mtx_unlock(&sc->lock);
+
+	return (ch->buffer->blksz);
 }
 
-static uint32_t hdspe_rfmt[] = {
+static uint32_t hdspe_bkp_fmt[] = {
 	SND_FORMAT(AFMT_S32_LE, 2, 0),
 	0
 };
 
-static struct pcmchan_caps hdspe_rcaps = {32000, 192000, hdspe_rfmt, 0};
-
-static uint32_t hdspe_pfmt[] = {
-	SND_FORMAT(AFMT_S32_LE, 2, 0),
-	0
-};
-
-static struct pcmchan_caps hdspe_pcaps = {32000, 192000, hdspe_pfmt, 0};
+static struct pcmchan_caps hdspe_bkp_caps = {32000, 192000, hdspe_bkp_fmt, 0};
 
 static struct pcmchan_caps *
 hdspechan_getcaps(kobj_t obj, void *data)
 {
-	struct sc_chinfo *ch = data;
+	struct sc_chinfo *ch;
+
+	ch = data;
 
 #if 0
 	struct sc_pcminfo *scl = ch->parent;
 	device_printf(scp->dev, "hdspechan_getcaps()\n");
 #endif
 
-	return (ch->dir == PCMDIR_PLAY) ?
-	    &hdspe_pcaps : &hdspe_rcaps;
+	if (ch->caps != NULL)
+		return (ch->caps);
+
+	return (&hdspe_bkp_caps);
 }
 
 static kobj_method_t hdspechan_methods[] = {
@@ -600,7 +1032,6 @@ static kobj_method_t hdspechan_methods[] = {
 };
 CHANNEL_DECLARE(hdspechan);
 
-
 static int
 hdspe_pcm_probe(device_t dev)
 {
@@ -609,93 +1040,171 @@ hdspe_pcm_probe(device_t dev)
 	device_printf(dev,"hdspe_pcm_probe()\n");
 #endif
 
-	return 0;
+	return (0);
 }
 
 static uint32_t
-hdspe_pcm_intr(struct sc_pcminfo *scp) {
+hdspe_pcm_intr(struct sc_pcminfo *scp)
+{
 	struct sc_chinfo *ch;
-	struct sc_info *sc = scp->sc;
+	struct sc_info *sc;
 	int i;
+
+	sc = scp->sc;
 
 	for (i = 0; i < scp->chnum; i++) {
 		ch = &scp->chan[i];
-		snd_mtxunlock(sc->lock);
+		mtx_unlock(&sc->lock);
 		chn_intr(ch->channel);
-		snd_mtxlock(sc->lock);
+		mtx_lock(&sc->lock);
 	}
 
-	return 0;
+	return (0);
 }
 
 static int
 hdspe_pcm_attach(device_t dev)
 {
-	struct sc_pcminfo *scp;
 	char status[SND_STATUSLEN];
-	char desc[64];
-	int i, err;
+	struct sc_pcminfo *scp;
+	struct sc_info *sc;
+	const char *buf;
+	uint32_t pcm_flags;
+	int err;
+	int play, rec;
+	int i;
 
 	scp = device_get_ivars(dev);
+	sc = scp->sc;
 	scp->ih = &hdspe_pcm_intr;
 
-	bzero(desc, sizeof(desc));
-	snprintf(desc, sizeof(desc), "HDSPe AIO [%s]", scp->hc->descr);
-	device_set_desc_copy(dev, desc);
+	if (scp->hc->ports & HDSPE_CHAN_AIO_ALL)
+		buf = "AIO";
+	else if (scp->hc->ports & HDSPE_CHAN_RAY_ALL)
+		buf = "RayDAT";
+	else
+		buf = "?";
+	device_set_descf(dev, "HDSPe %s [%s]", buf, scp->hc->descr);
 
 	/*
 	 * We don't register interrupt handler with snd_setup_intr
 	 * in pcm device. Mark pcm device as MPSAFE manually.
 	 */
-	pcm_setflags(dev, pcm_getflags(dev) | SD_F_MPSAFE);
+	pcm_flags = pcm_getflags(dev) | SD_F_MPSAFE;
+	if (hdspe_channel_count(scp->hc->ports, 8) > HDSPE_MATRIX_MAX)
+		/* Disable vchan conversion, too many channels. */
+		pcm_flags |= SD_F_BITPERFECT;
+	pcm_setflags(dev, pcm_flags);
 
-	err = pcm_register(dev, scp, scp->hc->play, scp->hc->rec);
-	if (err) {
-		device_printf(dev, "Can't register pcm.\n");
-		return ENXIO;
-	}
+	pcm_init(dev, scp);
+
+	mixer_init(dev, &hdspemixer_class, scp);
+
+	play = (hdspe_channel_play_ports(scp->hc)) ? 1 : 0;
+	rec = (hdspe_channel_rec_ports(scp->hc)) ? 1 : 0;
 
 	scp->chnum = 0;
-	for (i = 0; i < scp->hc->play; i++) {
+	if (play) {
 		pcm_addchan(dev, PCMDIR_PLAY, &hdspechan_class, scp);
 		scp->chnum++;
 	}
 
-	for (i = 0; i < scp->hc->rec; i++) {
+	if (rec) {
 		pcm_addchan(dev, PCMDIR_REC, &hdspechan_class, scp);
 		scp->chnum++;
 	}
 
-	snprintf(status, SND_STATUSLEN, "at io 0x%lx irq %ld %s",
-	    rman_get_start(scp->sc->cs),
-	    rman_get_start(scp->sc->irq),
-	    PCM_KLDSTRING(snd_hdspe));
-	pcm_setstatus(dev, status);
+	snprintf(status, SND_STATUSLEN, "port 0x%jx irq %jd on %s",
+	    rman_get_start(sc->cs),
+	    rman_get_start(sc->irq),
+	    device_get_nameunit(device_get_parent(dev)));
+	err = pcm_register(dev, status);
+	if (err) {
+		device_printf(dev, "Can't register pcm.\n");
+		return (ENXIO);
+	}
 
-	mixer_init(dev, &hdspemixer_class, scp);
+	/* Register the PCM child for interrupt dispatch. */
+	mtx_lock(&sc->lock);
+	for (i = 0; i < HDSPE_MAX_PCMDEV; i++) {
+		if (sc->pcms[i] == NULL) {
+			sc->pcms[i] = scp;
+			break;
+		}
+	}
+	mtx_unlock(&sc->lock);
+	if (i == HDSPE_MAX_PCMDEV)
+		device_printf(dev, "Too many PCM children.\n");
 
-	return 0;
+	return (0);
+}
+
+static int
+hdspe_pcm_quiesce(struct sc_pcminfo *scp)
+{
+	struct sc_info *sc;
+	unsigned int i;
+	int slot;
+
+	sc = scp->sc;
+	slot = -1;
+	mtx_lock(&sc->lock);
+	for (i = 0; i < HDSPE_MAX_PCMDEV; i++) {
+		if (sc->pcms[i] == scp) {
+			sc->pcm_detaching[i] = true;
+			while (sc->pcm_refs[i] != 0)
+				cv_wait(&sc->pcm_cv, &sc->lock);
+			slot = (int)i;
+			break;
+		}
+	}
+	mtx_unlock(&sc->lock);
+	return (slot);
+}
+
+static void
+hdspe_pcm_unquiesce(struct sc_pcminfo *scp, int slot, bool detach)
+{
+	struct sc_info *sc;
+
+	sc = scp->sc;
+	mtx_lock(&sc->lock);
+	KASSERT(slot >= 0 && slot < HDSPE_MAX_PCMDEV &&
+	    sc->pcms[slot] == scp && sc->pcm_detaching[slot],
+	    ("invalid PCM slot %d", slot));
+	if (detach)
+		sc->pcms[slot] = NULL;
+	sc->pcm_detaching[slot] = false;
+	mtx_unlock(&sc->lock);
 }
 
 static int
 hdspe_pcm_detach(device_t dev)
 {
-	int err;
+	struct sc_pcminfo *scp;
+	int err, slot;
+
+	scp = device_get_ivars(dev);
+	slot = hdspe_pcm_quiesce(scp);
 
 	err = pcm_unregister(dev);
 	if (err) {
 		device_printf(dev, "Can't unregister device.\n");
-		return err;
+		if (slot >= 0)
+			hdspe_pcm_unquiesce(scp, slot, false);
+		return (err);
 	}
+	if (slot >= 0)
+		hdspe_pcm_unquiesce(scp, slot, true);
 
-	return 0;
+	return (0);
 }
 
 static device_method_t hdspe_pcm_methods[] = {
 	DEVMETHOD(device_probe,     hdspe_pcm_probe),
 	DEVMETHOD(device_attach,    hdspe_pcm_attach),
 	DEVMETHOD(device_detach,    hdspe_pcm_detach),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t hdspe_pcm_driver = {
@@ -704,6 +1213,6 @@ static driver_t hdspe_pcm_driver = {
 	PCM_SOFTC_SIZE,
 };
 
-DRIVER_MODULE(snd_hdspe_pcm, hdspe, hdspe_pcm_driver, pcm_devclass, 0, 0);
+DRIVER_MODULE(snd_hdspe_pcm, hdspe, hdspe_pcm_driver, 0, 0);
 MODULE_DEPEND(snd_hdspe, sound, SOUND_MINVER, SOUND_PREFVER, SOUND_MAXVER);
 MODULE_VERSION(snd_hdspe, 1);

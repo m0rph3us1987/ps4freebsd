@@ -1,10 +1,11 @@
-# $FreeBSD$
+.PATH: ${SRCTOP}/cddl/compat/opensolaris/lib/libumem
 
-.PATH: ${.CURDIR}/../../../cddl/compat/opensolaris/lib/libumem
+PACKAGE=	zfs
+LIB_PACKAGE=
 
 LIB=	umem
 SRCS=	umem.c
-WARNS?=	0
-CFLAGS+= -I${.CURDIR}/../../../cddl/compat/opensolaris/lib/libumem
+WARNS?=	3
+CFLAGS+= -I${SRCTOP}/cddl/compat/opensolaris/lib/libumem
 
 .include <bsd.lib.mk>

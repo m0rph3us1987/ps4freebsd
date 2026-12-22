@@ -10,14 +10,8 @@
  * This file contains dlpi/libdlpi related common functions used
  * by pcap-[dlpi,libdlpi].c.
  */
-#ifndef lint
-static const char rcsid[] _U_ =
-	"@(#) $Header: /tcpdump/master/libpcap/dlpisubs.c,v 1.3 2008-12-02 16:40:19 guy Exp $ (LBL)";
-#endif
 
-#ifdef HAVE_CONFIG_H
-#include "config.h"
-#endif
+#include <config.h>
 
 #ifndef DL_IPATM
 #define DL_IPATM	0x12	/* ATM Classical IP interface */
@@ -66,6 +60,20 @@ static const char rcsid[] _U_ =
 #include <stropts.h>
 #include <unistd.h>
 
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/sockio.h>
+
+#include <net/if.h>
+
+#ifdef HAVE_LIBDLPI
+#include <libdlpi.h>
+#endif
+
+#ifdef HAVE_ZONE_H
+#include <zone.h>
+#endif
+
 #include "pcap-int.h"
 #include "dlpisubs.h"
 
@@ -79,6 +87,7 @@ static void pcap_stream_err(const char *, int, char *);
 int
 pcap_stats_dlpi(pcap_t *p, struct pcap_stat *ps)
 {
+	struct pcap_dlpi *pd = p->priv;
 
 	/*
 	 * "ps_recv" counts packets handed to the filter, not packets
@@ -103,7 +112,7 @@ pcap_stats_dlpi(pcap_t *p, struct pcap_stat *ps)
 	 * the kernel by libpcap, but they may include packets not
 	 * yet read from libpcap by the application.
 	 */
-	*ps = p->md.stat;
+	*ps = pd->stat;
 
 	/*
 	 * Add in the drop count, as per the above comment.
@@ -113,6 +122,20 @@ pcap_stats_dlpi(pcap_t *p, struct pcap_stat *ps)
 }
 
 /*
+ * Does the processor for which we're compiling this support aligned loads?
+ */
+#if (defined(__i386__) || defined(_M_IX86) || defined(__X86__) || defined(__x86_64__) || defined(_M_X64)) || \
+    (defined(__arm__) || defined(_M_ARM) || defined(__aarch64__)) || \
+    (defined(__m68k__) && (!defined(__mc68000__) && !defined(__mc68010__))) || \
+    (defined(__ppc__) || defined(__ppc64__) || defined(_M_PPC) || defined(_ARCH_PPC) || defined(_ARCH_PPC64)) || \
+    (defined(__s390__) || defined(__s390x__) || defined(__zarch__))
+    /* Yes, it does. */
+#else
+    /* No, it doesn't. */
+    #define REQUIRE_ALIGNMENT
+#endif
+
+/*
  * Loop through the packets and call the callback for each packet.
  * Return the number of packets read.
  */
@@ -120,17 +143,23 @@ int
 pcap_process_pkts(pcap_t *p, pcap_handler callback, u_char *user,
 	int count, u_char *bufp, int len)
 {
+	struct pcap_dlpi *pd = p->priv;
 	int n, caplen, origlen;
 	u_char *ep, *pk;
 	struct pcap_pkthdr pkthdr;
 #ifdef HAVE_SYS_BUFMOD_H
 	struct sb_hdr *sbp;
-#ifdef LBL_ALIGN
+#ifdef REQUIRE_ALIGNMENT
 	struct sb_hdr sbhdr;
 #endif
 #endif
 
-	/* Loop through packets */
+	/*
+	 * Loop through packets.
+	 *
+	 * This assumes that a single buffer of packets will have
+	 * <= INT_MAX packets, so the packet count doesn't overflow.
+	 */
 	ep = bufp + len;
 	n = 0;
 
@@ -155,14 +184,14 @@ pcap_process_pkts(pcap_t *p, pcap_handler callback, u_char *user,
 				return (n);
 			}
 		}
-#ifdef LBL_ALIGN
+#ifdef REQUIRE_ALIGNMENT
 		if ((long)bufp & 3) {
 			sbp = &sbhdr;
 			memcpy(sbp, bufp, sizeof(*sbp));
 		} else
 #endif
 			sbp = (struct sb_hdr *)bufp;
-		p->md.stat.ps_drop = sbp->sbh_drops;
+		pd->stat.ps_drop = sbp->sbh_drops;
 		pk = bufp + sizeof(*sbp);
 		bufp += sbp->sbh_totlen;
 		origlen = sbp->sbh_origlen;
@@ -173,8 +202,8 @@ pcap_process_pkts(pcap_t *p, pcap_handler callback, u_char *user,
 		pk = bufp;
 		bufp += caplen;
 #endif
-		++p->md.stat.ps_recv;
-		if (bpf_filter(p->fcode.bf_insns, pk, origlen, caplen)) {
+		++pd->stat.ps_recv;
+		if (pcapint_filter(p->fcode.bf_insns, pk, origlen, caplen)) {
 #ifdef HAVE_SYS_BUFMOD_H
 			pkthdr.ts.tv_sec = sbp->sbh_timestamp.tv_sec;
 			pkthdr.ts.tv_usec = sbp->sbh_timestamp.tv_usec;
@@ -184,10 +213,10 @@ pcap_process_pkts(pcap_t *p, pcap_handler callback, u_char *user,
 			pkthdr.len = origlen;
 			pkthdr.caplen = caplen;
 			/* Insure caplen does not exceed snapshot */
-			if (pkthdr.caplen > p->snapshot)
-				pkthdr.caplen = p->snapshot;
+			if (pkthdr.caplen > (bpf_u_int32)p->snapshot)
+				pkthdr.caplen = (bpf_u_int32)p->snapshot;
 			(*callback)(user, &pkthdr, pk);
-			if (++n >= count && count >= 0) {
+			if (++n >= count && !PACKET_COUNT_IS_UNLIMITED(count)) {
 				p->cc = ep - bufp;
 				p->bp = bufp;
 				return (n);
@@ -225,14 +254,14 @@ pcap_process_mactype(pcap_t *p, u_int mactype)
 		 * Ethernet framing).
 		 */
 		p->dlt_list = (u_int *)malloc(sizeof(u_int) * 2);
-		/*
-		 * If that fails, just leave the list empty.
-		 */
-		if (p->dlt_list != NULL) {
-			p->dlt_list[0] = DLT_EN10MB;
-			p->dlt_list[1] = DLT_DOCSIS;
-			p->dlt_count = 2;
+		if (p->dlt_list == NULL) {
+			pcapint_fmt_errmsg_for_errno(p->errbuf, PCAP_ERRBUF_SIZE,
+			    errno, "malloc");
+			return (-1);
 		}
+		p->dlt_list[0] = DLT_EN10MB;
+		p->dlt_list[1] = DLT_DOCSIS;
+		p->dlt_count = 2;
 		break;
 
 	case DL_FDDI:
@@ -253,8 +282,38 @@ pcap_process_mactype(pcap_t *p, u_int mactype)
 		break;
 #endif
 
+#ifdef DL_IPV4
+	case DL_IPV4:
+		p->linktype = DLT_IPV4;
+		p->offset = 0;
+		break;
+#endif
+
+#ifdef DL_IPV6
+	case DL_IPV6:
+		p->linktype = DLT_IPV6;
+		p->offset = 0;
+		break;
+#endif
+
+#ifdef DL_IPNET
+	case DL_IPNET:
+		/*
+		 * XXX - DL_IPNET devices default to "raw IP" rather than
+		 * "IPNET header"; see
+		 *
+		 *    https://seclists.org/tcpdump/2009/q1/202
+		 *
+		 * We'd have to do DL_IOC_IPNET_INFO to enable getting
+		 * the IPNET header.
+		 */
+		p->linktype = DLT_RAW;
+		p->offset = 0;
+		break;
+#endif
+
 	default:
-		snprintf(p->errbuf, PCAP_ERRBUF_SIZE, "unknown mactype %u",
+		snprintf(p->errbuf, PCAP_ERRBUF_SIZE, "unknown mactype 0x%x",
 		    mactype);
 		retv = -1;
 	}
@@ -267,46 +326,53 @@ pcap_process_mactype(pcap_t *p, u_int mactype)
  * Push and configure the buffer module. Returns -1 for error, otherwise 0.
  */
 int
-pcap_conf_bufmod(pcap_t *p, int snaplen, int timeout)
+pcap_conf_bufmod(pcap_t *p, int snaplen)
 {
-	int retv = 0;
-
+	struct timeval to;
 	bpf_u_int32 ss, chunksize;
 
 	/* Non-standard call to get the data nicely buffered. */
 	if (ioctl(p->fd, I_PUSH, "bufmod") != 0) {
 		pcap_stream_err("I_PUSH bufmod", errno, p->errbuf);
-		retv = -1;
+		return (-1);
 	}
 
 	ss = snaplen;
 	if (ss > 0 &&
 	    strioctl(p->fd, SBIOCSSNAP, sizeof(ss), (char *)&ss) != 0) {
 		pcap_stream_err("SBIOCSSNAP", errno, p->errbuf);
-		retv = -1;
+		return (-1);
 	}
 
-	/* Set up the bufmod timeout. */
-	if (timeout != 0) {
-		struct timeval to;
-
-		to.tv_sec = timeout / 1000;
-		to.tv_usec = (timeout * 1000) % 1000000;
+	if (p->opt.immediate) {
+		/* Set the timeout to zero, for immediate delivery. */
+		to.tv_sec = 0;
+		to.tv_usec = 0;
 		if (strioctl(p->fd, SBIOCSTIME, sizeof(to), (char *)&to) != 0) {
 			pcap_stream_err("SBIOCSTIME", errno, p->errbuf);
-			retv = -1;
+			return (-1);
+		}
+	} else {
+		/* Set up the bufmod timeout. */
+		if (p->opt.timeout != 0) {
+			to.tv_sec = p->opt.timeout / 1000;
+			to.tv_usec = (p->opt.timeout * 1000) % 1000000;
+			if (strioctl(p->fd, SBIOCSTIME, sizeof(to), (char *)&to) != 0) {
+				pcap_stream_err("SBIOCSTIME", errno, p->errbuf);
+				return (-1);
+			}
+		}
+
+		/* Set the chunk length. */
+		chunksize = CHUNKSIZE;
+		if (strioctl(p->fd, SBIOCSCHUNK, sizeof(chunksize), (char *)&chunksize)
+		    != 0) {
+			pcap_stream_err("SBIOCSCHUNKP", errno, p->errbuf);
+			return (-1);
 		}
 	}
 
-	/* Set the chunk length. */
-	chunksize = CHUNKSIZE;
-	if (strioctl(p->fd, SBIOCSCHUNK, sizeof(chunksize), (char *)&chunksize)
-	    != 0) {
-		pcap_stream_err("SBIOCSCHUNKP", errno, p->errbuf);
-		retv = -1;
-	}
-
-	return (retv);
+	return (0);
 }
 #endif /* HAVE_SYS_BUFMOD_H */
 
@@ -317,9 +383,10 @@ int
 pcap_alloc_databuf(pcap_t *p)
 {
 	p->bufsize = PKTBUFSIZE;
-	p->buffer = (u_char *)malloc(p->bufsize + p->offset);
+	p->buffer = malloc(p->bufsize + p->offset);
 	if (p->buffer == NULL) {
-		strlcpy(p->errbuf, pcap_strerror(errno), PCAP_ERRBUF_SIZE);
+		pcapint_fmt_errmsg_for_errno(p->errbuf, PCAP_ERRBUF_SIZE,
+		    errno, "malloc");
 		return (-1);
 	}
 
@@ -353,6 +420,120 @@ strioctl(int fd, int cmd, int len, char *dp)
 static void
 pcap_stream_err(const char *func, int err, char *errbuf)
 {
-	snprintf(errbuf, PCAP_ERRBUF_SIZE, "%s: %s", func, pcap_strerror(err));
+	pcapint_fmt_errmsg_for_errno(errbuf, PCAP_ERRBUF_SIZE, err, "%s", func);
 }
 #endif
+
+int
+handle_nonexistent_dlpi_device(const char *ifname, char *errbuf)
+{
+	int fd;
+	int status;
+#ifdef LIFNAMSIZ
+	struct lifreq lifr;
+#else
+	struct ifreq ifr;
+#endif
+
+#ifdef LIFNAMSIZ
+	if (strlen(ifname) >= sizeof(lifr.lifr_name)) {
+#else
+	if (strlen(ifname) >= sizeof(ifr.ifr_name)) {
+#endif
+		/*
+		 * The name is too long, so it can't possibly exist.
+		 */
+		strlcpy(errbuf, "", PCAP_ERRBUF_SIZE);
+		return (PCAP_ERROR_NO_SUCH_DEVICE);
+	}
+
+	/*
+	 * Try to get a socket on which to do an ioctl to get the
+	 * interface's flags.
+	 */
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0) {
+		/* That failed; report that as the error. */
+		pcapint_fmt_errmsg_for_errno(errbuf,  PCAP_ERRBUF_SIZE,
+		    errno, "Can't open socket to get interface flags");
+		return (PCAP_ERROR);
+	}
+
+#ifdef LIFNAMSIZ
+	pcapint_strlcpy(lifr.lifr_name, ifname, sizeof(lifr.lifr_name));
+	status = ioctl(fd, SIOCGLIFFLAGS, (char *)&lifr);
+#else
+	pcapint_strlcpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+	status = ioctl(fd, SIOCGIFFLAGS, (char *)&ifr);
+#endif
+
+	if (status < 0) {
+		if (errno == ENXIO || errno == EINVAL) {
+			/*
+			 * macOS, *BSD, and Solaris return one of
+			 * those two errors if the device doesn't exist.
+			 */
+			strlcpy(errbuf, "", PCAP_ERRBUF_SIZE);
+			close(fd);
+			return (PCAP_ERROR_NO_SUCH_DEVICE);
+		}
+
+		/*
+		 * Some other error.
+		 */
+		pcapint_fmt_errmsg_for_errno(errbuf, PCAP_ERRBUF_SIZE, errno,
+		    "Can't get interface flags");
+		close(fd);
+		return (PCAP_ERROR);
+	}
+
+	/*
+	 * The interface exists.
+	 */
+	close(fd);
+
+#ifdef HAVE_ZONE_H
+	/*
+	 * If we're not in a global zone, the problem is probably
+	 * that the zone we're in doesn't happen to have any
+	 * DLPI devices.  Exclusive-IP non-global zones have
+	 * their own interfaces and have DLPI devices for them:
+	 *
+	 *    https://docs.oracle.com/cd/E37838_01/html/E61040/z.config.ov-6.html#VLZCRgekkb
+	 *
+	 *    https://docs.oracle.com/cd/E19044-01/sol.containers/817-1592/geprv/index.html
+	 *
+	 * but shared-IP non-global zones don't:
+	 *
+	 *    https://docs.oracle.com/cd/E37838_01/html/E61040/z.config.ov-6.html#VLZCRgekku
+	 */
+	if (getzoneid() != GLOBAL_ZONEID) {
+		/*
+		 * Not a global zone; note that capturing on network
+		 * interfaces is only supported for interfaces
+		 * in an exclusive-IP zone.
+		 */
+		snprintf(errbuf, PCAP_ERRBUF_SIZE,
+		    "Capturing on interfaces in a non-global zone is supported only for interfaces in exclusive-IP zones");
+		return (PCAP_ERROR_CAPTURE_NOTSUP);
+	}
+#endif /* HAVE_ZONE_H */
+
+	/*
+	 * Some other problem; just report it as not having
+	 * a DLPI device.  We don't report the DLPI device
+	 * name, so people don't get confused and think, for
+	 * example, that if they can't capture on that interface
+	 * on Solaris prior to Solaris 11 the fix is to change
+	 * libpcap (or the application that uses it) to look
+	 * for something other than "/dev/{ifname}", as the fix
+	 * is to use Solaris 11 or some operating system other
+	 * than Solaris - you just *can't* capture on that
+	 * interface on Solaris prior to Solaris 11, the lack
+	 * of a DLPI device for the loopback interface is just
+	 * a symptom of that inability.
+	 */
+	snprintf(errbuf, PCAP_ERRBUF_SIZE,
+	    "Capturing on that interface is not supported - no DLPI device found");
+	return (PCAP_ERROR_CAPTURE_NOTSUP);
+}

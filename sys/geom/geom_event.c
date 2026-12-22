@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2002 Poul-Henning Kamp
  * Copyright (c) 2002 Networks Associates Technology, Inc.
  * All rights reserved.
@@ -38,9 +40,6 @@
  * have not been destroyed before we get around to handle the event ?
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/malloc.h>
 #include <sys/systm.h>
@@ -49,11 +48,10 @@ __FBSDID("$FreeBSD$");
 #include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/errno.h>
+#include <sys/stdarg.h>
 #include <sys/time.h>
 #include <geom/geom.h>
 #include <geom/geom_int.h>
-
-#include <machine/stdarg.h>
 
 TAILQ_HEAD(event_tailq_head, g_event);
 
@@ -79,36 +77,38 @@ struct g_event {
 #define EV_INPROGRESS	0x10000
 
 void
-g_waitidle(void)
+g_waitidle(struct thread *td)
 {
 
 	g_topology_assert_not();
-	mtx_assert(&Giant, MA_NOTOWNED);
 
 	mtx_lock(&g_eventlock);
-	while (!TAILQ_EMPTY(&g_events))
+	TSWAIT("GEOM events");
+	while (!TAILQ_EMPTY(&g_events) || !TAILQ_EMPTY(&g_doorstep))
 		msleep(&g_pending_events, &g_eventlock, PPAUSE,
-		    "g_waitidle", hz/5);
+		    "g_waitidle", 0);
+	TSUNWAIT("GEOM events");
 	mtx_unlock(&g_eventlock);
-	curthread->td_pflags &= ~TDP_GEOM;
+	td->td_pflags &= ~TDP_GEOM;
 }
 
-#if 0
-void
-g_waitidlelock(void)
+static void
+ast_geom(struct thread *td, int tda __unused)
 {
-
-	g_topology_assert();
-	mtx_lock(&g_eventlock);
-	while (!TAILQ_EMPTY(&g_events)) {
-		g_topology_unlock();
-		msleep(&g_pending_events, &g_eventlock, PPAUSE,
-		    "g_waitidlel", hz/5);
-		g_topology_lock();
-	}
-	mtx_unlock(&g_eventlock);
+	/*
+	 * If this thread tickled GEOM, we need to wait for the giggling to
+	 * stop before we return to userland.
+	 */
+	g_waitidle(td);
 }
-#endif
+
+static void
+geom_event_init(void *arg __unused)
+{
+	ast_register(TDA_GEOM, ASTR_ASTF_REQUIRED | ASTR_TDP | ASTR_KCLEAR,
+	    TDP_GEOM, ast_geom);
+}
+SYSINIT(geom_event, SI_SUB_INTRINSIC, SI_ORDER_ANY, geom_event_init, NULL);
 
 struct g_attrchanged_args {
 	struct g_provider *pp;
@@ -128,7 +128,6 @@ g_attr_changed_event(void *arg, int flag)
 
 	g_topology_assert();
 	if (flag != EV_CANCEL && g_shutdown == 0) {
-
 		/*
 		 * Tell all consumers of the change.
 		 */
@@ -146,7 +145,7 @@ g_attr_changed(struct g_provider *pp, const char *attr, int flag)
 	struct g_attrchanged_args *args;
 	int error;
 
-	args = g_malloc(sizeof *args, flag);
+	args = g_malloc(sizeof(*args), flag);
 	if (args == NULL)
 		return (ENOMEM);
 	args->pp = pp;
@@ -167,7 +166,7 @@ g_orphan_provider(struct g_provider *pp, int error)
 	KASSERT(error != 0,
 	    ("g_orphan_provider(%p(%s), 0) error must be non-zero\n",
 	     pp, pp->name));
-	
+
 	pp->error = error;
 	mtx_lock(&g_eventlock);
 	KASSERT(!(pp->flags & G_PF_ORPHAN),
@@ -206,6 +205,14 @@ g_orphan_register(struct g_provider *pp)
 		KASSERT(cp->geom->orphan != NULL,
 		    ("geom %s has no orphan, class %s",
 		    cp->geom->name, cp->geom->class->name));
+		/*
+		 * XXX: g_dev_orphan method does deferred destroying
+		 * and it is possible, that other event could already
+		 * call the orphan method. Check consumer's flags to
+		 * do not schedule it twice.
+		 */
+		if (cp->flags & G_CF_ORPHAN)
+			continue;
 		cp->flags |= G_CF_ORPHAN;
 		cp->geom->orphan(cp);
 	}
@@ -230,10 +237,7 @@ one_event(void)
 
 	g_topology_assert();
 	mtx_lock(&g_eventlock);
-	TAILQ_FOREACH(pp, &g_doorstep, orphan) {
-		if (pp->nstart == pp->nend)
-			break;
-	}
+	pp = TAILQ_FIRST(&g_doorstep);
 	if (pp != NULL) {
 		G_VALID_PROVIDER(pp);
 		TAILQ_REMOVE(&g_doorstep, pp, orphan);
@@ -247,22 +251,19 @@ one_event(void)
 		wakeup(&g_pending_events);
 		return (0);
 	}
-	if (ep->flag & EV_INPROGRESS) {
-		mtx_unlock(&g_eventlock);
-		return (1);
-	}
 	ep->flag |= EV_INPROGRESS;
 	mtx_unlock(&g_eventlock);
 	g_topology_assert();
 	ep->func(ep->arg, 0);
 	g_topology_assert();
 	mtx_lock(&g_eventlock);
+	TSRELEASE("GEOM events");
 	TAILQ_REMOVE(&g_events, ep, events);
 	ep->flag &= ~EV_INPROGRESS;
 	if (ep->flag & EV_WAKEUP) {
 		ep->flag |= EV_DONE;
-		mtx_unlock(&g_eventlock);
 		wakeup(ep);
+		mtx_unlock(&g_eventlock);
 	} else {
 		mtx_unlock(&g_eventlock);
 		g_free(ep);
@@ -271,7 +272,7 @@ one_event(void)
 }
 
 void
-g_run_events()
+g_run_events(void)
 {
 
 	for (;;) {
@@ -287,7 +288,7 @@ g_run_events()
 		} else {
 			g_topology_unlock();
 			msleep(&g_wait_event, &g_eventlock, PRIBIO | PDROP,
-			    "-", TAILQ_EMPTY(&g_doorstep) ? 0 : hz / 10);
+			    "-", 0);
 		}
 	}
 	/* NOTREACHED */
@@ -315,6 +316,7 @@ g_cancel_event(void *ref)
 				break;
 			if (ep->ref[n] != ref)
 				continue;
+			TSRELEASE("GEOM events");
 			TAILQ_REMOVE(&g_events, ep, events);
 			ep->func(ep->arg, EV_CANCEL);
 			mtx_assert(&g_eventlock, MA_OWNED);
@@ -332,20 +334,23 @@ g_cancel_event(void *ref)
 	mtx_unlock(&g_eventlock);
 }
 
-static int
-g_post_event_x(g_event_t *func, void *arg, int flag, int wuflag, struct g_event **epp, va_list ap)
+struct g_event *
+g_alloc_event(int flag)
 {
-	struct g_event *ep;
+	KASSERT(flag == M_WAITOK || flag == M_NOWAIT,
+	    ("Wrong flag to g_alloc_event"));
+
+	return (g_malloc(sizeof(struct g_event), flag | M_ZERO));
+}
+
+static void
+g_post_event_ep_va(g_event_t *func, void *arg, int wuflag,
+    struct g_event *ep, va_list ap)
+{
+	struct thread *td;
 	void *p;
 	u_int n;
 
-	g_trace(G_T_TOPOLOGY, "g_post_event_x(%p, %p, %d, %d)",
-	    func, arg, flag, wuflag);
-	KASSERT(wuflag == 0 || wuflag == EV_WAKEUP,
-	    ("Wrong wuflag in g_post_event_x(0x%x)", wuflag));
-	ep = g_malloc(sizeof *ep, flag | M_ZERO);
-	if (ep == NULL)
-		return (ENOMEM);
 	ep->flag = wuflag;
 	for (n = 0; n < G_N_EVENTREFS; n++) {
 		p = va_arg(ap, void *);
@@ -358,12 +363,44 @@ g_post_event_x(g_event_t *func, void *arg, int flag, int wuflag, struct g_event 
 	ep->func = func;
 	ep->arg = arg;
 	mtx_lock(&g_eventlock);
+	TSHOLD("GEOM events");
 	TAILQ_INSERT_TAIL(&g_events, ep, events);
 	mtx_unlock(&g_eventlock);
 	wakeup(&g_wait_event);
+
+	td = curthread;
+	if ((td->td_pflags & TDP_KTHREAD) == 0) {
+		td->td_pflags |= TDP_GEOM;
+		ast_sched(td, TDA_GEOM);
+	}
+}
+
+void
+g_post_event_ep(g_event_t *func, void *arg, struct g_event *ep, ...)
+{
+	va_list ap;
+
+	va_start(ap, ep);
+	g_post_event_ep_va(func, arg, 0, ep, ap);
+	va_end(ap);
+}
+
+
+static int
+g_post_event_x(g_event_t *func, void *arg, int flag, int wuflag, struct g_event **epp, va_list ap)
+{
+	struct g_event *ep;
+
+	g_trace(G_T_TOPOLOGY, "g_post_event_x(%p, %p, %d, %d)",
+	    func, arg, flag, wuflag);
+	KASSERT(wuflag == 0 || wuflag == EV_WAKEUP,
+	    ("Wrong wuflag in g_post_event_x(0x%x)", wuflag));
+	ep = g_alloc_event(flag);
+	if (ep == NULL)
+		return (ENOMEM);
 	if (epp != NULL)
 		*epp = ep;
-	curthread->td_pflags |= TDP_GEOM;
+	g_post_event_ep_va(func, arg, wuflag, ep, ap);
 	return (0);
 }
 
@@ -382,7 +419,7 @@ g_post_event(g_event_t *func, void *arg, int flag, ...)
 }
 
 void
-g_do_wither()
+g_do_wither(void)
 {
 
 	mtx_lock(&g_eventlock);
@@ -416,7 +453,7 @@ g_waitfor_event(g_event_t *func, void *arg, int flag, ...)
 
 	mtx_lock(&g_eventlock);
 	while (!(ep->flag & EV_DONE))
-		msleep(ep, &g_eventlock, PRIBIO, "g_waitfor_event", hz);
+		msleep(ep, &g_eventlock, PRIBIO, "g_waitfor_event", 0);
 	if (ep->flag & EV_CANCELED)
 		error = EAGAIN;
 	mtx_unlock(&g_eventlock);
@@ -426,7 +463,7 @@ g_waitfor_event(g_event_t *func, void *arg, int flag, ...)
 }
 
 void
-g_event_init()
+g_event_init(void)
 {
 
 	mtx_init(&g_eventlock, "GEOM orphanage", NULL, MTX_DEF);

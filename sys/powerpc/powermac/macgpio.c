@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright 2008 by Nathan Whitehorn. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -21,8 +23,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -42,7 +42,6 @@
 
 #include <machine/bus.h>
 #include <machine/intr_machdep.h>
-#include <machine/pmap.h>
 #include <machine/resource.h>
 #include <machine/vmparam.h>
 
@@ -59,6 +58,9 @@ struct macgpio_softc {
 	phandle_t	sc_node;
 	struct resource	*sc_gpios;
 	int		sc_gpios_rid;
+	uint32_t	sc_saved_gpio_levels[2];
+	uint32_t	sc_saved_gpios[GPIO_COUNT];
+	uint32_t	sc_saved_extint_gpios[GPIO_EXTINT_COUNT];
 };
 
 static MALLOC_DEFINE(M_MACGPIO, "macgpio", "macgpio device information");
@@ -68,12 +70,14 @@ static int	macgpio_attach(device_t);
 static int	macgpio_print_child(device_t dev, device_t child);
 static void	macgpio_probe_nomatch(device_t, device_t);
 static struct resource *macgpio_alloc_resource(device_t, device_t, int, int *,
-		    u_long, u_long, u_long, u_int);
-static int	macgpio_activate_resource(device_t, device_t, int, int,
+		    rman_res_t, rman_res_t, rman_res_t, u_int);
+static int	macgpio_activate_resource(device_t, device_t,
 		    struct resource *);
-static int	macgpio_deactivate_resource(device_t, device_t, int, int,
+static int	macgpio_deactivate_resource(device_t, device_t,
 		    struct resource *);
 static ofw_bus_get_devinfo_t macgpio_get_devinfo;
+static int	macgpio_suspend(device_t dev);
+static int	macgpio_resume(device_t dev);
 
 /*
  * Bus interface definition
@@ -84,9 +88,9 @@ static device_method_t macgpio_methods[] = {
 	DEVMETHOD(device_attach,        macgpio_attach),
 	DEVMETHOD(device_detach,        bus_generic_detach),
 	DEVMETHOD(device_shutdown,      bus_generic_shutdown),
-	DEVMETHOD(device_suspend,       bus_generic_suspend),
-	DEVMETHOD(device_resume,        bus_generic_resume),
-	
+	DEVMETHOD(device_suspend,       macgpio_suspend),
+	DEVMETHOD(device_resume,        macgpio_resume),
+
 	/* Bus interface */
 	DEVMETHOD(bus_print_child,      macgpio_print_child),
 	DEVMETHOD(bus_probe_nomatch,    macgpio_probe_nomatch),
@@ -98,7 +102,7 @@ static device_method_t macgpio_methods[] = {
         DEVMETHOD(bus_deactivate_resource, macgpio_deactivate_resource),
         DEVMETHOD(bus_release_resource, bus_generic_release_resource),
 
-	DEVMETHOD(bus_child_pnpinfo_str, ofw_bus_gen_child_pnpinfo_str),
+	DEVMETHOD(bus_child_pnpinfo,	ofw_bus_gen_child_pnpinfo),
 
 	/* ofw_bus interface */
 	DEVMETHOD(ofw_bus_get_devinfo,	macgpio_get_devinfo),
@@ -107,7 +111,6 @@ static device_method_t macgpio_methods[] = {
 	DEVMETHOD(ofw_bus_get_name,	ofw_bus_gen_get_name),
 	DEVMETHOD(ofw_bus_get_node,	ofw_bus_gen_get_node),
 	DEVMETHOD(ofw_bus_get_type,	ofw_bus_gen_get_type),
-
 	{ 0, 0 }
 };
 
@@ -117,9 +120,7 @@ static driver_t macgpio_pci_driver = {
 	sizeof(struct macgpio_softc)
 };
 
-devclass_t macgpio_devclass;
-
-DRIVER_MODULE(macgpio, macio, macgpio_pci_driver, macgpio_devclass, 0, 0);
+EARLY_DRIVER_MODULE(macgpio, macio, macgpio_pci_driver, 0, 0, BUS_PASS_BUS);
 
 struct macgpio_devinfo {
 	struct ofw_bus_devinfo mdi_obdinfo;
@@ -138,7 +139,7 @@ macgpio_probe(device_t dev)
 		device_set_desc(dev, "MacIO GPIO Controller");
 		return (0);
 	}
-	
+
         return (ENXIO);	
 }
 
@@ -153,11 +154,11 @@ macgpio_attach(device_t dev)
         struct macgpio_devinfo *dinfo;
         phandle_t root, child, iparent;
         device_t cdev;
-	uint32_t irq;
+	uint32_t irq[2];
 
 	sc = device_get_softc(dev);
 	root = sc->sc_node = ofw_bus_get_node(dev);
-	
+
 	sc->sc_gpios = bus_alloc_resource_any(dev, SYS_RES_MEMORY,
 	    &sc->sc_gpios_rid, RF_ACTIVE);
 
@@ -172,7 +173,7 @@ macgpio_attach(device_t dev)
 			continue;
 		}
 
-		if (OF_getprop(child,"reg",&dinfo->gpio_num,
+		if (OF_getencprop(child, "reg", &dinfo->gpio_num,
 		    sizeof(dinfo->gpio_num)) != sizeof(dinfo->gpio_num)) {
 			/*
 			 * Some early GPIO controllers don't provide GPIO
@@ -186,20 +187,20 @@ macgpio_attach(device_t dev)
 
 		resource_list_init(&dinfo->mdi_resources);
 
-		if (OF_getprop(child, "interrupts", &irq, sizeof(irq)) == 
+		if (OF_getencprop(child, "interrupts", irq, sizeof(irq)) == 
 		    sizeof(irq)) {
-			OF_searchprop(child, "interrupt-parent", &iparent,
+			OF_searchencprop(child, "interrupt-parent", &iparent,
 			    sizeof(iparent));
 			resource_list_add(&dinfo->mdi_resources, SYS_RES_IRQ,
-			    0, MAP_IRQ(iparent, irq), MAP_IRQ(iparent, irq),
-			    1);
+			    0, MAP_IRQ(iparent, irq[0]),
+			    MAP_IRQ(iparent, irq[0]), 1);
 		}
 
 		/* Fix messed-up offsets */
 		if (dinfo->gpio_num > 0x50)
 			dinfo->gpio_num -= 0x50;
 
-		cdev = device_add_child(dev, NULL, -1);
+		cdev = device_add_child(dev, NULL, DEVICE_UNIT_ANY);
 		if (cdev == NULL) {
 			device_printf(dev, "<%s>: device_add_child failed\n",
 			    dinfo->mdi_obdinfo.obd_name);
@@ -210,9 +211,9 @@ macgpio_attach(device_t dev)
 		device_set_ivars(cdev, dinfo);
 	}
 
-	return (bus_generic_attach(dev));
+	bus_attach_children(dev);
+	return (0);
 }
-
 
 static int
 macgpio_print_child(device_t dev, device_t child)
@@ -223,7 +224,7 @@ macgpio_print_child(device_t dev, device_t child)
         dinfo = device_get_ivars(child);
 
         retval += bus_print_child_header(dev, child);
-	
+
 	if (dinfo->gpio_num >= GPIO_BASE)
 		printf(" gpio %d", dinfo->gpio_num - GPIO_BASE);
 	else if (dinfo->gpio_num >= GPIO_EXTINT_BASE)
@@ -232,12 +233,11 @@ macgpio_print_child(device_t dev, device_t child)
 		printf(" addr 0x%02x", dinfo->gpio_num); /* should not happen */
 
 	resource_list_print_type(&dinfo->mdi_resources, "irq", SYS_RES_IRQ, 
-	    "%ld");
+	    "%jd");
         retval += bus_print_child_footer(dev, child);
 
         return (retval);
 }
-
 
 static void
 macgpio_probe_nomatch(device_t dev, device_t child)
@@ -254,15 +254,15 @@ macgpio_probe_nomatch(device_t dev, device_t child)
 		if (dinfo->gpio_num >= 0)
 			printf(" gpio %d",dinfo->gpio_num);
 		resource_list_print_type(&dinfo->mdi_resources, "irq", 
-		    SYS_RES_IRQ, "%ld");
+		    SYS_RES_IRQ, "%jd");
 		printf(" (no driver attached)\n");
 	}
 }
 
-
 static struct resource *
 macgpio_alloc_resource(device_t bus, device_t child, int type, int *rid,
-		     u_long start, u_long end, u_long count, u_int flags)
+		     rman_res_t start, rman_res_t end, rman_res_t count,
+		     u_int flags)
 {
 	struct macgpio_devinfo *dinfo;
 
@@ -276,8 +276,7 @@ macgpio_alloc_resource(device_t bus, device_t child, int type, int *rid,
 }
 
 static int
-macgpio_activate_resource(device_t bus, device_t child, int type, int rid,
-			   struct resource *res)
+macgpio_activate_resource(device_t bus, device_t child, struct resource *res)
 {
 	struct macgpio_softc *sc;
 	struct macgpio_devinfo *dinfo;
@@ -286,7 +285,7 @@ macgpio_activate_resource(device_t bus, device_t child, int type, int rid,
 	sc = device_get_softc(bus);
 	dinfo = device_get_ivars(child);
 
-	if (type != SYS_RES_IRQ)
+	if (rman_get_type(res) != SYS_RES_IRQ)
 		return ENXIO;
 
 	if (dinfo->gpio_num >= 0) {
@@ -295,13 +294,11 @@ macgpio_activate_resource(device_t bus, device_t child, int type, int rid,
 		bus_write_1(sc->sc_gpios,dinfo->gpio_num,val);
 	}
 
-	return (bus_activate_resource(bus, type, rid, res));
+	return (bus_generic_activate_resource(bus, child, res));
 }
 
-
 static int
-macgpio_deactivate_resource(device_t bus, device_t child, int type, int rid,
-			  struct resource *res)
+macgpio_deactivate_resource(device_t bus, device_t child, struct resource *res)
 {
 	struct macgpio_softc *sc;
 	struct macgpio_devinfo *dinfo;
@@ -310,7 +307,7 @@ macgpio_deactivate_resource(device_t bus, device_t child, int type, int rid,
 	sc = device_get_softc(bus);
 	dinfo = device_get_ivars(child);
 
-	if (type != SYS_RES_IRQ)
+	if (rman_get_type(res) != SYS_RES_IRQ)
 		return ENXIO;
 
 	if (dinfo->gpio_num >= 0) {
@@ -319,7 +316,7 @@ macgpio_deactivate_resource(device_t bus, device_t child, int type, int rid,
 		bus_write_1(sc->sc_gpios,dinfo->gpio_num,val);
 	}
 
-	return (bus_deactivate_resource(bus, type, rid, res));
+	return (bus_generic_deactivate_resource(bus, child, res));
 }
 
 uint8_t
@@ -361,3 +358,38 @@ macgpio_get_devinfo(device_t dev, device_t child)
 	return (&dinfo->mdi_obdinfo);
 }
 
+static int
+macgpio_suspend(device_t dev)
+{
+	struct macgpio_softc *sc;
+	int i;
+
+	sc = device_get_softc(dev);
+	sc->sc_saved_gpio_levels[0] = bus_read_4(sc->sc_gpios, GPIO_LEVELS_0);
+	sc->sc_saved_gpio_levels[1] = bus_read_4(sc->sc_gpios, GPIO_LEVELS_1);
+
+	for (i = 0; i < GPIO_COUNT; i++)
+		sc->sc_saved_gpios[i] = bus_read_1(sc->sc_gpios, GPIO_BASE + i);
+	for (i = 0; i < GPIO_EXTINT_COUNT; i++)
+		sc->sc_saved_extint_gpios[i] = bus_read_1(sc->sc_gpios, GPIO_EXTINT_BASE + i);
+
+	return (0);
+}
+
+static int
+macgpio_resume(device_t dev)
+{
+	struct macgpio_softc *sc;
+	int i;
+
+	sc = device_get_softc(dev);
+	bus_write_4(sc->sc_gpios, GPIO_LEVELS_0, sc->sc_saved_gpio_levels[0]);
+	bus_write_4(sc->sc_gpios, GPIO_LEVELS_1, sc->sc_saved_gpio_levels[1]);
+
+	for (i = 0; i < GPIO_COUNT; i++)
+		bus_write_1(sc->sc_gpios, GPIO_BASE + i, sc->sc_saved_gpios[i]);
+	for (i = 0; i < GPIO_EXTINT_COUNT; i++)
+		bus_write_1(sc->sc_gpios, GPIO_EXTINT_BASE + i, sc->sc_saved_extint_gpios[i]);
+
+	return (0);
+}

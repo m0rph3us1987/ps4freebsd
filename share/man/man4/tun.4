@@ -1,15 +1,18 @@
 .\" $NetBSD: tun.4,v 1.1 1996/06/25 22:17:37 pk Exp $
-.\" $FreeBSD$
-.\" Based on PR#2411
+.\" Based on NetBSD PR#2411
 .\"
-.Dd November 29, 2017
+.Dd September 5, 2026
 .Dt TUN 4
 .Os
 .Sh NAME
 .Nm tun
 .Nd tunnel software network interface
 .Sh SYNOPSIS
-.Cd device tun
+.Cd device tuntap
+.Pp
+In
+.Xr loader.conf 5 :
+.Cd if_tuntap_load="YES"
 .Sh DESCRIPTION
 The
 .Nm
@@ -35,7 +38,7 @@ or a terminal for
 and a character-special device
 .Dq control
 interface.
-A client program transfers IP (by default) packets to or from the 
+A client program transfers IP (by default) packets to or from the
 .Nm
 .Dq control
 interface.
@@ -52,7 +55,7 @@ The network interfaces are named
 .Dq Li tun1 ,
 etc., one for each control device that has been opened.
 These network interfaces persist until the
-.Pa if_tun.ko
+.Pa if_tuntap.ko
 module is unloaded, or until removed with the
 .Xr ifconfig 8
 command.
@@ -99,7 +102,7 @@ It therefore defaults to being enabled until further notice.
 .Ef
 .Pp
 Control devices (once successfully opened) persist until
-.Pa if_tun.ko
+.Pa if_tuntap.ko
 is unloaded in the same way that network interfaces persist (see above).
 .Pp
 Each interface supports the usual network-interface
@@ -271,6 +274,21 @@ The argument should be a pointer to an
 the ioctl sets the value to one if the device is in
 .Dq multi-af
 mode, and zero otherwise.
+.It Dv TUNSTRANSIENT
+The argument should be a pointer to an
+.Va int ;
+this sets the transient flag on
+the
+.Nm
+device.
+A transient
+.Nm
+will be destroyed upon last close.
+.It Dv TUNGTRANSIENT
+The argument should be a pointer to an
+.Va int ;
+this stores the current state (enabled or disabled) of the transient flag into
+it.
 .It Dv FIONBIO
 Turn non-blocking I/O for reads off or on, according as the argument
 .Vt int Ns 's
@@ -328,5 +346,4 @@ them pile up.
 .Xr tap 4 ,
 .Xr ifconfig 8
 .Sh AUTHORS
-This manual page was originally obtained from
-.Nx .
+.An Paul Kranenburg Aq Mt pk@netbsd.org

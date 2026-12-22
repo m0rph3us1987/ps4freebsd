@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * Copyright (c) 2004 Topspin Communications.  All rights reserved.
  * Copyright (c) 2005 Sun Microsystems, Inc. All rights reserved.
  * Copyright (c) 2004 Voltaire, Inc. All rights reserved.
@@ -32,11 +34,9 @@
  * SOFTWARE.
  */
 
+#include <sys/cdefs.h>
 #include "ipoib.h"
-
-static	int ipoib_resolvemulti(struct ifnet *, struct sockaddr **,
-		struct sockaddr *);
-
+#include <sys/eventhandler.h>
 
 #include <linux/module.h>
 
@@ -44,10 +44,12 @@ static	int ipoib_resolvemulti(struct ifnet *, struct sockaddr **,
 #include <linux/kernel.h>
 #include <linux/vmalloc.h>
 
-#include <linux/if_arp.h>	/* For ARPHRD_xxx */
 #include <linux/if_vlan.h>
-#include <net/ip.h>
-#include <net/ipv6.h>
+
+#include <net/infiniband.h>
+
+#include <rdma/ib_addr.h>
+#include <rdma/ib_cache.h>
 
 MODULE_AUTHOR("Roland Dreier");
 MODULE_DESCRIPTION("IP-over-InfiniBand net driver");
@@ -84,62 +86,50 @@ struct workqueue_struct *ipoib_workqueue;
 struct ib_sa_client ipoib_sa_client;
 
 static void ipoib_add_one(struct ib_device *device);
-static void ipoib_remove_one(struct ib_device *device);
-static void ipoib_start(struct ifnet *dev);
-static int ipoib_output(struct ifnet *ifp, struct mbuf *m,
-	    struct sockaddr *dst, struct route *ro);
-static int ipoib_ioctl(struct ifnet *ifp, u_long command, caddr_t data);
-static void ipoib_input(struct ifnet *ifp, struct mbuf *m);
+static void ipoib_remove_one(struct ib_device *device, void *client_data);
+static if_t ipoib_get_net_dev_by_params(
+		struct ib_device *dev, u8 port, u16 pkey,
+		const union ib_gid *gid, const struct sockaddr *addr,
+		void *client_data);
+static void ipoib_start(if_t dev);
+static int ipoib_ioctl(if_t ifp, u_long command, caddr_t data);
 
-#define	IPOIB_MTAP(_ifp, _m)					\
-do {								\
-	if (bpf_peers_present((_ifp)->if_bpf)) {		\
-		M_ASSERTVALID(_m);				\
-		ipoib_mtap_mb((_ifp), (_m));			\
-	}							\
-} while (0)
+static struct unrhdr *ipoib_unrhdr;
 
-/*
- * This is for clients that have an ipoib_header in the mbuf.
- */
 static void
-ipoib_mtap_mb(struct ifnet *ifp, struct mbuf *mb)
+ipoib_unrhdr_init(void *arg)
 {
-	struct ipoib_header *ih;
-	struct ether_header eh;
 
-	ih = mtod(mb, struct ipoib_header *);
-	eh.ether_type = ih->proto;
-	bcopy(ih->hwaddr, &eh.ether_dhost, ETHER_ADDR_LEN);
-	bzero(&eh.ether_shost, ETHER_ADDR_LEN);
-	mb->m_data += sizeof(struct ipoib_header);
-	mb->m_len -= sizeof(struct ipoib_header);
-	bpf_mtap2(ifp->if_bpf, &eh, sizeof(eh), mb);
-	mb->m_data -= sizeof(struct ipoib_header);
-	mb->m_len += sizeof(struct ipoib_header);
+	ipoib_unrhdr = new_unrhdr(0, 65535, NULL);
 }
+SYSINIT(ipoib_unrhdr_init, SI_SUB_KLD - 1, SI_ORDER_ANY, ipoib_unrhdr_init, NULL);
 
-void
-ipoib_mtap_proto(struct ifnet *ifp, struct mbuf *mb, uint16_t proto)
+static void
+ipoib_unrhdr_uninit(void *arg)
 {
-	struct ether_header eh;
 
-	eh.ether_type = proto;
-	bzero(&eh.ether_shost, ETHER_ADDR_LEN);
-	bzero(&eh.ether_dhost, ETHER_ADDR_LEN);
-	bpf_mtap2(ifp->if_bpf, &eh, sizeof(eh), mb);
+	if (ipoib_unrhdr != NULL) {
+		struct unrhdr *hdr;
+
+		hdr = ipoib_unrhdr;
+		ipoib_unrhdr = NULL;
+
+		delete_unrhdr(hdr);
+	}
 }
+SYSUNINIT(ipoib_unrhdr_uninit, SI_SUB_KLD - 1, SI_ORDER_ANY, ipoib_unrhdr_uninit, NULL);
 
 static struct ib_client ipoib_client = {
 	.name   = "ipoib",
 	.add    = ipoib_add_one,
-	.remove = ipoib_remove_one
+	.remove = ipoib_remove_one,
+	.get_net_dev_by_params = ipoib_get_net_dev_by_params,
 };
 
 int
 ipoib_open(struct ipoib_dev_priv *priv)
 {
-	struct ifnet *dev = priv->dev;
+	if_t dev = priv->dev;
 
 	ipoib_dbg(priv, "bringing up interface\n");
 
@@ -160,12 +150,11 @@ ipoib_open(struct ipoib_dev_priv *priv)
 		/* Bring up any child interfaces too */
 		mutex_lock(&priv->vlan_mutex);
 		list_for_each_entry(cpriv, &priv->child_intfs, list)
-			if ((cpriv->dev->if_drv_flags & IFF_DRV_RUNNING) == 0)
+			if ((if_getdrvflags(cpriv->dev) & IFF_DRV_RUNNING) == 0)
 				ipoib_open(cpriv);
 		mutex_unlock(&priv->vlan_mutex);
 	}
-	dev->if_drv_flags |= IFF_DRV_RUNNING;
-	dev->if_drv_flags &= ~IFF_DRV_OACTIVE;
+	if_setdrvflagbits(dev, IFF_DRV_RUNNING, IFF_DRV_OACTIVE);
 
 	return 0;
 
@@ -181,12 +170,12 @@ err_disable:
 static void
 ipoib_init(void *arg)
 {
-	struct ifnet *dev;
+	if_t dev;
 	struct ipoib_dev_priv *priv;
 
 	priv = arg;
 	dev = priv->dev;
-	if ((dev->if_drv_flags & IFF_DRV_RUNNING) == 0)
+	if ((if_getdrvflags(dev) & IFF_DRV_RUNNING) == 0)
 		ipoib_open(priv);
 	queue_work(ipoib_workqueue, &priv->flush_light);
 }
@@ -195,13 +184,13 @@ ipoib_init(void *arg)
 static int
 ipoib_stop(struct ipoib_dev_priv *priv)
 {
-	struct ifnet *dev = priv->dev;
+	if_t dev = priv->dev;
 
 	ipoib_dbg(priv, "stopping interface\n");
 
 	clear_bit(IPOIB_FLAG_ADMIN_UP, &priv->flags);
 
-	dev->if_drv_flags &= ~(IFF_DRV_RUNNING | IFF_DRV_OACTIVE);
+	if_setdrvflagbits(dev, 0, IFF_DRV_RUNNING | IFF_DRV_OACTIVE);
 
 	ipoib_ib_dev_down(priv, 0);
 	ipoib_ib_dev_stop(priv, 0);
@@ -212,7 +201,7 @@ ipoib_stop(struct ipoib_dev_priv *priv)
 		/* Bring down any child interfaces too */
 		mutex_lock(&priv->vlan_mutex);
 		list_for_each_entry(cpriv, &priv->child_intfs, list)
-			if ((cpriv->dev->if_drv_flags & IFF_DRV_RUNNING) != 0)
+			if ((if_getdrvflags(cpriv->dev) & IFF_DRV_RUNNING) != 0)
 				ipoib_stop(cpriv);
 		mutex_unlock(&priv->vlan_mutex);
 	}
@@ -220,10 +209,34 @@ ipoib_stop(struct ipoib_dev_priv *priv)
 	return 0;
 }
 
-int
-ipoib_change_mtu(struct ipoib_dev_priv *priv, int new_mtu)
+static int
+ipoib_propagate_ifnet_mtu(struct ipoib_dev_priv *priv, int new_mtu,
+    bool propagate)
 {
-	struct ifnet *dev = priv->dev;
+	if_t ifp;
+	struct ifreq ifr;
+	int error;
+
+	ifp = priv->dev;
+	if (if_getmtu(ifp) == new_mtu)
+		return (0);
+	if (propagate) {
+		strlcpy(ifr.ifr_name, if_name(ifp), IFNAMSIZ);
+		ifr.ifr_mtu = new_mtu;
+		CURVNET_SET(if_getvnet(ifp));
+		error = ifhwioctl(SIOCSIFMTU, ifp, (caddr_t)&ifr, curthread);
+		CURVNET_RESTORE();
+	} else {
+		if_setmtu(ifp, new_mtu);
+		error = 0;
+	}
+	return (error);
+}
+
+int
+ipoib_change_mtu(struct ipoib_dev_priv *priv, int new_mtu, bool propagate)
+{
+	int error, prev_admin_mtu;
 
 	/* dev->if_mtu > 2K ==> connected mode */
 	if (ipoib_cm_admin_enabled(priv)) {
@@ -234,79 +247,83 @@ ipoib_change_mtu(struct ipoib_dev_priv *priv, int new_mtu)
 			ipoib_warn(priv, "mtu > %d will cause multicast packet drops.\n",
 				   priv->mcast_mtu);
 
-		dev->if_mtu = new_mtu;
-		return 0;
+		return (ipoib_propagate_ifnet_mtu(priv, new_mtu, propagate));
 	}
 
 	if (new_mtu > IPOIB_UD_MTU(priv->max_ib_mtu))
 		return -EINVAL;
 
+	prev_admin_mtu = priv->admin_mtu;
 	priv->admin_mtu = new_mtu;
-
-	dev->if_mtu = min(priv->mcast_mtu, priv->admin_mtu);
-
-	queue_work(ipoib_workqueue, &priv->flush_light);
-
-	return 0;
+	error = ipoib_propagate_ifnet_mtu(priv, min(priv->mcast_mtu,
+	    priv->admin_mtu), propagate);
+	if (error == 0) {
+		/* check for MTU change to avoid infinite loop */
+		if (prev_admin_mtu != new_mtu)
+			queue_work(ipoib_workqueue, &priv->flush_light);
+	} else
+		priv->admin_mtu = prev_admin_mtu;
+	return (error);
 }
 
 static int
-ipoib_ioctl(struct ifnet *ifp, u_long command, caddr_t data)
+ipoib_ioctl(if_t ifp, u_long command, caddr_t data)
 {
-	struct ipoib_dev_priv *priv = ifp->if_softc;
+	struct ipoib_dev_priv *priv = if_getsoftc(ifp);
 	struct ifaddr *ifa = (struct ifaddr *) data;
 	struct ifreq *ifr = (struct ifreq *) data;
 	int error = 0;
 
 	/* check if detaching */
-	if (priv == NULL || priv->gone != 0)
+	if (priv == NULL)
+		return (ENXIO);
+	/* wait for device to become ready, if any */
+	while (priv->gone == 2)
+		pause("W", 1);
+	/* check for device gone */
+	if (priv->gone != 0)
 		return (ENXIO);
 
 	switch (command) {
 	case SIOCSIFFLAGS:
-		if (ifp->if_flags & IFF_UP) {
-			if ((ifp->if_drv_flags & IFF_DRV_RUNNING) == 0)
+		if (if_getflags(ifp) & IFF_UP) {
+			if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0)
 				error = -ipoib_open(priv);
 		} else
-			if (ifp->if_drv_flags & IFF_DRV_RUNNING)
+			if (if_getdrvflags(ifp) & IFF_DRV_RUNNING)
 				ipoib_stop(priv);
 		break;
 	case SIOCADDMULTI:
 	case SIOCDELMULTI:
-		if (ifp->if_drv_flags & IFF_DRV_RUNNING)
+		if (if_getdrvflags(ifp) & IFF_DRV_RUNNING)
 			queue_work(ipoib_workqueue, &priv->restart_task);
 		break;
 	case SIOCSIFADDR:
-		ifp->if_flags |= IFF_UP;
+		if_setflagbits(ifp, IFF_UP, 0);
 
 		switch (ifa->ifa_addr->sa_family) {
 #ifdef INET
 		case AF_INET:
-			ifp->if_init(ifp->if_softc);	/* before arpwhohas */
+			if_init(ifp, if_getsoftc(ifp));	/* before arpwhohas */
 			arp_ifinit(ifp, ifa);
 			break;
 #endif
 		default:
-			ifp->if_init(ifp->if_softc);
+			if_init(ifp, if_getsoftc(ifp));
 			break;
 		}
 		break;
 
 	case SIOCGIFADDR:
-		{
-			struct sockaddr *sa;
-
-			sa = (struct sockaddr *) & ifr->ifr_data;
-			bcopy(IF_LLADDR(ifp),
-			      (caddr_t) sa->sa_data, INFINIBAND_ALEN);
-		}
+			bcopy(if_getlladdr(ifp), &ifr->ifr_addr.sa_data[0],
+                            INFINIBAND_ALEN);
 		break;
 
 	case SIOCSIFMTU:
 		/*
 		 * Set the interface MTU.
 		 */
-		error = -ipoib_change_mtu(priv, ifr->ifr_mtu);
+		error = -ipoib_change_mtu(priv, ifr->ifr_mtu, false);
 		break;
 	default:
 		error = EINVAL;
@@ -492,9 +509,10 @@ path_rec_completion(int status, struct ib_sa_path_rec *pathrec, void *path_ptr)
 {
 	struct ipoib_path *path = path_ptr;
 	struct ipoib_dev_priv *priv = path->priv;
-	struct ifnet *dev = priv->dev;
+	if_t dev = priv->dev;
 	struct ipoib_ah *ah = NULL;
 	struct ipoib_ah *old_ah = NULL;
+	struct epoch_tracker et;
 	struct ifqueue mbqueue;
 	struct mbuf *mb;
 	unsigned long flags;
@@ -549,15 +567,17 @@ path_rec_completion(int status, struct ib_sa_path_rec *pathrec, void *path_ptr)
 	if (old_ah)
 		ipoib_put_ah(old_ah);
 
+	NET_EPOCH_ENTER(et);
 	for (;;) {
 		_IF_DEQUEUE(&mbqueue, mb);
 		if (mb == NULL)
 			break;
 		mb->m_pkthdr.rcvif = dev;
-		if (dev->if_transmit(dev, mb))
+		if (if_transmit(dev, mb))
 			ipoib_warn(priv, "dev_queue_xmit failed "
 				   "to requeue packet\n");
 	}
+	NET_EPOCH_EXIT(et);
 }
 
 static struct ipoib_path *
@@ -591,7 +611,7 @@ path_rec_create(struct ipoib_dev_priv *priv, uint8_t *hwaddr)
 static int
 path_rec_start(struct ipoib_dev_priv *priv, struct ipoib_path *path)
 {
-	struct ifnet *dev = priv->dev;
+	if_t dev = priv->dev;
 
 	ib_sa_comp_mask comp_mask = IB_SA_PATH_REC_MTU_SELECTOR | IB_SA_PATH_REC_MTU;
 	struct ib_sa_path_rec p_rec;
@@ -599,7 +619,7 @@ path_rec_start(struct ipoib_dev_priv *priv, struct ipoib_path *path)
 	p_rec = path->pathrec;
 	p_rec.mtu_selector = IB_SA_GT;
 
-	switch (roundup_pow_of_two(dev->if_mtu + IPOIB_ENCAP_LEN)) {
+	switch (roundup_pow_of_two(if_getmtu(dev) + IPOIB_ENCAP_LEN)) {
 	case 512:
 		p_rec.mtu = IB_MTU_256;
 		break;
@@ -660,7 +680,13 @@ ipoib_unicast_send(struct mbuf *mb, struct ipoib_dev_priv *priv, struct ipoib_he
 			new_path = 1;
 		}
 		if (path) {
-			_IF_ENQUEUE(&path->queue, mb);
+			if (_IF_QLEN(&path->queue) < IPOIB_MAX_PATH_REC_QUEUE)
+				_IF_ENQUEUE(&path->queue, mb);
+			else {
+				if_inc_counter(priv->dev, IFCOUNTER_OERRORS, 1);
+				m_freem(mb);
+			}
+
 			if (!path->query && path_rec_start(priv, path)) {
 				if (new_path)
 					ipoib_path_free(priv, path);
@@ -668,7 +694,7 @@ ipoib_unicast_send(struct mbuf *mb, struct ipoib_dev_priv *priv, struct ipoib_he
 			} else
 				__path_add(priv, path);
 		} else {
-			++priv->dev->if_oerrors;
+			if_inc_counter(priv->dev, IFCOUNTER_OERRORS, 1);
 			m_freem(mb);
 		}
 
@@ -683,7 +709,7 @@ ipoib_unicast_send(struct mbuf *mb, struct ipoib_dev_priv *priv, struct ipoib_he
 		    path->queue.ifq_len < IPOIB_MAX_PATH_REC_QUEUE) {
 		_IF_ENQUEUE(&path->queue, mb);
 	} else {
-		++priv->dev->if_oerrors;
+		if_inc_counter(priv->dev, IFCOUNTER_OERRORS, 1);
 		m_freem(mb);
 	}
 }
@@ -706,36 +732,44 @@ ipoib_send_one(struct ipoib_dev_priv *priv, struct mbuf *mb)
 	return 0;
 }
 
-
-static void
-_ipoib_start(struct ifnet *dev, struct ipoib_dev_priv *priv)
+void
+ipoib_start_locked(if_t dev, struct ipoib_dev_priv *priv)
 {
 	struct mbuf *mb;
 
-	if ((dev->if_drv_flags & (IFF_DRV_RUNNING|IFF_DRV_OACTIVE)) !=
+	assert_spin_locked(&priv->lock);
+
+	while (!if_sendq_empty(dev) &&
+	    (if_getdrvflags(dev) & IFF_DRV_OACTIVE) == 0) {
+		mb = if_dequeue(dev);
+		if (mb == NULL)
+			break;
+		infiniband_bpf_mtap(dev, mb);
+		ipoib_send_one(priv, mb);
+	}
+}
+
+static void
+_ipoib_start(if_t dev, struct ipoib_dev_priv *priv)
+{
+
+	if ((if_getdrvflags(dev) & (IFF_DRV_RUNNING|IFF_DRV_OACTIVE)) !=
 	    IFF_DRV_RUNNING)
 		return;
 
 	spin_lock(&priv->lock);
-	while (!IFQ_DRV_IS_EMPTY(&dev->if_snd) &&
-	    (dev->if_drv_flags & IFF_DRV_OACTIVE) == 0) {
-		IFQ_DRV_DEQUEUE(&dev->if_snd, mb);
-		if (mb == NULL)
-			break;
-		IPOIB_MTAP(dev, mb);
-		ipoib_send_one(priv, mb);
-	}
+	ipoib_start_locked(dev, priv);
 	spin_unlock(&priv->lock);
 }
 
 static void
-ipoib_start(struct ifnet *dev)
+ipoib_start(if_t dev)
 {
-	_ipoib_start(dev, dev->if_softc);
+	_ipoib_start(dev, if_getsoftc(dev));
 }
 
 static void
-ipoib_vlan_start(struct ifnet *dev)
+ipoib_vlan_start(if_t dev)
 {
 	struct ipoib_dev_priv *priv;
 	struct mbuf *mb;
@@ -743,12 +777,12 @@ ipoib_vlan_start(struct ifnet *dev)
 	priv = VLAN_COOKIE(dev);
 	if (priv != NULL)
 		return _ipoib_start(dev, priv);
-	while (!IFQ_DRV_IS_EMPTY(&dev->if_snd)) {
-		IFQ_DRV_DEQUEUE(&dev->if_snd, mb);
+	while (!if_sendq_empty(dev)) {
+		mb = if_dequeue(dev);
 		if (mb == NULL)
 			break;
 		m_freem(mb);
-		dev->if_oerrors++;
+		if_inc_counter(dev, IFCOUNTER_OERRORS, 1);
 	}
 }
 
@@ -791,16 +825,26 @@ out:
 }
 
 static void
-ipoib_detach(struct ipoib_dev_priv *priv)
+ipoib_ifdetach(struct ipoib_dev_priv *priv)
 {
-	struct ifnet *dev;
+	if_t dev;
 
 	dev = priv->dev;
 	if (!test_bit(IPOIB_FLAG_SUBINTERFACE, &priv->flags)) {
 		priv->gone = 1;
-		bpfdetach(dev);
-		if_detach(dev);
+		infiniband_ifdetach(dev);
+	}
+}
+
+static void
+ipoib_detach(struct ipoib_dev_priv *priv)
+{
+	if_t dev;
+
+	dev = priv->dev;
+	if (!test_bit(IPOIB_FLAG_SUBINTERFACE, &priv->flags)) {
 		if_free(dev);
+		free_unr(ipoib_unrhdr, priv->unit);
 	} else
 		VLAN_SETCOOKIE(priv->dev, NULL);
 
@@ -814,6 +858,7 @@ ipoib_dev_cleanup(struct ipoib_dev_priv *priv)
 
 	/* Delete any child interfaces first */
 	list_for_each_entry_safe(cpriv, tcpriv, &priv->child_intfs, list) {
+		ipoib_ifdetach(cpriv);
 		ipoib_dev_cleanup(cpriv);
 		ipoib_detach(cpriv);
 	}
@@ -827,8 +872,6 @@ ipoib_dev_cleanup(struct ipoib_dev_priv *priv)
 	priv->tx_ring = NULL;
 }
 
-static volatile int ipoib_unit;
-
 static struct ipoib_dev_priv *
 ipoib_priv_alloc(void)
 {
@@ -836,6 +879,7 @@ ipoib_priv_alloc(void)
 
 	priv = malloc(sizeof(struct ipoib_dev_priv), M_TEMP, M_ZERO|M_WAITOK);
 	spin_lock_init(&priv->lock);
+	spin_lock_init(&priv->drain_lock);
 	mutex_init(&priv->vlan_mutex);
 	INIT_LIST_HEAD(&priv->path_list);
 	INIT_LIST_HEAD(&priv->child_intfs);
@@ -855,75 +899,55 @@ ipoib_priv_alloc(void)
 }
 
 struct ipoib_dev_priv *
-ipoib_intf_alloc(const char *name)
+ipoib_intf_alloc(const char *name, struct ib_device *hca)
 {
 	struct ipoib_dev_priv *priv;
-	struct sockaddr_dl *sdl;
-	struct ifnet *dev;
+	if_t dev;
 
 	priv = ipoib_priv_alloc();
 	dev = priv->dev = if_alloc(IFT_INFINIBAND);
-	if (!dev) {
+	if_setsoftc(dev, priv);
+	priv->gone = 2; /* initializing */
+	priv->unit = alloc_unr(ipoib_unrhdr);
+	if (priv->unit == -1) {
+		if_free(dev);
 		free(priv, M_TEMP);
 		return NULL;
 	}
-	dev->if_softc = priv;
-	if_initname(dev, name, atomic_fetchadd_int(&ipoib_unit, 1));
-	dev->if_flags = IFF_BROADCAST | IFF_MULTICAST;
-	dev->if_addrlen = INFINIBAND_ALEN;
-	dev->if_hdrlen = IPOIB_HEADER_LEN;
-	if_attach(dev);
-	dev->if_init = ipoib_init;
-	dev->if_ioctl = ipoib_ioctl;
-	dev->if_start = ipoib_start;
-	dev->if_output = ipoib_output;
-	dev->if_input = ipoib_input;
-	dev->if_resolvemulti = ipoib_resolvemulti;
-	dev->if_baudrate = IF_Gbps(10UL);
-	dev->if_broadcastaddr = priv->broadcastaddr;
-	dev->if_snd.ifq_maxlen = ipoib_sendq_size * 2;
-	sdl = (struct sockaddr_dl *)dev->if_addr->ifa_addr;
-	sdl->sdl_type = IFT_INFINIBAND;
-	sdl->sdl_alen = dev->if_addrlen;
-	priv->dev = dev;
-	if_link_state_change(dev, LINK_STATE_DOWN);
-	bpfattach(dev, DLT_EN10MB, ETHER_HDR_LEN);
+	if_initname(dev, name, priv->unit);
+	if_setflags(dev, IFF_BROADCAST | IFF_MULTICAST);
+	if ((hca->attrs.device_cap_flags & IB_DEVICE_KNOWSEPOCH) == 0)
+		if_setflagbits(dev, IFF_NEEDSEPOCH, 0);
 
-	return dev->if_softc;
+	infiniband_ifattach(priv->dev, NULL, priv->broadcastaddr);
+
+	if_setinitfn(dev, ipoib_init);
+	if_setioctlfn(dev, ipoib_ioctl);
+	if_setstartfn(dev, ipoib_start);
+
+	if_setsendqlen(dev, ipoib_sendq_size * 2);
+
+	priv->dev = dev;
+	if_link_state_change(priv->dev, LINK_STATE_DOWN);
+
+	return if_getsoftc(dev);
 }
 
 int
 ipoib_set_dev_features(struct ipoib_dev_priv *priv, struct ib_device *hca)
 {
-	struct ib_device_attr *device_attr;
-	int result = -ENOMEM;
+	struct ib_device_attr *device_attr = &hca->attrs;
 
-	device_attr = kmalloc(sizeof *device_attr, GFP_KERNEL);
-	if (!device_attr) {
-		printk(KERN_WARNING "%s: allocation of %zu bytes failed\n",
-		       hca->name, sizeof *device_attr);
-		return result;
-	}
-
-	result = ib_query_device(hca, device_attr);
-	if (result) {
-		printk(KERN_WARNING "%s: ib_query_device failed (ret = %d)\n",
-		       hca->name, result);
-		kfree(device_attr);
-		return result;
-	}
 	priv->hca_caps = device_attr->device_cap_flags;
 
-	kfree(device_attr);
-
-	priv->dev->if_hwassist = 0;
-	priv->dev->if_capabilities = 0;
+	if_sethwassist(priv->dev, 0);
+	if_setcapabilities(priv->dev, 0);
 
 #ifndef CONFIG_INFINIBAND_IPOIB_CM
 	if (priv->hca_caps & IB_DEVICE_UD_IP_CSUM) {
 		set_bit(IPOIB_FLAG_CSUM, &priv->flags);
-		priv->dev->if_hwassist = CSUM_IP | CSUM_TCP | CSUM_UDP;
-		priv->dev->if_capabilities = IFCAP_HWCSUM | IFCAP_VLAN_HWCSUM;
+		if_sethwassist(priv->dev, CSUM_IP | CSUM_TCP | CSUM_UDP);
+		if_setcapabilities(priv->dev, IFCAP_HWCSUM | IFCAP_VLAN_HWCSUM);
 	}
 
 #if 0
@@ -933,22 +957,22 @@ ipoib_set_dev_features(struct ipoib_dev_priv *priv, struct ib_device *hca)
 	}
 #endif
 #endif
-	priv->dev->if_capabilities |=
-	    IFCAP_VLAN_HWTAGGING | IFCAP_VLAN_MTU | IFCAP_LINKSTATE;
-	priv->dev->if_capenable = priv->dev->if_capabilities;
+	if_setcapabilitiesbit(priv->dev,
+	    IFCAP_VLAN_HWTAGGING | IFCAP_VLAN_MTU | IFCAP_LINKSTATE, 0);
+	if_setcapenable(priv->dev, if_getcapabilities(priv->dev));
 
 	return 0;
 }
 
 
-static struct ifnet *
+static if_t
 ipoib_add_port(const char *format, struct ib_device *hca, u8 port)
 {
 	struct ipoib_dev_priv *priv;
 	struct ib_port_attr attr;
 	int result = -ENOMEM;
 
-	priv = ipoib_intf_alloc(format);
+	priv = ipoib_intf_alloc(format, hca);
 	if (!priv)
 		goto alloc_mem_failed;
 
@@ -961,8 +985,8 @@ ipoib_add_port(const char *format, struct ib_device *hca, u8 port)
 	}
 
 	/* MTU will be reset when mcast join happens */
-	priv->dev->if_mtu = IPOIB_UD_MTU(priv->max_ib_mtu);
-	priv->mcast_mtu = priv->admin_mtu = priv->dev->if_mtu;
+	if_setmtu(priv->dev, IPOIB_UD_MTU(priv->max_ib_mtu));
+	priv->mcast_mtu = priv->admin_mtu = if_getmtu(priv->dev);
 
 	result = ib_query_pkey(hca, port, 0, &priv->pkey);
 	if (result) {
@@ -983,13 +1007,13 @@ ipoib_add_port(const char *format, struct ib_device *hca, u8 port)
 	priv->broadcastaddr[8] = priv->pkey >> 8;
 	priv->broadcastaddr[9] = priv->pkey & 0xff;
 
-	result = ib_query_gid(hca, port, 0, &priv->local_gid);
+	result = ib_query_gid(hca, port, 0, &priv->local_gid, NULL);
 	if (result) {
 		printk(KERN_WARNING "%s: ib_query_gid port %d failed (ret = %d)\n",
 		       hca->name, port, result);
 		goto device_init_failed;
 	}
-	memcpy(IF_LLADDR(priv->dev) + 4, priv->local_gid.raw, sizeof (union ib_gid));
+	memcpy(if_getlladdr(priv->dev) + 4, priv->local_gid.raw, sizeof(union ib_gid));
 
 	result = ipoib_dev_init(priv, hca, port);
 	if (result < 0) {
@@ -998,7 +1022,7 @@ ipoib_add_port(const char *format, struct ib_device *hca, u8 port)
 		goto device_init_failed;
 	}
 	if (ipoib_cm_admin_enabled(priv))
-		priv->dev->if_mtu = IPOIB_CM_MTU(ipoib_cm_max_mtu(priv));
+		if_setmtu(priv->dev, IPOIB_CM_MTU(ipoib_cm_max_mtu(priv)));
 
 	INIT_IB_EVENT_HANDLER(&priv->event_handler,
 			      priv->ca, ipoib_event);
@@ -1011,12 +1035,15 @@ ipoib_add_port(const char *format, struct ib_device *hca, u8 port)
 	}
 	if_printf(priv->dev, "Attached to %s port %d\n", hca->name, port);
 
+	priv->gone = 0;	/* ready */
+
 	return priv->dev;
 
 event_failed:
 	ipoib_dev_cleanup(priv);
 
 device_init_failed:
+	ipoib_ifdetach(priv);
 	ipoib_detach(priv);
 
 alloc_mem_failed:
@@ -1027,7 +1054,7 @@ static void
 ipoib_add_one(struct ib_device *device)
 {
 	struct list_head *dev_list;
-	struct ifnet *dev;
+	if_t dev;
 	struct ipoib_dev_priv *priv;
 	int s, e, p;
 
@@ -1053,7 +1080,7 @@ ipoib_add_one(struct ib_device *device)
 			continue;
 		dev = ipoib_add_port("ib", device, p);
 		if (!IS_ERR(dev)) {
-			priv = dev->if_softc;
+			priv = if_getsoftc(dev);
 			list_add_tail(&priv->list, dev_list);
 		}
 	}
@@ -1062,25 +1089,25 @@ ipoib_add_one(struct ib_device *device)
 }
 
 static void
-ipoib_remove_one(struct ib_device *device)
+ipoib_remove_one(struct ib_device *device, void *client_data)
 {
 	struct ipoib_dev_priv *priv, *tmp;
-	struct list_head *dev_list;
+	struct list_head *dev_list = client_data;
+
+	if (!dev_list)
+		return;
 
 	if (rdma_node_get_transport(device->node_type) != RDMA_TRANSPORT_IB)
 		return;
-
-	dev_list = ib_get_client_data(device, &ipoib_client);
 
 	list_for_each_entry_safe(priv, tmp, dev_list, list) {
 		if (rdma_port_get_link_layer(device, priv->port) != IB_LINK_LAYER_INFINIBAND)
 			continue;
 
+		ipoib_ifdetach(priv);
 		ipoib_stop(priv);
 
 		ib_unregister_event_handler(&priv->event_handler);
-
-		/* dev_change_flags(priv->dev, priv->dev->flags & ~IFF_UP); */
 
 		flush_workqueue(ipoib_workqueue);
 
@@ -1091,23 +1118,183 @@ ipoib_remove_one(struct ib_device *device)
 	kfree(dev_list);
 }
 
+static u_int
+ipoib_match_dev_addr_cb(void *arg, struct ifaddr *ifa, u_int count)
+{
+	struct sockaddr *addr = arg;
+
+	/* If a match is already found, skip this. */
+	if (count > 0)
+		return (0);
+
+	if (ifa->ifa_addr->sa_len != addr->sa_len)
+		return (0);
+
+	if (memcmp(ifa->ifa_addr, addr, addr->sa_len) == 0)
+		return (1);
+
+	return (0);
+}
+
+static int
+ipoib_match_dev_addr(const struct sockaddr *addr, if_t dev)
+{
+	struct epoch_tracker et;
+	int retval = 0;
+
+	NET_EPOCH_ENTER(et);
+	retval = if_foreach_addr_type(dev, addr->sa_family,
+	    ipoib_match_dev_addr_cb, __DECONST(void *, addr));
+	NET_EPOCH_EXIT(et);
+
+	return (retval);
+}
+
+/*
+ * ipoib_match_gid_pkey_addr - returns the number of IPoIB netdevs on
+ * top a given ipoib device matching a pkey_index and address, if one
+ * exists.
+ *
+ * @found_net_dev: contains a matching net_device if the return value
+ * >= 1, with a reference held.
+ */
+static int
+ipoib_match_gid_pkey_addr(struct ipoib_dev_priv *priv,
+    const union ib_gid *gid, u16 pkey_index, const struct sockaddr *addr,
+    if_t *found_net_dev)
+{
+	struct ipoib_dev_priv *child_priv;
+	int matches = 0;
+
+	if (priv->pkey_index == pkey_index &&
+	    (!gid || !memcmp(gid, &priv->local_gid, sizeof(*gid)))) {
+		if (addr == NULL || ipoib_match_dev_addr(addr, priv->dev) != 0) {
+			if (*found_net_dev == NULL) {
+				if_t net_dev;
+
+				if (priv->parent != NULL)
+					net_dev = priv->parent;
+				else
+					net_dev = priv->dev;
+				*found_net_dev = net_dev;
+				dev_hold(net_dev);
+			}
+			matches++;
+		}
+	}
+
+	/* Check child interfaces */
+	mutex_lock(&priv->vlan_mutex);
+	list_for_each_entry(child_priv, &priv->child_intfs, list) {
+		matches += ipoib_match_gid_pkey_addr(child_priv, gid,
+		    pkey_index, addr, found_net_dev);
+		if (matches > 1)
+			break;
+	}
+	mutex_unlock(&priv->vlan_mutex);
+
+	return matches;
+}
+
+/*
+ * __ipoib_get_net_dev_by_params - returns the number of matching
+ * net_devs found (between 0 and 2). Also return the matching
+ * net_device in the @net_dev parameter, holding a reference to the
+ * net_device, if the number of matches >= 1
+ */
+static int
+__ipoib_get_net_dev_by_params(struct list_head *dev_list, u8 port,
+    u16 pkey_index, const union ib_gid *gid,
+    const struct sockaddr *addr, if_t *net_dev)
+{
+	struct ipoib_dev_priv *priv;
+	int matches = 0;
+
+	*net_dev = NULL;
+
+	list_for_each_entry(priv, dev_list, list) {
+		if (priv->port != port)
+			continue;
+
+		matches += ipoib_match_gid_pkey_addr(priv, gid, pkey_index,
+		    addr, net_dev);
+
+		if (matches > 1)
+			break;
+	}
+
+	return matches;
+}
+
+static if_t
+ipoib_get_net_dev_by_params(struct ib_device *dev, u8 port, u16 pkey,
+    const union ib_gid *gid, const struct sockaddr *addr, void *client_data)
+{
+	if_t net_dev;
+	struct list_head *dev_list = client_data;
+	u16 pkey_index;
+	int matches;
+	int ret;
+
+	if (!rdma_protocol_ib(dev, port))
+		return NULL;
+
+	ret = ib_find_cached_pkey(dev, port, pkey, &pkey_index);
+	if (ret)
+		return NULL;
+
+	if (!dev_list)
+		return NULL;
+
+	/* See if we can find a unique device matching the L2 parameters */
+	matches = __ipoib_get_net_dev_by_params(dev_list, port, pkey_index,
+						gid, NULL, &net_dev);
+
+	switch (matches) {
+	case 0:
+		return NULL;
+	case 1:
+		return net_dev;
+	}
+
+	dev_put(net_dev);
+
+	/* Couldn't find a unique device with L2 parameters only. Use L3
+	 * address to uniquely match the net device */
+	matches = __ipoib_get_net_dev_by_params(dev_list, port, pkey_index,
+						gid, addr, &net_dev);
+	switch (matches) {
+	case 0:
+		return NULL;
+	default:
+		dev_warn_ratelimited(&dev->dev,
+				     "duplicate IP address detected\n");
+		/* Fall through */
+	case 1:
+		return net_dev;
+	}
+}
+
 static void
-ipoib_config_vlan(void *arg, struct ifnet *ifp, u_int16_t vtag)
+ipoib_config_vlan(void *arg, if_t ifp, uint16_t vtag)
 {
 	struct ipoib_dev_priv *parent;
 	struct ipoib_dev_priv *priv;
-	struct ifnet *dev;
+	struct epoch_tracker et;
+	if_t dev;
 	uint16_t pkey;
 	int error;
 
-	if (ifp->if_type != IFT_INFINIBAND)
+	if (if_gettype(ifp) != IFT_INFINIBAND)
 		return;
+	NET_EPOCH_ENTER(et);
 	dev = VLAN_DEVAT(ifp, vtag);
+	NET_EPOCH_EXIT(et);
 	if (dev == NULL)
 		return;
 	priv = NULL;
 	error = 0;
-	parent = ifp->if_softc;
+	parent = if_getsoftc(ifp);
 	/* We only support 15 bits of pkey. */
 	if (vtag & 0x8000)
 		return;
@@ -1126,7 +1313,7 @@ ipoib_config_vlan(void *arg, struct ifnet *ifp, u_int16_t vtag)
 	priv = ipoib_priv_alloc();
 	priv->dev = dev;
 	priv->max_ib_mtu = parent->max_ib_mtu;
-	priv->mcast_mtu = priv->admin_mtu = parent->dev->if_mtu;
+	priv->mcast_mtu = priv->admin_mtu = if_getmtu(parent->dev);
 	set_bit(IPOIB_FLAG_SUBINTERFACE, &priv->flags);
 	error = ipoib_set_dev_features(priv, parent->ca);
 	if (error)
@@ -1134,17 +1321,17 @@ ipoib_config_vlan(void *arg, struct ifnet *ifp, u_int16_t vtag)
 	priv->pkey = pkey;
 	priv->broadcastaddr[8] = pkey >> 8;
 	priv->broadcastaddr[9] = pkey & 0xff;
-	dev->if_broadcastaddr = priv->broadcastaddr;
+	if_setbroadcastaddr(dev, priv->broadcastaddr);
 	error = ipoib_dev_init(priv, parent->ca, parent->port);
 	if (error)
 		goto out;
 	priv->parent = parent->dev;
 	list_add_tail(&priv->list, &parent->child_intfs);
 	VLAN_SETCOOKIE(dev, priv);
-	dev->if_start = ipoib_vlan_start;
-	dev->if_drv_flags &= ~IFF_DRV_RUNNING;
-	dev->if_hdrlen = IPOIB_HEADER_LEN;
-	if (ifp->if_drv_flags & IFF_DRV_RUNNING)
+	if_setstartfn(dev, ipoib_vlan_start);
+	if_setdrvflagbits(dev, 0, IFF_DRV_RUNNING);
+	if_setifheaderlen(dev, IPOIB_HEADER_LEN);
+	if (if_getdrvflags(ifp) & IFF_DRV_RUNNING)
 		ipoib_open(priv);
 	mutex_unlock(&parent->vlan_mutex);
 	return;
@@ -1160,21 +1347,24 @@ out:
 }
 
 static void
-ipoib_unconfig_vlan(void *arg, struct ifnet *ifp, u_int16_t vtag)
+ipoib_unconfig_vlan(void *arg, if_t ifp, uint16_t vtag)
 {
 	struct ipoib_dev_priv *parent;
 	struct ipoib_dev_priv *priv;
-	struct ifnet *dev;
+	struct epoch_tracker et;
+	if_t dev;
 	uint16_t pkey;
 
-	if (ifp->if_type != IFT_INFINIBAND)
+	if (if_gettype(ifp) != IFT_INFINIBAND)
 		return;
 
+	NET_EPOCH_ENTER(et);
 	dev = VLAN_DEVAT(ifp, vtag);
+	NET_EPOCH_EXIT(et);
 	if (dev)
 		VLAN_SETCOOKIE(dev, NULL);
 	pkey = vtag | 0x8000;
-	parent = ifp->if_softc;
+	parent = if_getsoftc(ifp);
 	mutex_lock(&parent->vlan_mutex);
 	list_for_each_entry(priv, &parent->child_intfs, list) {
 		if (priv->pkey == pkey) {
@@ -1251,300 +1441,9 @@ ipoib_cleanup_module(void)
 	ib_sa_unregister_client(&ipoib_sa_client);
 	destroy_workqueue(ipoib_workqueue);
 }
+module_init_order(ipoib_init_module, SI_ORDER_FIFTH);
+module_exit_order(ipoib_cleanup_module, SI_ORDER_FIFTH);
 
-/*
- * Infiniband output routine.
- */
-static int
-ipoib_output(struct ifnet *ifp, struct mbuf *m,
-	struct sockaddr *dst, struct route *ro)
-{
-	u_char edst[INFINIBAND_ALEN];
-	struct llentry *lle = NULL;
-	struct rtentry *rt0 = NULL;
-	struct ipoib_header *eh;
-	int error = 0;
-	short type;
-
-	if (ro != NULL) {
-		if (!(m->m_flags & (M_BCAST | M_MCAST)))
-			lle = ro->ro_lle;
-		rt0 = ro->ro_rt;
-	}
-#ifdef MAC
-	error = mac_ifnet_check_transmit(ifp, m);
-	if (error)
-		goto bad;
-#endif
-
-	M_PROFILE(m);
-	if (ifp->if_flags & IFF_MONITOR) {
-		error = ENETDOWN;
-		goto bad;
-	}
-	if (!((ifp->if_flags & IFF_UP) &&
-	    (ifp->if_drv_flags & IFF_DRV_RUNNING))) {
-		error = ENETDOWN;
-		goto bad;
-	}
-
-	switch (dst->sa_family) {
-#ifdef INET
-	case AF_INET:
-		if (lle != NULL && (lle->la_flags & LLE_VALID))
-			memcpy(edst, &lle->ll_addr.mac8, sizeof(edst));
-		else if (m->m_flags & M_MCAST)
-			ip_ib_mc_map(((struct sockaddr_in *)dst)->sin_addr.s_addr, ifp->if_broadcastaddr, edst);
-		else
-			error = arpresolve(ifp, rt0, m, dst, edst, &lle);
-		if (error)
-			return (error == EWOULDBLOCK ? 0 : error);
-		type = htons(ETHERTYPE_IP);
-		break;
-	case AF_ARP:
-	{
-		struct arphdr *ah;
-		ah = mtod(m, struct arphdr *);
-		ah->ar_hrd = htons(ARPHRD_INFINIBAND);
-
-		switch(ntohs(ah->ar_op)) {
-		case ARPOP_REVREQUEST:
-		case ARPOP_REVREPLY:
-			type = htons(ETHERTYPE_REVARP);
-			break;
-		case ARPOP_REQUEST:
-		case ARPOP_REPLY:
-		default:
-			type = htons(ETHERTYPE_ARP);
-			break;
-		}
-
-		if (m->m_flags & M_BCAST)
-			bcopy(ifp->if_broadcastaddr, edst, INFINIBAND_ALEN);
-		else
-			bcopy(ar_tha(ah), edst, INFINIBAND_ALEN);
-
-	}
-	break;
-#endif
-#ifdef INET6
-	case AF_INET6:
-		if (lle != NULL && (lle->la_flags & LLE_VALID))
-			memcpy(edst, &lle->ll_addr.mac8, sizeof(edst));
-		else if (m->m_flags & M_MCAST)
-			ipv6_ib_mc_map(&((struct sockaddr_in6 *)dst)->sin6_addr, ifp->if_broadcastaddr, edst);
-		else
-			error = nd6_storelladdr(ifp, m, dst, (u_char *)edst, &lle);
-		if (error)
-			return error;
-		type = htons(ETHERTYPE_IPV6);
-		break;
-#endif
-
-	default:
-		if_printf(ifp, "can't handle af%d\n", dst->sa_family);
-		error = EAFNOSUPPORT;
-		goto bad;
-	}
-
-	/*
-	 * Add local net header.  If no space in first mbuf,
-	 * allocate another.
-	 */
-	M_PREPEND(m, IPOIB_HEADER_LEN, M_DONTWAIT);
-	if (m == NULL) {
-		error = ENOBUFS;
-		goto bad;
-	}
-	eh = mtod(m, struct ipoib_header *);
-	(void)memcpy(&eh->proto, &type, sizeof(eh->proto));
-	(void)memcpy(&eh->hwaddr, edst, sizeof (edst));
-
-	/*
-	 * Queue message on interface, update output statistics if
-	 * successful, and start output if interface not yet active.
-	 */
-	return ((ifp->if_transmit)(ifp, m));
-bad:
-	if (m != NULL)
-		m_freem(m);
-	return (error);
-}
-
-/*
- * Upper layer processing for a received Infiniband packet.
- */
-void
-ipoib_demux(struct ifnet *ifp, struct mbuf *m, u_short proto)
-{
-	int isr;
-
-#ifdef MAC
-	/*
-	 * Tag the mbuf with an appropriate MAC label before any other
-	 * consumers can get to it.
-	 */
-	mac_ifnet_create_mbuf(ifp, m);
-#endif
-	/* Allow monitor mode to claim this frame, after stats are updated. */
-	if (ifp->if_flags & IFF_MONITOR) {
-		if_printf(ifp, "discard frame at IFF_MONITOR\n");
-		m_freem(m);
-		return;
-	}
-	/*
-	 * Dispatch frame to upper layer.
-	 */
-	switch (proto) {
-#ifdef INET
-	case ETHERTYPE_IP:
-		isr = NETISR_IP;
-		break;
-
-	case ETHERTYPE_ARP:
-		if (ifp->if_flags & IFF_NOARP) {
-			/* Discard packet if ARP is disabled on interface */
-			m_freem(m);
-			return;
-		}
-		isr = NETISR_ARP;
-		break;
-#endif
-#ifdef INET6
-	case ETHERTYPE_IPV6:
-		isr = NETISR_IPV6;
-		break;
-#endif
-	default:
-		goto discard;
-	}
-	netisr_dispatch(isr, m);
-	return;
-
-discard:
-	m_freem(m);
-}
-
-/*
- * Process a received Infiniband packet.
- */
-static void
-ipoib_input(struct ifnet *ifp, struct mbuf *m)
-{
-	struct ipoib_header *eh;
-
-	if ((ifp->if_flags & IFF_UP) == 0) {
-		m_freem(m);
-		return;
-	}
-	CURVNET_SET_QUIET(ifp->if_vnet);
-
-	/* Let BPF have it before we strip the header. */
-	IPOIB_MTAP(ifp, m);
-	eh = mtod(m, struct ipoib_header *);
-	/*
-	 * Reset layer specific mbuf flags to avoid confusing upper layers.
-	 * Strip off Infiniband header.
-	 */
-	m->m_flags &= ~M_VLANTAG;
-	m->m_flags &= ~(M_PROTOFLAGS);
-	m_adj(m, IPOIB_HEADER_LEN);
-
-	if (IPOIB_IS_MULTICAST(eh->hwaddr)) {
-		if (memcmp(eh->hwaddr, ifp->if_broadcastaddr,
-		    ifp->if_addrlen) == 0)
-			m->m_flags |= M_BCAST;
-		else
-			m->m_flags |= M_MCAST;
-		ifp->if_imcasts++;
-	}
-
-	ipoib_demux(ifp, m, ntohs(eh->proto));
-	CURVNET_RESTORE();
-}
-
-static int
-ipoib_resolvemulti(struct ifnet *ifp, struct sockaddr **llsa,
-	struct sockaddr *sa)
-{
-	struct sockaddr_dl *sdl;
-#ifdef INET
-	struct sockaddr_in *sin;
-#endif
-#ifdef INET6
-	struct sockaddr_in6 *sin6;
-#endif
-	u_char *e_addr;
-
-	switch(sa->sa_family) {
-	case AF_LINK:
-		/*
-		 * No mapping needed. Just check that it's a valid MC address.
-		 */
-		sdl = (struct sockaddr_dl *)sa;
-		e_addr = LLADDR(sdl);
-		if (!IPOIB_IS_MULTICAST(e_addr))
-			return EADDRNOTAVAIL;
-		*llsa = 0;
-		return 0;
-
-#ifdef INET
-	case AF_INET:
-		sin = (struct sockaddr_in *)sa;
-		if (!IN_MULTICAST(ntohl(sin->sin_addr.s_addr)))
-			return EADDRNOTAVAIL;
-		sdl = malloc(sizeof *sdl, M_IFMADDR,
-		       M_NOWAIT|M_ZERO);
-		if (sdl == NULL)
-			return ENOMEM;
-		sdl->sdl_len = sizeof *sdl;
-		sdl->sdl_family = AF_LINK;
-		sdl->sdl_index = ifp->if_index;
-		sdl->sdl_type = IFT_INFINIBAND;
-		sdl->sdl_alen = INFINIBAND_ALEN;
-		e_addr = LLADDR(sdl);
-		ip_ib_mc_map(sin->sin_addr.s_addr, ifp->if_broadcastaddr,
-		    e_addr);
-		*llsa = (struct sockaddr *)sdl;
-		return 0;
-#endif
-#ifdef INET6
-	case AF_INET6:
-		sin6 = (struct sockaddr_in6 *)sa;
-		/*
-		 * An IP6 address of 0 means listen to all
-		 * of the multicast address used for IP6.  
-		 * This has no meaning in ipoib.
-		 */
-		if (IN6_IS_ADDR_UNSPECIFIED(&sin6->sin6_addr))
-			return EADDRNOTAVAIL;
-		if (!IN6_IS_ADDR_MULTICAST(&sin6->sin6_addr))
-			return EADDRNOTAVAIL;
-		sdl = malloc(sizeof *sdl, M_IFMADDR,
-		       M_NOWAIT|M_ZERO);
-		if (sdl == NULL)
-			return (ENOMEM);
-		sdl->sdl_len = sizeof *sdl;
-		sdl->sdl_family = AF_LINK;
-		sdl->sdl_index = ifp->if_index;
-		sdl->sdl_type = IFT_INFINIBAND;
-		sdl->sdl_alen = INFINIBAND_ALEN;
-		e_addr = LLADDR(sdl);
-		ipv6_ib_mc_map(&sin6->sin6_addr, ifp->if_broadcastaddr, e_addr);
-		*llsa = (struct sockaddr *)sdl;
-		return 0;
-#endif
-
-	default:
-		return EAFNOSUPPORT;
-	}
-}
-
-module_init(ipoib_init_module);
-module_exit(ipoib_cleanup_module);
-
-#undef MODULE_VERSION
-#include <sys/module.h>
 static int
 ipoib_evhand(module_t mod, int event, void *arg)
 {
@@ -1556,6 +1455,7 @@ static moduledata_t ipoib_mod = {
 	.evhand = ipoib_evhand,
 };
 
-DECLARE_MODULE(ipoib, ipoib_mod, SI_SUB_SMP, SI_ORDER_ANY);
+DECLARE_MODULE(ipoib, ipoib_mod, SI_SUB_LAST, SI_ORDER_ANY);
 MODULE_DEPEND(ipoib, ibcore, 1, 1, 1);
-
+MODULE_DEPEND(ipoib, if_infiniband, 1, 1, 1);
+MODULE_DEPEND(ipoib, linuxkpi, 1, 1, 1);

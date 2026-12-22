@@ -37,8 +37,6 @@
  * OF SUCH DAMAGE.
  *
  * Author: Julian Elischer <julian@freebsd.org>
- *
- * $FreeBSD$
  * $Whistle: ng_tee.c,v 1.18 1999/11/01 09:24:52 julian Exp $
  */
 
@@ -61,6 +59,12 @@
 #include <netgraph/netgraph.h>
 #include <netgraph/ng_parse.h>
 #include <netgraph/ng_tee.h>
+
+#ifdef NG_SEPARATE_MALLOC
+static MALLOC_DEFINE(M_NETGRAPH_TEE, "netgraph_tee", "netgraph tee node");
+#else
+#define M_NETGRAPH_TEE M_NETGRAPH
+#endif
 
 /* Per hook info */
 struct hookinfo {
@@ -153,7 +157,7 @@ ng_tee_constructor(node_p node)
 {
 	sc_p privdata;
 
-	privdata = malloc(sizeof(*privdata), M_NETGRAPH, M_WAITOK | M_ZERO);
+	privdata = malloc(sizeof(*privdata), M_NETGRAPH_TEE, M_WAITOK | M_ZERO);
 
 	NG_NODE_SET_PRIVATE(node, privdata);
 	return (0);
@@ -168,7 +172,7 @@ ng_tee_newhook(node_p node, hook_p hook, const char *name)
 	sc_p	privdata = NG_NODE_PRIVATE(node);
 	hi_p	hinfo;
 
-	/* Precalculate internal pathes. */
+	/* Precalculate internal paths. */
 	if (strcmp(name, NG_TEE_HOOK_RIGHT) == 0) {
 		hinfo = &privdata->right;
 		if (privdata->left.dest)
@@ -305,7 +309,7 @@ ng_tee_rcvdata(hook_p hook, item_p item)
 		struct mbuf *m2;
 
 		/* Copy packet (failure will not stop the original)*/
-		m2 = m_dup(m, M_DONTWAIT);
+		m2 = m_dup(m, M_NOWAIT);
 		if (m2) {
 			/* Deliver duplicate */
 			h = hinfo->dup;
@@ -354,7 +358,7 @@ ng_tee_shutdown(node_p node)
 	const sc_p privdata = NG_NODE_PRIVATE(node);
 
 	NG_NODE_SET_PRIVATE(node, NULL);
-	free(privdata, M_NETGRAPH);
+	free(privdata, M_NETGRAPH_TEE);
 	NG_NODE_UNREF(node);
 	return (0);
 }
@@ -371,7 +375,7 @@ ng_tee_disconnect(hook_p hook)
 	KASSERT(hinfo != NULL, ("%s: null info", __func__));
 	hinfo->hook = NULL;
 
-	/* Recalculate internal pathes. */
+	/* Recalculate internal paths. */
 	if (sc->left.dest == hinfo) {
 		sc->left.dest = sc->left.dup;
 		sc->left.dup = NULL;

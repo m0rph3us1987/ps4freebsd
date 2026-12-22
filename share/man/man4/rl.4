@@ -28,8 +28,6 @@
 .\" ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 .\" THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd January 16, 2013
 .Dt RL 4
 .Os
@@ -262,7 +260,7 @@ the card should be configured correctly.
 .Xr ifconfig 8
 .Rs
 .%B The RealTek 8129, 8139 and 8139C+ datasheets
-.%U http://www.realtek.com.tw
+.%U https://www.realtek.com
 .Re
 .Sh HISTORY
 The
@@ -273,7 +271,7 @@ device driver first appeared in
 The
 .Nm
 driver was written by
-.An Bill Paul Aq wpaul@ctr.columbia.edu .
+.An Bill Paul Aq Mt wpaul@ctr.columbia.edu .
 .Sh BUGS
 Since outbound packets must be longword aligned, the transmit
 routine has to copy an unaligned packet into an mbuf cluster buffer

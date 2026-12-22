@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Doug Rabson
  * All rights reserved.
  *
@@ -23,11 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_bus.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -137,7 +134,7 @@ agp_via_match(device_t dev)
 		return ("VIA PT880 host to PCI bridge");
 	case 0xb1981106:
 		return ("VIA VT83xx/VT87xx/KTxxx/Px8xx host to PCI bridge");
-	};
+	}
 
 	return NULL;
 }
@@ -176,7 +173,7 @@ agp_via_attach(device_t dev)
 		if ((agpsel & (1 << 1)) == 0)
 			sc->regs = via_v3_regs;
 	}
-	
+
 	error = agp_generic_attach(dev);
 	if (error)
 		return error;
@@ -388,7 +385,7 @@ agp_via_flush_tlb(device_t dev)
 		    ~(1 << 7), 4);
 		pci_write_config(dev, sc->regs[REG_GARTCTRL], gartctrl, 4);
 	}
-	
+
 }
 
 static device_method_t agp_via_methods[] = {
@@ -411,8 +408,7 @@ static device_method_t agp_via_methods[] = {
 	DEVMETHOD(agp_free_memory,	agp_generic_free_memory),
 	DEVMETHOD(agp_bind_memory,	agp_generic_bind_memory),
 	DEVMETHOD(agp_unbind_memory,	agp_generic_unbind_memory),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t agp_via_driver = {
@@ -421,8 +417,6 @@ static driver_t agp_via_driver = {
 	sizeof(struct agp_via_softc),
 };
 
-static devclass_t agp_devclass;
-
-DRIVER_MODULE(agp_via, hostb, agp_via_driver, agp_devclass, 0, 0);
+DRIVER_MODULE(agp_via, hostb, agp_via_driver, 0, 0);
 MODULE_DEPEND(agp_via, agp, 1, 1, 1);
 MODULE_DEPEND(agp_via, pci, 1, 1, 1);

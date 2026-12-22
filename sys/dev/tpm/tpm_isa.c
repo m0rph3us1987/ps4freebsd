@@ -16,9 +16,6 @@
  * OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -51,6 +48,23 @@ __FBSDID("$FreeBSD$");
 #include <dev/isa/isavar.h>
 #endif
 #include "tpmvar.h"
+#include "tpm_irq.h"
+#include "tpm_if.h"
+
+static int
+tpm_isa_configure_irq(device_t dev, struct resource *irq,
+    struct tpm_irq_config *config, bool program)
+{
+	rman_res_t sirq;
+
+	sirq = rman_get_start(irq);
+	if (sirq < 1 || sirq > 15)
+		return (ENXIO);
+	config->sirq = sirq;
+	config->mode = TPM_IRQ_EDGE_RISING;
+	config->valid = true;
+	return (0);
+}
 
 static int
 tpm_isa_probe(device_t dev)
@@ -84,13 +98,12 @@ static device_method_t tpm_methods[] = {
 	DEVMETHOD(device_detach,	tpm_detach),
 	DEVMETHOD(device_suspend,	tpm_suspend),
 	DEVMETHOD(device_resume,	tpm_resume),
-	{ 0, 0 }
+	DEVMETHOD(tpm_configure_irq,	tpm_isa_configure_irq),
+	DEVMETHOD_END
 };
 
 static driver_t tpm_driver = {
 	"tpm", tpm_methods, sizeof(struct tpm_softc),
 };
 
-static devclass_t tpm_devclass;
-
-DRIVER_MODULE(tpm, isa, tpm_driver, tpm_devclass, 0, 0);
+DRIVER_MODULE(tpm, isa, tpm_driver, 0, 0);

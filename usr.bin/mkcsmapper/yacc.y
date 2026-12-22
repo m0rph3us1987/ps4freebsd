@@ -1,8 +1,9 @@
-/* $FreeBSD$ */
-/* $NetBSD: yacc.y,v 1.7 2006/09/09 14:35:17 tnozaki Exp $	*/
+/*     $NetBSD: yacc.y,v 1.11 2016/06/28 09:22:16 wiz Exp $    */
 
 %{
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c)2003, 2006 Citrus Project,
  * All rights reserved.
  *
@@ -28,7 +29,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
 #include <sys/types.h>
 
 #include <assert.h>
@@ -203,7 +203,7 @@ static void
 warning(const char *s)
 {
 
-	fprintf(stderr, "%s in %d\n", s, line_number);
+	fprintf(stderr, "%s in %d\n", s, linenumber);
 }
 
 int
@@ -461,7 +461,7 @@ set_src_zone(u_int32_t val)
 	default: 
 		goto bad;
 	}
-	rowcol_mask = 1 << (rowcol_bits - 1);
+	rowcol_mask = 1u << (rowcol_bits - 1);
 	rowcol_mask |= rowcol_mask - 1;
 	for (i = 0; i < rowcol_len; ++i) {
 		p = &rowcol[i];
@@ -670,12 +670,9 @@ do_mkpv(FILE *in)
 static void
 usage(void)
 {
-	warnx("usage: \n"
-	    "\t%s [-d] [-o outfile] [infile]\n"
-	    "\t%s -m [-d] [-o outfile] [infile]\n"
-	    "\t%s -p [-d] [-o outfile] [infile]\n",
-	    getprogname(), getprogname(), getprogname());
-	exit(1);
+	fprintf(stderr, "Usage: %s [-d] [-m|-p] [-o outfile] [infile]\n",
+	    getprogname());
+	exit(EXIT_FAILURE);
 }
 
 int

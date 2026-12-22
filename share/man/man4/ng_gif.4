@@ -26,14 +26,12 @@
 .\"
 .\" Author: Brooks Davis <brooks@FreeBSD.org>
 .\"
-.\" $FreeBSD$
-.\"
-.Dd September 18, 2001
+.Dd September 13, 2026
 .Dt NG_GIF 4
 .Os
 .Sh NAME
 .Nm ng_gif
-.Nd generic tunnel interface netgraph node type
+.Nd generic tunnel interface netgraph node
 .Sh SYNOPSIS
 .In netgraph/ng_gif.h
 .Sh DESCRIPTION
@@ -99,10 +97,10 @@ packet attached to the front.
 When no hooks are connected, packets flow normally upwards and downwards.
 .Sh HOOKS
 This node type supports the following hooks:
-.Bl -tag -width ".Dv orphans"
-.It Dv lower
+.Bl -tag -width ".Va orphans"
+.It Va lower
 Connection to the lower device link layer.
-.It Dv orphans
+.It Va orphans
 Like
 .Dv lower ,
 but only receives unrecognized packets.
@@ -123,4 +121,4 @@ interface to standard output decoded in hex and ASCII:
 .Xr ngctl 8 ,
 .Xr nghook 8
 .Sh AUTHORS
-.An Brooks Davis Aq brooks@FreeBSD.org
+.An Brooks Davis Aq Mt brooks@FreeBSD.org

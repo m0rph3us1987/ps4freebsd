@@ -1,5 +1,3 @@
-/* $Id: port-linux.h,v 1.5 2011/01/25 01:16:18 djm Exp $ */
-
 /*
  * Copyright (c) 2006 Damien Miller <djm@openbsd.org>
  *
@@ -30,6 +28,15 @@ void ssh_selinux_setfscreatecon(const char *);
 #ifdef LINUX_OOM_ADJUST
 void oom_adjust_restore(void);
 void oom_adjust_setup(void);
+#endif
+
+#ifdef LINUX_MEMLOCK_ONFAULT
+void memlock_onfault_setup(void);
+#endif
+
+#ifdef SYSTEMD_NOTIFY
+void ssh_systemd_notify_ready(void);
+void ssh_systemd_notify_reload(void);
 #endif
 
 #endif /* ! _PORT_LINUX_H */

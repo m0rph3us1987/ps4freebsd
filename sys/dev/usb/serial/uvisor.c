@@ -1,5 +1,4 @@
 /*	$NetBSD: uvisor.c,v 1.9 2001/01/23 14:04:14 augustss Exp $	*/
-/*      $FreeBSD$ */
 
 /* Also already merged from NetBSD:
  *	$NetBSD: uvisor.c,v 1.12 2001/11/13 06:24:57 lukem Exp $
@@ -14,6 +13,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
@@ -80,8 +81,9 @@
 #ifdef USB_DEBUG
 static int uvisor_debug = 0;
 
-static SYSCTL_NODE(_hw_usb, OID_AUTO, uvisor, CTLFLAG_RW, 0, "USB uvisor");
-SYSCTL_INT(_hw_usb_uvisor, OID_AUTO, debug, CTLFLAG_RW,
+static SYSCTL_NODE(_hw_usb, OID_AUTO, uvisor, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "USB uvisor");
+SYSCTL_INT(_hw_usb_uvisor, OID_AUTO, debug, CTLFLAG_RWTUN,
     &uvisor_debug, 0, "Debug level");
 #endif
 
@@ -100,7 +102,7 @@ SYSCTL_INT(_hw_usb_uvisor, OID_AUTO, debug, CTLFLAG_RW,
 /* From the Linux driver */
 /*
  * UVISOR_REQUEST_BYTES_AVAILABLE asks the visor for the number of bytes that
- * are available to be transfered to the host for the specified endpoint.
+ * are available to be transferred to the host for the specified endpoint.
  * Currently this is not used, and always returns 0x0001
  */
 #define	UVISOR_REQUEST_BYTES_AVAILABLE		0x01
@@ -205,7 +207,6 @@ static void	uvisor_start_write(struct ucom_softc *);
 static void	uvisor_stop_write(struct ucom_softc *);
 
 static const struct usb_config uvisor_config[UVISOR_N_TRANSFER] = {
-
 	[UVISOR_BULK_DT_WR] = {
 		.type = UE_BULK,
 		.endpoint = UE_ADDR_ANY,
@@ -243,18 +244,11 @@ static device_method_t uvisor_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t uvisor_devclass;
-
 static driver_t uvisor_driver = {
 	.name = "uvisor",
 	.methods = uvisor_methods,
 	.size = sizeof(struct uvisor_softc),
 };
-
-DRIVER_MODULE(uvisor, uhub, uvisor_driver, uvisor_devclass, NULL, 0);
-MODULE_DEPEND(uvisor, ucom, 1, 1, 1);
-MODULE_DEPEND(uvisor, usb, 1, 1, 1);
-MODULE_VERSION(uvisor, 1);
 
 static const STRUCT_USB_HOST_ID uvisor_devs[] = {
 #define	UVISOR_DEV(v,p,i) { USB_VPI(USB_VENDOR_##v, USB_PRODUCT_##v##_##p, i) }
@@ -287,6 +281,12 @@ static const STRUCT_USB_HOST_ID uvisor_devs[] = {
 	UVISOR_DEV(TAPWAVE, ZODIAC, UVISOR_FLAG_PALM4),
 #undef UVISOR_DEV
 };
+
+DRIVER_MODULE(uvisor, uhub, uvisor_driver, NULL, NULL);
+MODULE_DEPEND(uvisor, ucom, 1, 1, 1);
+MODULE_DEPEND(uvisor, usb, 1, 1, 1);
+MODULE_VERSION(uvisor, 1);
+USB_PNP_HOST_INFO(uvisor_devs);
 
 static int
 uvisor_probe(device_t dev)
@@ -616,7 +616,6 @@ uvisor_write_callback(struct usb_xfer *xfer, usb_error_t error)
 	case USB_ST_TRANSFERRED:
 tr_setup:
 		for (x = 0; x != UVISOROFRAMES; x++) {
-
 			usbd_xfer_set_frame_offset(xfer, 
 			    x * UVISOROBUFSIZE, x);
 

@@ -24,7 +24,8 @@
  */
 
 /*
- * Copyright (c) 2011, Joyent, Inc. All rights reserved.
+ * Copyright (c) 2023, Domagoj Stolfa. All rights reserved.
+ * Copyright (c) 2017, Joyent, Inc. All rights reserved.
  * Copyright (c) 2012 by Delphix. All rights reserved.
  */
 
@@ -35,16 +36,54 @@
 #include <limits.h>
 #include <assert.h>
 #include <ctype.h>
-#if defined(sun)
+#ifdef illumos
 #include <alloca.h>
 #endif
 #include <dt_impl.h>
 #include <dt_pq.h>
-#if !defined(sun)
+#include <dt_oformat.h>
+#ifndef illumos
 #include <libproc_compat.h>
 #endif
 
 #define	DT_MASK_LO 0x00000000FFFFFFFFULL
+
+#define	dt_format_sym(dtp, addr) dt_print_sym((dtp), NULL, NULL, addr)
+
+typedef struct dt_prepare_args {
+	int first_bin;
+	int last_bin;
+	union {
+		struct lquantize_args {
+#define lquantize_step		u.lquantize.step
+#define lquantize_levels	u.lquantize.levels
+#define lquantize_base		u.lquantize.base
+			int base;
+			uint16_t step;
+			uint16_t levels;
+		} lquantize;
+		struct llquantize_args {
+#define	llquantize_next		u.llquantize.next
+#define	llquantize_step		u.llquantize.step
+#define	llquantize_value	u.llquantize.value
+#define	llquantize_levels	u.llquantize.levels
+#define	llquantize_order	u.llquantize.order
+#define	llquantize_factor	u.llquantize.factor
+#define	llquantize_low		u.llquantize.low
+#define	llquantize_high		u.llquantize.high
+#define	llquantize_nsteps	u.llquantize.nsteps
+			int64_t next;
+			int64_t step;
+			int64_t value;
+			int levels;
+			int order;
+			uint16_t factor;
+			uint16_t low;
+			uint16_t high;
+			uint16_t nsteps;
+		} llquantize;
+	} u;
+} dt_prepare_args_t;
 
 /*
  * We declare this here because (1) we need it and (2) we want to avoid a
@@ -57,6 +96,25 @@ dt_fabsl(long double x)
 		return (-x);
 
 	return (x);
+}
+
+static int
+dt_ndigits(long long val)
+{
+	int rval = 1;
+	long long cmp = 10;
+
+	if (val < 0) {
+		val = val == INT64_MIN ? INT64_MAX : -val;
+		rval++;
+	}
+
+	while (val > cmp && cmp > 0) {
+		rval++;
+		cmp *= 10;
+	}
+
+	return (rval < 4 ? 4 : rval);
 }
 
 /*
@@ -363,12 +421,17 @@ dt_stddev(uint64_t *data, uint64_t normal)
 	int64_t norm_avg;
 	uint64_t diff[2];
 
+	if (data[0] == 0)
+		return (0);
+
 	/*
 	 * The standard approximation for standard deviation is
 	 * sqrt(average(x**2) - average(x)**2), i.e. the square root
 	 * of the average of the squares minus the square of the average.
+	 * When normalizing, we should divide the sum of x**2 by normal**2.
 	 */
 	dt_divide_128(data + 2, normal, avg_of_squares);
+	dt_divide_128(avg_of_squares, normal, avg_of_squares);
 	dt_divide_128(avg_of_squares, data[0], avg_of_squares);
 
 	norm_avg = (int64_t)data[1] / (int64_t)normal / (int64_t)data[0];
@@ -487,7 +550,125 @@ dt_nullrec()
 	return (DTRACE_CONSUME_NEXT);
 }
 
-int
+static void
+dt_quantize_total(dtrace_hdl_t *dtp, int64_t datum, long double *total)
+{
+	long double val = dt_fabsl((long double)datum);
+
+	if (dtp->dt_options[DTRACEOPT_AGGZOOM] == DTRACEOPT_UNSET) {
+		*total += val;
+		return;
+	}
+
+	/*
+	 * If we're zooming in on an aggregation, we want the height of the
+	 * highest value to be approximately 95% of total bar height -- so we
+	 * adjust up by the reciprocal of DTRACE_AGGZOOM_MAX when comparing to
+	 * our highest value.
+	 */
+	val *= 1 / DTRACE_AGGZOOM_MAX;
+
+	if (*total < val)
+		*total = val;
+}
+
+static int
+dt_print_quanthdr(dtrace_hdl_t *dtp, FILE *fp, int width)
+{
+	return (dt_printf(dtp, fp, "\n%*s %41s %-9s\n",
+	    width ? width : 16, width ? "key" : "value",
+	    "------------- Distribution -------------", "count"));
+}
+
+static int
+dt_print_quanthdr_packed(dtrace_hdl_t *dtp, FILE *fp, int width,
+    const dtrace_aggdata_t *aggdata, dtrace_actkind_t action)
+{
+	int min = aggdata->dtada_minbin, max = aggdata->dtada_maxbin;
+	int minwidth, maxwidth, i;
+
+	assert(action == DTRACEAGG_QUANTIZE || action == DTRACEAGG_LQUANTIZE);
+
+	if (action == DTRACEAGG_QUANTIZE) {
+		if (min != 0 && min != DTRACE_QUANTIZE_ZEROBUCKET)
+			min--;
+
+		if (max < DTRACE_QUANTIZE_NBUCKETS - 1)
+			max++;
+
+		minwidth = dt_ndigits(DTRACE_QUANTIZE_BUCKETVAL(min));
+		maxwidth = dt_ndigits(DTRACE_QUANTIZE_BUCKETVAL(max));
+	} else {
+		maxwidth = 8;
+		minwidth = maxwidth - 1;
+		max++;
+	}
+
+	if (dt_printf(dtp, fp, "\n%*s %*s .",
+	    width, width > 0 ? "key" : "", minwidth, "min") < 0)
+		return (-1);
+
+	for (i = min; i <= max; i++) {
+		if (dt_printf(dtp, fp, "-") < 0)
+			return (-1);
+	}
+
+	return (dt_printf(dtp, fp, ". %*s | count\n", -maxwidth, "max"));
+}
+
+/*
+ * We use a subset of the Unicode Block Elements (U+2588 through U+258F,
+ * inclusive) to represent aggregations via UTF-8 -- which are expressed via
+ * 3-byte UTF-8 sequences.
+ */
+#define	DTRACE_AGGUTF8_FULL	0x2588
+#define	DTRACE_AGGUTF8_BASE	0x258f
+#define	DTRACE_AGGUTF8_LEVELS	8
+
+#define	DTRACE_AGGUTF8_BYTE0(val)	(0xe0 | ((val) >> 12))
+#define	DTRACE_AGGUTF8_BYTE1(val)	(0x80 | (((val) >> 6) & 0x3f))
+#define	DTRACE_AGGUTF8_BYTE2(val)	(0x80 | ((val) & 0x3f))
+
+static int
+dt_print_quantline_utf8(dtrace_hdl_t *dtp, FILE *fp, int64_t val,
+    uint64_t normal, long double total)
+{
+	uint_t len = 40, i, whole, partial;
+	long double f = (dt_fabsl((long double)val) * len) / total;
+	const char *spaces = "                                        ";
+
+	whole = (uint_t)f;
+	partial = (uint_t)((f - (long double)(uint_t)f) *
+	    (long double)DTRACE_AGGUTF8_LEVELS);
+
+	if (dt_printf(dtp, fp, "|") < 0)
+		return (-1);
+
+	for (i = 0; i < whole; i++) {
+		if (dt_printf(dtp, fp, "%c%c%c",
+		    DTRACE_AGGUTF8_BYTE0(DTRACE_AGGUTF8_FULL),
+		    DTRACE_AGGUTF8_BYTE1(DTRACE_AGGUTF8_FULL),
+		    DTRACE_AGGUTF8_BYTE2(DTRACE_AGGUTF8_FULL)) < 0)
+			return (-1);
+	}
+
+	if (partial != 0) {
+		partial = DTRACE_AGGUTF8_BASE - (partial - 1);
+
+		if (dt_printf(dtp, fp, "%c%c%c",
+		    DTRACE_AGGUTF8_BYTE0(partial),
+		    DTRACE_AGGUTF8_BYTE1(partial),
+		    DTRACE_AGGUTF8_BYTE2(partial)) < 0)
+			return (-1);
+
+		i++;
+	}
+
+	return (dt_printf(dtp, fp, "%s %-9lld\n", spaces + i,
+	    (long long)val / normal));
+}
+
+static int
 dt_print_quantline(dtrace_hdl_t *dtp, FILE *fp, int64_t val,
     uint64_t normal, long double total, char positives, char negatives)
 {
@@ -505,6 +686,11 @@ dt_print_quantline(dtrace_hdl_t *dtp, FILE *fp, int64_t val,
 
 	if (!negatives) {
 		if (positives) {
+			if (dtp->dt_encoding == DT_ENCODING_UTF8) {
+				return (dt_print_quantline_utf8(dtp, fp, val,
+				    normal, total));
+			}
+
 			f = (dt_fabsl((long double)val) * len) / total;
 			depth = (uint_t)(f + 0.5);
 		} else {
@@ -547,26 +733,93 @@ dt_print_quantline(dtrace_hdl_t *dtp, FILE *fp, int64_t val,
 	}
 }
 
-int
-dt_print_quantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
-    size_t size, uint64_t normal)
+/*
+ * As with UTF-8 printing of aggregations, we use a subset of the Unicode
+ * Block Elements (U+2581 through U+2588, inclusive) to represent our packed
+ * aggregation.
+ */
+#define	DTRACE_AGGPACK_BASE	0x2581
+#define	DTRACE_AGGPACK_LEVELS	8
+
+static int
+dt_print_packed(dtrace_hdl_t *dtp, FILE *fp,
+    long double datum, long double total)
+{
+	static boolean_t utf8_checked = B_FALSE;
+	static boolean_t utf8;
+	char *ascii = "__xxxxXX";
+	char *neg = "vvvvVV";
+	unsigned int len;
+	long double val;
+
+	if (!utf8_checked) {
+		char *term;
+
+		/*
+		 * We want to determine if we can reasonably emit UTF-8 for our
+		 * packed aggregation.  To do this, we will check for terminals
+		 * that are known to be primitive to emit UTF-8 on these.
+		 */
+		utf8_checked = B_TRUE;
+
+		if (dtp->dt_encoding == DT_ENCODING_ASCII) {
+			utf8 = B_FALSE;
+		} else if (dtp->dt_encoding == DT_ENCODING_UTF8) {
+			utf8 = B_TRUE;
+		} else if ((term = getenv("TERM")) != NULL &&
+		    (strcmp(term, "sun") == 0 ||
+		    strcmp(term, "sun-color") == 0 ||
+		    strcmp(term, "dumb") == 0)) {
+			utf8 = B_FALSE;
+		} else {
+			utf8 = B_TRUE;
+		}
+	}
+
+	if (datum == 0)
+		return (dt_printf(dtp, fp, " "));
+
+	if (datum < 0) {
+		len = strlen(neg);
+		val = dt_fabsl(datum * (len - 1)) / total;
+		return (dt_printf(dtp, fp, "%c", neg[(uint_t)(val + 0.5)]));
+	}
+
+	if (utf8) {
+		int block = DTRACE_AGGPACK_BASE + (unsigned int)(((datum *
+		    (DTRACE_AGGPACK_LEVELS - 1)) / total) + 0.5);
+
+		return (dt_printf(dtp, fp, "%c%c%c",
+		    DTRACE_AGGUTF8_BYTE0(block),
+		    DTRACE_AGGUTF8_BYTE1(block),
+		    DTRACE_AGGUTF8_BYTE2(block)));
+	}
+
+	len = strlen(ascii);
+	val = (datum * (len - 1)) / total;
+	return (dt_printf(dtp, fp, "%c", ascii[(uint_t)(val + 0.5)]));
+}
+
+static const int64_t *
+dt_format_quantize_prepare(dtrace_hdl_t *dtp, const void *addr, size_t size,
+    dt_prepare_args_t *args)
 {
 	const int64_t *data = addr;
-	int i, first_bin = 0, last_bin = DTRACE_QUANTIZE_NBUCKETS - 1;
-	long double total = 0;
-	char positives = 0, negatives = 0;
+	int first_bin = 0, last_bin = DTRACE_QUANTIZE_NBUCKETS - 1;
 
-	if (size != DTRACE_QUANTIZE_NBUCKETS * sizeof (uint64_t))
-		return (dt_set_errno(dtp, EDT_DMISMATCH));
+	if (size != DTRACE_QUANTIZE_NBUCKETS * sizeof (uint64_t)) {
+		(void) dt_set_errno(dtp, EDT_DMISMATCH);
+		return (NULL);
+	}
 
 	while (first_bin < DTRACE_QUANTIZE_NBUCKETS - 1 && data[first_bin] == 0)
 		first_bin++;
 
 	if (first_bin == DTRACE_QUANTIZE_NBUCKETS - 1) {
 		/*
-		 * There isn't any data.  This is possible if (and only if)
-		 * negative increment values have been used.  In this case,
-		 * we'll print the buckets around 0.
+		 * There isn't any data.  This is possible if the aggregation
+		 * has been clear()'d or if negative increment values have been
+		 * used.  Regardless, we'll print the buckets around 0.
 		 */
 		first_bin = DTRACE_QUANTIZE_ZEROBUCKET - 1;
 		last_bin = DTRACE_QUANTIZE_ZEROBUCKET + 1;
@@ -581,14 +834,65 @@ dt_print_quantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 			last_bin++;
 	}
 
+	args->first_bin = first_bin;
+	args->last_bin = last_bin;
+	return (data);
+}
+
+int
+dt_format_quantize(dtrace_hdl_t *dtp, const void *addr, size_t size,
+    uint64_t normal)
+{
+	const int64_t *data;
+	dt_prepare_args_t args = { 0 };
+	int i, first_bin = 0, last_bin = DTRACE_QUANTIZE_NBUCKETS - 1;
+
+	data = dt_format_quantize_prepare(dtp, addr, size, &args);
+	/* dt_errno is set for us */
+	if (data == NULL)
+		return (-1);
+
+	first_bin = args.first_bin;
+	last_bin = args.last_bin;
+
+	xo_open_list("buckets");
+	for (i = first_bin; i <= last_bin; i++) {
+		long long value = (long long)DTRACE_QUANTIZE_BUCKETVAL(i);
+		xo_open_instance("buckets");
+		xo_emit("{:value/%lld} {:count/%lld}", value,
+		    (long long)data[i] / normal);
+		xo_close_instance("buckets");
+	}
+	xo_close_list("buckets");
+
+	return (0);
+}
+
+int
+dt_print_quantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
+    size_t size, uint64_t normal)
+{
+	const int64_t *data;
+	dt_prepare_args_t args = { 0 };
+	int i, first_bin = 0, last_bin = DTRACE_QUANTIZE_NBUCKETS - 1;
+	long double total = 0;
+	char positives = 0, negatives = 0;
+
+	data = dt_format_quantize_prepare(dtp, addr, size, &args);
+	/* dt_errno is set for us */
+	if (data == NULL)
+		return (-1);
+
+	first_bin = args.first_bin;
+	last_bin = args.last_bin;
+
 	for (i = first_bin; i <= last_bin; i++) {
 		positives |= (data[i] > 0);
 		negatives |= (data[i] < 0);
-		total += dt_fabsl((long double)data[i]);
+		dt_quantize_total(dtp, data[i], &total);
 	}
 
-	if (dt_printf(dtp, fp, "\n%16s %41s %-9s\n", "value",
-	    "------------- Distribution -------------", "count") < 0)
+	if (dt_print_quanthdr(dtp, fp, 0) < 0)
 		return (-1);
 
 	for (i = first_bin; i <= last_bin; i++) {
@@ -605,18 +909,60 @@ dt_print_quantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 }
 
 int
-dt_print_lquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
-    size_t size, uint64_t normal)
+dt_print_quantize_packed(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
+    size_t size, const dtrace_aggdata_t *aggdata)
 {
 	const int64_t *data = addr;
-	int i, first_bin, last_bin, base;
-	uint64_t arg;
-	long double total = 0;
-	uint16_t step, levels;
-	char positives = 0, negatives = 0;
+	long double total = 0, count = 0;
+	int min = aggdata->dtada_minbin, max = aggdata->dtada_maxbin, i;
+	int64_t minval, maxval;
 
-	if (size < sizeof (uint64_t))
+	if (size != DTRACE_QUANTIZE_NBUCKETS * sizeof (uint64_t))
 		return (dt_set_errno(dtp, EDT_DMISMATCH));
+
+	if (min != 0 && min != DTRACE_QUANTIZE_ZEROBUCKET)
+		min--;
+
+	if (max < DTRACE_QUANTIZE_NBUCKETS - 1)
+		max++;
+
+	minval = DTRACE_QUANTIZE_BUCKETVAL(min);
+	maxval = DTRACE_QUANTIZE_BUCKETVAL(max);
+
+	if (dt_printf(dtp, fp, " %*lld :", dt_ndigits(minval),
+	    (long long)minval) < 0)
+		return (-1);
+
+	for (i = min; i <= max; i++) {
+		dt_quantize_total(dtp, data[i], &total);
+		count += data[i];
+	}
+
+	for (i = min; i <= max; i++) {
+		if (dt_print_packed(dtp, fp, data[i], total) < 0)
+			return (-1);
+	}
+
+	if (dt_printf(dtp, fp, ": %*lld | %lld\n",
+	    -dt_ndigits(maxval), (long long)maxval, (long long)count) < 0)
+		return (-1);
+
+	return (0);
+}
+
+static const int64_t *
+dt_format_lquantize_prepare(dtrace_hdl_t *dtp, const void *addr, size_t size,
+    dt_prepare_args_t *args)
+{
+	const int64_t *data = addr;
+	int first_bin = 0, last_bin = DTRACE_QUANTIZE_NBUCKETS - 1, base;
+	uint64_t arg;
+	uint16_t step, levels;
+
+	if (size < sizeof (uint64_t)) {
+		(void) dt_set_errno(dtp, EDT_DMISMATCH);
+		return (NULL);
+	}
 
 	arg = *data++;
 	size -= sizeof (uint64_t);
@@ -628,8 +974,10 @@ dt_print_lquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 	first_bin = 0;
 	last_bin = levels + 1;
 
-	if (size != sizeof (uint64_t) * (levels + 2))
-		return (dt_set_errno(dtp, EDT_DMISMATCH));
+	if (size != sizeof (uint64_t) * (levels + 2)) {
+		(void) dt_set_errno(dtp, EDT_DMISMATCH);
+		return (NULL);
+	}
 
 	while (first_bin <= levels + 1 && data[first_bin] == 0)
 		first_bin++;
@@ -648,10 +996,84 @@ dt_print_lquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 			last_bin++;
 	}
 
+	args->first_bin = first_bin;
+	args->last_bin = last_bin;
+	args->lquantize_base = base;
+	args->lquantize_step = step;
+	args->lquantize_levels = levels;
+	return (data);
+}
+
+int
+dt_format_lquantize(dtrace_hdl_t *dtp, const void *addr, size_t size,
+    uint64_t normal)
+{
+	const int64_t *data;
+	dt_prepare_args_t args = { 0 };
+	int i, first_bin, last_bin, base;
+	uint16_t step, levels;
+
+	data = dt_format_lquantize_prepare(dtp, addr, size, &args);
+	/* dt_errno is set for us */
+	if (data == NULL)
+		return (-1);
+
+	first_bin = args.first_bin;
+	last_bin = args.last_bin;
+	step = args.lquantize_step;
+	levels = args.lquantize_levels;
+	base = args.lquantize_base;
+
+	xo_open_list("buckets");
+	for (i = first_bin; i <= last_bin; i++) {
+		char c[32];
+		int err;
+
+		xo_open_instance("buckets");
+		if (i == 0) {
+			xo_emit("{:value/%d} {:operator/%s}", base, "<");
+		} else if (i == levels + 1) {
+			xo_emit("{:value/%d} {:operator/%s}",
+			    base + (levels * step), ">=");
+		} else {
+			xo_emit("{:value/%d}", base + (i - 1) * step);
+		}
+
+		xo_emit("{:count/%lld}", (long long)data[i] / normal);
+		xo_close_instance("buckets");
+	}
+	xo_close_list("buckets");
+
+	return (0);
+}
+
+int
+dt_print_lquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
+    size_t size, uint64_t normal)
+{
+	const int64_t *data;
+	dt_prepare_args_t args = { 0 };
+	int i, first_bin, last_bin, base;
+	uint64_t arg;
+	long double total = 0;
+	uint16_t step, levels;
+	char positives = 0, negatives = 0;
+
+	data = dt_format_lquantize_prepare(dtp, addr, size, &args);
+	/* dt_errno is set for us */
+	if (data == NULL)
+		return (-1);
+
+	first_bin = args.first_bin;
+	last_bin = args.last_bin;
+	step = args.lquantize_step;
+	levels = args.lquantize_levels;
+	base = args.lquantize_base;
+
 	for (i = first_bin; i <= last_bin; i++) {
 		positives |= (data[i] > 0);
 		negatives |= (data[i] < 0);
-		total += dt_fabsl((long double)data[i]);
+		dt_quantize_total(dtp, data[i], &total);
 	}
 
 	if (dt_printf(dtp, fp, "\n%16s %41s %-9s\n", "value",
@@ -663,8 +1085,7 @@ dt_print_lquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 		int err;
 
 		if (i == 0) {
-			(void) snprintf(c, sizeof (c), "< %d",
-			    base / (uint32_t)normal);
+			(void) snprintf(c, sizeof (c), "< %d", base);
 			err = dt_printf(dtp, fp, "%16s ", c);
 		} else if (i == levels + 1) {
 			(void) snprintf(c, sizeof (c), ">= %d",
@@ -683,21 +1104,73 @@ dt_print_lquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 	return (0);
 }
 
+/*ARGSUSED*/
 int
-dt_print_llquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
-    size_t size, uint64_t normal)
+dt_print_lquantize_packed(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
+    size_t size, const dtrace_aggdata_t *aggdata)
+{
+	const int64_t *data = addr;
+	long double total = 0, count = 0;
+	int min, max, base, err;
+	uint64_t arg;
+	uint16_t step, levels;
+	char c[32];
+	unsigned int i;
+
+	if (size < sizeof (uint64_t))
+		return (dt_set_errno(dtp, EDT_DMISMATCH));
+
+	arg = *data++;
+	size -= sizeof (uint64_t);
+
+	base = DTRACE_LQUANTIZE_BASE(arg);
+	step = DTRACE_LQUANTIZE_STEP(arg);
+	levels = DTRACE_LQUANTIZE_LEVELS(arg);
+
+	if (size != sizeof (uint64_t) * (levels + 2))
+		return (dt_set_errno(dtp, EDT_DMISMATCH));
+
+	min = 0;
+	max = levels + 1;
+
+	if (min == 0) {
+		(void) snprintf(c, sizeof (c), "< %d", base);
+		err = dt_printf(dtp, fp, "%8s :", c);
+	} else {
+		err = dt_printf(dtp, fp, "%8d :", base + (min - 1) * step);
+	}
+
+	if (err < 0)
+		return (-1);
+
+	for (i = min; i <= max; i++) {
+		dt_quantize_total(dtp, data[i], &total);
+		count += data[i];
+	}
+
+	for (i = min; i <= max; i++) {
+		if (dt_print_packed(dtp, fp, data[i], total) < 0)
+			return (-1);
+	}
+
+	(void) snprintf(c, sizeof (c), ">= %d", base + (levels * step));
+	return (dt_printf(dtp, fp, ": %-8s | %lld\n", c, (long long)count));
+}
+
+static const int64_t *
+dt_format_llquantize_prepare(dtrace_hdl_t *dtp, const void *addr, size_t size,
+    dt_prepare_args_t *args)
 {
 	int i, first_bin, last_bin, bin = 1, order, levels;
 	uint16_t factor, low, high, nsteps;
 	const int64_t *data = addr;
 	int64_t value = 1, next, step;
-	char positives = 0, negatives = 0;
-	long double total = 0;
 	uint64_t arg;
-	char c[32];
 
-	if (size < sizeof (uint64_t))
-		return (dt_set_errno(dtp, EDT_DMISMATCH));
+	if (size < sizeof(uint64_t)) {
+		(void) dt_set_errno(dtp, EDT_DMISMATCH);
+		return (NULL);
+	}
 
 	arg = *data++;
 	size -= sizeof (uint64_t);
@@ -712,8 +1185,10 @@ dt_print_llquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 	 * but sanity check them (to a degree) nonetheless.
 	 */
 	if (size > INT32_MAX || factor < 2 || low >= high ||
-	    nsteps == 0 || factor > nsteps)
-		return (dt_set_errno(dtp, EDT_DMISMATCH));
+	    nsteps == 0 || factor > nsteps) {
+		(void) dt_set_errno(dtp, EDT_DMISMATCH);
+		return (NULL);
+	}
 
 	levels = (int)size / sizeof (uint64_t);
 
@@ -737,21 +1212,142 @@ dt_print_llquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 			last_bin++;
 	}
 
-	for (i = first_bin; i <= last_bin; i++) {
-		positives |= (data[i] > 0);
-		negatives |= (data[i] < 0);
-		total += dt_fabsl((long double)data[i]);
-	}
-
-	if (dt_printf(dtp, fp, "\n%16s %41s %-9s\n", "value",
-	    "------------- Distribution -------------", "count") < 0)
-		return (-1);
-
 	for (order = 0; order < low; order++)
 		value *= factor;
 
 	next = value * factor;
 	step = next > nsteps ? next / nsteps : 1;
+
+	args->first_bin = first_bin;
+	args->last_bin = last_bin;
+	args->llquantize_factor = factor;
+	args->llquantize_low = low;
+	args->llquantize_high = high;
+	args->llquantize_nsteps = nsteps;
+	args->llquantize_levels = levels;
+	args->llquantize_order = order;
+	args->llquantize_next = next;
+	args->llquantize_step = step;
+	args->llquantize_value = value;
+
+	return (data);
+}
+
+int
+dt_format_llquantize(dtrace_hdl_t *dtp, const void *addr, size_t size,
+    uint64_t normal)
+{
+	int first_bin, last_bin, bin = 1, order, levels;
+	uint16_t factor, low, high, nsteps;
+	const int64_t *data;
+	dt_prepare_args_t args = { 0 };
+	int64_t value = 1, next, step;
+	uint64_t arg;
+	char c[32];
+
+	data = dt_format_llquantize_prepare(dtp, addr, size, &args);
+	/* dt_errno is set for us */
+	if (data == NULL)
+		return (-1);
+
+	first_bin = args.first_bin;
+	last_bin = args.last_bin;
+	factor = args.llquantize_factor;
+	low = args.llquantize_low;
+	high = args.llquantize_high;
+	nsteps = args.llquantize_nsteps;
+	levels = args.llquantize_levels;
+	order = args.llquantize_order;
+	next = args.llquantize_next;
+	step = args.llquantize_step;
+	value = args.llquantize_value;
+
+	xo_open_list("buckets");
+	if (first_bin == 0) {
+		/*
+		 * We have to represent < value somehow in JSON, so we bundle an
+		 * optional "operator" in llquantize buckets.
+		 */
+		xo_open_instance("buckets");
+		xo_emit("{:value/%lld} {:count/%lld} {:operator/%s}",
+		    (long long)value, (long long)data[0] / normal, "<");
+		xo_close_instance("buckets");
+	}
+
+	while (order <= high) {
+		if (bin >= first_bin && bin <= last_bin) {
+			xo_open_instance("buckets");
+			xo_emit("{:value/%lld} {:count/%lld}", (long long)value,
+			    (long long)data[bin] / normal);
+			xo_close_instance("buckets");
+		}
+
+		assert(value < next);
+		bin++;
+
+		if ((value += step) != next)
+			continue;
+
+		next = value * factor;
+		step = next > nsteps ? next / nsteps : 1;
+		order++;
+	}
+
+	if (last_bin < bin) {
+		xo_close_list("buckets");
+		return (0);
+	}
+
+	assert(last_bin == bin);
+	xo_open_instance("buckets");
+	xo_emit("{:value/%lld} {:count/%lld} {:operator/%s}", (long long)value,
+	    (long long)data[bin] / normal, ">=");
+	xo_close_instance("buckets");
+
+	xo_close_list("buckets");
+	return (0);
+}
+
+int
+dt_print_llquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
+    size_t size, uint64_t normal)
+{
+	int i, first_bin, last_bin, bin = 1, order, levels;
+	uint16_t factor, low, high, nsteps;
+	const int64_t *data;
+	dt_prepare_args_t args = { 0 };
+	int64_t value = 1, next, step;
+	char positives = 0, negatives = 0;
+	long double total = 0;
+	uint64_t arg;
+	char c[32];
+
+	data = dt_format_llquantize_prepare(dtp, addr, size, &args);
+	/* dt_errno is set for us */
+	if (data == NULL)
+		return (-1);
+
+	first_bin = args.first_bin;
+	last_bin = args.last_bin;
+	factor = args.llquantize_factor;
+	low = args.llquantize_low;
+	high = args.llquantize_high;
+	nsteps = args.llquantize_nsteps;
+	levels = args.llquantize_levels;
+	order = args.llquantize_order;
+	next = args.llquantize_next;
+	step = args.llquantize_step;
+	value = args.llquantize_value;
+
+	for (i = first_bin; i <= last_bin; i++) {
+		positives |= (data[i] > 0);
+		negatives |= (data[i] < 0);
+		dt_quantize_total(dtp, data[i], &total);
+	}
+
+	if (dt_printf(dtp, fp, "\n%16s %41s %-9s\n", "value",
+	    "------------- Distribution -------------", "count") < 0)
+		return (-1);
 
 	if (first_bin == 0) {
 		(void) snprintf(c, sizeof (c), "< %lld", (long long)value);
@@ -798,6 +1394,16 @@ dt_print_llquantize(dtrace_hdl_t *dtp, FILE *fp, const void *addr,
 	    total, positives, negatives));
 }
 
+static int
+dt_format_average(dtrace_hdl_t *dtp, caddr_t addr, size_t size, uint64_t normal)
+{
+	int64_t *data = (int64_t *)addr;
+
+	xo_emit("{:average/%lld}",
+	    data[0] ? (long long)(data[1] / (int64_t)normal / data[0]) : 0);
+	return (0);
+}
+
 /*ARGSUSED*/
 static int
 dt_print_average(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr,
@@ -808,6 +1414,16 @@ dt_print_average(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr,
 
 	return (dt_printf(dtp, fp, " %16lld", data[0] ?
 	    (long long)(data[1] / (int64_t)normal / data[0]) : 0));
+}
+
+static int
+dt_format_stddev(dtrace_hdl_t *dtp, caddr_t addr, size_t size, uint64_t normal)
+{
+	uint64_t *data = (uint64_t *)addr;
+
+	xo_emit("{:stddev/%llu}",
+	    data[0] ? (unsigned long long)dt_stddev(data, normal) : 0);
+	return (0);
 }
 
 /*ARGSUSED*/
@@ -823,7 +1439,7 @@ dt_print_stddev(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr,
 }
 
 /*ARGSUSED*/
-int
+static int
 dt_print_bytes(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr,
     size_t nbytes, int width, int quiet, int forceraw)
 {
@@ -876,10 +1492,12 @@ dt_print_bytes(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr,
 			if (j != nbytes)
 				break;
 
-			if (quiet)
+			if (quiet) {
 				return (dt_printf(dtp, fp, "%s", c));
-			else
-				return (dt_printf(dtp, fp, "  %-*s", width, c));
+			} else {
+				return (dt_printf(dtp, fp, " %s%*s",
+				    width < 0 ? " " : "", width, c));
+			}
 		}
 
 		break;
@@ -937,6 +1555,185 @@ raw:
 	}
 
 	return (0);
+}
+
+int
+dt_format_stack(dtrace_hdl_t *dtp, caddr_t addr, int depth, int size)
+{
+	dtrace_syminfo_t dts;
+	GElf_Sym sym;
+	int i;
+	uint64_t pc;
+
+	xo_open_list("stack-frames");
+	for (i = 0; i < depth; i++) {
+		switch (size) {
+		case sizeof (uint32_t):
+			pc = *((uint32_t *)addr);
+			break;
+
+		case sizeof (uint64_t):
+			pc = *((uint64_t *)addr);
+			break;
+
+		default:
+			return (dt_set_errno(dtp, EDT_BADSTACKPC));
+		}
+
+		if (pc == 0)
+			break;
+
+		addr += size;
+
+		xo_open_instance("stack-frames");
+		if (dtrace_lookup_by_addr(dtp, pc, &sym, &dts) == 0) {
+			if (pc > sym.st_value) {
+				xo_emit("{:symbol/%s`%s+0x%llx} {:module/%s} "
+					"{:name/%s} {:offset/0x%llx}",
+				    dts.dts_object, dts.dts_name,
+				    (u_longlong_t)(pc - sym.st_value),
+				    dts.dts_object, dts.dts_name,
+				    (u_longlong_t)(pc - sym.st_value));
+			} else {
+				xo_emit("{:symbol/%s`%s} {:module/%s} "
+					"{:name/%s}",
+				    dts.dts_object, dts.dts_name,
+				    dts.dts_object, dts.dts_name);
+			}
+		} else {
+			/*
+			 * We'll repeat the lookup, but this time we'll specify
+			 * a NULL GElf_Sym -- indicating that we're only
+			 * interested in the containing module.
+			 */
+			if (dtrace_lookup_by_addr(dtp, pc, NULL, &dts) == 0) {
+				xo_emit("{:symbol/%s`0x%llx} {:module/%s} "
+					"{:offset/0x%llx}",
+				    dts.dts_object, (u_longlong_t)pc,
+				    dts.dts_object, (u_longlong_t)pc);
+			} else {
+				xo_emit("{:symbol/0x%llx} {:offset/0x%llx}",
+				    (u_longlong_t)pc, (u_longlong_t)pc);
+			}
+		}
+		xo_close_instance("stack-frames");
+	}
+	xo_close_list("stack-frames");
+
+	return (0);
+}
+
+int
+dt_format_ustack(dtrace_hdl_t *dtp, caddr_t addr, uint64_t arg)
+{
+	uint64_t *pc = (uint64_t *)addr;
+	uint32_t depth = DTRACE_USTACK_NFRAMES(arg);
+	uint32_t strsize = DTRACE_USTACK_STRSIZE(arg);
+	const char *strbase = addr + (depth + 1) * sizeof (uint64_t);
+	const char *str = strsize ? strbase : NULL;
+	int err = 0;
+
+	char name[PATH_MAX], objname[PATH_MAX], c[PATH_MAX * 2];
+	struct ps_prochandle *P;
+	GElf_Sym sym;
+	int i, indent;
+	pid_t pid;
+
+	if (depth == 0)
+		return (0);
+
+	pid = (pid_t)*pc++;
+
+	/*
+	 * Ultimately, we need to add an entry point in the library vector for
+	 * determining <symbol, offset> from <pid, address>.  For now, if
+	 * this is a vector open, we just print the raw address or string.
+	 */
+	if (dtp->dt_vector == NULL)
+		P = dt_proc_grab(dtp, pid, PGRAB_RDONLY | PGRAB_FORCE, 0);
+	else
+		P = NULL;
+
+	if (P != NULL)
+		dt_proc_lock(dtp, P); /* lock handle while we perform lookups */
+
+	xo_open_list("ustack-frames");
+	for (i = 0; i < depth && pc[i] != 0; i++) {
+		const prmap_t *map;
+
+		xo_open_instance("ustack-frames");
+		if (P != NULL && Plookup_by_addr(P, pc[i],
+		    name, sizeof (name), &sym) == 0) {
+			(void) Pobjname(P, pc[i], objname, sizeof (objname));
+
+			if (pc[i] > sym.st_value) {
+				xo_emit("{:symbol/%s`%s+0x%llx} {:module/%s} "
+					"{:name/%s} {:offset/0x%llx}",
+				    dt_basename(objname), name,
+				    (u_longlong_t)(pc[i] - sym.st_value),
+				    dt_basename(objname), name,
+				    (u_longlong_t)(pc[i] - sym.st_value));
+			} else {
+				xo_emit("{:symbol/%s`%s} {:module/%s} "
+					"{:name/%s}",
+				    dt_basename(objname), name,
+				    dt_basename(objname), name);
+			}
+		} else if (str != NULL && str[0] != '\0' && str[0] != '@' &&
+		    (P != NULL && ((map = Paddr_to_map(P, pc[i])) == NULL ||
+		    (map->pr_mflags & MA_WRITE)))) {
+			/*
+			 * If the current string pointer in the string table
+			 * does not point to an empty string _and_ the program
+			 * counter falls in a writable region, we'll use the
+			 * string from the string table instead of the raw
+			 * address.  This last condition is necessary because
+			 * some (broken) ustack helpers will return a string
+			 * even for a program counter that they can't
+			 * identify.  If we have a string for a program
+			 * counter that falls in a segment that isn't
+			 * writable, we assume that we have fallen into this
+			 * case and we refuse to use the string.
+			 */
+			xo_emit("{:symbol/%s}", str);
+		} else {
+			if (P != NULL && Pobjname(P, pc[i], objname,
+			    sizeof (objname)) != 0) {
+				xo_emit("{:symbol/%s`0x%llx} {:module/%s} "
+					"{:offset/0x%llx}",
+				    dt_basename(objname), (u_longlong_t)pc[i],
+				    dt_basename(objname), (u_longlong_t)pc[i]);
+			} else {
+				xo_emit("{:symbol/0x%llx} {:offset/0x%llx}",
+				    (u_longlong_t)pc[i], (u_longlong_t)pc[i]);
+			}
+		}
+
+		if (str != NULL && str[0] == '@') {
+			/*
+			 * If the first character of the string is an "at" sign,
+			 * then the string is inferred to be an annotation --
+			 * and it is printed out beneath the frame and offset
+			 * with brackets.
+			 */
+			xo_emit("{:annotation/%s}", &str[1]);
+		}
+
+		if (str != NULL) {
+			str += strlen(str) + 1;
+			if (str - strbase >= strsize)
+				str = NULL;
+		}
+		xo_close_instance("ustack-frames");
+	}
+	xo_close_list("ustack-frames");
+
+	if (P != NULL) {
+		dt_proc_unlock(dtp, P);
+		dt_proc_release(dtp, P);
+	}
+
+	return (err);
 }
 
 int
@@ -1152,6 +1949,41 @@ dt_print_ustack(dtrace_hdl_t *dtp, FILE *fp, const char *format,
 }
 
 static int
+dt_format_usym(dtrace_hdl_t *dtp, caddr_t addr, dtrace_actkind_t act)
+{
+	uint64_t pid = ((uint64_t *)addr)[0];
+	uint64_t pc = ((uint64_t *)addr)[1];
+	char *s;
+	int n, len = 256;
+
+	if (act == DTRACEACT_USYM && dtp->dt_vector == NULL) {
+		struct ps_prochandle *P;
+
+		if ((P = dt_proc_grab(dtp, pid,
+		    PGRAB_RDONLY | PGRAB_FORCE, 0)) != NULL) {
+			GElf_Sym sym;
+
+			dt_proc_lock(dtp, P);
+
+			if (Plookup_by_addr(P, pc, NULL, 0, &sym) == 0)
+				pc = sym.st_value;
+
+			dt_proc_unlock(dtp, P);
+			dt_proc_release(dtp, P);
+		}
+	}
+
+	do {
+		n = len;
+		s = alloca(n);
+	} while ((len = dtrace_uaddr2str(dtp, pid, pc, s, n)) > n);
+
+	xo_emit("{:usym/%s}", s);
+	return (0);
+}
+
+
+static int
 dt_print_usym(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr, dtrace_actkind_t act)
 {
 	/* LINTED - alignment */
@@ -1185,6 +2017,42 @@ dt_print_usym(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr, dtrace_actkind_t act)
 	} while ((len = dtrace_uaddr2str(dtp, pid, pc, s, n)) > n);
 
 	return (dt_printf(dtp, fp, format, s));
+}
+
+int
+dt_format_umod(dtrace_hdl_t *dtp, caddr_t addr)
+{
+	uint64_t pid = ((uint64_t *)addr)[0];
+	uint64_t pc = ((uint64_t *)addr)[1];
+	int err = 0;
+
+	char objname[PATH_MAX];
+	struct ps_prochandle *P;
+
+	/*
+	 * See the comment in dt_print_ustack() for the rationale for
+	 * printing raw addresses in the vectored case.
+	 */
+	if (dtp->dt_vector == NULL)
+		P = dt_proc_grab(dtp, pid, PGRAB_RDONLY | PGRAB_FORCE, 0);
+	else
+		P = NULL;
+
+	if (P != NULL)
+		dt_proc_lock(dtp, P); /* lock handle while we perform lookups */
+
+	if (P != NULL && Pobjname(P, pc, objname, sizeof (objname)) != 0) {
+		xo_emit("{:umod/%s}", dt_basename(objname));
+	} else {
+		xo_emit("{:umod/0x%llx}", (u_longlong_t)pc);
+	}
+
+	if (P != NULL) {
+		dt_proc_unlock(dtp, P);
+		dt_proc_release(dtp, P);
+	}
+
+	return (0);
 }
 
 int
@@ -1230,314 +2098,6 @@ dt_print_umod(dtrace_hdl_t *dtp, FILE *fp, const char *format, caddr_t addr)
 	return (err);
 }
 
-int
-dt_print_memory(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr)
-{
-	int quiet = (dtp->dt_options[DTRACEOPT_QUIET] != DTRACEOPT_UNSET);
-	size_t nbytes = *((uintptr_t *) addr);
-
-	return (dt_print_bytes(dtp, fp, addr + sizeof(uintptr_t),
-	    nbytes, 50, quiet, 1));
-}
-
-typedef struct dt_type_cbdata {
-	dtrace_hdl_t		*dtp;
-	dtrace_typeinfo_t	dtt;
-	caddr_t			addr;
-	caddr_t			addrend;
-	const char		*name;
-	int			f_type;
-	int			indent;
-	int			type_width;
-	int			name_width;
-	FILE			*fp;
-} dt_type_cbdata_t;
-
-static int	dt_print_type_data(dt_type_cbdata_t *, ctf_id_t);
-
-static int
-dt_print_type_member(const char *name, ctf_id_t type, ulong_t off, void *arg)
-{
-	dt_type_cbdata_t cbdata;
-	dt_type_cbdata_t *cbdatap = arg;
-	ssize_t ssz;
-
-	if ((ssz = ctf_type_size(cbdatap->dtt.dtt_ctfp, type)) <= 0)
-		return (0);
-
-	off /= 8;
-
-	cbdata = *cbdatap;
-	cbdata.name = name;
-	cbdata.addr += off;
-	cbdata.addrend = cbdata.addr + ssz;
-
-	return (dt_print_type_data(&cbdata, type));
-}
-
-static int
-dt_print_type_width(const char *name, ctf_id_t type, ulong_t off, void *arg)
-{
-	char buf[DT_TYPE_NAMELEN];
-	char *p;
-	dt_type_cbdata_t *cbdatap = arg;
-	size_t sz = strlen(name);
-
-	ctf_type_name(cbdatap->dtt.dtt_ctfp, type, buf, sizeof (buf));
-
-	if ((p = strchr(buf, '[')) != NULL)
-		p[-1] = '\0';
-	else
-		p = "";
-
-	sz += strlen(p);
-
-	if (sz > cbdatap->name_width)
-		cbdatap->name_width = sz;
-
-	sz = strlen(buf);
-
-	if (sz > cbdatap->type_width)
-		cbdatap->type_width = sz;
-
-	return (0);
-}
-
-static int
-dt_print_type_data(dt_type_cbdata_t *cbdatap, ctf_id_t type)
-{
-	caddr_t addr = cbdatap->addr;
-	caddr_t addrend = cbdatap->addrend;
-	char buf[DT_TYPE_NAMELEN];
-	char *p;
-	int cnt = 0;
-	uint_t kind = ctf_type_kind(cbdatap->dtt.dtt_ctfp, type);
-	ssize_t ssz = ctf_type_size(cbdatap->dtt.dtt_ctfp, type);
-
-	ctf_type_name(cbdatap->dtt.dtt_ctfp, type, buf, sizeof (buf));
-
-	if ((p = strchr(buf, '[')) != NULL)
-		p[-1] = '\0';
-	else
-		p = "";
-
-	if (cbdatap->f_type) {
-		int type_width = roundup(cbdatap->type_width + 1, 4);
-		int name_width = roundup(cbdatap->name_width + 1, 4);
-
-		name_width -= strlen(cbdatap->name);
-
-		dt_printf(cbdatap->dtp, cbdatap->fp, "%*s%-*s%s%-*s	= ",cbdatap->indent * 4,"",type_width,buf,cbdatap->name,name_width,p);
-	}
-
-	while (addr < addrend) {
-		dt_type_cbdata_t cbdata;
-		ctf_arinfo_t arinfo;
-		ctf_encoding_t cte;
-		uintptr_t *up;
-		void *vp = addr;
-		cbdata = *cbdatap;
-		cbdata.name = "";
-		cbdata.addr = addr;
-		cbdata.addrend = addr + ssz;
-		cbdata.f_type = 0;
-		cbdata.indent++;
-		cbdata.type_width = 0;
-		cbdata.name_width = 0;
-
-		if (cnt > 0)
-			dt_printf(cbdatap->dtp, cbdatap->fp, "%*s", cbdatap->indent * 4,"");
-
-		switch (kind) {
-		case CTF_K_INTEGER:
-			if (ctf_type_encoding(cbdatap->dtt.dtt_ctfp, type, &cte) != 0)
-				return (-1);
-			if ((cte.cte_format & CTF_INT_SIGNED) != 0)
-				switch (cte.cte_bits) {
-				case 8:
-					if (isprint(*((char *) vp)))
-						dt_printf(cbdatap->dtp, cbdatap->fp, "'%c', ", *((char *) vp));
-					dt_printf(cbdatap->dtp, cbdatap->fp, "%d (0x%x);\n", *((char *) vp), *((char *) vp));
-					break;
-				case 16:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "%hd (0x%hx);\n", *((short *) vp), *((u_short *) vp));
-					break;
-				case 32:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "%d (0x%x);\n", *((int *) vp), *((u_int *) vp));
-					break;
-				case 64:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "%jd (0x%jx);\n", *((long long *) vp), *((unsigned long long *) vp));
-					break;
-				default:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "CTF_K_INTEGER: format %x offset %u bits %u\n",cte.cte_format,cte.cte_offset,cte.cte_bits);
-					break;
-				}
-			else
-				switch (cte.cte_bits) {
-				case 8:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "%u (0x%x);\n", *((uint8_t *) vp) & 0xff, *((uint8_t *) vp) & 0xff);
-					break;
-				case 16:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "%hu (0x%hx);\n", *((u_short *) vp), *((u_short *) vp));
-					break;
-				case 32:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "%u (0x%x);\n", *((u_int *) vp), *((u_int *) vp));
-					break;
-				case 64:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "%ju (0x%jx);\n", *((unsigned long long *) vp), *((unsigned long long *) vp));
-					break;
-				default:
-					dt_printf(cbdatap->dtp, cbdatap->fp, "CTF_K_INTEGER: format %x offset %u bits %u\n",cte.cte_format,cte.cte_offset,cte.cte_bits);
-					break;
-				}
-			break;
-		case CTF_K_FLOAT:
-			dt_printf(cbdatap->dtp, cbdatap->fp, "CTF_K_FLOAT: format %x offset %u bits %u\n",cte.cte_format,cte.cte_offset,cte.cte_bits);
-			break;
-		case CTF_K_POINTER:
-			dt_printf(cbdatap->dtp, cbdatap->fp, "%p;\n", *((void **) addr));
-			break;
-		case CTF_K_ARRAY:
-			if (ctf_array_info(cbdatap->dtt.dtt_ctfp, type, &arinfo) != 0)
-				return (-1);
-			dt_printf(cbdatap->dtp, cbdatap->fp, "{\n%*s",cbdata.indent * 4,"");
-			dt_print_type_data(&cbdata, arinfo.ctr_contents);
-			dt_printf(cbdatap->dtp, cbdatap->fp, "%*s};\n",cbdatap->indent * 4,"");
-			break;
-		case CTF_K_FUNCTION:
-			dt_printf(cbdatap->dtp, cbdatap->fp, "CTF_K_FUNCTION:\n");
-			break;
-		case CTF_K_STRUCT:
-			cbdata.f_type = 1;
-			if (ctf_member_iter(cbdatap->dtt.dtt_ctfp, type,
-			    dt_print_type_width, &cbdata) != 0)
-				return (-1);
-			dt_printf(cbdatap->dtp, cbdatap->fp, "{\n");
-			if (ctf_member_iter(cbdatap->dtt.dtt_ctfp, type,
-			    dt_print_type_member, &cbdata) != 0)
-				return (-1);
-			dt_printf(cbdatap->dtp, cbdatap->fp, "%*s};\n",cbdatap->indent * 4,"");
-			break;
-		case CTF_K_UNION:
-			cbdata.f_type = 1;
-			if (ctf_member_iter(cbdatap->dtt.dtt_ctfp, type,
-			    dt_print_type_width, &cbdata) != 0)
-				return (-1);
-			dt_printf(cbdatap->dtp, cbdatap->fp, "{\n");
-			if (ctf_member_iter(cbdatap->dtt.dtt_ctfp, type,
-			    dt_print_type_member, &cbdata) != 0)
-				return (-1);
-			dt_printf(cbdatap->dtp, cbdatap->fp, "%*s};\n",cbdatap->indent * 4,"");
-			break;
-		case CTF_K_ENUM:
-			dt_printf(cbdatap->dtp, cbdatap->fp, "%s;\n", ctf_enum_name(cbdatap->dtt.dtt_ctfp, type, *((int *) vp)));
-			break;
-		case CTF_K_TYPEDEF:
-			dt_print_type_data(&cbdata, ctf_type_reference(cbdatap->dtt.dtt_ctfp,type));
-			break;
-		case CTF_K_VOLATILE:
-			if (cbdatap->f_type)
-				dt_printf(cbdatap->dtp, cbdatap->fp, "volatile ");
-			dt_print_type_data(&cbdata, ctf_type_reference(cbdatap->dtt.dtt_ctfp,type));
-			break;
-		case CTF_K_CONST:
-			if (cbdatap->f_type)
-				dt_printf(cbdatap->dtp, cbdatap->fp, "const ");
-			dt_print_type_data(&cbdata, ctf_type_reference(cbdatap->dtt.dtt_ctfp,type));
-			break;
-		case CTF_K_RESTRICT:
-			if (cbdatap->f_type)
-				dt_printf(cbdatap->dtp, cbdatap->fp, "restrict ");
-			dt_print_type_data(&cbdata, ctf_type_reference(cbdatap->dtt.dtt_ctfp,type));
-			break;
-		default:
-			break;
-		}
-
-		addr += ssz;
-		cnt++;
-	}
-
-	return (0);
-}
-
-static int
-dt_print_type(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr)
-{
-	caddr_t addrend;
-	char *p;
-	dtrace_typeinfo_t dtt;
-	dt_type_cbdata_t cbdata;
-	int num = 0;
-	int quiet = (dtp->dt_options[DTRACEOPT_QUIET] != DTRACEOPT_UNSET);
-	ssize_t ssz;
-
-	if (!quiet)
-		dt_printf(dtp, fp, "\n");
-
-	/* Get the total number of bytes of data buffered. */
-	size_t nbytes = *((uintptr_t *) addr);
-	addr += sizeof(uintptr_t);
-
-	/*
-	 * Get the size of the type so that we can check that it matches
-	 * the CTF data we look up and so that we can figure out how many
-	 * type elements are buffered.
-	 */
-	size_t typs = *((uintptr_t *) addr);
-	addr += sizeof(uintptr_t);
-
-	/*
-	 * Point to the type string in the buffer. Get it's string
-	 * length and round it up to become the offset to the start
-	 * of the buffered type data which we would like to be aligned
-	 * for easy access.
-	 */
-	char *strp = (char *) addr;
-	int offset = roundup(strlen(strp) + 1, sizeof(uintptr_t));
-
-	/*
-	 * The type string might have a format such as 'int [20]'.
-	 * Check if there is an array dimension present.
-	 */
-	if ((p = strchr(strp, '[')) != NULL) {
-		/* Strip off the array dimension. */
-		*p++ = '\0';
-
-		for (; *p != '\0' && *p != ']'; p++)
-			num = num * 10 + *p - '0';
-	} else
-		/* No array dimension, so default. */
-		num = 1;
-
-	/* Lookup the CTF type from the type string. */
-	if (dtrace_lookup_by_type(dtp,  DTRACE_OBJ_EVERY, strp, &dtt) < 0)
-		return (-1);
-
-	/* Offset the buffer address to the start of the data... */
-	addr += offset;
-
-	ssz = ctf_type_size(dtt.dtt_ctfp, dtt.dtt_type);
-
-	if (typs != ssz) {
-		printf("Expected type size from buffer (%lu) to match type size looked up now (%ld)\n", (u_long) typs, (long) ssz);
-		return (-1);
-	}
-
-	cbdata.dtp = dtp;
-	cbdata.dtt = dtt;
-	cbdata.name = "";
-	cbdata.addr = addr;
-	cbdata.addrend = addr + nbytes;
-	cbdata.indent = 1;
-	cbdata.f_type = 1;
-	cbdata.type_width = 0;
-	cbdata.name_width = 0;
-	cbdata.fp = fp;
-
-	return (dt_print_type_data(&cbdata, dtt.dtt_type));
-}
-
 static int
 dt_print_sym(dtrace_hdl_t *dtp, FILE *fp, const char *format, caddr_t addr)
 {
@@ -1551,8 +2111,13 @@ dt_print_sym(dtrace_hdl_t *dtp, FILE *fp, const char *format, caddr_t addr)
 		format = "  %-50s";
 
 	if (dtrace_lookup_by_addr(dtp, pc, &sym, &dts) == 0) {
-		(void) snprintf(c, sizeof (c), "%s`%s",
-		    dts.dts_object, dts.dts_name);
+		if (dtp->dt_oformat)
+			xo_emit("{:sym/%s`%s} {:object/%s} {:name/%s}",
+			    dts.dts_object, dts.dts_name, dts.dts_object,
+			    dts.dts_name);
+		else
+			(void) snprintf(c, sizeof (c), "%s`%s",
+			    dts.dts_object, dts.dts_name);
 	} else {
 		/*
 		 * We'll repeat the lookup, but this time we'll specify a
@@ -1560,16 +2125,42 @@ dt_print_sym(dtrace_hdl_t *dtp, FILE *fp, const char *format, caddr_t addr)
 		 * the containing module.
 		 */
 		if (dtrace_lookup_by_addr(dtp, pc, NULL, &dts) == 0) {
-			(void) snprintf(c, sizeof (c), "%s`0x%llx",
-			    dts.dts_object, (u_longlong_t)pc);
+			if (dtp->dt_oformat)
+				xo_emit("{:sym/%s`0x%llx} {:object/%s} "
+					"{:offset/0x%llx}",
+				    dts.dts_object, (u_longlong_t)pc,
+				    dts.dts_object, (u_longlong_t)pc);
+			else
+				(void) snprintf(c, sizeof (c), "%s`0x%llx",
+				    dts.dts_object, (u_longlong_t)pc);
 		} else {
-			(void) snprintf(c, sizeof (c), "0x%llx",
-			    (u_longlong_t)pc);
+			if (dtp->dt_oformat)
+				xo_emit("{:sym/0x%llx} {:offset/0x%llx}",
+				    (u_longlong_t)pc, (u_longlong_t)pc);
+			else
+				(void) snprintf(c, sizeof (c), "0x%llx",
+				    (u_longlong_t)pc);
 		}
 	}
 
-	if (dt_printf(dtp, fp, format, c) < 0)
+	if (!dtp->dt_oformat && dt_printf(dtp, fp, format, c) < 0)
 		return (-1);
+
+	return (0);
+}
+
+int
+dt_format_mod(dtrace_hdl_t *dtp, caddr_t addr)
+{
+	/* LINTED - alignment */
+	uint64_t pc = *((uint64_t *)addr);
+	dtrace_syminfo_t dts;
+
+	if (dtrace_lookup_by_addr(dtp, pc, NULL, &dts) == 0) {
+		xo_emit("{:mod/%s}", dts.dts_object);
+	} else {
+		xo_emit("{:mod/0x%llx}", (u_longlong_t)pc);
+	}
 
 	return (0);
 }
@@ -1595,6 +2186,83 @@ dt_print_mod(dtrace_hdl_t *dtp, FILE *fp, const char *format, caddr_t addr)
 		return (-1);
 
 	return (0);
+}
+
+static char *
+dt_format_bytes_get(dtrace_hdl_t *dtp, caddr_t addr, size_t nbytes)
+{
+	char *s = dt_alloc(dtp, nbytes * 2 + 2 + 1); /* 2 bytes per byte + 0x + '\0' */
+	char t[6];
+	char *c = (char *)addr;
+	size_t i, j;
+
+	if (s == NULL)
+		return (NULL);
+
+	/*
+	 * XXX: Some duplication with dt_print_bytes().
+	 */
+	for (i = 0; i < nbytes; i++) {
+		if (isprint(c[i]) || isspace(c[i]) || c[i] == '\b' || c[i] == '\a')
+			continue;
+
+		if (c[i] == '\0' && i > 0) {
+			for (j = i + 1; j < nbytes; j++) {
+				if (c[j] != '\0')
+					break;
+			}
+
+			if (j != nbytes)
+				break;
+
+			memcpy(s, c, nbytes);
+			return (s);
+		}
+
+		break;
+	}
+
+	if (i == nbytes) {
+		memcpy(s, c, nbytes);
+		s[nbytes] = '\0';
+		return (s);
+	}
+
+	s[0] = '0';
+	s[1] = 'x';
+	for (i = 0; i < nbytes; i++) {
+		snprintf(t, sizeof(t), "%02x", (uchar_t)c[i]);
+		memcpy(s + (i * 2) + 2, t, 2);
+	}
+
+	s[nbytes * 2 + 2] = 0;
+	return (s);
+}
+
+static int
+dt_format_memory(dtrace_hdl_t *dtp, caddr_t addr)
+{
+	size_t nbytes = *((size_t *) addr);
+	char *s;
+
+	s = dt_format_bytes_get(dtp, addr + sizeof(size_t), nbytes);
+	if (s == NULL)
+		return (-1);
+
+	xo_emit("{:printm/%s}", s);
+	dt_free(dtp, s);
+
+	return (0);
+}
+
+static int
+dt_print_memory(dtrace_hdl_t *dtp, FILE *fp, caddr_t addr)
+{
+	int quiet = (dtp->dt_options[DTRACEOPT_QUIET] != DTRACEOPT_UNSET);
+	size_t nbytes = *((size_t *) addr);
+
+	return (dt_print_bytes(dtp, fp, addr + sizeof(size_t),
+	    nbytes, 50, quiet, 1));
 }
 
 typedef struct dt_normal {
@@ -1792,11 +2460,168 @@ dt_trunc(dtrace_hdl_t *dtp, caddr_t base, dtrace_recdesc_t *rec)
 }
 
 static int
-dt_print_datum(dtrace_hdl_t *dtp, FILE *fp, dtrace_recdesc_t *rec,
-    caddr_t addr, size_t size, uint64_t normal)
+dt_format_datum(dtrace_hdl_t *dtp, dtrace_recdesc_t *rec, caddr_t addr,
+    size_t size, const dtrace_aggdata_t *aggdata, uint64_t normal,
+    dt_print_aggdata_t *pd)
 {
-	int err;
 	dtrace_actkind_t act = rec->dtrd_action;
+	boolean_t packed = pd->dtpa_agghist || pd->dtpa_aggpack;
+	dtrace_aggdesc_t *agg = aggdata->dtada_desc;
+	char fmt[512];
+	char *s;
+
+	if (packed && pd->dtpa_agghisthdr != agg->dtagd_varid)
+		pd->dtpa_agghisthdr = agg->dtagd_varid;
+
+	switch (act) {
+	case DTRACEACT_STACK:
+		return (dt_format_stack(dtp, addr, rec->dtrd_arg,
+		    rec->dtrd_size / rec->dtrd_arg));
+
+	case DTRACEACT_USTACK:
+	case DTRACEACT_JSTACK:
+		return (dt_format_ustack(dtp, addr, rec->dtrd_arg));
+
+	case DTRACEACT_USYM:
+	case DTRACEACT_UADDR:
+		return (dt_format_usym(dtp, addr, act));
+
+	case DTRACEACT_UMOD:
+		return (dt_format_umod(dtp, addr));
+
+	case DTRACEACT_SYM:
+		return (dt_format_sym(dtp, addr));
+	case DTRACEACT_MOD:
+		return (dt_format_mod(dtp, addr));
+
+	case DTRACEAGG_QUANTIZE:
+		return (dt_format_quantize(dtp, addr, size, normal));
+
+	case DTRACEAGG_LQUANTIZE:
+		return (dt_format_lquantize(dtp, addr, size, normal));
+
+	case DTRACEAGG_LLQUANTIZE:
+		return (dt_format_llquantize(dtp, addr, size, normal));
+
+	case DTRACEAGG_AVG:
+		return (dt_format_average(dtp, addr, size, normal));
+
+	case DTRACEAGG_STDDEV:
+		return (dt_format_stddev(dtp, addr, size, normal));
+
+	default:
+		break;
+	}
+
+	switch (size) {
+	case sizeof (uint64_t):
+		snprintf(fmt, sizeof(fmt), "{:%s/%%lld}", pd->dtpa_keyname);
+		xo_emit(fmt, (long long)*((uint64_t *)addr) / normal);
+		break;
+	case sizeof (uint32_t):
+		snprintf(fmt, sizeof(fmt), "{:%s/%%d}", pd->dtpa_keyname);
+		xo_emit(fmt, *((uint32_t *)addr) / (uint32_t)normal);
+		break;
+	case sizeof (uint16_t):
+		snprintf(fmt, sizeof(fmt), "{:%s/%%d}", pd->dtpa_keyname);
+		xo_emit(fmt, *((uint16_t *)addr) / (uint32_t)normal);
+		break;
+	case sizeof (uint8_t):
+		snprintf(fmt, sizeof(fmt), "{:%s/%%d}", pd->dtpa_keyname);
+		xo_emit(fmt, *((uint8_t *)addr) / (uint32_t)normal);
+		break;
+	default:
+		s = dt_format_bytes_get(dtp, addr, size);
+		if (s == NULL)
+			return (-1);
+
+		xo_emit("{:value/%s}", s);
+		dt_free(dtp, s);
+		break;
+	}
+
+	return (0);
+}
+
+static int
+dt_print_datum(dtrace_hdl_t *dtp, FILE *fp, dtrace_recdesc_t *rec,
+    caddr_t addr, size_t size, const dtrace_aggdata_t *aggdata,
+    uint64_t normal, dt_print_aggdata_t *pd)
+{
+	int err, width;
+	dtrace_actkind_t act = rec->dtrd_action;
+	boolean_t packed = pd->dtpa_agghist || pd->dtpa_aggpack;
+	dtrace_aggdesc_t *agg = aggdata->dtada_desc;
+
+	static struct {
+		size_t size;
+		int width;
+		int packedwidth;
+	} *fmt, fmttab[] = {
+		{ sizeof (uint8_t),	3,	3 },
+		{ sizeof (uint16_t),	5,	5 },
+		{ sizeof (uint32_t),	8,	8 },
+		{ sizeof (uint64_t),	16,	16 },
+		{ 0,			-50,	16 }
+	};
+
+	if (packed && pd->dtpa_agghisthdr != agg->dtagd_varid) {
+		dtrace_recdesc_t *r;
+
+		width = 0;
+
+		/*
+		 * To print our quantization header for either an agghist or
+		 * aggpack aggregation, we need to iterate through all of our
+		 * of our records to determine their width.
+		 */
+		for (r = rec; !DTRACEACT_ISAGG(r->dtrd_action); r++) {
+			for (fmt = fmttab; fmt->size &&
+			    fmt->size != r->dtrd_size; fmt++)
+				continue;
+
+			width += fmt->packedwidth + 1;
+		}
+
+		if (pd->dtpa_agghist) {
+			if (dt_print_quanthdr(dtp, fp, width) < 0)
+				return (-1);
+		} else {
+			if (dt_print_quanthdr_packed(dtp, fp,
+			    width, aggdata, r->dtrd_action) < 0)
+				return (-1);
+		}
+
+		pd->dtpa_agghisthdr = agg->dtagd_varid;
+	}
+
+	if (pd->dtpa_agghist && DTRACEACT_ISAGG(act)) {
+		char positives = aggdata->dtada_flags & DTRACE_A_HASPOSITIVES;
+		char negatives = aggdata->dtada_flags & DTRACE_A_HASNEGATIVES;
+		int64_t val;
+
+		assert(act == DTRACEAGG_SUM || act == DTRACEAGG_COUNT);
+		val = (long long)*((uint64_t *)addr);
+
+		if (dt_printf(dtp, fp, " ") < 0)
+			return (-1);
+
+		return (dt_print_quantline(dtp, fp, val, normal,
+		    aggdata->dtada_total, positives, negatives));
+	}
+
+	if (pd->dtpa_aggpack && DTRACEACT_ISAGG(act)) {
+		switch (act) {
+		case DTRACEAGG_QUANTIZE:
+			return (dt_print_quantize_packed(dtp,
+			    fp, addr, size, aggdata));
+		case DTRACEAGG_LQUANTIZE:
+			return (dt_print_lquantize_packed(dtp,
+			    fp, addr, size, aggdata));
+		default:
+			break;
+		}
+	}
 
 	switch (act) {
 	case DTRACEACT_STACK:
@@ -1839,28 +2664,33 @@ dt_print_datum(dtrace_hdl_t *dtp, FILE *fp, dtrace_recdesc_t *rec,
 		break;
 	}
 
+	for (fmt = fmttab; fmt->size && fmt->size != size; fmt++)
+		continue;
+
+	width = packed ? fmt->packedwidth : fmt->width;
+
 	switch (size) {
 	case sizeof (uint64_t):
-		err = dt_printf(dtp, fp, " %16lld",
+		err = dt_printf(dtp, fp, " %*lld", width,
 		    /* LINTED - alignment */
 		    (long long)*((uint64_t *)addr) / normal);
 		break;
 	case sizeof (uint32_t):
 		/* LINTED - alignment */
-		err = dt_printf(dtp, fp, " %8d", *((uint32_t *)addr) /
+		err = dt_printf(dtp, fp, " %*d", width, *((uint32_t *)addr) /
 		    (uint32_t)normal);
 		break;
 	case sizeof (uint16_t):
 		/* LINTED - alignment */
-		err = dt_printf(dtp, fp, " %5d", *((uint16_t *)addr) /
+		err = dt_printf(dtp, fp, " %*d", width, *((uint16_t *)addr) /
 		    (uint32_t)normal);
 		break;
 	case sizeof (uint8_t):
-		err = dt_printf(dtp, fp, " %3d", *((uint8_t *)addr) /
+		err = dt_printf(dtp, fp, " %*d", width, *((uint8_t *)addr) /
 		    (uint32_t)normal);
 		break;
 	default:
-		err = dt_print_bytes(dtp, fp, addr, size, 50, 0, 0);
+		err = dt_print_bytes(dtp, fp, addr, size, width, 0, 0);
 		break;
 	}
 
@@ -1868,18 +2698,24 @@ dt_print_datum(dtrace_hdl_t *dtp, FILE *fp, dtrace_recdesc_t *rec,
 }
 
 int
-dt_print_aggs(const dtrace_aggdata_t **aggsdata, int naggvars, void *arg)
+dt_format_aggs(const dtrace_aggdata_t **aggsdata, int naggvars, void *arg)
 {
 	int i, aggact = 0;
 	dt_print_aggdata_t *pd = arg;
 	const dtrace_aggdata_t *aggdata = aggsdata[0];
 	dtrace_aggdesc_t *agg = aggdata->dtada_desc;
-	FILE *fp = pd->dtpa_fp;
 	dtrace_hdl_t *dtp = pd->dtpa_dtp;
 	dtrace_recdesc_t *rec;
 	dtrace_actkind_t act;
 	caddr_t addr;
 	size_t size;
+
+	if (pd->dtpa_aggname == NULL)
+		pd->dtpa_aggname = agg->dtagd_name;
+
+	xo_open_instance("aggregation-data");
+	strcpy(pd->dtpa_keyname, "value");
+	xo_open_list("keys");
 
 	/*
 	 * Iterate over each record description in the key, printing the traced
@@ -1897,7 +2733,118 @@ dt_print_aggs(const dtrace_aggdata_t **aggsdata, int naggvars, void *arg)
 			break;
 		}
 
-		if (dt_print_datum(dtp, fp, rec, addr, size, 1) < 0)
+		xo_open_instance("keys");
+		if (dt_format_datum(dtp, rec, addr,
+		    size, aggdata, 1, pd) < 0) {
+			xo_close_instance("keys");
+			xo_close_instance("aggregation-data");
+			return (-1);
+		}
+		xo_close_instance("keys");
+
+		if (dt_buffered_flush(dtp, NULL, rec, aggdata,
+		    DTRACE_BUFDATA_AGGKEY) < 0) {
+			xo_close_instance("aggregation-data");
+			return (-1);
+		}
+	}
+	xo_close_list("keys");
+
+	assert(aggact != 0);
+
+	for (i = (naggvars == 1 ? 0 : 1); i < naggvars; i++) {
+		uint64_t normal;
+
+		aggdata = aggsdata[i];
+		agg = aggdata->dtada_desc;
+		rec = &agg->dtagd_rec[aggact];
+		act = rec->dtrd_action;
+		addr = aggdata->dtada_data + rec->dtrd_offset;
+		size = rec->dtrd_size;
+
+		assert(DTRACEACT_ISAGG(act));
+
+		switch (act) {
+		case DTRACEAGG_MIN:
+			strcpy(pd->dtpa_keyname, "min");
+			break;
+		case DTRACEAGG_MAX:
+			strcpy(pd->dtpa_keyname, "max");
+			break;
+		case DTRACEAGG_COUNT:
+			strcpy(pd->dtpa_keyname, "count");
+			break;
+		case DTRACEAGG_SUM:
+			strcpy(pd->dtpa_keyname, "sum");
+			break;
+		default:
+			strcpy(pd->dtpa_keyname, "UNKNOWN");
+			break;
+		}
+
+		normal = aggdata->dtada_normal;
+
+		if (dt_format_datum(dtp, rec, addr, size,
+		    aggdata, normal, pd) < 0) {
+			xo_close_instance("aggregation-data");
+			return (-1);
+		}
+
+		if (dt_buffered_flush(dtp, NULL, rec, aggdata,
+		    DTRACE_BUFDATA_AGGVAL) < 0) {
+			xo_close_instance("aggregation-data");
+			return (-1);
+		}
+
+		if (!pd->dtpa_allunprint)
+			agg->dtagd_flags |= DTRACE_AGD_PRINTED;
+	}
+
+	if (dt_buffered_flush(dtp, NULL, NULL, aggdata,
+	    DTRACE_BUFDATA_AGGFORMAT | DTRACE_BUFDATA_AGGLAST) < 0) {
+		xo_close_instance("aggregation-data");
+		return (-1);
+	}
+
+	xo_close_instance("aggregation-data");
+	return (0);
+}
+
+int
+dt_print_aggs(const dtrace_aggdata_t **aggsdata, int naggvars, void *arg)
+{
+	int i, aggact = 0;
+	dt_print_aggdata_t *pd = arg;
+	const dtrace_aggdata_t *aggdata = aggsdata[0];
+	dtrace_aggdesc_t *agg = aggdata->dtada_desc;
+	FILE *fp = pd->dtpa_fp;
+	dtrace_hdl_t *dtp = pd->dtpa_dtp;
+	dtrace_recdesc_t *rec;
+	dtrace_actkind_t act;
+	caddr_t addr;
+	size_t size;
+
+	pd->dtpa_agghist = (aggdata->dtada_flags & DTRACE_A_TOTAL);
+	pd->dtpa_aggpack = (aggdata->dtada_flags & DTRACE_A_MINMAXBIN);
+
+	/*
+	 * Iterate over each record description in the key, printing the traced
+	 * data, skipping the first datum (the tuple member created by the
+	 * compiler).
+	 */
+	for (i = 1; i < agg->dtagd_nrecs; i++) {
+		rec = &agg->dtagd_rec[i];
+		act = rec->dtrd_action;
+		addr = aggdata->dtada_data + rec->dtrd_offset;
+		size = rec->dtrd_size;
+
+		if (DTRACEACT_ISAGG(act)) {
+			aggact = i;
+			break;
+		}
+
+		if (dt_print_datum(dtp, fp, rec, addr,
+		    size, aggdata, 1, pd) < 0)
 			return (-1);
 
 		if (dt_buffered_flush(dtp, NULL, rec, aggdata,
@@ -1920,7 +2867,8 @@ dt_print_aggs(const dtrace_aggdata_t **aggsdata, int naggvars, void *arg)
 		assert(DTRACEACT_ISAGG(act));
 		normal = aggdata->dtada_normal;
 
-		if (dt_print_datum(dtp, fp, rec, addr, size, normal) < 0)
+		if (dt_print_datum(dtp, fp, rec, addr,
+		    size, aggdata, normal, pd) < 0)
 			return (-1);
 
 		if (dt_buffered_flush(dtp, NULL, rec, aggdata,
@@ -1931,14 +2879,43 @@ dt_print_aggs(const dtrace_aggdata_t **aggsdata, int naggvars, void *arg)
 			agg->dtagd_flags |= DTRACE_AGD_PRINTED;
 	}
 
-	if (dt_printf(dtp, fp, "\n") < 0)
-		return (-1);
+	if (!pd->dtpa_agghist && !pd->dtpa_aggpack) {
+		if (dt_printf(dtp, fp, "\n") < 0)
+			return (-1);
+	}
 
 	if (dt_buffered_flush(dtp, NULL, NULL, aggdata,
 	    DTRACE_BUFDATA_AGGFORMAT | DTRACE_BUFDATA_AGGLAST) < 0)
 		return (-1);
 
 	return (0);
+}
+
+int
+dt_format_agg(const dtrace_aggdata_t *aggdata, void *arg)
+{
+	dt_print_aggdata_t *pd = arg;
+	dtrace_aggdesc_t *agg = aggdata->dtada_desc;
+	dtrace_aggvarid_t aggvarid = pd->dtpa_id;
+
+	if (pd->dtpa_allunprint) {
+		if (agg->dtagd_flags & DTRACE_AGD_PRINTED)
+			return (0);
+	} else {
+		/*
+		 * If we're not printing all unprinted aggregations, then the
+		 * aggregation variable ID denotes a specific aggregation
+		 * variable that we should print -- skip any other aggregations
+		 * that we encounter.
+		 */
+		if (agg->dtagd_nrecs == 0)
+			return (0);
+
+		if (aggvarid != agg->dtagd_varid)
+			return (0);
+	}
+
+	return (dt_format_aggs(&aggdata, 1, arg));
 }
 
 int
@@ -2005,6 +2982,33 @@ dt_setopt(dtrace_hdl_t *dtp, const dtrace_probedata_t *data,
 	return (rval);
 }
 
+/*
+ * Helper functions to help maintain style(9) in dt_consume_cpu().
+ */
+static int
+dt_oformat_agg_sorted(dtrace_hdl_t *dtp, dtrace_aggregate_f *func,
+    dt_print_aggdata_t *pd)
+{
+	int r;
+
+	r = dtrace_aggregate_walk_sorted(dtp, dt_format_agg, pd);
+	if (r < 0) {
+		xo_close_list("aggregation-data");
+		xo_emit("{:aggregation-name/%s}", pd->dtpa_aggname);
+		xo_close_instance("output");
+	}
+
+	return (r);
+}
+
+static void
+dt_oformat_agg_name(dt_print_aggdata_t *pd)
+{
+
+	xo_close_list("aggregation-data");
+	xo_emit("{:aggregation-name/%s}", pd->dtpa_aggname);
+}
+
 static int
 dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
     dtrace_bufdesc_t *buf, boolean_t just_one,
@@ -2018,6 +3022,7 @@ dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
 	uint64_t tracememsize = 0;
 	dtrace_probedata_t data;
 	uint64_t drops;
+	size_t skip_format;
 
 	bzero(&data, sizeof (data));
 	data.dtpda_handle = dtp;
@@ -2049,6 +3054,8 @@ dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
 
 		epd = data.dtpda_edesc;
 		data.dtpda_data = buf->dtbd_data + offs;
+		data.dtpda_timestamp = DTRACE_RECORD_LOAD_TIMESTAMP(
+		    (struct dtrace_rechdr *)data.dtpda_data);
 
 		if (data.dtpda_edesc->dtepd_uarg != DT_ECB_DEFAULT) {
 			rval = dt_handle(dtp, &data);
@@ -2064,6 +3071,8 @@ dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
 			(void) dt_flowindent(dtp, &data, dtp->dt_last_epid,
 			    buf, offs);
 
+		if (dtp->dt_oformat)
+			xo_open_instance("probes");
 		rval = (*efunc)(&data, arg);
 
 		if (flow) {
@@ -2080,10 +3089,16 @@ dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
 		if (rval != DTRACE_CONSUME_THIS)
 			return (dt_set_errno(dtp, EDT_BADRVAL));
 
+		skip_format = 0;
+		if (dtp->dt_oformat)
+			xo_open_list("output");
 		for (i = 0; i < epd->dtepd_nrecs; i++) {
 			caddr_t addr;
 			dtrace_recdesc_t *rec = &epd->dtepd_rec[i];
 			dtrace_actkind_t act = rec->dtrd_action;
+
+			if (skip_format > 0)
+				skip_format--;
 
 			data.dtpda_data = buf->dtbd_data + offs +
 			    rec->dtrd_offset;
@@ -2205,60 +3220,109 @@ dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
 			if (rval != DTRACE_CONSUME_THIS)
 				return (dt_set_errno(dtp, EDT_BADRVAL));
 
+			if (dtp->dt_oformat && rec->dtrd_size > 0)
+				xo_open_instance("output");
 			if (act == DTRACEACT_STACK) {
 				int depth = rec->dtrd_arg;
 
-				if (dt_print_stack(dtp, fp, NULL, addr, depth,
-				    rec->dtrd_size / depth) < 0)
+				if (dtp->dt_oformat) {
+					if (dt_format_stack(dtp, addr, depth,
+					    rec->dtrd_size / depth) < 0) {
+						xo_close_instance("output");
+						return (-1);
+					}
+				} else {
+					if (dt_print_stack(dtp,
+					    fp, NULL, addr, depth,
+					    rec->dtrd_size / depth) < 0)
 					return (-1);
+				}
 				goto nextrec;
 			}
 
 			if (act == DTRACEACT_USTACK ||
 			    act == DTRACEACT_JSTACK) {
-				if (dt_print_ustack(dtp, fp, NULL,
-				    addr, rec->dtrd_arg) < 0)
-					return (-1);
+				if (dtp->dt_oformat) {
+					if (dt_format_ustack(dtp, addr,
+					    rec->dtrd_arg) < 0) {
+						xo_close_instance("output");
+						return (-1);
+					}
+				} else {
+					if (dt_print_ustack(dtp, fp, NULL,
+					    addr, rec->dtrd_arg) < 0)
+						return (-1);
+				}
 				goto nextrec;
 			}
 
 			if (act == DTRACEACT_SYM) {
-				if (dt_print_sym(dtp, fp, NULL, addr) < 0)
-					return (-1);
+				if (dtp->dt_oformat) {
+					if (dt_format_sym(dtp, addr) < 0) {
+						xo_close_instance("output");
+						return (-1);
+					}
+				} else {
+					if (dt_print_sym(dtp, fp, NULL, addr) < 0)
+						return (-1);
+				}
 				goto nextrec;
 			}
 
 			if (act == DTRACEACT_MOD) {
-				if (dt_print_mod(dtp, fp, NULL, addr) < 0)
-					return (-1);
+				if (dtp->dt_oformat) {
+					if (dt_format_mod(dtp, addr) < 0) {
+						xo_close_instance("output");
+						return (-1);
+					}
+				} else {
+					if (dt_print_mod(dtp, fp, NULL, addr) < 0)
+						return (-1);
+				}
 				goto nextrec;
 			}
 
 			if (act == DTRACEACT_USYM || act == DTRACEACT_UADDR) {
-				if (dt_print_usym(dtp, fp, addr, act) < 0)
-					return (-1);
+				if (dtp->dt_oformat) {
+					if (dt_format_usym(dtp, addr, act) < 0) {
+						xo_close_instance("output");
+						return (-1);
+					}
+				} else {
+					if (dt_print_usym(dtp, fp, addr, act) < 0)
+						return (-1);
+				}
 				goto nextrec;
 			}
 
 			if (act == DTRACEACT_UMOD) {
-				if (dt_print_umod(dtp, fp, NULL, addr) < 0)
-					return (-1);
+				if (dtp->dt_oformat) {
+					if (dt_format_umod(dtp, addr) < 0) {
+						xo_close_instance("output");
+						return (-1);
+					}
+				} else {
+					if (dt_print_umod(dtp, fp, NULL, addr) < 0)
+						return (-1);
+				}
 				goto nextrec;
 			}
 
 			if (act == DTRACEACT_PRINTM) {
-				if (dt_print_memory(dtp, fp, addr) < 0)
-					return (-1);
+				if (dtp->dt_oformat) {
+					if (dt_format_memory(dtp, addr) < 0) {
+						xo_close_instance("output");
+						return (-1);
+					}
+				} else {
+					if (dt_print_memory(dtp, fp, addr) < 0)
+						return (-1);
+				}
 				goto nextrec;
 			}
 
-			if (act == DTRACEACT_PRINTT) {
-				if (dt_print_type(dtp, fp, addr) < 0)
-					return (-1);
-				goto nextrec;
-			}
-
-			if (DTRACEACT_ISPRINTFLIKE(act)) {
+			if (dtp->dt_oformat == DTRACE_OFORMAT_TEXT &&
+			    DTRACEACT_ISPRINTFLIKE(act)) {
 				void *fmtdata;
 				int (*func)(dtrace_hdl_t *, FILE *, void *,
 				    const dtrace_probedata_t *,
@@ -2298,6 +3362,54 @@ dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
 			}
 
 			/*
+			 * We don't care about a formatted printa, system or
+			 * freopen for oformat.
+			 */
+			if (dtp->dt_oformat && act == DTRACEACT_PRINTF &&
+			    skip_format == 0) {
+				void *fmtdata;
+				if ((fmtdata = dt_format_lookup(dtp,
+				    rec->dtrd_format)) == NULL)
+					goto nofmt;
+
+				n = dtrace_sprintf(dtp, fp, fmtdata, rec,
+				    epd->dtepd_nrecs - i,
+				    (uchar_t *)buf->dtbd_data + offs,
+				    buf->dtbd_size - offs);
+
+				if (n < 0) {
+					xo_close_instance("output");
+					return (-1); /* errno is set for us */
+				}
+
+				xo_emit("{:message/%s}", dtp->dt_sprintf_buf);
+				skip_format += n;
+
+				/*
+				 * We want the "message" object to be its own
+				 * thing, but we still want to process the
+				 * current DIFEXPR in case there is a value
+				 * attached to it. If there is, we need to
+				 * re-open a new output instance, as otherwise
+				 * the message ends up bundled with the first
+				 * value.
+				 *
+				 * XXX: There is an edge case where a
+				 * printf("hello"); will produce a DIFO that
+				 * returns 0 attached to it and we have no good
+				 * way to determine if this 0 value is because
+				 * there's no real data attached to the printf
+				 * as an argument, or it's because the argument
+				 * actually returns 0.
+				 */
+				if (skip_format == 0)
+					goto nextrec;
+
+				xo_close_instance("output");
+				xo_open_instance("output");
+			}
+
+			/*
 			 * If this is a DIF expression, and the record has a
 			 * format set, this indicates we have a CTF type name
 			 * associated with the data and we should try to print
@@ -2307,8 +3419,14 @@ dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
 				const char *strdata = dt_strdata_lookup(dtp,
 				    rec->dtrd_format);
 				if (strdata != NULL) {
-					n = dtrace_print(dtp, fp, strdata,
-					    addr, rec->dtrd_size);
+					if (dtp->dt_oformat)
+						n = dtrace_format_print(dtp, fp,
+						    strdata, addr,
+						    rec->dtrd_size);
+					else
+						n = dtrace_print(dtp, fp,
+						    strdata, addr,
+						    rec->dtrd_size);
 
 					/*
 					 * dtrace_print() will return -1 on
@@ -2318,8 +3436,12 @@ dt_consume_cpu(dtrace_hdl_t *dtp, FILE *fp, int cpu,
 					 * should fall through to the normal
 					 * trace method.
 					 */
-					if (n < 0)
+					if (n < 0) {
+						if (dtp->dt_oformat)
+							xo_close_instance(
+							    "output");
 						return (-1);
+					}
 
 					if (n > 0)
 						goto nextrec;
@@ -2334,8 +3456,11 @@ nofmt:
 				size_t size = ((epd->dtepd_nrecs - i) *
 				    sizeof (dtrace_aggvarid_t));
 
-				if ((aggvars = dt_alloc(dtp, size)) == NULL)
+				if ((aggvars = dt_alloc(dtp, size)) == NULL) {
+					if (dtp->dt_oformat)
+						xo_close_instance("output");
 					return (-1);
+				}
 
 				/*
 				 * This might be a printa() with multiple
@@ -2353,6 +3478,9 @@ nofmt:
 						break;
 
 					if (nrec->dtrd_action != act) {
+						if (dtp->dt_oformat)
+							xo_close_instance(
+							    "output");
 						return (dt_set_errno(dtp,
 						    EDT_BADAGG));
 					}
@@ -2372,24 +3500,50 @@ nofmt:
 
 				assert(naggvars >= 1);
 
+				if (dtp->dt_oformat)
+					xo_open_list("aggregation-data");
 				if (naggvars == 1) {
 					pd.dtpa_id = aggvars[0];
 					dt_free(dtp, aggvars);
 
-					if (dt_printf(dtp, fp, "\n") < 0 ||
-					    dtrace_aggregate_walk_sorted(dtp,
-					    dt_print_agg, &pd) < 0)
-						return (-1);
+					if (dtp->dt_oformat) {
+						n = dt_oformat_agg_sorted(dtp,
+						    dt_format_agg, &pd);
+						if (n < 0)
+							return (-1);
+					} else {
+						if (dt_printf(dtp, fp, "\n") < 0 ||
+						    dtrace_aggregate_walk_sorted(dtp,
+						    dt_print_agg, &pd) < 0)
+							return (-1);
+					}
+
+					if (dtp->dt_oformat)
+						dt_oformat_agg_name(&pd);
 					goto nextrec;
 				}
 
-				if (dt_printf(dtp, fp, "\n") < 0 ||
-				    dtrace_aggregate_walk_joined(dtp, aggvars,
-				    naggvars, dt_print_aggs, &pd) < 0) {
-					dt_free(dtp, aggvars);
-					return (-1);
+				if (dtp->dt_oformat) {
+					if (dtrace_aggregate_walk_joined(dtp,
+					    aggvars, naggvars,
+					    dt_format_aggs, &pd) < 0) {
+						dt_oformat_agg_name(&pd);
+						xo_close_instance("output");
+						dt_free(dtp, aggvars);
+						return (-1);
+					}
+				} else {
+					if (dt_printf(dtp, fp, "\n") < 0 ||
+					    dtrace_aggregate_walk_joined(dtp,
+					    aggvars, naggvars,
+					    dt_print_aggs, &pd) < 0) {
+						dt_free(dtp, aggvars);
+						return (-1);
+					}
 				}
 
+				if (dtp->dt_oformat)
+					dt_oformat_agg_name(&pd);
 				dt_free(dtp, aggvars);
 				goto nextrec;
 			}
@@ -2400,8 +3554,17 @@ nofmt:
 					tracememsize = rec->dtrd_size;
 				}
 
-				n = dt_print_bytes(dtp, fp, addr,
-				    tracememsize, 33, quiet, 1);
+				if (dtp->dt_oformat) {
+					char *s;
+
+					s = dt_format_bytes_get(dtp, addr,
+					    tracememsize);
+					n = xo_emit("{:tracemem/%s}", s);
+					dt_free(dtp, s);
+				} else {
+					n = dt_print_bytes(dtp, fp, addr,
+					    tracememsize, -33, quiet, 1);
+				}
 
 				tracememsize = 0;
 
@@ -2413,30 +3576,66 @@ nofmt:
 
 			switch (rec->dtrd_size) {
 			case sizeof (uint64_t):
-				n = dt_printf(dtp, fp,
-				    quiet ? "%lld" : " %16lld",
-				    /* LINTED - alignment */
-				    *((unsigned long long *)addr));
+				if (dtp->dt_oformat) {
+					xo_emit("{:value/%lld}",
+					    *((unsigned long long *)addr));
+					n = 0;
+				} else
+					n = dt_printf(dtp, fp,
+					    quiet ? "%lld" : " %16lld",
+					    /* LINTED - alignment */
+					    *((unsigned long long *)addr));
 				break;
 			case sizeof (uint32_t):
-				n = dt_printf(dtp, fp, quiet ? "%d" : " %8d",
-				    /* LINTED - alignment */
-				    *((uint32_t *)addr));
+				if (dtp->dt_oformat) {
+					xo_emit("{:value/%d}",
+					    *((uint32_t *)addr));
+					n = 0;
+				} else
+					n = dt_printf(dtp, fp,
+					    quiet ? "%d" : " %8d",
+					    /* LINTED - alignment */
+					    *((uint32_t *)addr));
 				break;
 			case sizeof (uint16_t):
-				n = dt_printf(dtp, fp, quiet ? "%d" : " %5d",
-				    /* LINTED - alignment */
-				    *((uint16_t *)addr));
+				if (dtp->dt_oformat) {
+					xo_emit("{:value/%d}",
+					    *((uint16_t *)addr));
+					n = 0;
+				} else
+					n = dt_printf(dtp, fp,
+					    quiet ? "%d" : " %5d",
+					    /* LINTED - alignment */
+					    *((uint16_t *)addr));
 				break;
 			case sizeof (uint8_t):
-				n = dt_printf(dtp, fp, quiet ? "%d" : " %3d",
-				    *((uint8_t *)addr));
+				if (dtp->dt_oformat) {
+					xo_emit("{:value/%d}",
+					    *((uint8_t *)addr));
+					n = 0;
+				} else
+					n = dt_printf(dtp, fp,
+					    quiet ? "%d" : " %3d",
+					    *((uint8_t *)addr));
 				break;
 			default:
-				n = dt_print_bytes(dtp, fp, addr,
-				    rec->dtrd_size, 33, quiet, 0);
+				if (dtp->dt_oformat && rec->dtrd_size > 0) {
+					char *s;
+
+					s = dt_format_bytes_get(dtp, addr,
+					    rec->dtrd_size);
+					xo_emit("{:value/%s}", s);
+					dt_free(dtp, s);
+					n = 0;
+				} else {
+					n = dt_print_bytes(dtp, fp, addr,
+					    rec->dtrd_size, -33, quiet, 0);
+				}
 				break;
 			}
+
+			if (dtp->dt_oformat && rec->dtrd_size > 0)
+				xo_close_instance("output");
 
 			if (n < 0)
 				return (-1); /* errno is set for us */
@@ -2454,6 +3653,12 @@ nextrec:
 nextepid:
 		offs += epd->dtepd_size;
 		dtp->dt_last_epid = id;
+
+		if (dtp->dt_oformat) {
+			xo_close_list("output");
+			xo_close_instance("probes");
+			xo_flush();
+		}
 		if (just_one) {
 			buf->dtbd_oldest = offs;
 			break;
@@ -2472,7 +3677,15 @@ nextepid:
 	 */
 	buf->dtbd_drops = 0;
 
-	return (dt_handle_cpudrop(dtp, cpu, DTRACEDROP_PRINCIPAL, drops));
+	if (dtp->dt_oformat) {
+		xo_open_instance("probes");
+		dt_oformat_drop(dtp, cpu);
+	}
+	rval = dt_handle_cpudrop(dtp, cpu, DTRACEDROP_PRINCIPAL, drops);
+	if (dtp->dt_oformat)
+		xo_close_instance("probes");
+
+	return (rval);
 }
 
 /*
@@ -2531,7 +3744,7 @@ dt_unring_buf(dtrace_hdl_t *dtp, dtrace_bufdesc_t *buf)
 	bcopy(buf->dtbd_data, ndp, buf->dtbd_oldest);
 
 	dt_free(dtp, buf->dtbd_data);
-	buf->dtbd_oldest = 0;
+	buf->dtbd_oldest = misalign;
 	buf->dtbd_data = newdata;
 	buf->dtbd_size += misalign;
 
@@ -2569,7 +3782,7 @@ dt_get_buf(dtrace_hdl_t *dtp, int cpu, dtrace_bufdesc_t **bufp)
 	buf->dtbd_size = size;
 	buf->dtbd_cpu = cpu;
 
-#if defined(sun)
+#ifdef illumos
 	if (dt_ioctl(dtp, DTRACEIOC_BUFSNAP, buf) == -1) {
 #else
 	if (dt_ioctl(dtp, DTRACEIOC_BUFSNAP, &buf) == -1) {
@@ -2738,8 +3951,8 @@ dt_consume_begin(dtrace_hdl_t *dtp, FILE *fp,
 		return (rval);
 	}
 
-	if (max_ncpus == 0)
-		max_ncpus = dt_sysconf(dtp, _SC_CPUID_MAX) + 1;
+	if (max_ncpus == 0 && (max_ncpus = dt_cpu_maxid(dtp) + 1) <= 0)
+		return (-1);
 
 	for (i = 0; i < max_ncpus; i++) {
 		dtrace_bufdesc_t *nbuf;
@@ -2829,8 +4042,8 @@ dtrace_consume(dtrace_hdl_t *dtp, FILE *fp,
 	if (!dtp->dt_active)
 		return (dt_set_errno(dtp, EINVAL));
 
-	if (max_ncpus == 0)
-		max_ncpus = dt_sysconf(dtp, _SC_CPUID_MAX) + 1;
+	if (max_ncpus == 0 && (max_ncpus = dt_cpu_maxid(dtp) + 1) <= 0)
+		return (-1);
 
 	if (pf == NULL)
 		pf = (dtrace_consume_probe_f *)dt_nullprobe;
@@ -2950,9 +4163,6 @@ dtrace_consume(dtrace_hdl_t *dtp, FILE *fp,
 				break;
 
 			timestamp = dt_buf_oldest(buf, dtp);
-			assert(timestamp >= dtp->dt_last_timestamp);
-			dtp->dt_last_timestamp = timestamp;
-
 			if (timestamp == buf->dtbd_timestamp) {
 				/*
 				 * We've reached the end of the time covered
@@ -2966,6 +4176,8 @@ dtrace_consume(dtrace_hdl_t *dtp, FILE *fp,
 					break;
 				continue;
 			}
+			assert(timestamp >= dtp->dt_last_timestamp);
+			dtp->dt_last_timestamp = timestamp;
 
 			if ((rval = dt_consume_cpu(dtp, fp,
 			    buf->dtbd_cpu, buf, B_TRUE, pf, rf, arg)) != 0)
@@ -2976,8 +4188,16 @@ dtrace_consume(dtrace_hdl_t *dtp, FILE *fp,
 		/* Consume drops. */
 		for (i = 0; i < max_ncpus; i++) {
 			if (drops[i] != 0) {
-				int error = dt_handle_cpudrop(dtp, i,
+				int error;
+
+				if (dtp->dt_oformat) {
+					xo_open_instance("probes");
+					dt_oformat_drop(dtp, i);
+				}
+				error = dt_handle_cpudrop(dtp, i,
 				    DTRACEDROP_PRINCIPAL, drops[i]);
+				if (dtp->dt_oformat)
+					xo_close_instance("probes");
 				if (error != 0)
 					return (error);
 			}
@@ -2992,4 +4212,23 @@ dtrace_consume(dtrace_hdl_t *dtp, FILE *fp,
 	}
 
 	return (0);
+}
+
+void
+dtrace_oformat_probe(dtrace_hdl_t *dtp __unused, const dtrace_probedata_t *data,
+    processorid_t cpu, dtrace_probedesc_t *pd)
+{
+
+	xo_emit("{:timestamp/%llu} {:cpu/%d} {:id/%d} {:provider/%s} "
+		"{:module/%s} {:function/%s} {:name/%s}",
+	    (unsigned long long)data->dtpda_timestamp, cpu, pd->dtpd_id,
+	    pd->dtpd_provider, pd->dtpd_mod, pd->dtpd_func, pd->dtpd_name);
+}
+
+void
+dt_oformat_drop(dtrace_hdl_t *dtp, processorid_t cpu)
+{
+	xo_emit("{:cpu/%d} {:id/%d} {:provider/%s} "
+		"{:module/%s} {:function/%s} {:name/%s}",
+	    cpu, -1, "dtrace", "INTERNAL", "INTERNAL", "DROP");
 }

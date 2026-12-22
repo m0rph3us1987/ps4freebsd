@@ -1,5 +1,6 @@
-/* $FreeBSD$ */
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008-2009 Hans Petter Selasky. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -24,15 +25,19 @@
  * SUCH DAMAGE.
  */
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <err.h>
+#include <sysexits.h>
 #include <string.h>
+#include <unistd.h>
 #include <pwd.h>
 #include <grp.h>
 #include <errno.h>
 #include <ctype.h>
+#include <sys/param.h>
 
 #include <libusb20_desc.h>
 #include <libusb20.h>
@@ -61,7 +66,6 @@ struct options {
 	uint8_t	got_list:1;
 	uint8_t	got_bus:1;
 	uint8_t	got_addr:1;
-	uint8_t	got_iface:1;
 	uint8_t	got_set_config:1;
 	uint8_t	got_set_alt:1;
 	uint8_t	got_set_template:1;
@@ -74,10 +78,12 @@ struct options {
 	uint8_t	got_power_on:1;
 	uint8_t	got_dump_device_quirks:1;
 	uint8_t	got_dump_quirk_names:1;
+	uint8_t	got_dump_all_desc:1;
 	uint8_t	got_dump_device_desc:1;
 	uint8_t	got_dump_curr_config:1;
 	uint8_t	got_dump_all_config:1;
 	uint8_t	got_dump_info:1;
+  	uint8_t	got_dump_stats:1;
 	uint8_t	got_show_iface_driver:1;
 	uint8_t	got_remove_device_quirk:1;
 	uint8_t	got_add_device_quirk:1;
@@ -85,6 +91,8 @@ struct options {
 	uint8_t	got_add_quirk:1;
 	uint8_t	got_dump_string:1;
 	uint8_t	got_do_request:1;
+	uint8_t	got_detach_kernel_driver:1;
+	uint8_t opt_dump_in_list_mode:1;
 };
 
 struct token {
@@ -94,10 +102,6 @@ struct token {
 };
 
 enum {
-	T_UNIT,
-	T_ADDR,
-	T_UGEN,
-	T_IFACE,
 	T_SET_CONFIG,
 	T_SET_ALT,
 	T_SET_TEMPLATE,
@@ -107,13 +111,16 @@ enum {
 	T_ADD_QUIRK,
 	T_REMOVE_QUIRK,
 	T_SHOW_IFACE_DRIVER,
+	T_DETACH_KERNEL_DRIVER,
 	T_DUMP_QUIRK_NAMES,
 	T_DUMP_DEVICE_QUIRKS,
+	T_DUMP_ALL_DESC,
 	T_DUMP_DEVICE_DESC,
 	T_DUMP_CURR_CONFIG_DESC,
 	T_DUMP_ALL_CONFIG_DESC,
 	T_DUMP_STRING,
 	T_DUMP_INFO,
+	T_DUMP_STATS,
 	T_SUSPEND,
 	T_RESUME,
 	T_POWER_OFF,
@@ -127,10 +134,6 @@ enum {
 static struct options options;
 
 static const struct token token[] = {
-	{"-u", T_UNIT, 1},
-	{"-a", T_ADDR, 1},
-	{"-d", T_UGEN, 1},
-	{"-i", T_IFACE, 1},
 	{"set_config", T_SET_CONFIG, 1},
 	{"set_alt", T_SET_ALT, 1},
 	{"set_template", T_SET_TEMPLATE, 1},
@@ -139,13 +142,16 @@ static const struct token token[] = {
 	{"remove_dev_quirk_vplh", T_REMOVE_DEVICE_QUIRK, 5},
 	{"add_quirk", T_ADD_QUIRK, 1},
 	{"remove_quirk", T_REMOVE_QUIRK, 1},
+	{"detach_kernel_driver", T_DETACH_KERNEL_DRIVER, 0},
 	{"dump_quirk_names", T_DUMP_QUIRK_NAMES, 0},
 	{"dump_device_quirks", T_DUMP_DEVICE_QUIRKS, 0},
+	{"dump_all_desc", T_DUMP_ALL_DESC, 0},
 	{"dump_device_desc", T_DUMP_DEVICE_DESC, 0},
 	{"dump_curr_config_desc", T_DUMP_CURR_CONFIG_DESC, 0},
 	{"dump_all_config_desc", T_DUMP_ALL_CONFIG_DESC, 0},
 	{"dump_string", T_DUMP_STRING, 1},
 	{"dump_info", T_DUMP_INFO, 0},
+	{"dump_stats", T_DUMP_STATS, 0},
 	{"show_ifdrv", T_SHOW_IFACE_DRIVER, 0},
 	{"suspend", T_SUSPEND, 0},
 	{"resume", T_RESUME, 0},
@@ -177,7 +183,6 @@ be_dev_remove_quirk(struct libusb20_backend *pbe,
 	if (error) {
 		fprintf(stderr, "Removing quirk '%s' failed, continuing.\n", str);
 	}
-	return;
 }
 
 static void
@@ -200,7 +205,6 @@ be_dev_add_quirk(struct libusb20_backend *pbe,
 	if (error) {
 		fprintf(stderr, "Adding quirk '%s' failed, continuing.\n", str);
 	}
-	return;
 }
 
 static uint8_t
@@ -208,7 +212,7 @@ get_token(const char *str, uint8_t narg)
 {
 	uint8_t n;
 
-	for (n = 0; n != (sizeof(token) / sizeof(token[0])); n++) {
+	for (n = 0; n != nitems(token); n++) {
 		if (strcasecmp(str, token[n].name) == 0) {
 			if (token[n].narg > narg) {
 				/* too few arguments */
@@ -263,12 +267,12 @@ duplicate_option(const char *ptr)
 }
 
 static void
-usage(void)
+usage(int exitcode)
 {
 	fprintf(stderr, ""
 	    "usbconfig - configure the USB subsystem" "\n"
-	    "usage: usbconfig -u <busnum> -a <devaddr> -i <ifaceindex> [cmds...]" "\n"
-	    "usage: usbconfig -d [ugen]<busnum>.<devaddr> -i <ifaceindex> [cmds...]" "\n"
+	    "usage: usbconfig [-u <busnum>] [-a <devaddr>] [-i <ifaceindex>] [-v] [cmds...]" "\n"
+	    "usage: usbconfig -d [ugen]<busnum>.<devaddr> [-i <ifaceindex>] [-v] [cmds...]" "\n"
 	    "commands:" "\n"
 	    "  set_config <cfg_index>" "\n"
 	    "  set_alt <alt_index>" "\n"
@@ -278,13 +282,16 @@ usage(void)
 	    "  remove_dev_quirk_vplh <vid> <pid> <lo_rev> <hi_rev> <quirk>" "\n"
 	    "  add_quirk <quirk>" "\n"
 	    "  remove_quirk <quirk>" "\n"
+	    "  detach_kernel_driver" "\n"
 	    "  dump_quirk_names" "\n"
 	    "  dump_device_quirks" "\n"
+	    "  dump_all_desc" "\n"
 	    "  dump_device_desc" "\n"
 	    "  dump_curr_config_desc" "\n"
 	    "  dump_all_config_desc" "\n"
 	    "  dump_string <index>" "\n"
 	    "  dump_info" "\n"
+	    "  dump_stats" "\n"
 	    "  show_ifdrv" "\n"
 	    "  suspend" "\n"
 	    "  resume" "\n"
@@ -295,7 +302,7 @@ usage(void)
 	    "  list" "\n"
 	    "  do_request <bmReqTyp> <bReq> <wVal> <wIdx> <wLen> <data...>" "\n"
 	);
-	exit(1);
+	exit(exitcode);
 }
 
 static void
@@ -304,7 +311,6 @@ reset_options(struct options *opt)
 	if (opt->buffer)
 		free(opt->buffer);
 	memset(opt, 0, sizeof(*opt));
-	return;
 }
 
 static void
@@ -485,19 +491,28 @@ flush_command(struct libusb20_backend *pbe, struct options *opt)
 				err(1, "could not set power ON");
 			}
 		}
+		if (opt->got_detach_kernel_driver) {
+			if (libusb20_dev_detach_kernel_driver(pdev, opt->iface)) {
+				err(1, "could not detach kernel driver");
+			}
+		}
 		dump_any =
-		    (opt->got_dump_device_desc ||
+		    (opt->got_dump_all_desc ||
+		    opt->got_dump_device_desc ||
 		    opt->got_dump_curr_config ||
 		    opt->got_dump_all_config ||
-		    opt->got_dump_info);
+		    opt->got_dump_info ||
+		    opt->got_dump_stats);
 
 		if (opt->got_list || dump_any) {
 			dump_device_info(pdev,
-			    opt->got_show_iface_driver);
+			    opt->got_show_iface_driver,
+			    opt->opt_dump_in_list_mode && opt->got_dump_device_desc);
 		}
 		if (opt->got_dump_device_desc) {
-			printf("\n");
-			dump_device_desc(pdev);
+			if (!opt->opt_dump_in_list_mode)
+				printf("\n");
+			dump_device_desc(pdev, opt->opt_dump_in_list_mode);
 		}
 		if (opt->got_dump_all_config) {
 			printf("\n");
@@ -505,8 +520,16 @@ flush_command(struct libusb20_backend *pbe, struct options *opt)
 		} else if (opt->got_dump_curr_config) {
 			printf("\n");
 			dump_config(pdev, 0);
+		} else if (opt->got_dump_all_desc) {
+			printf("\n");
+			dump_device_desc(pdev, false);
+			dump_config(pdev, 1);
 		}
-		if (dump_any) {
+		if (opt->got_dump_stats) {
+			printf("\n");
+			dump_device_stats(pdev);
+		}
+		if (dump_any && !opt->opt_dump_in_list_mode) {
 			printf("\n");
 		}
 		if (libusb20_dev_close(pdev)) {
@@ -519,8 +542,6 @@ flush_command(struct libusb20_backend *pbe, struct options *opt)
 	}
 done:
 	reset_options(opt);
-
-	return;
 }
 
 int
@@ -533,15 +554,76 @@ main(int argc, char **argv)
 	int addr;
 	int n;
 	int t;
+	int ch;
 
 	if (argc < 1) {
-		usage();
+		usage(EX_USAGE);
 	}
 	pbe = libusb20_be_alloc_default();
 	if (pbe == NULL)
 		err(1, "could not access USB backend\n");
 
-	for (n = 1; n != argc; n++) {
+	while ((ch = getopt(argc, argv, "a:d:hi:lu:v")) != -1) {
+		switch (ch) {
+		case 'a':
+			opt->addr = num_id(optarg, "addr");
+			opt->got_addr = 1;
+			break;
+
+		case 'd':
+			if (strncmp(optarg, "ugen", strlen("ugen")) == 0) {
+				ptr = optarg + strlen("ugen");
+			} else if (strncmp(optarg, "/dev/ugen",
+			   strlen("/dev/ugen")) == 0) {
+				ptr = optarg + strlen("/dev/ugen");
+			} else {
+				ptr = optarg;
+			}
+			if ((sscanf(ptr, "%d.%d",
+			    &unit, &addr) != 2) ||
+			    (unit < 0) || (unit > 65535) ||
+			    (addr < 0) || (addr > 65535)) {
+				errx(1, "cannot "
+				    "parse '%s'", optarg);
+			}
+			opt->bus = unit;
+			opt->addr = addr;
+			opt->got_bus = 1;
+			opt->got_addr = 1;
+			break;
+
+		case 'h':
+			usage(EX_OK);
+			break;
+
+		case 'i':
+			opt->iface = num_id(optarg, "iface");
+			break;
+
+		case 'l':
+			opt->opt_dump_in_list_mode = 1;
+			break;
+
+		case 'u':
+			opt->bus = num_id(optarg, "busnum");
+			opt->got_bus = 1;
+			break;
+
+		case 'v':
+			opt->got_dump_device_desc = 1;
+			opt->got_dump_curr_config = 1;
+			opt->got_show_iface_driver = 1;
+			opt->got_any += 2; /* only the dump options count */
+			break;
+
+		default:
+			usage(EX_USAGE);
+		}
+	}
+	argc -= optind;
+	argv += optind;
+
+	for (n = 0; n != argc; n++) {
 
 		/* get number of additional options */
 		t = (argc - n - 1);
@@ -599,6 +681,13 @@ main(int argc, char **argv)
 			opt->got_any++;
 			break;
 
+		case T_DETACH_KERNEL_DRIVER:
+			if (opt->got_detach_kernel_driver)
+				duplicate_option(argv[n]);
+			opt->got_detach_kernel_driver = 1;
+			opt->got_any++;
+			break;
+
 		case T_DUMP_QUIRK_NAMES:
 			if (opt->got_dump_quirk_names)
 				duplicate_option(argv[n]);
@@ -617,52 +706,6 @@ main(int argc, char **argv)
 			opt->got_show_iface_driver = 1;
 			break;
 
-		case T_UGEN:
-			if (opt->got_any) {
-				/* allow multiple commands on the same line */
-				flush_command(pbe, opt);
-			}
-			ptr = argv[n + 1];
-
-			if ((ptr[0] == 'u') &&
-			    (ptr[1] == 'g') &&
-			    (ptr[2] == 'e') &&
-			    (ptr[3] == 'n'))
-				ptr += 4;
-
-			if ((sscanf(ptr, "%d.%d",
-			    &unit, &addr) != 2) ||
-			    (unit < 0) || (unit > 65535) ||
-			    (addr < 0) || (addr > 65535)) {
-				errx(1, "cannot "
-				    "parse '%s'", argv[n + 1]);
-			}
-			opt->bus = unit;
-			opt->addr = addr;
-			opt->got_bus = 1;
-			opt->got_addr = 1;
-			n++;
-			break;
-
-		case T_UNIT:
-			if (opt->got_any) {
-				/* allow multiple commands on the same line */
-				flush_command(pbe, opt);
-			}
-			opt->bus = num_id(argv[n + 1], "busnum");
-			opt->got_bus = 1;
-			n++;
-			break;
-		case T_ADDR:
-			opt->addr = num_id(argv[n + 1], "addr");
-			opt->got_addr = 1;
-			n++;
-			break;
-		case T_IFACE:
-			opt->iface = num_id(argv[n + 1], "iface");
-			opt->got_iface = 1;
-			n++;
-			break;
 		case T_SET_CONFIG:
 			if (opt->got_set_config)
 				duplicate_option(argv[n]);
@@ -693,6 +736,12 @@ main(int argc, char **argv)
 			opt->got_get_template = 1;
 			opt->got_any++;
 			break;
+		case T_DUMP_ALL_DESC:
+			if (opt->got_dump_all_desc)
+				duplicate_option(argv[n]);
+			opt->got_dump_all_desc = 1;
+			opt->got_any++;
+			break;
 		case T_DUMP_DEVICE_DESC:
 			if (opt->got_dump_device_desc)
 				duplicate_option(argv[n]);
@@ -715,6 +764,12 @@ main(int argc, char **argv)
 			if (opt->got_dump_info)
 				duplicate_option(argv[n]);
 			opt->got_dump_info = 1;
+			opt->got_any++;
+			break;
+		case T_DUMP_STATS:
+			if (opt->got_dump_stats)
+				duplicate_option(argv[n]);
+			opt->got_dump_stats = 1;
 			opt->got_any++;
 			break;
 		case T_DUMP_STRING:
@@ -802,7 +857,30 @@ main(int argc, char **argv)
 			opt->got_any++;
 			break;
 		default:
-			usage();
+			if (n == 1) {
+				ptr = argv[n];
+
+				if ((ptr[0] == 'u') &&
+				    (ptr[1] == 'g') &&
+				    (ptr[2] == 'e') &&
+				    (ptr[3] == 'n'))
+					ptr += 4;
+
+				if ((sscanf(ptr, "%d.%d",
+				    &unit, &addr) != 2) ||
+				    (unit < 0) || (unit > 65535) ||
+				    (addr < 0) || (addr > 65535)) {
+					usage(EX_USAGE);
+					break;
+				}
+
+				opt->bus = unit;
+				opt->addr = addr;
+				opt->got_bus = 1;
+				opt->got_addr = 1;
+				break;
+			}
+			usage(EX_USAGE);
 			break;
 		}
 	}

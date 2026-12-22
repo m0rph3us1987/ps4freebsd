@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1990 William F. Jolitz, TeleMuse
  * All rights reserved.
  *
@@ -51,8 +53,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Device Driver for AT parallel printer port
  * Written by William Jolitz 12/18/90
@@ -100,7 +100,7 @@ static int volatile lptflag = 1;
 #define	LPINITRDY	4	/* wait up to 4 seconds for a ready */
 #define	LPTOUTINITIAL	10	/* initial timeout to wait for ready 1/10 s */
 #define	LPTOUTMAX	1	/* maximal timeout 1 s */
-#define	LPPRI		(PZERO+8)
+#define	LPPRI		(PWAIT)
 #define	BUFSIZE		1024
 #define	BUFSTATSIZE	32
 
@@ -113,7 +113,7 @@ struct lpt_data {
 	   prime once */
 	u_char	sc_control;
 	char	sc_flags;
-#define	LP_POS_INIT	0x04	/* if we are a postive init signal */
+#define	LP_POS_INIT	0x04	/* if we are a positive init signal */
 #define	LP_POS_ACK	0x08	/* if we are a positive going ack */
 #define	LP_NO_PRIME	0x10	/* don't prime the printer at all */
 #define	LP_PRIMEOPEN	0x20	/* prime on every open */
@@ -138,7 +138,7 @@ struct lpt_data {
 
 #define	LPT_NAME	"lpt"		/* our official name */
 
-static timeout_t lptout;
+static callout_func_t lptout;
 static int	lpt_port_test(device_t dev, u_char data, u_char mask);
 static int	lpt_detect(device_t dev);
 
@@ -146,9 +146,6 @@ static int	lpt_detect(device_t dev);
 	((struct lpt_data *)device_get_softc(dev))
 
 static void lptintr(void *arg);
-
-static devclass_t lpt_devclass;
-
 
 /* bits for state */
 #define	OPEN		(1<<0)	/* device is open */
@@ -173,7 +170,6 @@ static devclass_t lpt_devclass;
 
 #define	MAX_SLEEP	(hz*5)	/* Timeout while waiting for device ready */
 #define	MAX_SPIN	20	/* Max delay for device ready in usecs */
-
 
 static	d_open_t	lptopen;
 static	d_close_t	lptclose;
@@ -242,8 +238,7 @@ lpt_port_test(device_t ppbus, u_char data, u_char mask)
 	do {
 		DELAY(10);
 		temp = ppb_rdtr(ppbus) & mask;
-	}
-	while (temp != data && --timeout);
+	} while (temp != data && --timeout);
 	lprintf(("out=%x\tin=%x\ttout=%d\n", data, temp, timeout));
 	return (temp == data);
 }
@@ -270,7 +265,7 @@ lpt_port_test(device_t ppbus, u_char data, u_char mask)
  *
  *	2) You should be able to write to and read back the same value
  *	   to the control port lower 5 bits, the upper 3 bits are reserved
- *	   per the IBM PC technical reference manauls and different boards
+ *	   per the IBM PC technical reference manuals and different boards
  *	   do different things with them.  Do an alternating zeros, alternating
  *	   ones, walking zero, and walking one test to check for stuck bits.
  *
@@ -341,9 +336,9 @@ lpt_identify(driver_t *driver, device_t parent)
 
 	device_t dev;
 
-	dev = device_find_child(parent, LPT_NAME, -1);
+	dev = device_find_child(parent, LPT_NAME, DEVICE_UNIT_ANY);
 	if (!dev)
-		BUS_ADD_CHILD(parent, 0, LPT_NAME, -1);
+		BUS_ADD_CHILD(parent, 0, LPT_NAME, DEVICE_UNIT_ANY);
 }
 
 /*
@@ -447,7 +442,7 @@ lptout(void *arg)
 {
 	struct lpt_data *sc = arg;
 	device_t dev = sc->sc_dev;
-	device_t ppbus;
+	device_t ppbus __unused;
 
 	ppbus = device_get_parent(dev);
 	ppb_assert_locked(ppbus);
@@ -564,9 +559,7 @@ lptopen(struct cdev *dev, int flags, int fmt, struct thread *td)
 		}
 
 		/* is printer online and ready for output */
-	} while ((ppb_rstr(ppbus) &
-			(LPS_SEL|LPS_OUT|LPS_NBSY|LPS_NERR)) !=
-					(LPS_SEL|LPS_NBSY|LPS_NERR));
+	} while ((ppb_rstr(ppbus) & RDY_MASK) != LP_READY);
 
 	sc->sc_control = LPC_SEL|LPC_NINIT;
 	if (sc->sc_flags & LP_AUTOLF)
@@ -623,9 +616,7 @@ lptclose(struct cdev *dev, int flags, int fmt, struct thread *td)
 
 	/* if the last write was interrupted, don't complete it */
 	if ((!(sc->sc_state  & INTERRUPTED)) && (sc->sc_irq & LP_USE_IRQ))
-		while ((ppb_rstr(ppbus) &
-			(LPS_SEL|LPS_OUT|LPS_NBSY|LPS_NERR)) !=
-			(LPS_SEL|LPS_NBSY|LPS_NERR) || sc->sc_xfercnt)
+		while ((ppb_rstr(ppbus) & RDY_MASK) != LP_READY || sc->sc_xfercnt)
 			/* wait 1 second, give up if we get a signal */
 			if (ppb_sleep(ppbus, lptdev, LPPRI | PCATCH, "lpclose",
 			    hz) != EWOULDBLOCK)
@@ -706,7 +697,6 @@ lpt_pushbytes(struct lpt_data *sc)
 		/* strobe */
 		ppb_wctr(ppbus, sc->sc_control|LPC_STB);
 		ppb_wctr(ppbus, sc->sc_control);
-
 	}
 	return(0);
 }
@@ -988,8 +978,7 @@ static device_method_t lpt_methods[] = {
 	DEVMETHOD(device_probe,		lpt_probe),
 	DEVMETHOD(device_attach,	lpt_attach),
 	DEVMETHOD(device_detach,	lpt_detach),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t lpt_driver = {
@@ -998,5 +987,5 @@ static driver_t lpt_driver = {
 	sizeof(struct lpt_data),
 };
 
-DRIVER_MODULE(lpt, ppbus, lpt_driver, lpt_devclass, 0, 0);
+DRIVER_MODULE(lpt, ppbus, lpt_driver, 0, 0);
 MODULE_DEPEND(lpt, ppbus, 1, 1, 1);

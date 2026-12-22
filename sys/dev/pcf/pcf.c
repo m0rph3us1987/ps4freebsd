@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1998 Nicolas Souchu, Marc Bouget
  * Copyright (c) 2004 Joerg Wunsch
  * All rights reserved.
@@ -24,9 +26,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/bus.h>
@@ -64,7 +63,6 @@ pcf_wait_byte(struct pcf_softc *sc)
 
 	PCF_ASSERT_LOCKED(sc);
 	while (counter--) {
-
 		if ((pcf_get_S1(sc) & PIN) == 0)
 			return (0);
 	}
@@ -170,7 +168,7 @@ pcf_start(device_t dev, u_char slave, int timeout)
 		printf("pcf: busy!\n");
 #endif
 		PCF_UNLOCK(sc);
-		return (IIC_EBUSBSY);
+		return (IIC_EBUSERR);
 	}
 
 	/* set slave address to PCF. Last bit (LSB) must be set correctly
@@ -250,7 +248,6 @@ pcf_intr(void *arg)
 		status = pcf_get_S1(sc);
 
 		switch(sc->pcf_slave_mode) {
-
 		case SLAVE_TRANSMITTER:
 			if (status & LRB) {
 				/* ack interrupt line */
@@ -391,7 +388,6 @@ pcf_write(device_t dev, const char *buf, int len, int *sent, int timeout /* us *
 	bytes = 0;
 	PCF_LOCK(sc);
 	while (len) {
-
 		pcf_set_S0(sc, *buf++);
 
 		/* wait for the byte to be send */
@@ -443,7 +439,6 @@ pcf_read(device_t dev, char *buf, int len, int *read, int last,
 
 	bytes = 0;
 	while (len) {
-
 		/* XXX delay needed here */
 
 		/* wait for trigged byte */
@@ -466,7 +461,7 @@ pcf_read(device_t dev, char *buf, int len, int *read, int last,
 
 		len --;
 		bytes ++;
-	};
+	}
 
 error:
 	*read = bytes;
@@ -480,6 +475,6 @@ error:
 	return (error);
 }
 
-DRIVER_MODULE(iicbus, pcf, iicbus_driver, iicbus_devclass, 0, 0);
+DRIVER_MODULE(iicbus, pcf, iicbus_driver, 0, 0);
 MODULE_DEPEND(pcf, iicbus, PCF_MINVER, PCF_PREFVER, PCF_MAXVER);
 MODULE_VERSION(pcf, PCF_MODVER);

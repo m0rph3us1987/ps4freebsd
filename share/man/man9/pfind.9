@@ -22,13 +22,13 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd July 11, 2001
+.Dd November 3, 2025
 .Dt PFIND 9
 .Os
 .Sh NAME
-.Nm pfind , zpfind
+.Nm pfind ,
+.Nm pfind_any ,
+.Nm pfind_any_locked
 .Nd locate a process by number
 .Sh SYNOPSIS
 .In sys/param.h
@@ -36,53 +36,56 @@
 .Ft "struct proc *"
 .Fn pfind "pid_t pid"
 .Ft "struct proc *"
-.Fn zpfind "pid_t pid"
+.Fn pfind_any "pid_t pid"
+.Ft "struct proc *"
+.Fn pfind_any_locked "pid_t pid"
 .Sh DESCRIPTION
+The
 .Fn pfind
-takes a
-.Fa pid
-as its argument and returns a pointer to the
-.Vt proc
-structure whose PID is specified in the argument only if the
-.Fa pid
-is on the
-.Va allproc
-list.
+function walks the list of processes in the system, looking for the one with a
+process ID of
+.Fa pid .
+If the process exists, and is not in the zombie state, a pointer to the process
+structure will be returned.
 .Pp
-.Fn zpfind
+.Fn pfind_any
 takes a
 .Fa pid
 as its argument.
-If
-.Fn zpfind
-finds a process whose PID is equal to that of argument
-and is a zombie process, meaning that it must reside on the
-.Va zombproc
-list,
-.Fn zpfind
-returns a pointer to that
-.Vt proc
-structure.
+.Fn pfind_any
+searches the
+.Va allproc
+list and returns the first process with a matching PID, whose state may be
+.Dv PRS_ZOMBIE .
 .Pp
-Both
-.Fn pfind
+.Fn pfind_any_locked
+is similar to
+.Fn pfind_any ,
+but it does not lock the process hash bucket for the given
+.Vt pid .
+Instead, it asserts the corresponding process hash bucket is already locked.
+.Pp
+All three functions
+.Fn pfind ,
+.Fn pfind_any ,
 and
-.Fn zpfind
+.Fn pfind_any_locked
 lock the
 .Vt proc
-structure that is returned using
-.Fn PROC_LOCK "p" .
+structure before returning.
 .Sh RETURN VALUES
-.Fn pfind
+.Fn pfind ,
+.Fn pfind_any ,
 and
-.Fn zpfind
-return a pointer to a
+.Fn pfind_any_locked
+return pointer to a
 .Vt proc
-structure on success and a
+structure on success or
 .Dv NULL
 on failure.
 .Sh SEE ALSO
+.Xr pget 9 ,
 .Xr pgfind 9
 .Sh AUTHORS
 This manual page was written by
-.An Evan Sarmiento Aq kaworu@sektor7.ath.cx .
+.An Evan Sarmiento Aq Mt kaworu@sektor7.ath.cx .

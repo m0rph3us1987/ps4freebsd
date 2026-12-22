@@ -23,13 +23,11 @@
 .\" ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd July 19, 2007
+.Dd July 26, 2024
 .Dt CONTIGMALLOC 9
 .Os
 .Sh NAME
-.Nm contigmalloc , contigfree
+.Nm contigmalloc
 .Nd manage contiguous kernel physical memory
 .Sh SYNOPSIS
 .In sys/types.h
@@ -42,13 +40,20 @@
 .Fa "vm_paddr_t low"
 .Fa "vm_paddr_t high"
 .Fa "unsigned long alignment"
-.Fa "unsigned long boundary"
+.Fa "vm_paddr_t boundary"
 .Fc
-.Ft void
-.Fo contigfree
-.Fa "void *addr"
+.In sys/param.h
+.In sys/domainset.h
+.Ft "void *"
+.Fo contigmalloc_domainset
 .Fa "unsigned long size"
 .Fa "struct malloc_type *type"
+.Fa "struct domainset *ds"
+.Fa "int flags"
+.Fa "vm_paddr_t low"
+.Fa "vm_paddr_t high"
+.Fa "unsigned long alignment"
+.Fa "vm_paddr_t boundary"
 .Fc
 .Sh DESCRIPTION
 The
@@ -70,6 +75,15 @@ address range of
 bytes allocated from the kernel virtual address (KVA) map.
 .Pp
 The
+.Fn contigmalloc_domainset
+variant allows the caller to additionally specify a
+.Xr numa 4
+domain selection policy.
+See
+.Xr domainset 9
+for some example policies.
+.Pp
+The
 .Fa flags
 parameter modifies
 .Fn contigmalloc Ns 's
@@ -89,8 +103,10 @@ Other flags (if present) are ignored.
 .Pp
 The
 .Fn contigfree
-function deallocates memory allocated by a previous call to
-.Fn contigmalloc .
+function is deprecated.
+Use
+.Xr free 9
+instead.
 .Sh IMPLEMENTATION NOTES
 The
 .Fn contigmalloc
@@ -100,6 +116,7 @@ However, unless
 .Dv M_NOWAIT
 is specified, it may select a page for reclamation that must first be
 written to backing storage, causing it to sleep.
+.Pp
 .Sh RETURN VALUES
 The
 .Fn contigmalloc

@@ -1,24 +1,24 @@
-# $FreeBSD$
+PACKAGE=xz
 
 PROG=	lzmainfo
 
-XZDIR=	${.CURDIR}/../../contrib/xz/src
-LZMALIBDIR=	${.CURDIR}/../../lib/liblzma
+XZDIR=	${SRCTOP}/contrib/xz/src
+LZMALIBDIR=	${SRCTOP}/lib/liblzma
 
 .PATH: ${XZDIR}/lzmainfo
 SRCS+=	lzmainfo.c
 
 .PATH: ${XZDIR}/common
 SRCS+=	tuklib_progname.c \
-	tuklib_exit.c
-
-WARNS?=	3
+	tuklib_exit.c \
+	tuklib_mbstr_nonprint.c \
+	tuklib_mbstr_width.c \
+	tuklib_mbstr_wrap.c
 
 CFLAGS+=	-DHAVE_CONFIG_H \
 		-I${LZMALIBDIR} \
 		-I${XZDIR}/common
 
-DPADD=	${LIBLZMA}
-LDADD=	-llzma
+LIBADD=	lzma
 
 .include <bsd.prog.mk>

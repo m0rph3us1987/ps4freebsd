@@ -1,3 +1,6 @@
+.\"
+.\" SPDX-License-Identifier: BSD-3-Clause
+.\"
 .\" Copyright (c) 1980, 1989, 1991, 1993
 .\"	The Regents of the University of California.  All rights reserved.
 .\"
@@ -9,7 +12,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +28,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)mount.8	8.8 (Berkeley) 6/16/94
-.\" $FreeBSD$
-.\"
-.Dd November 1, 2015
+.Dd May 15, 2026
 .Dt MOUNT 8
 .Os
 .Sh NAME
@@ -36,17 +36,20 @@
 .Nd mount file systems
 .Sh SYNOPSIS
 .Nm
+.Op Fl -libxo
 .Op Fl adflpruvw
 .Op Fl F Ar fstab
 .Op Fl o Ar options
-.Op Fl t Cm ufs | Ar external_type
+.Op Fl t Oo Cm no Oc Ns Ar type Ns Op , Ns Ar type ...
 .Nm
+.Op Fl -libxo
 .Op Fl dfpruvw
 .Ar special | node
 .Nm
+.Op Fl -libxo
 .Op Fl dfpruvw
 .Op Fl o Ar options
-.Op Fl t Cm ufs | Ar external_type
+.Op Fl t Oo Cm no Oc Ns Ar type Ns Op , Ns Ar type ...
 .Ar special node
 .Sh DESCRIPTION
 The
@@ -72,6 +75,13 @@ this list is printed.
 .Pp
 The options are as follows:
 .Bl -tag -width indent
+.It Fl -libxo
+Generate output via
+.Xr libxo 3
+in a selection of different human and machine readable formats.
+See
+.Xr xo_options 7
+for details on command line arguments.
 .It Fl a
 All the file systems described in
 .Xr fstab 5
@@ -106,11 +116,21 @@ a file system mount status from read-write to read-only.
 Also
 forces the R/W mount of an unclean file system (dangerous; use with
 caution).
+.It Fl L
+When used in conjunction with the
+.Fl a
+option, mount
+.Em only
+those file systems which are marked as
+.Dq Li late .
 .It Fl l
 When used in conjunction with the
 .Fl a
 option, also mount those file systems which are marked as
 .Dq Li late .
+.It Fl n
+For compatibility with some other implementations, this flag is
+currently a no-op.
 .It Fl o
 Options are specified with a
 .Fl o
@@ -129,9 +149,7 @@ This flag is mutually exclusive with
 .Cm nfsv4acls
 flag.
 .It Cm async
-All
-.Tn I/O
-to the file system should be done asynchronously.
+All I/O to the file system should be done asynchronously.
 This is a
 .Em dangerous
 flag to set, since it does not guarantee that the file system structure
@@ -140,11 +158,25 @@ For this reason, the
 .Cm async
 flag should be used sparingly, and only when some data recovery
 mechanism is present.
+.It Cm atime
+Update the file access time when reading from a file.
+This is the default.
+.It Cm automounted
+This flag indicates that the file system was mounted by
+.Xr automountd 8 .
+Automounted file systems are automatically unmounted by
+.Xr autounmountd 8 .
+.It Cm autoro
+Mount the file system read-write.
+If that fails with an error that suggests that the media could be read-only,
+then automatically try to mount the file system read-only.
 .It Cm current
 When used with the
 .Fl u
 flag, this is the same as specifying the options currently in effect for
 the mounted file system.
+.It Cm emptydir
+Require that the mount point directory be empty.
 .It Cm force
 The same as
 .Fl f ;
@@ -220,6 +252,9 @@ flag.
 Disable read clustering.
 .It Cm noclusterw
 Disable write clustering.
+.It Cm nocover
+Do not mount if the requested mount point is already
+the root of a mount point.
 .It Cm noexec
 Do not allow execution of any binaries on the mounted file system.
 This option is useful for a server that has file systems containing
@@ -232,23 +267,28 @@ mounted partition.
 .It Cm nosuid
 Do not allow set-user-identifier or set-group-identifier bits to take effect.
 Note: this option is worthless if a public available suid or sgid
-wrapper like
-.Xr suidperl 1
-is installed on your system.
+wrapper is installed on your system.
 It is set automatically when the user does not have super-user privileges.
 .It Cm nosymfollow
-Do not follow symlinks
-on the mounted file system.
+Do not follow symlinks on the mounted file system.
+.Pp
+This option is intended to be used when mounting file systems
+from untrusted external storage systems or public writable /tmp file systems.
+You can still create or remove symlinks, or read the value of a symbolic link.
 .It Cm ro
-The same as
-.Fl r ;
-mount the file system read-only (even the super-user may not write it).
+Mount the filesystem read-only, even the super-user may not write it.
+Equivalent to
+.Fl r .
+.It Cm rw
+Mount the filesystem read-write.
 .It Cm snapshot
-This option allows a snapshot of the specified file system to be taken.
+Take a snapshot of the specified filesystem.
+When this option is used, all other options are ignored.
 The
 .Fl u
 flag is required with this option.
-Note that snapshot files must be created in the file system that is being
+.Pp
+Snapshot files must be created in the file system that is being
 snapshotted.
 You may create up to 20 snapshots per file system.
 Active snapshots are recorded in the superblock, so they persist across unmount
@@ -326,9 +366,7 @@ See
 .Xr chmod 2
 for more information.
 .It Cm sync
-All
-.Tn I/O
-to the file system should be done synchronously.
+All I/O to the file system should be done synchronously.
 .It Cm update
 The same as
 .Fl u ;
@@ -340,6 +378,12 @@ Lookups will be done in the mounted file system first.
 If those operations fail due to a non-existent file the underlying
 directory is then accessed.
 All creates are done in the mounted file system.
+.It Cm untrusted
+The file system is untrusted and the kernel should use more
+extensive checks on the file-system's metadata before using it.
+This option is intended to be used when mounting file systems
+from untrusted media such as USB memory sticks or other
+externally-provided media.
 .El
 .Pp
 Any additional options specific to a file system type that is not
@@ -396,7 +440,7 @@ The same as the
 argument to the
 .Fl o
 option.
-.It Fl t Cm ufs | Ar external_type
+.It Fl t Oo Cm no Oc Ns Ar type Ns Op , Ns Ar type ...
 The argument following the
 .Fl t
 is used to indicate the file system type.
@@ -410,7 +454,7 @@ to indicate that the actions should only be taken on
 file systems of the specified type.
 More than one type may be specified in a comma separated list.
 The list of file system types can be prefixed with
-.Dq Li no
+.Cm no
 to specify the file system types for which action should
 .Em not
 be taken.
@@ -421,10 +465,7 @@ command:
 mount -a -t nonfs,nullfs
 .Ed
 .Pp
-mounts all file systems except those of type
-.Tn NFS
-and
-.Tn NULLFS .
+mounts all file systems except those of type NFS and NULLFS.
 .Pp
 The default behavior of
 .Nm
@@ -441,24 +482,22 @@ However, for the following file system types:
 .Cm mfs ,
 .Cm msdosfs ,
 .Cm nfs ,
-.Cm ntfs ,
-.Cm nwfs ,
 .Cm nullfs ,
-.Cm oldnfs ,
-.Cm portalfs ,
 .Cm smbfs ,
 .Cm udf ,
 and
-.Cm unionfs .
+.Cm unionfs
 .Nm
 will not call
 .Xr nmount 2
 directly and will instead attempt to execute a program in
-.Pa /sbin/mount_ Ns Sy XXX
+.Pa /sbin/mount_ Ns Ar type
 where
-.Sy XXX
+.Ar type
 is replaced by the file system type name.
-For example, nfs file systems are mounted by the program
+For example,
+.Cm nfs
+file systems are mounted by the program
 .Pa /sbin/mount_nfs .
 .Pp
 Most file systems will be dynamically loaded by the kernel
@@ -516,6 +555,10 @@ for more information.)
 .It Pa /etc/fstab
 file system table
 .El
+.Sh EXAMPLES
+Remount the root filesystem with read-write permissions:
+.Pp
+.Dl mount -uw /
 .Sh DIAGNOSTICS
 Various, most of them are self-explanatory.
 .Pp
@@ -528,25 +571,36 @@ support for a particular file system might be provided either on a static
 .Xr kldload 8 ) .
 .Sh SEE ALSO
 .Xr getfacl 1 ,
+.Xr lsvfs 1 ,
 .Xr setfacl 1 ,
 .Xr nmount 2 ,
+.Xr symlink 2 ,
 .Xr acl 3 ,
+.Xr getmntinfo 3 ,
+.Xr libxo 3 ,
+.Xr xo_options 7 ,
+.Xr cd9660 4 ,
+.Xr devfs 4 ,
+.Xr ext2fs 4 ,
+.Xr ffs 4 ,
 .Xr mac 4 ,
-.Xr devfs 5 ,
-.Xr ext2fs 5 ,
+.Xr p9fs 4 ,
+.Xr procfs 4 ,
+.Xr tarfs 4 ,
+.Xr tmpfs 4 ,
 .Xr fstab 5 ,
-.Xr procfs 5 ,
+.Xr symlink 7 ,
+.Xr automount 8 ,
+.Xr fstyp 8 ,
 .Xr kldload 8 ,
 .Xr mount_cd9660 8 ,
 .Xr mount_msdosfs 8 ,
 .Xr mount_nfs 8 ,
-.Xr mount_ntfs 8 ,
 .Xr mount_nullfs 8 ,
-.Xr mount_nwfs 8 ,
-.Xr mount_portalfs 8 ,
 .Xr mount_smbfs 8 ,
 .Xr mount_udf 8 ,
 .Xr mount_unionfs 8 ,
+.Xr quotacheck 8 ,
 .Xr umount 8 ,
 .Xr zfs 8 ,
 .Xr zpool 8
@@ -579,3 +633,17 @@ only when the file system is mounted via
 .Nm .
 .Sh BUGS
 It is possible for a corrupted file system to cause a crash.
+.Pp
+The
+.Fl p
+option will not list
+.Cm userquota
+or
+.Cm groupquota
+items from
+.Xr fstab 5
+because they are not true mount options and are not information returned by
+.Xr getmntinfo 3 .
+At boot
+.Xr quotacheck 8 ,
+processes these items.

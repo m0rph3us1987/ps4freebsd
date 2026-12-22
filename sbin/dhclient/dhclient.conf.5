@@ -36,9 +36,7 @@
 .\" see ``http://www.isc.org/isc''.  To learn more about Vixie
 .\" Enterprises, see ``http://www.vix.com''.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd January 1, 1997
+.Dd March 17, 2023
 .Dt DHCLIENT.CONF 5
 .Os
 .Sh NAME
@@ -200,6 +198,11 @@ option other than the default requested lease time, which is two hours.
 The other obvious use for this statement is to send information to the server
 that will allow it to differentiate between this client and other
 clients or kinds of clients.
+.It Ic ignore Oo Ar option Oc Oo , Ar ... option Oc ;
+The
+.Ic ignore
+statement causes the client to disregard the specified options in any offer
+received, as though the server had never sent them at all.
 .El
 .Sh OPTION MODIFIERS
 In some cases, a client may receive option data from the server which
@@ -227,6 +230,14 @@ rather than any value supplied by the server, these values can be defined
 in the
 .Ic supersede
 statement.
+.Pp
+Some options values have special meaning:
+.Bl -tag -width indent
+.It Ar interface-mtu
+Any server-supplied interface MTU is ignored by the client if a
+.Ic supersede
+zero value is configured.
+.El
 .It Xo
 .Ic prepend No { Op Ar option declaration
 .Oo , Ar ... option declaration Oc }
@@ -338,16 +349,18 @@ predefined lease is used.
 .It Ic script Qq Ar script-name ;
 The
 .Ic script
-statement is used to specify the pathname of the DHCP client configuration
+statement is used to specify a pathname of a DHCP client configuration
 script.
 This script is used by the DHCP client to set each interface's initial
 configuration prior to requesting an address, to test the address once it
 has been offered, and to set the interface's final configuration once a
 lease has been acquired.
-If no lease is acquired, the script is used to test predefined leases, if
-any, and also called once if no valid lease can be identified.
-For more information, see
-.Xr dhclient.leases 5 .
+If no lease is acquired, the script is used to test predefined
+.Xr dhclient.leases 5 ,
+if any, and also called once if no valid lease can be identified.
+Additional information on using DHCP client configuration scripts is
+found in
+.Xr dhclient-script 8 .
 .It Ic medium Qq Ar "media setup" ;
 The
 .Ic medium
@@ -476,6 +489,13 @@ lease database and will record the media type used to acquire the address.
 Whenever the client tries to renew the lease, it will use that same media type.
 The lease must expire before the client will go back to cycling through media
 types.
+.It Ic vlan-pcp Ar code ;
+The
+.Ic vlan-pcp
+statement sets the PCP (Priority Code Point) value for the VLAN header.
+This requires the
+.Va net.link.vlan.mtag_pcp
+sysctl to be set to 1.
 .El
 .Sh EXAMPLES
 The following configuration file is used on a laptop
@@ -524,10 +544,9 @@ In many cases, it is sufficient to just create an empty
 file - the defaults are usually fine.
 .Sh SEE ALSO
 .Xr dhclient.leases 5 ,
-.Xr dhcpd.conf 5 ,
 .Xr dhcp-options 5 ,
 .Xr dhclient 8 ,
-.Xr dhcpd 8
+.Xr dhclient-script 8
 .Rs
 .%R "RFC 2132, RFC 2131"
 .Re
@@ -537,8 +556,8 @@ The
 .Xr dhclient 8
 utility
 was written by
-.An Ted Lemon Aq mellon@vix.com
+.An Ted Lemon Aq Mt mellon@vix.com
 under a contract with Vixie Labs.
 .Pp
 The current implementation was reworked by
-.An Henning Brauer Aq henning@openbsd.org .
+.An Henning Brauer Aq Mt henning@openbsd.org .

@@ -24,7 +24,6 @@ if [ ! "$_MEDIA_NETWORK_SUBR" ]; then _MEDIA_NETWORK_SUBR=1
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-# $FreeBSD$
 #
 ############################################################ INCLUDES
 
@@ -51,7 +50,7 @@ NETWORK_INITIALIZED=
 # initialized and returns success.
 #
 # The variables (from variable.subr) used to initialize the network are as
-# follows (all of which are configured either automatically or manaully):
+# follows (all of which are configured either automatically or manually):
 #
 # 	VAR_IFCONFIG + device_name (e.g., `ifconfig_em0')
 # 		Automatically populated but can be overridden in a script. This

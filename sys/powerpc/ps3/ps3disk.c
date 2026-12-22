@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2011 glevand (geoffrey.levand@mail.ru)
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/sysctl.h>
@@ -47,7 +46,6 @@ __FBSDID("$FreeBSD$");
 #include <machine/pio.h>
 #include <machine/bus.h>
 #include <machine/platform.h>
-#include <machine/pmap.h>
 #include <machine/resource.h>
 #include <sys/bus.h>
 #include <sys/rman.h>
@@ -67,7 +65,7 @@ __FBSDID("$FreeBSD$");
 
 #define LV1_STORAGE_ATA_HDDOUT 		0x23
 
-static SYSCTL_NODE(_hw, OID_AUTO, ps3disk, CTLFLAG_RD, 0,
+static SYSCTL_NODE(_hw, OID_AUTO, ps3disk, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
     "PS3 Disk driver parameters");
 
 #ifdef PS3DISK_DEBUG
@@ -326,7 +324,6 @@ ps3disk_task(void *arg)
 	struct ps3disk_softc *sc = (struct ps3disk_softc *) arg;
 	struct bio *bp;
 
-	
 	while (1) {
 		kproc_suspend_check(sc->sc_task);
 		tsleep(&sc->sc_deferredq, PRIBIO, "ps3disk", 10);
@@ -420,7 +417,7 @@ ps3disk_intr(void *arg)
 
 	if (lv1_storage_get_async_status(devid, &tag, &status) != 0)
 		return;
-	
+
 	PS3DISK_LOCK(sc);
 
 	DPRINTF(sc, PS3DISK_DEBUG_INTR, "%s: tag 0x%016lx "
@@ -591,9 +588,10 @@ ps3disk_transfer(void *arg, bus_dma_segment_t *segs, int nsegs, int error)
 	struct bio *bp = (struct bio *)(arg);
 	struct ps3disk_softc *sc = (struct ps3disk_softc *)bp->bio_disk->d_drv1;
 	struct ps3disk_region *rp = &sc->sc_reg[bp->bio_disk->d_unit];
+	bus_dma_segment_t *seg = &segs[0];
 	uint64_t devid = ps3bus_get_device(sc->sc_dev);
-	uint64_t block;
-	int i, err;
+	uint64_t block, bio_length, sector_op_count;
+	int err;
 
 	/* Locks already held by busdma */
 	PS3DISK_ASSERT_LOCKED(sc);
@@ -606,49 +604,62 @@ ps3disk_transfer(void *arg, bus_dma_segment_t *segs, int nsegs, int error)
 		return;
 	}
 
+	/* supports only 1 segment */
+
+	KASSERT(nsegs == 1,
+		    ("nsegs must be 1!, %d", nsegs));
+
 	block = bp->bio_pblkno;
-	for (i = 0; i < nsegs; i++) {
-		KASSERT((segs[i].ds_len % sc->sc_blksize) == 0,
-		    ("DMA fragments not blocksize multiples"));
+	bio_length = bp->bio_length;
 
-		if (bp->bio_cmd == BIO_READ) {
-			err = lv1_storage_read(devid, rp->r_id,
-			    block, segs[i].ds_len/sc->sc_blksize,
-			    rp->r_flags, segs[i].ds_addr,
-			    (uint64_t *)&bp->bio_driver2);
-		} else {
-			bus_dmamap_sync(sc->sc_dmatag,
-			    (bus_dmamap_t)bp->bio_driver1,
-			    BUS_DMASYNC_PREWRITE);
-			err = lv1_storage_write(devid, rp->r_id,
-			    block, segs[i].ds_len/sc->sc_blksize,
-			    rp->r_flags, segs[i].ds_addr,
-			    (uint64_t *)&bp->bio_driver2);
-		}
+	/* ds_len always >= bio_length */
 
-		if (err) {
-			if (err == LV1_BUSY) {
-				bioq_remove(&sc->sc_bioq, bp);
-				bioq_insert_tail(&sc->sc_deferredq, bp);
-			} else {
-				bus_dmamap_unload(sc->sc_dmatag, (bus_dmamap_t)
-				    bp->bio_driver1);
-				bus_dmamap_destroy(sc->sc_dmatag, (bus_dmamap_t)
-				    bp->bio_driver1);
-				device_printf(sc->sc_dev, "Could not read "
-				    "sectors (0x%08x)\n", err);
-				bp->bio_error = EINVAL;
-				bp->bio_flags |= BIO_ERROR;
-				bioq_remove(&sc->sc_bioq, bp);
-				biodone(bp);
-			}
+	KASSERT((seg->ds_len % bio_length) == 0,
+		    ("ds_len not bio_length multiples, %lu, %lu",
+		    (uint64_t)seg->ds_len, bio_length));
 
-			break;
-		}
+	KASSERT((bio_length % sc->sc_blksize) == 0,
+		    ("bio_length not blocksize multiples, %lu, %lu",
+		    bio_length, (uint64_t)sc->sc_blksize));
 
-		DPRINTF(sc, PS3DISK_DEBUG_READ, "%s: tag 0x%016lx\n",
-		    __func__, sc->sc_bounce_tag);
+	sector_op_count = bio_length / sc->sc_blksize;
+
+	if (bp->bio_cmd == BIO_READ) {
+		err = lv1_storage_read(devid, rp->r_id,
+				block, sector_op_count,
+				rp->r_flags, seg->ds_addr,
+				(uint64_t *)&bp->bio_driver2);
+	} else {
+		bus_dmamap_sync(sc->sc_dmatag,
+			(bus_dmamap_t)bp->bio_driver1,
+			BUS_DMASYNC_PREWRITE);
+
+		err = lv1_storage_write(devid, rp->r_id,
+			block, sector_op_count,
+			rp->r_flags, seg->ds_addr,
+			(uint64_t *)&bp->bio_driver2);
 	}
+
+	if (err) {
+		if (err == LV1_BUSY) {
+			bioq_remove(&sc->sc_bioq, bp);
+			bioq_insert_tail(&sc->sc_deferredq, bp);
+		} else {
+			bus_dmamap_unload(sc->sc_dmatag, (bus_dmamap_t)
+			    bp->bio_driver1);
+			bus_dmamap_destroy(sc->sc_dmatag, (bus_dmamap_t)
+			    bp->bio_driver1);
+			device_printf(sc->sc_dev, "Could not read "
+			    "sectors (0x%08x)\n", err);
+			bp->bio_error = EINVAL;
+			bp->bio_flags |= BIO_ERROR;
+			bioq_remove(&sc->sc_bioq, bp);
+			biodone(bp);
+		}
+	}
+
+	DPRINTF(sc, PS3DISK_DEBUG_READ, "%s: tag 0x%016lx\n",
+		__func__, sc->sc_bounce_tag);
 }
 
 #ifdef PS3DISK_DEBUG
@@ -680,8 +691,8 @@ ps3disk_sysctlattach(struct ps3disk_softc *sc)
 	sc->sc_debug = ps3disk_debug;
 
 	SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-		"debug", CTLTYPE_INT | CTLFLAG_RW, sc, 0,
-		ps3disk_sysctl_debug, "I", "control debugging printfs");
+	    "debug", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, sc, 0,
+	    ps3disk_sysctl_debug, "I", "control debugging printfs");
 #endif
 }
 
@@ -698,6 +709,4 @@ static driver_t ps3disk_driver = {
 	sizeof(struct ps3disk_softc),
 };
 
-static devclass_t ps3disk_devclass;
-
-DRIVER_MODULE(ps3disk, ps3bus, ps3disk_driver, ps3disk_devclass, 0, 0);
+DRIVER_MODULE(ps3disk, ps3bus, ps3disk_driver, 0, 0);

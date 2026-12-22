@@ -23,9 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd August 7, 2009
+.Dd February 25, 2016
 .Dt POSIX1E 3
 .Os
 .Sh NAME
@@ -48,7 +46,7 @@ its interfaces are widely used.
 implements POSIX.1e interface for access control lists, described in
 .Xr acl 3 ,
 and supports ACLs on the
-.Xr ffs 7
+.Xr ffs 4
 file system; ACLs must be administratively enabled using
 .Xr tunefs 8 .
 .Pp
@@ -63,8 +61,12 @@ flow label APIs.
 However,
 .Fx
 does implement the
-.Xr libbsm
+.Xr libbsm 3
 audit API.
+It also provides
+.Xr capsicum 4 ,
+a lightweight OS capability and sandbox framework implementing a
+hybrid capability system model.
 .Sh ENVIRONMENT
 POSIX.1e assigns security attributes to all objects, extending the security
 functionality described in POSIX.1.
@@ -90,8 +92,10 @@ for mandatory access control labels.
 .Xr acl 3 ,
 .Xr extattr 3 ,
 .Xr libbsm 3 ,
+.Xr libcasper 3 ,
 .Xr mac 3 ,
-.Xr ffs 7 ,
+.Xr capsicum 4 ,
+.Xr ffs 4 ,
 .Xr getfmac 8 ,
 .Xr setfmac 8 ,
 .Xr tunefs 8 ,

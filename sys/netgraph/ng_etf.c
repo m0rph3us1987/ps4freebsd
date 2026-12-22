@@ -3,6 +3,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2001, FreeBSD Incorporated 
  * All rights reserved.
  *
@@ -29,8 +31,6 @@
  * SUCH DAMAGE.
  *
  * Author: Julian Elischer <julian@freebsd.org>
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -157,7 +157,6 @@ ng_etf_findentry(etf_p etfp, u_int16_t ethertype)
 {
 	struct filterhead *chain = etfp->hashtable + HASH(ethertype);
 	struct filter *fil;
-	
 
 	LIST_FOREACH(fil, chain, next) {
 		if (fil->ethertype == ethertype) {
@@ -166,7 +165,6 @@ ng_etf_findentry(etf_p etfp, u_int16_t ethertype)
 	}
 	return (NULL);
 }
-
 
 /*
  * Allocate the private data structure. The generic node has already
@@ -228,7 +226,7 @@ ng_etf_newhook(node_p node, hook_p hook, const char *name)
 
 /*
  * Get a netgraph control message.
- * We actually recieve a queue item that has a pointer to the message.
+ * We actually receive a queue item that has a pointer to the message.
  * If we free the item, the message will be freed too, unless we remove
  * it from the item using NGI_GET_MSG();
  * The return address is also stored in the item, as an ng_ID_t,
@@ -483,4 +481,3 @@ ng_etf_disconnect(hook_p hook)
 		ng_rmnode_self(NG_HOOK_NODE(hook));
 	return (0);
 }
-

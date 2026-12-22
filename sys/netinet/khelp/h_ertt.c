@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009-2010
  * 	Swinburne University of Technology, Melbourne, Australia
  * Copyright (c) 2010 Lawrence Stewart <lstewart@freebsd.org>
@@ -35,9 +37,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/kernel.h>
@@ -83,7 +82,7 @@ static void ertt_uma_dtor(void *mem, int size, void *arg);
  */
 struct txseginfo {
 	/* Segment length. */
-	long		len;
+	uint32_t	len;
 	/* Segment sequence number. */
 	tcp_seq		seq;
 	/* Time stamp indicating when the packet was sent. */
@@ -176,7 +175,7 @@ marked_packet_rtt(struct txseginfo *txsi, struct ertt *e_t, struct tcpcb *tp,
 		e_t->flags |= ERTT_NEW_MEASUREMENT;
 
 		if (tp->t_flags & TF_TSO) {
-			/* Temporarily disable TSO to aid a new measurment. */
+			/* Temporarily disable TSO to aid a new measurement. */
 			tp->t_flags &= ~TF_TSO;
 			/* Keep track that we've disabled it. */
 			e_t->flags |= ERTT_TSO_DISABLED;
@@ -217,7 +216,7 @@ ertt_packet_measurement_hook(int hhook_type, int hhook_id, void *udata,
 	measurenext = measurenext_len = multiack = rts = rtt_bytes_adjust = 0;
 	acked = th->th_ack - tp->snd_una;
 
-	INP_WLOCK_ASSERT(tp->t_inpcb);
+	INP_WLOCK_ASSERT(tptoinpcb(tp));
 
 	/* Packet has provided new acknowledgements. */
 	if (acked > 0 || new_sacked_bytes) {
@@ -366,8 +365,8 @@ ertt_packet_measurement_hook(int hhook_type, int hhook_id, void *udata,
 				    &rtt_bytes_adjust, CORRECT_ACK);
 
 			if (txsi->flags & TXSI_TSO) {
-				txsi->len -= acked;
-				if (txsi->len > 0) {
+				if (txsi->len > acked) {
+					txsi->len -= acked;
 					/*
 					 * This presumes ack for first bytes in
 					 * txsi, this may not be true but it
@@ -400,6 +399,7 @@ ertt_packet_measurement_hook(int hhook_type, int hhook_id, void *udata,
 					 */
 					break;
 				}
+				txsi->len = 0;
 			}
 
 			TAILQ_REMOVE(&e_t->txsegi_q, txsi, txsegi_lnk);
@@ -435,7 +435,7 @@ ertt_add_tx_segment_info_hook(int hhook_type, int hhook_id, void *udata,
 	struct tcpopt *to;
 	struct tcp_hhook_data *thdp;
 	struct txseginfo *txsi;
-	long len;
+	uint32_t len;
 	int tso;
 
 	KASSERT(ctx_data != NULL, ("%s: ctx_data is NULL!", __func__));
@@ -449,7 +449,7 @@ ertt_add_tx_segment_info_hook(int hhook_type, int hhook_id, void *udata,
 	len = thdp->len;
 	tso = thdp->tso;
 
-	INP_WLOCK_ASSERT(tp->t_inpcb);
+	INP_WLOCK_ASSERT(tptoinpcb(tp));
 
 	if (len > 0) {
 		txsi = uma_zalloc(txseginfo_zone, M_NOWAIT);

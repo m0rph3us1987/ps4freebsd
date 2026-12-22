@@ -1,6 +1,4 @@
-# $FreeBSD$
-
-.PATH: ${.CURDIR}/../../kgssapi ${.CURDIR}/../../rpc/rpcsec_gss
+.PATH: ${SRCTOP}/sys/kgssapi ${SRCTOP}/sys/rpc/rpcsec_gss
 KMOD=	kgssapi
 
 SRCS=	gss_accept_sec_context.c \
@@ -15,6 +13,7 @@ SRCS=	gss_accept_sec_context.c \
 	gss_init_sec_context.c \
 	gss_impl.c \
 	gss_import_name.c \
+	gss_ip_to_dns.c \
 	gss_names.c \
 	gss_pname_to_uid.c \
 	gss_release_buffer.c \
@@ -36,12 +35,11 @@ SRCS+=	rpcsec_gss.c \
 	svc_rpcsec_gss.c
 
 SRCS+=		kgss_if.h kgss_if.c
-MFILES=		kgssapi/kgss_if.m
 
 SRCS+=		gssd.h gssd_xdr.c gssd_clnt.c
 CLEANFILES=	gssd.h gssd_xdr.c gssd_clnt.c
 
-S=		${.CURDIR}/../..
+S=		${SRCTOP}/sys
 
 gssd.h:		$S/kgssapi/gssd.x
 	RPCGEN_CPP=${CPP:Q} rpcgen -hM $S/kgssapi/gssd.x | grep -v pthread.h > gssd.h
@@ -51,5 +49,7 @@ gssd_xdr.c:	$S/kgssapi/gssd.x
 
 gssd_clnt.c:	$S/kgssapi/gssd.x
 	RPCGEN_CPP=${CPP:Q} rpcgen -lM $S/kgssapi/gssd.x | grep -v string.h > gssd_clnt.c
+
+EXPORT_SYMS=	YES
 
 .include <bsd.kmod.mk>

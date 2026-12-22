@@ -15,25 +15,43 @@
 #include "map.h"
 
 SM_RCSID("@(#)$Id: daemon.c,v 8.698 2013-11-22 20:51:55 ca Exp $")
+#include <sm/sendmail.h>
 
 #if defined(SOCK_STREAM) || defined(__GNU_LIBRARY__)
 # define USE_SOCK_STREAM	1
-#endif /* defined(SOCK_STREAM) || defined(__GNU_LIBRARY__) */
+#endif
 
 #if defined(USE_SOCK_STREAM)
 # if NETINET || NETINET6
 #  include <arpa/inet.h>
-# endif /* NETINET || NETINET6 */
-# if NAMED_BIND
-#  ifndef NO_DATA
-#   define NO_DATA	NO_ADDRESS
-#  endif /* ! NO_DATA */
-# endif /* NAMED_BIND */
-#endif /* defined(USE_SOCK_STREAM) */
+# endif
+#endif
 
 #if STARTTLS
 # include <openssl/rand.h>
-#endif /* STARTTLS */
+# if DANE
+#  include "tls.h"
+#  include "sm_resolve.h"
+# endif
+#endif
+
+#if _FFR_DMTRIGGER
+# include <sm/notify.h>
+#endif
+
+#if NETINET6
+# define FREEHOSTENT(h, s)			\
+	do					\
+	{					\
+		if ((h) != (s) && (h) != NULL)	\
+		{				\
+			freehostent((h));	\
+			(h) = NULL;		\
+		}				\
+	} while (0)
+#else
+#  define FREEHOSTENT(h, s)
+#endif
 
 #include <sm/time.h>
 
@@ -58,6 +76,8 @@ SM_RCSID("@(#)$Id: daemon.c,v 8.698 2013-11-22 20:51:55 ca Exp $")
 #endif /* IP_SRCROUTE && NETINET */
 
 #include <sm/fdset.h>
+
+#include <ratectrl.h>
 
 #define DAEMON_C 1
 #include <daemon.h>
@@ -133,18 +153,17 @@ getrequests(e)
 	int i, olddaemon = 0;
 #if XDEBUG
 	bool j_has_dot;
-#endif /* XDEBUG */
+#endif
 	char status[MAXLINE];
 	SOCKADDR sa;
 	SOCKADDR_LEN_T len = sizeof(sa);
 #if _FFR_QUEUE_RUN_PARANOIA
 	time_t lastrun;
-#endif /* _FFR_QUEUE_RUN_PARANOIA */
-# if NETUNIX
+#endif
+#if NETUNIX
 	extern int ControlSocket;
-# endif /* NETUNIX */
+#endif
 	extern ENVELOPE BlankEnvelope;
-
 
 	/* initialize data for function that generates queue ids */
 	init_qid_alg();
@@ -215,7 +234,7 @@ getrequests(e)
 		time_t now;
 #if STARTTLS
 		long seed;
-#endif /* STARTTLS */
+#endif
 
 		/* see if we are rejecting connections */
 		(void) sm_blocksignal(SIGALRM);
@@ -353,7 +372,7 @@ getrequests(e)
 				(void) runqueue(true, false, false, false);
 #if _FFR_QUEUE_RUN_PARANOIA
 				lastrun = now;
-#endif /* _FFR_QUEUE_RUN_PARANOIA */
+#endif
 			}
 #if _FFR_QUEUE_RUN_PARANOIA
 			else if (CheckQueueRunners > 0 && QueueIntvl > 0 &&
@@ -405,9 +424,9 @@ getrequests(e)
 
 					if (t >= 0 &&
 					    (lotherend == 0 ||
-# ifdef BSD4_4_SOCKADDR
+#ifdef BSD4_4_SOCKADDR
 					     RealHostAddr.sa.sa_len == 0 ||
-# endif /* BSD4_4_SOCKADDR */
+#endif
 					     RealHostAddr.sa.sa_family != Daemons[idx].d_addr.sa.sa_family))
 					{
 						(void) close(t);
@@ -442,7 +461,7 @@ getrequests(e)
 				    (lotherend == 0 ||
 # ifdef BSD4_4_SOCKADDR
 				     sa_un.sun_len == 0 ||
-# endif /* BSD4_4_SOCKADDR */
+# endif
 				     sa_un.sun_family != AF_UNIX))
 				{
 					(void) close(t);
@@ -477,13 +496,13 @@ getrequests(e)
 			if (save_errno == EINTR
 #ifdef EAGAIN
 			    || save_errno == EAGAIN
-#endif /* EAGAIN */
+#endif
 #ifdef ECONNABORTED
 			    || save_errno == ECONNABORTED
-#endif /* ECONNABORTED */
+#endif
 #ifdef EWOULDBLOCK
 			    || save_errno == EWOULDBLOCK
-#endif /* EWOULDBLOCK */
+#endif
 			   )
 				continue;
 
@@ -522,37 +541,37 @@ getrequests(e)
 				macdefine(&BlankEnvelope.e_macro, A_PERM,
 					macid("{daemon_family}"), "local");
 				break;
-#endif /* NETUNIX */
+#endif
 #if NETINET
 			  case AF_INET:
 				macdefine(&BlankEnvelope.e_macro, A_PERM,
 					macid("{daemon_family}"), "inet");
 				break;
-#endif /* NETINET */
+#endif
 #if NETINET6
 			  case AF_INET6:
 				macdefine(&BlankEnvelope.e_macro, A_PERM,
 					macid("{daemon_family}"), "inet6");
 				break;
-#endif /* NETINET6 */
+#endif
 #if NETISO
 			  case AF_ISO:
 				macdefine(&BlankEnvelope.e_macro, A_PERM,
 					macid("{daemon_family}"), "iso");
 				break;
-#endif /* NETISO */
+#endif
 #if NETNS
 			  case AF_NS:
 				macdefine(&BlankEnvelope.e_macro, A_PERM,
 					macid("{daemon_family}"), "ns");
 				break;
-#endif /* NETNS */
+#endif
 #if NETX25
 			  case AF_CCITT:
 				macdefine(&BlankEnvelope.e_macro, A_PERM,
 					macid("{daemon_family}"), "x.25");
 				break;
-#endif /* NETX25 */
+#endif
 			}
 			macdefine(&BlankEnvelope.e_macro, A_PERM,
 				macid("{daemon_name}"),
@@ -674,6 +693,15 @@ getrequests(e)
 
 			/* turn on profiling */
 			/* SM_PROF(0); */
+
+#if _FFR_DMTRIGGER
+			if (SM_TRIGGER == e->e_sendmode)
+			{
+				i = sm_notify_start(false, 0);
+				if (i != 0)
+					syserr("sm_notify_start(false) failed=%d", i);
+			}
+#endif
 
 			/*
 			**  Initialize exception stack and default exception
@@ -834,7 +862,6 @@ getrequests(e)
 			}
 			else
 				setbitn(t, Daemons[curdaemon].d_flags);
-
 #endif /* _FFR_XCNCT */
 
 #if XLA
@@ -937,7 +964,7 @@ getrequests(e)
 		}
 	}
 	if (tTd(15, 2))
-		sm_dprintf("getreq: returning\n");
+		sm_dprintf("getrequests: returning\n");
 
 #if MILTER
 	/* set the filters for this daemon */
@@ -1179,24 +1206,24 @@ opendaemonsocket(d, firsttime)
 			  case AF_UNIX:
 				socksize = sizeof(d->d_addr.sunix);
 				break;
-#endif /* NETUNIX */
+#endif
 #if NETINET
 			  case AF_INET:
 				socksize = sizeof(d->d_addr.sin);
 				break;
-#endif /* NETINET */
+#endif
 
 #if NETINET6
 			  case AF_INET6:
 				socksize = sizeof(d->d_addr.sin6);
 				break;
-#endif /* NETINET6 */
+#endif
 
 #if NETISO
 			  case AF_ISO:
 				socksize = sizeof(d->d_addr.siso);
 				break;
-#endif /* NETISO */
+#endif
 
 			  default:
 				socksize = sizeof(d->d_addr);
@@ -1255,7 +1282,7 @@ setupdaemon(daemonaddr)
 		memset(daemonaddr, '\0', sizeof(*daemonaddr));
 #if NETINET
 		daemonaddr->sa.sa_family = AF_INET;
-#endif /* NETINET */
+#endif
 	}
 
 	switch (daemonaddr->sa.sa_family)
@@ -1310,13 +1337,13 @@ setupdaemon(daemonaddr)
 	  case AF_INET:
 		daemonaddr->sin.sin_port = port;
 		break;
-#endif /* NETINET */
+#endif
 
 #if NETINET6
 	  case AF_INET6:
 		daemonaddr->sin6.sin6_port = port;
 		break;
-#endif /* NETINET6 */
+#endif
 
 	  default:
 		/* unknown protocol */
@@ -1442,17 +1469,17 @@ setsockaddroptions(p, d)
 {
 #if NETISO
 	short portno;
-#endif /* NETISO */
+#endif
 	char *port = NULL;
 	char *addr = NULL;
 
 #if NETINET
 	if (d->d_addr.sa.sa_family == AF_UNSPEC)
 		d->d_addr.sa.sa_family = AF_INET;
-#endif /* NETINET */
+#endif
 #if _FFR_SS_PER_DAEMON
 	d->d_supersafe = DPO_NOTSET;
-#endif /* _FFR_SS_PER_DAEMON */
+#endif
 	d->d_dm = DM_NOTSET;
 	d->d_refuseLA = DPO_NOTSET;
 	d->d_queueLA = DPO_NOTSET;
@@ -1464,7 +1491,7 @@ setsockaddroptions(p, d)
 		register char *f;
 		register char *v;
 
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p == '\0')
 			break;
@@ -1483,7 +1510,7 @@ setsockaddroptions(p, d)
 		  case 'A':		/* address */
 #if !_FFR_DPO_CS
 		  case 'a':
-#endif /* !_FFR_DPO_CS */
+#endif
 			addr = v;
 			break;
 
@@ -1500,7 +1527,7 @@ setsockaddroptions(p, d)
 			  case SM_FORK:
 #if _FFR_PROXY
 			  case SM_PROXY_REQ:
-#endif /* _FFR_PROXY */
+#endif
 				d->d_dm = *v;
 				break;
 			  default:
@@ -1517,34 +1544,34 @@ setsockaddroptions(p, d)
 		  case 'F':		/* address family */
 #if !_FFR_DPO_CS
 		  case 'f':
-#endif /* !_FFR_DPO_CS */
+#endif
 			if (isascii(*v) && isdigit(*v))
 				d->d_addr.sa.sa_family = atoi(v);
 #ifdef NETUNIX
-			else if (sm_strcasecmp(v, "unix") == 0 ||
-				 sm_strcasecmp(v, "local") == 0)
+			else if (SM_STRCASEEQ(v, "unix") ||
+				 SM_STRCASEEQ(v, "local"))
 				d->d_addr.sa.sa_family = AF_UNIX;
-#endif /* NETUNIX */
+#endif
 #if NETINET
-			else if (sm_strcasecmp(v, "inet") == 0)
+			else if (SM_STRCASEEQ(v, "inet"))
 				d->d_addr.sa.sa_family = AF_INET;
-#endif /* NETINET */
+#endif
 #if NETINET6
-			else if (sm_strcasecmp(v, "inet6") == 0)
+			else if (SM_STRCASEEQ(v, "inet6"))
 				d->d_addr.sa.sa_family = AF_INET6;
-#endif /* NETINET6 */
+#endif
 #if NETISO
-			else if (sm_strcasecmp(v, "iso") == 0)
+			else if (SM_STRCASEEQ(v, "iso"))
 				d->d_addr.sa.sa_family = AF_ISO;
-#endif /* NETISO */
+#endif
 #if NETNS
-			else if (sm_strcasecmp(v, "ns") == 0)
+			else if (SM_STRCASEEQ(v, "ns"))
 				d->d_addr.sa.sa_family = AF_NS;
-#endif /* NETNS */
+#endif
 #if NETX25
-			else if (sm_strcasecmp(v, "x.25") == 0)
+			else if (SM_STRCASEEQ(v, "x.25"))
 				d->d_addr.sa.sa_family = AF_CCITT;
-#endif /* NETX25 */
+#endif
 			else
 				syserr("554 5.3.5 Unknown address family %s in Family=option",
 				       v);
@@ -1554,7 +1581,7 @@ setsockaddroptions(p, d)
 		  case 'I':
 # if !_FFR_DPO_CS
 		  case 'i':
-# endif /* !_FFR_DPO_CS */
+# endif
 			d->d_inputfilterlist = v;
 			break;
 #endif /* MILTER */
@@ -1562,28 +1589,28 @@ setsockaddroptions(p, d)
 		  case 'L':		/* listen queue size */
 #if !_FFR_DPO_CS
 		  case 'l':
-#endif /* !_FFR_DPO_CS */
+#endif
 			d->d_listenqueue = atoi(v);
 			break;
 
 		  case 'M':		/* modifiers (flags) */
 #if !_FFR_DPO_CS
 		  case 'm':
-#endif /* !_FFR_DPO_CS */
+#endif
 			d->d_mflags = getmodifiers(v, d->d_flags);
 			break;
 
 		  case 'N':		/* name */
 #if !_FFR_DPO_CS
 		  case 'n':
-#endif /* !_FFR_DPO_CS */
+#endif
 			d->d_name = v;
 			break;
 
 		  case 'P':		/* port */
 #if !_FFR_DPO_CS
 		  case 'p':
-#endif /* !_FFR_DPO_CS */
+#endif
 			port = v;
 			break;
 
@@ -1602,7 +1629,7 @@ setsockaddroptions(p, d)
 		  case 'S':		/* send buffer size */
 #if !_FFR_DPO_CS
 		  case 's':
-#endif /* !_FFR_DPO_CS */
+#endif
 			d->d_tcpsndbufsize = atoi(v);
 			break;
 
@@ -1677,10 +1704,7 @@ setsockaddroptions(p, d)
 						memmove(&d->d_addr.sin.sin_addr,
 							*(hp->h_addr_list),
 							INADDRSZ);
-# if NETINET6
-					freehostent(hp);
-					hp = NULL;
-# endif /* NETINET6 */
+					FREEHOSTENT(hp, NULL);
 				}
 			}
 			break;
@@ -1709,8 +1733,7 @@ setsockaddroptions(p, d)
 						memmove(&d->d_addr.sin6.sin6_addr,
 							*(hp->h_addr_list),
 							IN6ADDRSZ);
-					freehostent(hp);
-					hp = NULL;
+					FREEHOSTENT(hp, NULL);
 				}
 			}
 			break;
@@ -1841,12 +1864,18 @@ static struct dflags	DaemonFlags[] =
 	{ "UNQUALOK",		D_UNQUALOK	},
 	{ "NOAUTH",		D_NOAUTH	},
 	{ "NOCANON",		D_NOCANON	},
+	{ "NODANE",		D_NODANE	},
 	{ "NOETRN",		D_NOETRN	},
+	{ "NOSTS",		D_NOSTS		},
 	{ "NOTLS",		D_NOTLS		},
 	{ "ETRNONLY",		D_ETRNONLY	},
 	{ "OPTIONAL",		D_OPTIONAL	},
 	{ "DISABLE",		D_DISABLE	},
 	{ "ISSET",		D_ISSET		},
+#if _FFR_XCNCT
+	{ "XCNCT",		D_XCNCT		},
+	{ "XCNCT_M",		D_XCNCT_M	},
+#endif
 	{ NULL,			0		}
 };
 
@@ -1885,7 +1914,7 @@ setdaemonoptions(p)
 #if MILTER
 	if (Daemons[NDaemons].d_inputfilterlist != NULL)
 		Daemons[NDaemons].d_inputfilterlist = newstr(Daemons[NDaemons].d_inputfilterlist);
-#endif /* MILTER */
+#endif
 
 	if (Daemons[NDaemons].d_name != NULL)
 		Daemons[NDaemons].d_name = newstr(Daemons[NDaemons].d_name);
@@ -1985,7 +2014,7 @@ addr_family(addr)
 {
 #if NETINET6
 	SOCKADDR clt_addr;
-#endif /* NETINET6 */
+#endif
 
 #if NETINET
 	if (inet_addr(addr) != INADDR_NONE)
@@ -2104,12 +2133,19 @@ static jmp_buf	CtxConnectTimeout;
 SOCKADDR	CurHostAddr;		/* address of current host */
 
 int
-makeconnection(host, port, mci, e, enough)
+makeconnection(host, port, mci, e, enough
+#if DANE
+	, ptlsa_flags
+#endif
+	)
 	char *host;
 	volatile unsigned int port;
 	register MCI *mci;
 	ENVELOPE *e;
 	time_t enough;
+#if DANE
+	unsigned long *ptlsa_flags;
+#endif
 {
 	register volatile int addrno = 0;
 	volatile int s;
@@ -2122,14 +2158,34 @@ makeconnection(host, port, mci, e, enough)
 	SM_EVENT *volatile ev = NULL;
 #if NETINET6
 	volatile bool v6found = false;
-#endif /* NETINET6 */
-	volatile int family = InetMode;
+#endif
+	volatile int family;
 	SOCKADDR_LEN_T len;
 	volatile SOCKADDR_LEN_T socksize = 0;
 	volatile bool clt_bind;
 	BITMAP256 d_flags;
 	char *p;
 	extern ENVELOPE BlankEnvelope;
+#if DANE
+	unsigned long tlsa_flags;
+#endif
+#if DANE && NETINET6
+	struct hostent *volatile hs = (struct hostent *) NULL;
+#else
+# define hs ((struct hostent *) NULL)
+#endif
+
+#if DANE
+	SM_REQUIRE(ptlsa_flags != NULL);
+	tlsa_flags = *ptlsa_flags;
+	*ptlsa_flags &= ~TLSAFLADIP;
+#endif
+#if _FFR_M_ONLY_IPV4
+	if (bitnset(M_ONLY_IPV4, mci->mci_mailer->m_flags))
+		family = AF_INET;
+	else
+#endif
+		family = InetMode;
 
 	/* retranslate {daemon_flags} into bitmap */
 	clrbitmap(d_flags);
@@ -2137,14 +2193,14 @@ makeconnection(host, port, mci, e, enough)
 	{
 		for (; *p != '\0'; p++)
 		{
-			if (!(isascii(*p) && isspace(*p)))
+			if (!(SM_ISSPACE(*p)))
 				setbitn(bitidx(*p), d_flags);
 		}
 	}
 
 #if NETINET6
  v4retry:
-#endif /* NETINET6 */
+#endif
 	clt_bind = false;
 
 	/* Set up the address for outgoing connection. */
@@ -2154,7 +2210,7 @@ makeconnection(host, port, mci, e, enough)
 	{
 #if NETINET6
 		char p6[INET6_ADDRSTRLEN];
-#endif /* NETINET6 */
+#endif
 
 		memset(&clt_addr, '\0', sizeof(clt_addr));
 
@@ -2264,15 +2320,15 @@ makeconnection(host, port, mci, e, enough)
 		{
 #if NETINET
 			unsigned long hid = INADDR_NONE;
-#endif /* NETINET */
+#endif
 #if NETINET6
 			struct sockaddr_in6 hid6;
-#endif /* NETINET6 */
+#endif
 
 			*p = '\0';
 #if NETINET6
 			memset(&hid6, '\0', sizeof(hid6));
-#endif /* NETINET6 */
+#endif
 #if NETINET
 			if (family == AF_INET &&
 			    (hid = inet_addr(&host[1])) != INADDR_NONE)
@@ -2308,7 +2364,7 @@ makeconnection(host, port, mci, e, enough)
 					p[-1] = '.';
 #if NAMED_BIND
 					_res.options = oldopts;
-#endif /* NAMED_BIND */
+#endif
 				}
 				*p = ']';
 				goto gothostent;
@@ -2332,20 +2388,70 @@ makeconnection(host, port, mci, e, enough)
 		/* contortion to get around SGI cc complaints */
 		{
 			p = &host[strlen(host) - 1];
-			hp = sm_gethostbyname(host, family);
+#if DANE
+			if (tTd(16, 40))
+				sm_dprintf("makeconnection: tlsa_flags=%#lx, host=%s\n",
+					tlsa_flags, host);
+			if (DANEMODE(tlsa_flags) == DANE_SECURE
+# if DNSSEC_TEST
+			    || tTd(8, 120)
+# endif
+			    )
+			{
+				DNS_REPLY_T *rr;
+				int err, herr;
+
+				rr = dns_lookup_int(host, C_IN, FAM2T_(family),
+					0, 0, SM_RES_DNSSEC, 0, &err, &herr);
+
+				/*
+				**  Check for errors!
+				**  If no ad: turn off TLSA.
+				**  permfail: use "normal" method?
+				**  tempfail: delay or use "normal" method?
+				*/
+
+				if (rr != NULL && rr->dns_r_h.ad == 1)
+				{
+					*ptlsa_flags |= TLSAFLADIP;
+					if ((TLSAFLTEMP & *ptlsa_flags) != 0)
+					{
+						dns_free_data(rr);
+						rr = NULL;
+						return EX_TEMPFAIL;
+					}
+				}
+				if (rr != NULL)
+				{
+					hp = dns2he(rr, family);
+# if NETINET6
+					hs = hp;
+# endif
+				}
+
+				/* other possible "tempfails"? */
+				if (rr == NULL && h_errno == TRY_AGAIN)
+					goto gothostent;
+
+				dns_free_data(rr);
+				rr = NULL;
+			}
+#endif /* DANE */
+			if (hp == NULL)
+				hp = sm_gethostbyname(host, family);
 			if (hp == NULL && *p == '.')
 			{
 #if NAMED_BIND
 				int oldopts = _res.options;
 
 				_res.options &= ~(RES_DEFNAMES|RES_DNSRCH);
-#endif /* NAMED_BIND */
+#endif
 				*p = '\0';
 				hp = sm_gethostbyname(host, family);
 				*p = '.';
 #if NAMED_BIND
 				_res.options = oldopts;
-#endif /* NAMED_BIND */
+#endif
 			}
 		}
 gothostent:
@@ -2369,15 +2475,16 @@ gothostent:
 			}
 			else
 # endif /* NETINET6 */
+			/* "else" in #if code above */
 			{
 				if (errno == ETIMEDOUT ||
 # if _FFR_GETHBN_ExFILE
 #  ifdef EMFILE
 				   errno == EMFILE ||
-#  endif /* EMFILE */
+#  endif
 #  ifdef ENFILE
 				   errno == ENFILE ||
-#  endif /* ENFILE */
+#  endif
 # endif /* _FFR_GETHBN_ExFILE */
 				    h_errno == TRY_AGAIN ||
 				    (errno == ECONNREFUSED && UseNameServer))
@@ -2444,6 +2551,24 @@ gothostent:
 		addrno = 1;
 	}
 
+#if _FFR_TESTS
+	/*
+	**  Hack for testing.
+	**  Hardcoded:
+	**  10.1.1.12: see meta1.tns XREF IP address
+	**  8754: see common.sh XREF SNKPORT2
+	*/
+
+	if (tTd(77, 101) && hp != NULL && hp->h_addrtype == AF_INET &&
+	    addr.sin.sin_addr.s_addr == inet_addr("10.1.1.12"))
+	{
+		addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+		port = htons(8754);
+		sm_dprintf("hack host=%s addr=[%s].%d\n", host,
+			anynet_ntoa(&addr), ntohs(port));
+	}
+#endif
+
 	/*
 	**  Determine the port number.
 	*/
@@ -2451,16 +2576,34 @@ gothostent:
 	if (port == 0)
 	{
 #ifdef NO_GETSERVBYNAME
-		port = htons(25);
+# if _FFR_SMTPS_CLIENT
+		if (bitnset(M_SMTPS_CLIENT, mci->mci_mailer->m_flags))
+			port = htons(465);
+		else
+# endif /* _FFR_SMTPS_CLIENT */
+			port = htons(25);
 #else /* NO_GETSERVBYNAME */
-		register struct servent *sp = getservbyname("smtp", "tcp");
+		register struct servent *sp;
+
+# if _FFR_SMTPS_CLIENT
+		if (bitnset(M_SMTPS_CLIENT, mci->mci_mailer->m_flags))
+			p = "smtps";
+		else
+# endif /* _FFR_SMTPS_CLIENT */
+			p = "smtp";
+		sp = getservbyname(p, "tcp");
 
 		if (sp == NULL)
 		{
 			if (LogLevel > 2)
 				sm_syslog(LOG_ERR, NOQID,
-					  "makeconnection: service \"smtp\" unknown");
-			port = htons(25);
+					  "makeconnection: service \"%s\" unknown", p);
+# if _FFR_SMTPS_CLIENT
+			if (bitnset(M_SMTPS_CLIENT, mci->mci_mailer->m_flags))
+				port = htons(465);
+			else
+# endif /* _FFR_SMTPS_CLIENT */
+				port = htons(25);
 		}
 		else
 			port = sp->s_port;
@@ -2510,10 +2653,7 @@ gothostent:
 		syserr("Can't connect to address family %d", addr.sa.sa_family);
 		mci_setstat(mci, EX_NOHOST, "5.1.2", NULL);
 		errno = EINVAL;
-#if NETINET6
-		if (hp != NULL)
-			freehostent(hp);
-#endif /* NETINET6 */
+		FREEHOSTENT(hp, hs);
 		return EX_NOHOST;
 	}
 
@@ -2525,13 +2665,33 @@ gothostent:
 	/* if too many connections, don't bother trying */
 	if (!xla_noqueue_ok(host))
 	{
-# if NETINET6
-		if (hp != NULL)
-			freehostent(hp);
-# endif /* NETINET6 */
+		FREEHOSTENT(hp, hs);
 		return EX_TEMPFAIL;
 	}
 #endif /* XLA */
+
+#if _FFR_OCC
+# define OCC_CLOSE occ_close(e, mci, host, &addr)
+	/* HACK!!!! just to see if this can work at all... */
+	if (occ_exceeded(e, mci, host, &addr))
+	{
+		FREEHOSTENT(hp, hs);
+		sm_syslog(LOG_DEBUG, e->e_id,
+			"stat=occ_exceeded, host=%s, addr=%s",
+			host, anynet_ntoa(&addr));
+
+		/*
+		**  to get a more specific stat= message set errno
+		**  or make up one in sm, see sm_errstring()
+		*/
+
+		mci_setstat(mci, EX_TEMPFAIL, "4.4.5", "450 occ_exceeded"); /* check D.S.N */
+		errno = EAGAIN;
+		return EX_TEMPFAIL;
+	}
+#else /* _FFR_OCC */
+# define OCC_CLOSE
+#endif /* _FFR_OCC */
 
 	for (;;)
 	{
@@ -2552,6 +2712,7 @@ gothostent:
 		}
 		else
 #endif /* HASRRESVPORT */
+		/* "else" in #if code above */
 		{
 			s = socket(addr.sa.sa_family, SOCK_STREAM, 0);
 		}
@@ -2561,13 +2722,11 @@ gothostent:
 			syserr("makeconnection: cannot create socket");
 #if XLA
 			xla_host_end(host);
-#endif /* XLA */
+#endif
 			mci_setstat(mci, EX_TEMPFAIL, "4.4.5", NULL);
-#if NETINET6
-			if (hp != NULL)
-				freehostent(hp);
-#endif /* NETINET6 */
+			FREEHOSTENT(hp, hs);
 			errno = save_errno;
+			OCC_CLOSE;
 			return EX_TEMPFAIL;
 		}
 
@@ -2639,11 +2798,9 @@ gothostent:
 				errno = save_errno;
 				syserr("makeconnection: cannot bind socket [%s]",
 				       anynet_ntoa(&clt_addr));
-#if NETINET6
-				if (hp != NULL)
-					freehostent(hp);
-#endif /* NETINET6 */
+				FREEHOSTENT(hp, hs);
 				errno = save_errno;
+				OCC_CLOSE;
 				return EX_TEMPFAIL;
 			}
 		}
@@ -2656,6 +2813,9 @@ gothostent:
 		if (setjmp(CtxConnectTimeout) == 0)
 		{
 			int i;
+#if _FFR_TESTS
+			int c_errno;
+#endif
 
 			if (e->e_ntries <= 0 && TimeOuts.to_iconnect != 0)
 				ev = sm_setevent(TimeOuts.to_iconnect,
@@ -2665,6 +2825,28 @@ gothostent:
 						 connecttimeout, 0);
 			else
 				ev = NULL;
+#if _FFR_TESTS
+			i = 0;
+			c_errno = 0;
+			if (tTd(77, 101)
+			    /* && AF_INET == addr.sin.sin_family */
+			    && ntohl(addr.sin.sin_addr.s_addr) >=
+				ntohl(inet_addr("255.255.255.1"))
+			    && ntohl(addr.sin.sin_addr.s_addr) <=
+				ntohl(inet_addr("255.255.255.255"))
+			   )
+			{
+				i = -1;
+				c_errno = ntohl(addr.sin.sin_addr.s_addr) -
+					ntohl(inet_addr("255.255.255.0"));
+				sm_dprintf("hack: fail connection=%d, ip=%#x, lower=%#x\n",
+					c_errno
+					, ntohl(addr.sin.sin_addr.s_addr)
+					, ntohl(inet_addr("255.255.255.0")));
+			}
+			else
+#endif /* _FFR_TESTS */
+			/* "else" in #if code above */
 
 			switch (ConnectOnlyTo.sa.sa_family)
 			{
@@ -2672,6 +2854,11 @@ gothostent:
 			  case AF_INET:
 				addr.sin.sin_addr.s_addr = ConnectOnlyTo.sin.sin_addr.s_addr;
 				addr.sa.sa_family = ConnectOnlyTo.sa.sa_family;
+				if (ConnectOnlyTo.sin.sin_port != 0)
+				{
+					port = ConnectOnlyTo.sin.sin_port;
+					addr.sin.sin_port = port;
+				}
 				break;
 #endif /* NETINET */
 
@@ -2680,11 +2867,24 @@ gothostent:
 				memmove(&addr.sin6.sin6_addr,
 					&ConnectOnlyTo.sin6.sin6_addr,
 					IN6ADDRSZ);
+				if (ConnectOnlyTo.sin6.sin6_port != 0)
+				{
+					port = ConnectOnlyTo.sin6.sin6_port;
+					addr.sin6.sin6_port = port;
+				}
 				break;
 #endif /* NETINET6 */
 			}
 			if (tTd(16, 1))
-				sm_dprintf("Connecting to [%s]...\n", anynet_ntoa(&addr));
+				sm_dprintf("Connecting to [%s].%d...\n",
+					anynet_ntoa(&addr), ntohs(port));
+
+#if _FFR_TESTS
+			if (-1 == i)
+				errno = c_errno;
+			else
+#endif
+			/* "else" in #if code above */
 			i = connect(s, (struct sockaddr *) &addr, addrlen);
 			save_errno = errno;
 			if (ev != NULL)
@@ -2712,8 +2912,9 @@ gothostent:
 
 		if (LogLevel > 13)
 			sm_syslog(LOG_INFO, e->e_id,
-				  "makeconnection (%s [%s]) failed: %s",
-				  host, anynet_ntoa(&addr),
+				  "makeconnection (%s [%s].%d (%d)) failed: %s",
+				  host, anynet_ntoa(&addr), ntohs(port),
+				  (int) addr.sa.sa_family,
 				  sm_errstring(save_errno));
 
 #if NETINET6
@@ -2761,11 +2962,7 @@ nextaddr:
 					   sm_errstring(save_errno));
 			v6found = true;
 			family = AF_INET;
-			if (hp != NULL)
-			{
-				freehostent(hp);
-				hp = NULL;
-			}
+			FREEHOSTENT(hp, hs);
 			goto v4retry;
 		}
 	v6tempfail:
@@ -2774,30 +2971,22 @@ nextaddr:
 #if NETINET6
 		/* Don't clobber an already saved errno from v4retry */
 		if (errno > 0)
-#endif /* NETINET6 */
+#endif
 			save_errno = errno;
 		if (tTd(16, 1))
 			sm_dprintf("Connect failed (%s)\n",
 				   sm_errstring(save_errno));
 #if XLA
 		xla_host_end(host);
-#endif /* XLA */
+#endif
 		mci_setstat(mci, EX_TEMPFAIL, "4.4.1", NULL);
-#if NETINET6
-		if (hp != NULL)
-			freehostent(hp);
-#endif /* NETINET6 */
+		FREEHOSTENT(hp, hs);
 		errno = save_errno;
+		OCC_CLOSE;
 		return EX_TEMPFAIL;
 	}
 
-#if NETINET6
-	if (hp != NULL)
-	{
-		freehostent(hp);
-		hp = NULL;
-	}
-#endif /* NETINET6 */
+	FREEHOSTENT(hp, hs);
 
 	/* connection ok, put it into canonical form */
 	mci->mci_out = NULL;
@@ -2812,10 +3001,10 @@ nextaddr:
 		save_errno = errno;
 		syserr("cannot open SMTP client channel, fd=%d", s);
 		mci_setstat(mci, EX_TEMPFAIL, "4.4.5", NULL);
-		if (mci->mci_out != NULL)
-			(void) sm_io_close(mci->mci_out, SM_TIME_DEFAULT);
+		SM_CLOSE_FP(mci->mci_out);
 		(void) close(s);
 		errno = save_errno;
+		OCC_CLOSE;
 		return EX_TEMPFAIL;
 	}
 	sm_io_automode(mci->mci_out, mci->mci_in);
@@ -2823,13 +3012,26 @@ nextaddr:
 	/* set {client_flags} */
 	if (ClientSettings[addr.sa.sa_family].d_mflags != NULL)
 	{
-		macdefine(&mci->mci_macro, A_PERM,
-			  macid("{client_flags}"),
-			  ClientSettings[addr.sa.sa_family].d_mflags);
+		char flags[64];	/* XXX */
+
+		/*
+		**  For now just concatenate the flags as there is no
+		**  overlap yet.
+		*/
+
+		p = macvalue(macid("{client_flags}"), e);
+		flags[0] = '\0';
+		if (!SM_IS_EMPTY(p))
+		{
+			(void) sm_strlcpy(flags, p, sizeof(flags));
+			(void) sm_strlcat(flags, " ", sizeof(flags));
+		}
+		(void) sm_strlcat(flags,
+			ClientSettings[addr.sa.sa_family].d_mflags,
+			sizeof(flags));
+		macdefine(&mci->mci_macro, A_PERM, macid("{client_flags}"),
+			  flags);
 	}
-	else
-		macdefine(&mci->mci_macro, A_PERM,
-			  macid("{client_flags}"), "");
 
 	/* "add" {client_flags} to bitmap */
 	if (bitnset(D_IFNHELO, ClientSettings[addr.sa.sa_family].d_flags))
@@ -2843,14 +3045,25 @@ nextaddr:
 	if (getsockname(s, &addr.sa, &len) == 0)
 	{
 		char *name;
-		char family[5];
 
-		macdefine(&BlankEnvelope.e_macro, A_TEMP,
-			macid("{if_addr_out}"), anynet_ntoa(&addr));
-		(void) sm_snprintf(family, sizeof(family), "%d",
-			addr.sa.sa_family);
-		macdefine(&BlankEnvelope.e_macro, A_TEMP,
-			macid("{if_family_out}"), family);
+		if (!isloopback(addr))
+		{
+			char familystr[5];
+
+			macdefine(&BlankEnvelope.e_macro, A_TEMP,
+				macid("{if_addr_out}"), anynet_ntoa(&addr));
+			(void) sm_snprintf(familystr, sizeof(familystr), "%d",
+				addr.sa.sa_family);
+			macdefine(&BlankEnvelope.e_macro, A_TEMP,
+				macid("{if_family_out}"), familystr);
+		}
+		else
+		{
+			macdefine(&BlankEnvelope.e_macro, A_PERM,
+				macid("{if_addr_out}"), NULL);
+			macdefine(&BlankEnvelope.e_macro, A_PERM,
+				macid("{if_family_out}"), NULL);
+		}
 
 		name = hostnamebyanyaddr(&addr);
 		macdefine(&BlankEnvelope.e_macro, A_TEMP,
@@ -2880,7 +3093,7 @@ nextaddr:
 	/* Use the configured HeloName as appropriate */
 	if (HeloName != NULL && HeloName[0] != '\0')
 	{
-		SM_FREE_CLR(mci->mci_heloname);
+		SM_FREE(mci->mci_heloname);
 		mci->mci_heloname = newstr(HeloName);
 	}
 
@@ -2995,8 +3208,7 @@ makeconnection_ds(mux_path, mci)
 		save_errno = errno;
 		syserr("cannot open SMTP client channel, fd=%d", sock);
 		mci_setstat(mci, EX_TEMPFAIL, "4.4.5", NULL);
-		if (mci->mci_out != NULL)
-			(void) sm_io_close(mci->mci_out, SM_TIME_DEFAULT);
+		SM_CLOSE_FP(mci->mci_out);
 		(void) close(sock);
 		errno = save_errno;
 		return EX_TEMPFAIL;
@@ -3041,7 +3253,7 @@ shutdown_daemon()
 	closecontrolsocket(true);
 #if XLA
 	xla_all_end();
-#endif /* XLA */
+#endif
 
 	for (i = 0; i < NDaemons; i++)
 	{
@@ -3133,7 +3345,7 @@ restart_daemon()
 	closecontrolsocket(true);
 #if SM_CONF_SHM
 	cleanup_shm(DaemonPid == getpid());
-#endif /* SM_CONF_SHM */
+#endif
 
 	/* close locked pid file */
 	close_sendmail_pid();
@@ -3175,7 +3387,7 @@ restart_daemon()
 	SM_NOOP_SIGNAL(SIGTERM, ignore);
 #ifdef SIGUSR1
 	SM_NOOP_SIGNAL(SIGUSR1, ousr1);
-#endif /* SIGUSR1 */
+#endif
 
 	/* Turn back on signals */
 	sm_allsignals(false);
@@ -3192,7 +3404,7 @@ restart_daemon()
 #ifdef SIGUSR1
 	/* For debugging finis() */
 	(void) sm_signal(SIGUSR1, ousr1);
-#endif /* SIGUSR1 */
+#endif
 
 	errno = save_errno;
 	if (LogLevel > 0)
@@ -3285,7 +3497,7 @@ myhostname(hostbuf, size)
 	*/
 
 	if (strchr(hostbuf, '.') == NULL &&
-	    !getcanonname(hostbuf, size, true, NULL))
+	    getcanonname(hostbuf, size, true, NULL) == HOST_NOTFOUND)
 	{
 		sm_syslog(LocalDaemon ? LOG_WARNING : LOG_CRIT, NOQID,
 			  "My unqualified host name (%s) unknown; sleeping for retry",
@@ -3293,7 +3505,7 @@ myhostname(hostbuf, size)
 		message("My unqualified host name (%s) unknown; sleeping for retry",
 			hostbuf);
 		(void) sleep(60);
-		if (!getcanonname(hostbuf, size, true, NULL))
+		if (getcanonname(hostbuf, size, true, NULL) == HOST_NOTFOUND)
 		{
 			sm_syslog(LocalDaemon ? LOG_WARNING : LOG_ALERT, NOQID,
 				  "unable to qualify my own domain name (%s) -- using short name",
@@ -3325,7 +3537,7 @@ addrcmp(hp, ha, sa)
 {
 #if NETINET6
 	unsigned char *a;
-#endif /* NETINET6 */
+#endif
 
 	switch (sa->sa.sa_family)
 	{
@@ -3334,7 +3546,7 @@ addrcmp(hp, ha, sa)
 		if (hp->h_addrtype == AF_INET)
 			return memcmp(ha, (char *) &sa->sin.sin_addr, INADDRSZ);
 		break;
-#endif /* NETINET */
+#endif
 
 #if NETINET6
 	  case AF_INET6:
@@ -3398,10 +3610,10 @@ getauthinfo(fd, may_be_forged)
 	register struct servent *sp;
 # if NETINET
 	static unsigned short port4 = 0;
-# endif /* NETINET */
+# endif
 # if NETINET6
 	static unsigned short port6 = 0;
-# endif /* NETINET6 */
+# endif
 #endif /* ! NO_GETSERVBYNAME */
 	volatile int s;
 	int i = 0;
@@ -3411,8 +3623,8 @@ getauthinfo(fd, may_be_forged)
 	struct hostent *hp;
 	char *ostype = NULL;
 	char **ha;
-	char ibuf[MAXNAME + 1];
-	static char hbuf[MAXNAME + MAXAUTHINFO + 11];
+	char ibuf[MAXNAME + 1];	/* EAI:ok? it's a hostname from OS */
+	static char hbuf[MAXNAME + MAXAUTHINFO + 11]; /* EAI:ok? (as above)*/
 
 	*may_be_forged = true;
 	falen = sizeof(RealHostAddr);
@@ -3488,10 +3700,7 @@ getauthinfo(fd, may_be_forged)
 					break;
 				}
 			}
-#if NETINET6
-			freehostent(hp);
-			hp = NULL;
-#endif /* NETINET6 */
+			FREEHOSTENT(hp, NULL);
 		}
 	}
 
@@ -3667,7 +3876,7 @@ getauthinfo(fd, may_be_forged)
 		goto noident;
 	}
 	p += 6;
-	while (isascii(*p) && isspace(*p))
+	while (SM_ISSPACE(*p))
 		p++;
 	if (*p++ != ':')
 	{
@@ -3676,7 +3885,7 @@ getauthinfo(fd, may_be_forged)
 	}
 
 	/* p now points to the OSTYPE field */
-	while (isascii(*p) && isspace(*p))
+	while (SM_ISSPACE(*p))
 		p++;
 	ostype = p;
 	p = strchr(p, ':');
@@ -3748,7 +3957,7 @@ postident:
 #if IP_SRCROUTE
 # ifndef GET_IPOPT_DST
 #  define GET_IPOPT_DST(dst)	(dst)
-# endif /* ! GET_IPOPT_DST */
+# endif
 	/*
 	**  Extract IP source routing information.
 	**
@@ -3922,18 +4131,18 @@ host_map_lookup(map, name, av, statp)
 	register struct hostent *hp;
 #if NETINET
 	struct in_addr in_addr;
-#endif /* NETINET */
+#endif
 #if NETINET6
 	struct in6_addr in6_addr;
-#endif /* NETINET6 */
+#endif
 	char *cp, *ans = NULL;
 	register STAB *s;
 	time_t now;
 #if NAMED_BIND
 	time_t SM_NONVOLATILE retrans = 0;
 	int SM_NONVOLATILE retry = 0;
-#endif /* NAMED_BIND */
-	char hbuf[MAXNAME + 1];
+#endif
+	char hbuf[MAXNAME + 1]; /* is (host)name in 'x' format? */
 
 	/*
 	**  See if we have already looked up this name.  If so, just
@@ -3970,6 +4179,10 @@ host_map_lookup(map, name, av, statp)
 			       s->s_namecanon.nc_herrno);
 			return NULL;
 		}
+		if (bitset(NCF_SECURE, s->s_namecanon.nc_flags))
+			map->map_mflags |= MF_SECURE;
+		else
+			map->map_mflags &= ~MF_SECURE;
 		if (bitset(MF_MATCHONLY, map->map_mflags))
 			cp = map_rewrite(map, name, strlen(name), NULL);
 		else
@@ -4021,15 +4234,53 @@ host_map_lookup(map, name, av, statp)
 	s->s_namecanon.nc_exp = now + SM_DEFAULT_TTL;
 	if (*name != '[')
 	{
-		int ttl;
+		int ttl, r;
+#if USE_EAI
+		bool utf8;
 
-		(void) sm_strlcpy(hbuf, name, sizeof(hbuf));
-		if (getcanonname(hbuf, sizeof(hbuf) - 1, !HasWildcardMX, &ttl))
+		utf8 = !str_is_print(name);
+		if (utf8)
 		{
+			(void) sm_strlcpy(hbuf, hn2alabel(name), sizeof(hbuf));
+
+			/* if this is not a FQHN then do not restore it */
+			utf8 = strchr(hbuf, '.') != NULL;
+		}
+		else
+#endif /* USE_EAI */
+		/* "else" in #if code above */
+		{
+			(void) sm_strlcpy(hbuf, name, sizeof(hbuf));
+		}
+
+		r = getcanonname(hbuf, sizeof(hbuf) - 1, !HasWildcardMX, &ttl);
+		if (r != HOST_NOTFOUND)
+		{
+#if USE_EAI
+			/*
+			**  Restore original. XXX Check if modified?
+			**  If so, convert it via hn2ulabel()
+			**  (not available yet)?
+			*/
+
+			if (utf8)
+				(void) sm_strlcpy(hbuf, name, sizeof(hbuf));
+#endif
 			ans = hbuf;
 			if (ttl > 0)
 				s->s_namecanon.nc_exp = now + SM_MIN(ttl,
 								SM_DEFAULT_TTL);
+
+			if (HOST_SECURE == r)
+			{
+				s->s_namecanon.nc_flags |= NCF_SECURE;
+				map->map_mflags |= MF_SECURE;
+			}
+			else
+			{
+				s->s_namecanon.nc_flags &= ~NCF_SECURE;
+				map->map_mflags &= ~MF_SECURE;
+			}
 		}
 	}
 	else
@@ -4043,6 +4294,9 @@ host_map_lookup(map, name, av, statp)
 		*cp = '\0';
 
 		hp = NULL;
+
+		/* should this be considered secure? */
+		map->map_mflags &= ~MF_SECURE;
 #if NETINET
 		if ((in_addr.s_addr = inet_addr(&name[1])) != INADDR_NONE)
 			hp = sm_gethostbyaddr((char *)&in_addr,
@@ -4063,14 +4317,13 @@ host_map_lookup(map, name, av, statp)
 #if NETINET6
 			if (ans == hp->h_name)
 			{
-				static char n[MAXNAME + 1];
+				static char n[MAXNAME + 1];	/* EAI:ok */
 
 				/* hp->h_name is about to disappear */
 				(void) sm_strlcpy(n, ans, sizeof(n));
 				ans = n;
 			}
-			freehostent(hp);
-			hp = NULL;
+			FREEHOSTENT(hp, NULL);
 #endif /* NETINET6 */
 		}
 	}
@@ -4098,7 +4351,6 @@ host_map_lookup(map, name, av, statp)
 			sm_dprintf("FOUND %s\n", ans);
 		return cp;
 	}
-
 
 	/* No match found */
 	s->s_namecanon.nc_errno = errno;
@@ -4159,7 +4411,7 @@ host_map_init(map, args)
 
 	for (;;)
 	{
-		while (isascii(*p) && isspace(*p))
+		while (SM_ISSPACE(*p))
 			p++;
 		if (*p != '-')
 			break;
@@ -4210,7 +4462,7 @@ host_map_init(map, args)
 			map->map_retry = atoi(p);
 			break;
 		}
-		while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+		while (*p != '\0' && !(SM_ISSPACE(*p)))
 			p++;
 		if (*p != '\0')
 			*p++ = '\0';
@@ -4284,7 +4536,7 @@ anynet_ntop(s6a, dst, dst_len)
 **
 **	Returns:
 **		1 if the address was valid
-**		0 if the address wasn't parseable
+**		0 if the address wasn't parsable
 **		-1 if error
 */
 
@@ -4313,7 +4565,7 @@ anynet_pton(family, src, dst)
 
 # if NETLINK
 #  include <net/if_dl.h>
-# endif /* NETLINK */
+# endif
 
 char *
 anynet_ntoa(sap)
@@ -4345,7 +4597,7 @@ anynet_ntoa(sap)
 # if NETINET
 	  case AF_INET:
 		return (char *) inet_ntoa(sap->sin.sin_addr);
-# endif /* NETINET */
+# endif
 
 # if NETINET6
 	  case AF_INET6:
@@ -4371,12 +4623,14 @@ anynet_ntoa(sap)
 	(void) sm_snprintf(buf, sizeof(buf), "Family %d: ", sap->sa.sa_family);
 	bp = &buf[strlen(buf)];
 	ap = sap->sa.sa_data;
-	for (l = sizeof(sap->sa.sa_data); --l >= 0; )
+	for (l = sizeof(sap->sa.sa_data); --l >= 0 && SPACELEFT(buf, bp) > 3; )
 	{
 		(void) sm_snprintf(bp, SPACELEFT(buf, bp), "%02x:",
 				   *ap++ & 0377);
 		bp += 3;
 	}
+	SM_ASSERT(bp > buf);
+	SM_ASSERT(bp <= buf + sizeof(buf));
 	*--bp = '\0';
 	return buf;
 }
@@ -4400,7 +4654,7 @@ hostnamebyanyaddr(sap)
 	register struct hostent *hp;
 # if NAMED_BIND
 	int saveretry;
-# endif /* NAMED_BIND */
+# endif
 # if NETINET6
 	struct in6_addr in6_addr;
 # endif /* NETINET6 */
@@ -4451,7 +4705,7 @@ hostnamebyanyaddr(sap)
 
 # if NAMED_BIND
 	_res.retry = saveretry;
-# endif /* NAMED_BIND */
+# endif
 
 # if NETINET || NETINET6
 	if (hp != NULL && hp->h_name[0] != '['
@@ -4460,7 +4714,7 @@ hostnamebyanyaddr(sap)
 #  endif /* NETINET6 */
 #  if NETINET
 	    && inet_addr(hp->h_name) == INADDR_NONE
-#  endif /* NETINET */
+#  endif
 	    )
 	{
 		char *name;
@@ -4469,30 +4723,24 @@ hostnamebyanyaddr(sap)
 #  if NETINET6
 		if (name == hp->h_name)
 		{
-			static char n[MAXNAME + 1];
+			static char n[MAXNAME + 1];	/* EAI:ok */
 
 			/* Copy the string, hp->h_name is about to disappear */
 			(void) sm_strlcpy(n, name, sizeof(n));
 			name = n;
 		}
-		freehostent(hp);
+		FREEHOSTENT(hp, NULL);
 #  endif /* NETINET6 */
 		return name;
 	}
 # endif /* NETINET || NETINET6 */
 
-# if NETINET6
-	if (hp != NULL)
-	{
-		freehostent(hp);
-		hp = NULL;
-	}
-# endif /* NETINET6 */
+	FREEHOSTENT(hp, NULL);
 
 # if NETUNIX
 	if (sap->sa.sa_family == AF_UNIX && sap->sunix.sun_path[0] == '\0')
 		return "localhost";
-# endif /* NETUNIX */
+# endif
 	{
 		static char buf[203];
 

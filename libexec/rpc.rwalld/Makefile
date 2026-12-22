@@ -1,11 +1,9 @@
-# $FreeBSD$
+PACKAGE= rcmds
+PROG=	rpc.rwalld
+SRCS=	rwalld.c
+MAN=	rpc.rwalld.8
 
-PROG =	rpc.rwalld
-SRCS =	rwalld.c
-MAN =	rpc.rwalld.8
-
-DPADD=	${LIBUTIL}
-LDADD=	-lutil
+LIBADD=	util
 
 WARNS?=	2
 

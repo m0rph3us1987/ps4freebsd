@@ -16,6 +16,13 @@
 #include <sm/sendmail.h>
 #include <sm/xtrap.h>
 #include <sm/signal.h>
+#include <tls.h>
+#if _FFR_8BITENVADDR
+# include <sm/ixlen.h>
+#endif
+#if _FFR_DMTRIGGER
+# include <sm/notify.h>
+#endif
 
 #ifndef lint
 SM_UNUSED(static char copyright[]) =
@@ -31,10 +38,14 @@ SM_RCSID("@(#)$Id: main.c,v 8.988 2013-11-23 02:52:37 gshapiro Exp $")
 
 #if NETINET || NETINET6
 # include <arpa/inet.h>
-#endif /* NETINET || NETINET6 */
+# if DANE
+#  include "sm_resolve.h"
+# endif
+#endif
 
 /* for getcfname() */
 #include <sendmail/pathnames.h>
+#include <ratectrl.h>
 
 static SM_DEBUG_T
 DebugNoPRestart = SM_DEBUG_INITIALIZER("no_persistent_restart",
@@ -51,7 +62,7 @@ static SIGFUNC_DECL	sigpipe __P((int));
 static SIGFUNC_DECL	sigterm __P((int));
 #ifdef SIGUSR1
 static SIGFUNC_DECL	sigusr1 __P((int));
-#endif /* SIGUSR1 */
+#endif
 
 /*
 **  SENDMAIL -- Post mail to a set of destinations.
@@ -104,7 +115,7 @@ char		*Mbdb = "pw";	/* mailbox database defaults to /etc/passwd */
 
 #ifdef NGROUPS_MAX
 GIDSET_T	InitialGidSet[NGROUPS_MAX];
-#endif /* NGROUPS_MAX */
+#endif
 
 #define MAXCONFIGLEVEL	10	/* highest config version level known */
 
@@ -122,7 +133,7 @@ int		SyslogPrefixLen; /* estimated length of syslog prefix */
 #define PIDLEN		6	/* pid length for computing SyslogPrefixLen */
 #ifndef SL_FUDGE
 # define SL_FUDGE	10	/* fudge offset for SyslogPrefixLen */
-#endif /* ! SL_FUDGE */
+#endif
 #define SLDLL		8	/* est. length of default syslog label */
 
 
@@ -154,10 +165,15 @@ main(argc, argv, envp)
 	char **argv;
 	char **envp;
 {
-	register char *p;
+	char *p;
 	char **av;
 	extern char Version[];
-	char *ep, *from;
+	char *ep, *fromaddr;
+#if USE_EAI
+	char *fromaddr_x;
+#else
+# define fromaddr_x fromaddr
+#endif
 	STAB *st;
 	register int i;
 	int j;
@@ -190,11 +206,11 @@ main(argc, argv, envp)
 	struct stat traf_st;		/* for TrafficLog FIFO check */
 	char buf[MAXLINE];
 	char jbuf[MAXHOSTNAMELEN];	/* holds MyHostName */
-	static char rnamebuf[MAXNAME];	/* holds RealUserName */
+	static char rnamebuf[MAXNAME];	/* holds RealUserName */ /* EAI:ok */
 	char *emptyenviron[1];
 #if STARTTLS
 	bool tls_ok;
-#endif /* STARTTLS */
+#endif
 	QUEUE_CHAR *new;
 	ENVELOPE *e;
 	extern int DtableSize;
@@ -204,11 +220,11 @@ main(argc, argv, envp)
 	extern char **environ;
 #if SASL
 	extern void sm_sasl_init __P((void));
-#endif /* SASL */
+#endif
 
 #if USE_ENVIRON
 	envp = environ;
-#endif /* USE_ENVIRON */
+#endif
 
 	/* turn off profiling */
 	SM_PROF(0);
@@ -277,12 +293,12 @@ main(argc, argv, envp)
 #if LOG
 # ifndef SM_LOG_STR
 #  define SM_LOG_STR	"sendmail"
-# endif /* ! SM_LOG_STR */
-#  ifdef LOG_MAIL
+# endif
+# ifdef LOG_MAIL
 	openlog(SM_LOG_STR, LOG_PID, LOG_MAIL);
-#  else /* LOG_MAIL */
+# else
 	openlog(SM_LOG_STR, LOG_PID);
-#  endif /* LOG_MAIL */
+# endif
 #endif /* LOG */
 
 	/*
@@ -308,11 +324,9 @@ main(argc, argv, envp)
 	LocalDaemon = false;
 # if NETINET6
 	V6LoopbackAddrFound = false;
-# endif /* NETINET6 */
-#endif /* _FFR_LOCAL_DAEMON */
-#if XDEBUG
+# endif
+#endif
 	checkfd012("after openlog");
-#endif /* XDEBUG */
 
 	tTsetup(tTdvect, sizeof(tTdvect), "0-99.1,*_trace_*.1");
 
@@ -375,14 +389,14 @@ main(argc, argv, envp)
 		OpMode = MD_PURGESTAT;
 
 #if defined(__osf__) || defined(_AIX3)
-# define OPTIONS	"A:B:b:C:cD:d:e:F:f:Gh:IiL:M:mN:nO:o:p:Q:q:R:r:sTtV:vX:x"
-#endif /* defined(__osf__) || defined(_AIX3) */
+# define OPTIONS	"A:B:b:C:cD:d:e:F:f:Gh:IiL:M:mN:nO:o:p:Q:q:R:r:sTtUV:vX:x"
+#endif
 #if defined(sony_news)
-# define OPTIONS	"A:B:b:C:cD:d:E:e:F:f:Gh:IiJ:L:M:mN:nO:o:p:Q:q:R:r:sTtV:vX:"
-#endif /* defined(sony_news) */
+# define OPTIONS	"A:B:b:C:cD:d:E:e:F:f:Gh:IiJ:L:M:mN:nO:o:p:Q:q:R:r:sTtUV:vX:"
+#endif
 #ifndef OPTIONS
-# define OPTIONS	"A:B:b:C:cD:d:e:F:f:Gh:IiL:M:mN:nO:o:p:Q:q:R:r:sTtV:vX:"
-#endif /* ! OPTIONS */
+# define OPTIONS	"A:B:b:C:cD:d:e:F:f:Gh:IiL:M:mN:nO:o:p:Q:q:R:r:sTtUV:vX:"
+#endif
 
 	/* Set to 0 to allow -b; need to check optarg before using it! */
 	opterr = 0;
@@ -410,6 +424,9 @@ main(argc, argv, envp)
 				OpMode = j;
 				break;
 
+			  case MD_SHOWCONFIG:
+				showcfopts();
+				return EX_OK;
 #if _FFR_LOCAL_DAEMON
 			  case MD_LOCAL:
 				OpMode = MD_DAEMON;
@@ -472,7 +489,7 @@ main(argc, argv, envp)
 				return EX_USAGE;
 			}
 			j = SM_MIN(strlen(optarg), 32) + 1;
-			sysloglabel = xalloc(j);
+			sysloglabel = sm_malloc_tagged_x(j, "sysloglabel", 0, 0);
 			(void) sm_strlcpy(sysloglabel, optarg, j);
 			SyslogPrefixLen = PIDLEN + (MAXQFNAME - 3) +
 					  SL_FUDGE + j;
@@ -507,11 +524,11 @@ main(argc, argv, envp)
 				*p = '*';
 		}
 		closelog();
-#  ifdef LOG_MAIL
+# ifdef LOG_MAIL
 		openlog(sysloglabel, LOG_PID, LOG_MAIL);
-#  else /* LOG_MAIL */
+# else
 		openlog(sysloglabel, LOG_PID);
-#  endif /* LOG_MAIL */
+# endif
 	}
 #endif /* LOG */
 
@@ -584,8 +601,9 @@ main(argc, argv, envp)
 	j = 0;
 	for (av = argv; *av != NULL; )
 		j += strlen(*av++) + 1;
-	SaveArgv = (char **) xalloc(sizeof(char *) * (argc + 1));
-	CommandLineArgs = xalloc(j);
+	SaveArgv = (char **) sm_malloc_tagged_x(sizeof(char *) * (argc + 1),
+					"argv", 0, 0);
+	CommandLineArgs = sm_malloc_tagged_x(j, "cliargs", 0, 0);
 	p = CommandLineArgs;
 	for (av = argv, i = 0; *av != NULL; )
 	{
@@ -616,7 +634,7 @@ main(argc, argv, envp)
 		sm_printoptions(OsCompileOptions);
 #ifdef _PATH_UNIX
 		sm_dprintf("Kernel symbols:\t%s\n", _PATH_UNIX);
-#endif /* _PATH_UNIX */
+#endif
 
 		sm_dprintf("     Conf file:\t%s (default for MSP)\n",
 			   getcfname(OpMode, SubmitMode, SM_GET_SUBMIT_CF,
@@ -650,8 +668,13 @@ main(argc, argv, envp)
 		sm_dprintf("       OpenSSL: compiled 0x%08x\n",
 			   (uint) OPENSSL_VERSION_NUMBER);
 		sm_dprintf("       OpenSSL: linked   0x%08x\n",
-			   (uint) SSLeay());
+			   (uint) TLS_version_num());
 	}
+#  if defined(LIBRESSL_VERSION_NUMBER)
+	if (tTd(0, 15))
+		sm_dprintf("       LibreSSL: compiled 0x%08x\n",
+			   (uint) LIBRESSL_VERSION_NUMBER);
+#  endif
 #endif /* STARTTLS */
 
 	/* clear sendmail's environment */
@@ -700,7 +723,7 @@ main(argc, argv, envp)
 		_res.options &= ~RES_DEBUG;
 # ifdef RES_NOALIASES
 	_res.options |= RES_NOALIASES;
-# endif /* RES_NOALIASES */
+# endif
 	TimeOuts.res_retry[RES_TO_DEFAULT] = _res.retry;
 	TimeOuts.res_retry[RES_TO_FIRST] = _res.retry;
 	TimeOuts.res_retry[RES_TO_NORMAL] = _res.retry;
@@ -710,7 +733,7 @@ main(argc, argv, envp)
 #endif /* NAMED_BIND */
 
 	errno = 0;
-	from = NULL;
+	fromaddr = NULL;
 
 	/* initialize some macros, etc. */
 	init_vendor_macros(&BlankEnvelope);
@@ -726,6 +749,14 @@ main(argc, argv, envp)
 
 		if (tTd(0, 4))
 			sm_dprintf("Canonical name: %s\n", jbuf);
+#if USE_EAI
+		if (!addr_is_ascii(jbuf))
+		{
+			usrerr("hostname %s must be ASCII", jbuf);
+			finis(false, true, EX_CONFIG);
+			/* NOTREACHED */
+		}
+#endif
 		macdefine(&BlankEnvelope.e_macro, A_TEMP, 'w', jbuf);
 		macdefine(&BlankEnvelope.e_macro, A_TEMP, 'j', jbuf);
 		setclass('w', jbuf);
@@ -741,14 +772,16 @@ main(argc, argv, envp)
 			if (tTd(0, 22))
 				sm_dprintf("uname failed (%s)\n",
 					   sm_errstring(errno));
-			makelower(jbuf);
 			p = jbuf;
+			p = makelower_a(&p, NULL);
 		}
 		if (tTd(0, 4))
 			sm_dprintf(" UUCP nodename: %s\n", p);
 		macdefine(&BlankEnvelope.e_macro, A_TEMP, 'k', p);
 		setclass('k', p);
 		setclass('w', p);
+		if (p != utsname.nodename && p != jbuf)
+			SM_FREE(p);
 	}
 	if (hp != NULL)
 	{
@@ -768,7 +801,7 @@ main(argc, argv, envp)
 # endif /* NETINET6 */
 # if NETINET
 			struct in_addr ia;
-# endif /* NETINET */
+# endif
 			char ipbuf[103];
 
 			ipbuf[0] = '\0';
@@ -809,7 +842,7 @@ main(argc, argv, envp)
 #if NETINET6
 		freehostent(hp);
 		hp = NULL;
-#endif /* NETINET6 */
+#endif
 	}
 
 	/* current time */
@@ -860,20 +893,20 @@ main(argc, argv, envp)
 			/* already done */
 			break;
 
-		  case 'f':	/* from address */
+		  case 'f':	/* fromaddr address */
 		  case 'r':	/* obsolete -f flag */
 			CHECK_AGAINST_OPMODE(j);
-			if (from != NULL)
+			if (fromaddr != NULL)
 			{
 				usrerr("More than one \"from\" person");
 				ExitStat = EX_USAGE;
 				break;
 			}
 			if (optarg[0] == '\0')
-				from = newstr("<>");
+				fromaddr = newstr("<>");
 			else
-				from = newstr(denlstring(optarg, true, true));
-			if (strcmp(RealUserName, from) != 0)
+				fromaddr = newstr(denlstring(optarg, true, true));
+			if (strcmp(RealUserName, fromaddr) != 0)
 				warn_f_flag = j;
 			break;
 
@@ -916,18 +949,18 @@ main(argc, argv, envp)
 			DefaultNotify |= QHASNOTIFY;
 			macdefine(&BlankEnvelope.e_macro, A_TEMP,
 				macid("{dsn_notify}"), optarg);
-			if (sm_strcasecmp(optarg, "never") == 0)
+			if (SM_STRCASEEQ(optarg, "never"))
 				break;
 			for (p = optarg; p != NULL; optarg = p)
 			{
 				p = strchr(p, ',');
 				if (p != NULL)
 					*p++ = '\0';
-				if (sm_strcasecmp(optarg, "success") == 0)
+				if (SM_STRCASEEQ(optarg, "success"))
 					DefaultNotify |= QPINGONSUCCESS;
-				else if (sm_strcasecmp(optarg, "failure") == 0)
+				else if (SM_STRCASEEQ(optarg, "failure"))
 					DefaultNotify |= QPINGONFAILURE;
-				else if (sm_strcasecmp(optarg, "delay") == 0)
+				else if (SM_STRCASEEQ(optarg, "delay"))
 					DefaultNotify |= QPINGONDELAY;
 				else
 				{
@@ -1111,9 +1144,9 @@ main(argc, argv, envp)
 				break;
 			}
 			BlankEnvelope.e_flags |= EF_RET_PARAM;
-			if (sm_strcasecmp(optarg, "hdrs") == 0)
+			if (SM_STRCASEEQ(optarg, "hdrs"))
 				BlankEnvelope.e_flags |= EF_NO_BODY_RETN;
-			else if (sm_strcasecmp(optarg, "full") != 0)
+			else if (!SM_STRCASEEQ(optarg, "full"))
 			{
 				usrerr("Invalid -R value");
 				ExitStat = EX_USAGE;
@@ -1126,6 +1159,13 @@ main(argc, argv, envp)
 			CHECK_AGAINST_OPMODE(j);
 			GrabTo = true;
 			break;
+
+#if USE_EAI
+		  case 'U':
+			CHECK_AGAINST_OPMODE(j);
+			BlankEnvelope.e_smtputf8 = true;
+			break;
+#endif
 
 		  case 'V':	/* DSN ENVID: set "original" envelope id */
 			CHECK_AGAINST_OPMODE(j);
@@ -1193,7 +1233,7 @@ main(argc, argv, envp)
 #if defined(__osf__) || defined(_AIX3)
 		  case 'x':	/* random flag that OSF/1 & AIX mailx passes */
 			break;
-#endif /* defined(__osf__) || defined(_AIX3) */
+#endif
 #if defined(sony_news)
 		  case 'E':
 		  case 'J':	/* ignore flags for Japanese code conversion
@@ -1239,16 +1279,14 @@ main(argc, argv, envp)
 	**	Extract special fields for local use.
 	*/
 
-#if XDEBUG
 	checkfd012("before readcf");
-#endif /* XDEBUG */
 	vendor_pre_defaults(&BlankEnvelope);
 
 	readcf(getcfname(OpMode, SubmitMode, cftype, conffile),
 			 safecf, &BlankEnvelope);
 #if !defined(_USE_SUN_NSSWITCH_) && !defined(_USE_DEC_SVC_CONF_)
 	ConfigFileRead = true;
-#endif /* !defined(_USE_SUN_NSSWITCH_) && !defined(_USE_DEC_SVC_CONF_) */
+#endif
 	vendor_post_defaults(&BlankEnvelope);
 
 	/* now we can complain about missing fds */
@@ -1320,7 +1358,7 @@ main(argc, argv, envp)
 #if NAMED_BIND
 	if (FallbackMX != NULL)
 		(void) getfallbackmxrr(FallbackMX);
-#endif /* NAMED_BIND */
+#endif
 
 	if (SuperSafe == SAFE_INTERACTIVE && !SM_IS_INTERACTIVE(CurEnv->e_sendmode))
 	{
@@ -1338,6 +1376,14 @@ main(argc, argv, envp)
 	    OpMode == MD_QUEUERUN || OpMode == MD_ARPAFTP ||
 	    OpMode == MD_DAEMON || OpMode == MD_FGDAEMON)
 		makeworkgroups();
+
+#if USE_EAI
+	if (!SMTP_UTF8 && MainEnvelope.e_smtputf8)
+	{
+		usrerr("-U requires SMTPUTF8");
+		finis(false, true, EX_USAGE);
+	}
+#endif
 
 	/* set up the basic signal handlers */
 	if (sm_signal(SIGINT, SIG_IGN) != SIG_IGN)
@@ -1391,7 +1437,7 @@ main(argc, argv, envp)
 #if NAMED_BIND
 	_res.retry = TimeOuts.res_retry[RES_TO_DEFAULT];
 	_res.retrans = TimeOuts.res_retrans[RES_TO_DEFAULT];
-#endif /* NAMED_BIND */
+#endif
 
 	/*
 	**  Find our real host name for future logging.
@@ -1462,8 +1508,8 @@ main(argc, argv, envp)
 		usrerr("Illegal body type %s", BlankEnvelope.e_bodytype);
 		BlankEnvelope.e_bodytype = NULL;
 	}
-	else if (i != BODYTYPE_NONE)
-		SevenBitInput = (i == BODYTYPE_7BIT);
+	else if (BODYTYPE_7BIT == i)
+		BlankEnvelope.e_flags |= EF_7BITBODY;
 
 	/* tweak default DSN notifications */
 	if (DefaultNotify == 0)
@@ -1854,6 +1900,9 @@ main(argc, argv, envp)
 
 	/* MIME message/xxx subtypes that can be treated as messages */
 	setclass('s', "rfc822");
+#if USE_EAI
+	setclass('s', "global");
+#endif
 
 	/* MIME Content-Transfer-Encodings that can be encoded */
 	setclass('e', "7bit");
@@ -1964,11 +2013,9 @@ main(argc, argv, envp)
 #if SASL
 	/* sendmail specific SASL initialization */
 	sm_sasl_init();
-#endif /* SASL */
+#endif
 
-#if XDEBUG
 	checkfd012("before main() initmaps");
-#endif /* XDEBUG */
 
 	/*
 	**  Do operation-mode-dependent initialization.
@@ -1983,8 +2030,6 @@ main(argc, argv, envp)
 		(void) sm_signal(SIGPIPE, sigpipe);
 		if (qgrp != NOQGRP)
 		{
-			int j;
-
 			/* Selecting a particular queue group to run */
 			for (j = 0; j < Queue[qgrp]->qg_numqueues; j++)
 			{
@@ -2164,13 +2209,15 @@ main(argc, argv, envp)
 	if (tls_ok)
 	{
 		/* basic TLS initialization */
-		tls_ok = init_tls_library(FipsMode);
-		if (!tls_ok && FipsMode)
+		j = init_tls_library(FipsMode);
+		if (j < 0)
 		{
 			(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
-				     "ERROR: FIPSMode failed to initialize\n");
+				     "ERROR: TLS failed to initialize\n");
 			exit(EX_USAGE);
 		}
+		if (j > 0)
+			tls_ok = false;
 	}
 
 	if (!tls_ok && (OpMode == MD_QUEUERUN || OpMode == MD_DELIVER))
@@ -2191,7 +2238,7 @@ main(argc, argv, envp)
 #if STARTTLS
 		/* init TLS for client, ignore result for now */
 		(void) initclttls(tls_ok);
-#endif /* STARTTLS */
+#endif
 
 		/*
 		**  The parent process of the caller of runqueue() needs
@@ -2295,7 +2342,7 @@ main(argc, argv, envp)
 		/* NOTREACHED */
 	}
 
-# if SASL
+#if SASL
 	if (OpMode == MD_SMTP || OpMode == MD_DAEMON)
 	{
 		/* check whether AUTH is turned off for the server */
@@ -2304,7 +2351,16 @@ main(argc, argv, envp)
 			syserr("!sasl_server_init failed! [%s]",
 				sasl_errstring(i, NULL, NULL));
 	}
-# endif /* SASL */
+#endif /* SASL */
+
+#if _FFR_DMTRIGGER
+	if (OpMode == MD_DAEMON && SM_TRIGGER == BlankEnvelope.e_sendmode)
+	{
+		i = sm_notify_init(0);
+		if (i != 0)
+			syserr("sm_notify_init() failed=%d", i);
+	}
+#endif
 
 	if (OpMode == MD_SMTP)
 	{
@@ -2317,9 +2373,9 @@ main(argc, argv, envp)
 
 	/*
 	**  If a daemon, wait for a request.
-	**	getrequests will always return in a child.
-	**	If we should also be processing the queue, start
-	**		doing it in background.
+	**	getrequests() will return in a child (unless -d93.100 is used).
+	**	If we should also be processing the queue,
+	**		start doing it in background.
 	**	We check for any errors that might have happened
 	**		during startup.
 	*/
@@ -2382,7 +2438,7 @@ main(argc, argv, envp)
 			  "starting daemon (%s): %s", Version, dtype + 1);
 #if XLA
 		xla_create_file();
-#endif /* XLA */
+#endif
 
 		/* save daemon type in a macro for possible PidFile use */
 		macdefine(&BlankEnvelope.e_macro, A_TEMP,
@@ -2396,6 +2452,11 @@ main(argc, argv, envp)
 		(void) sm_signal(SIGHUP, sighup);
 		(void) sm_releasesignal(SIGHUP);
 		(void) sm_signal(SIGTERM, sigterm);
+
+#if _FFR_DMTRIGGER
+		if (SM_TRIGGER == BlankEnvelope.e_sendmode)
+			qm();
+#endif
 
 		if (QueueIntvl > 0)
 		{
@@ -2562,8 +2623,7 @@ main(argc, argv, envp)
 #if STARTTLS
 		/* init TLS for server, ignore result for now */
 		(void) initsrvtls(tls_ok);
-#endif /* STARTTLS */
-
+#endif
 	nextreq:
 		p_flags = getrequests(&MainEnvelope);
 
@@ -2601,8 +2661,8 @@ main(argc, argv, envp)
 			authinfo = buf;
 			if (tTd(75, 9))
 				sm_syslog(LOG_INFO, NOQID,
-					"main: where=not_calling_getauthinfo, RealHostAddr=%s",
-					anynet_ntoa(&RealHostAddr));
+					"main: where=not_calling_getauthinfo, RealHostAddr=%s, RealHostName=%s",
+					anynet_ntoa(&RealHostAddr), RealHostName);
 		}
 		else
 		/* WARNING: "non-braced" else */
@@ -2623,8 +2683,19 @@ main(argc, argv, envp)
 
 	if (LogLevel > 9)
 	{
+		p = authinfo;
+		if (NULL == p)
+		{
+			if (NULL != RealHostName)
+				p = RealHostName;
+			else
+				p = anynet_ntoa(&RealHostAddr);
+			if (NULL == p)
+				p = "unknown";
+		}
+
 		/* log connection information */
-		sm_syslog(LOG_INFO, NULL, "connect from %s", authinfo);
+		sm_syslog(LOG_INFO, NULL, "connect from %s", p);
 	}
 
 	/*
@@ -2704,7 +2775,7 @@ main(argc, argv, envp)
 #if STARTTLS
 		if (OpMode == MD_SMTP)
 			(void) initsrvtls(tls_ok);
-#endif /* STARTTLS */
+#endif
 
 		/* turn off profiling */
 		SM_PROF(1);
@@ -2739,16 +2810,32 @@ main(argc, argv, envp)
 	initsys(&MainEnvelope);
 	macdefine(&MainEnvelope.e_macro, A_PERM, macid("{ntries}"), "0");
 	macdefine(&MainEnvelope.e_macro, A_PERM, macid("{nrcpts}"), "0");
-	setsender(from, &MainEnvelope, NULL, '\0', false);
+#if USE_EAI
+	fromaddr_x = fromaddr;	/* for logging - see below -- just in case */
+	if (fromaddr != NULL && (MainEnvelope.e_smtputf8 ||
+			(MainEnvelope.e_smtputf8 = !asciistr(fromaddr))))
+	{
+		/* not very efficient: asciistr() may be called above already */
+		if (!SMTP_UTF8 && !asciistr(fromaddr))
+		{
+			usrerr("non-ASCII sender address %s requires SMTPUTF8",
+				fromaddr);
+			finis(false, true, EX_USAGE);
+		}
+		j = 0;
+		fromaddr = quote_internal_chars(fromaddr, NULL, &j, NULL);
+	}
+#endif
+	setsender(fromaddr, &MainEnvelope, NULL, '\0', false);
 	if (warn_f_flag != '\0' && !wordinclass(RealUserName, 't') &&
 	    (!bitnset(M_LOCALMAILER, MainEnvelope.e_from.q_mailer->m_flags) ||
 	     strcmp(MainEnvelope.e_from.q_user, RealUserName) != 0))
 	{
 		auth_warning(&MainEnvelope, "%s set sender to %s using -%c",
-			     RealUserName, from, warn_f_flag);
+			     RealUserName, fromaddr_x, warn_f_flag);
 #if SASL
 		auth = false;
-#endif /* SASL */
+#endif
 	}
 	if (auth)
 	{
@@ -2790,7 +2877,8 @@ main(argc, argv, envp)
 
 		/* collect body for UUCP return */
 		if (OpMode != MD_VERIFY)
-			collect(InChannel, false, NULL, &MainEnvelope, true);
+			collect(InChannel, SMTPMODE_NO, NULL, &MainEnvelope,
+				true);
 		finis(true, true, EX_USAGE);
 		/* NOTREACHED */
 	}
@@ -2833,24 +2921,13 @@ main(argc, argv, envp)
 		int savederrors;
 		unsigned long savedflags;
 
-		/*
-		**  workaround for compiler warning on Irix:
-		**  do not initialize variable in the definition, but
-		**  later on:
-		**  warning(1548): transfer of control bypasses
-		**  initialization of:
-		**  variable "savederrors" (declared at line 2570)
-		**  variable "savedflags" (declared at line 2571)
-		**  goto giveup;
-		*/
-
 		savederrors = Errors;
 		savedflags = MainEnvelope.e_flags & EF_FATALERRS;
 		MainEnvelope.e_flags |= EF_GLOBALERRS;
 		MainEnvelope.e_flags &= ~EF_FATALERRS;
 		Errors = 0;
 		buffer_errors();
-		collect(InChannel, false, NULL, &MainEnvelope, true);
+		collect(InChannel, SMTPMODE_NO, NULL, &MainEnvelope, true);
 
 		/* header checks failed */
 		if (Errors > 0)
@@ -2927,7 +3004,7 @@ main(argc, argv, envp)
 #if NAMED_BIND
 		_res.retry = TimeOuts.res_retry[RES_TO_FIRST];
 		_res.retrans = TimeOuts.res_retrans[RES_TO_FIRST];
-#endif /* NAMED_BIND */
+#endif
 		next = e->e_sibling;
 		e->e_sibling = NULL;
 
@@ -2994,6 +3071,21 @@ finis(drop, cleanup, exitstat)
 	sm_clear_events();
 	(void) sm_releasesignal(SIGALRM);
 
+#if RATECTL_DEBUG || _FFR_OCC
+	/* do this only in "main" process */
+	if (DaemonPid == getpid())
+	{
+		SM_FILE_T *fp;
+
+		fp = sm_debug_file();
+		if (fp != NULL)
+			dump_ch(fp);
+	}
+#endif /* RATECTL_DEBUG || _FFR_OCC */
+#if _FFR_DMTRIGGER
+	if (OpMode == MD_DAEMON && SM_TRIGGER == BlankEnvelope.e_sendmode)
+		sm_notify_stop(DaemonPid == getpid(), 0);
+#endif
 	if (tTd(2, 1))
 	{
 		sm_dprintf("\n====finis: stat %d e_id=%s e_flags=",
@@ -3046,16 +3138,16 @@ finis(drop, cleanup, exitstat)
 #if USERDB
 		/* close UserDatabase */
 		_udbx_close();
-#endif /* USERDB */
+#endif
 
 #if SASL
 		stop_sasl_client();
-#endif /* SASL */
+#endif
 
 #if XLA
 		/* clean up extended load average stuff */
 		xla_all_end();
-#endif /* XLA */
+#endif
 
 	SM_FINALLY
 		/*
@@ -3074,7 +3166,7 @@ finis(drop, cleanup, exitstat)
 		pid = getpid();
 #if SM_CONF_SHM
 		cleanup_shm(DaemonPid == pid);
-#endif /* SM_CONF_SHM */
+#endif
 
 		/* close locked pid file */
 		close_sendmail_pid();
@@ -3091,14 +3183,18 @@ finis(drop, cleanup, exitstat)
 		sm_mbdb_terminate();
 #if _FFR_MEMSTAT
 		(void) sm_memstat_close();
-#endif /* _FFR_MEMSTAT */
+#endif
 		(void) setuid(RealUid);
 #if SM_HEAP_CHECK
+# if SM_HEAP_CHECK > 1
+		/* seems this is not always free()? */
+		sm_rpool_free(CurEnv->e_rpool);
+# endif
 		/* dump the heap, if we are checking for memory leaks */
 		if (sm_debug_active(&SmHeapCheck, 2))
 			sm_heap_report(smioout,
 				       sm_debug_level(&SmHeapCheck) - 1);
-#endif /* SM_HEAP_CHECK */
+#endif
 		if (sm_debug_active(&SmXtrapReport, 1))
 			sm_dprintf("xtrap count = %d\n", SmXtrapCount);
 		if (cleanup)
@@ -3177,6 +3273,10 @@ sigterm(sig)
 	FIX_SYSV_SIGNAL(sig, sigterm);
 	ShutdownRequest = "signal";
 	errno = save_errno;
+#if _FFR_DMTRIGGER
+	/* temporary? */
+	proc_list_signal(PROC_QM, sig);
+#endif
 	return SIGFUNC_RETURN;
 }
 /*
@@ -3319,7 +3419,7 @@ intsig(sig)
 **		none
 **
 **	Side Effects:
-**		Trys to insure that we are immune to vagaries of
+**		Try to insure that we are immune to vagaries of
 **		the controlling tty.
 */
 
@@ -3328,19 +3428,21 @@ disconnect(droplev, e)
 	int droplev;
 	register ENVELOPE *e;
 {
+#define LOGID(e) (((e) != NULL && (e)->e_id != NULL) ? (e)->e_id : NOQID)
 	int fd;
 
 	if (tTd(52, 1))
 		sm_dprintf("disconnect: In %d Out %d, e=%p\n",
 			   sm_io_getinfo(InChannel, SM_IO_WHAT_FD, NULL),
-			   sm_io_getinfo(OutChannel, SM_IO_WHAT_FD, NULL), e);
+			   sm_io_getinfo(OutChannel, SM_IO_WHAT_FD, NULL),
+			   (void *)e);
 	if (tTd(52, 100))
 	{
 		sm_dprintf("don't\n");
 		return;
 	}
 	if (LogLevel > 93)
-		sm_syslog(LOG_DEBUG, e->e_id,
+		sm_syslog(LOG_DEBUG, LOGID(e),
 			  "disconnect level %d",
 			  droplev);
 
@@ -3362,7 +3464,7 @@ disconnect(droplev, e)
 	}
 	if (sm_io_reopen(SmFtStdio, SM_TIME_DEFAULT, SM_PATH_DEVNULL,
 			 SM_IO_RDONLY, NULL, smioin) == NULL)
-		sm_syslog(LOG_ERR, e->e_id,
+		sm_syslog(LOG_ERR, LOGID(e),
 			  "disconnect: sm_io_reopen(\"%s\") failed: %s",
 			  SM_PATH_DEVNULL, sm_errstring(errno));
 
@@ -3390,7 +3492,7 @@ disconnect(droplev, e)
 		if (smioout->sm_magic == NULL &&
 		    sm_io_reopen(SmFtStdio, SM_TIME_DEFAULT, SM_PATH_DEVNULL,
 				 SM_IO_WRONLY, NULL, smioout) == NULL)
-			sm_syslog(LOG_ERR, e->e_id,
+			sm_syslog(LOG_ERR, LOGID(e),
 				  "disconnect: sm_io_reopen(\"%s\") failed: %s",
 				  SM_PATH_DEVNULL, sm_errstring(errno));
 #endif /* 0 */
@@ -3400,7 +3502,7 @@ disconnect(droplev, e)
 		fd = open(SM_PATH_DEVNULL, O_WRONLY, 0666);
 		if (fd == -1)
 		{
-			sm_syslog(LOG_ERR, e->e_id,
+			sm_syslog(LOG_ERR, LOGID(e),
 				  "disconnect: open(\"%s\") failed: %s",
 				  SM_PATH_DEVNULL, sm_errstring(errno));
 		}
@@ -3420,12 +3522,10 @@ disconnect(droplev, e)
 		errno = 0;
 	}
 
-#if XDEBUG
 	checkfd012("disconnect");
-#endif /* XDEBUG */
 
 	if (LogLevel > 71)
-		sm_syslog(LOG_DEBUG, e->e_id, "in background, pid=%d",
+		sm_syslog(LOG_DEBUG, LOGID(e), "in background, pid=%d",
 			  (int) CurrentPid);
 
 	errno = 0;
@@ -3460,7 +3560,7 @@ obsolete(argv)
 		    ap[1] != 'd' &&
 #if defined(sony_news)
 		    ap[1] != 'E' && ap[1] != 'J' &&
-#endif /* defined(sony_news) */
+#endif
 		    argv[1] != NULL && argv[1][0] != '-')
 		{
 			argv++;
@@ -3523,37 +3623,35 @@ auth_warning(e, msg, va_alist)
 {
 	char buf[MAXLINE];
 	SM_VA_LOCAL_DECL
+	char *p;
+	static char hostbuf[48];
 
-	if (bitset(PRIV_AUTHWARNINGS, PrivacyFlags))
+	if (!bitset(PRIV_AUTHWARNINGS, PrivacyFlags))
+		return;
+
+	if (hostbuf[0] == '\0')
 	{
-		register char *p;
-		static char hostbuf[48];
+		struct hostent *hp;
 
-		if (hostbuf[0] == '\0')
-		{
-			struct hostent *hp;
-
-			hp = myhostname(hostbuf, sizeof(hostbuf));
+		hp = myhostname(hostbuf, sizeof(hostbuf));
 #if NETINET6
-			if (hp != NULL)
-			{
-				freehostent(hp);
-				hp = NULL;
-			}
-#endif /* NETINET6 */
+		if (hp != NULL)
+		{
+			freehostent(hp);
+			hp = NULL;
 		}
-
-		(void) sm_strlcpyn(buf, sizeof(buf), 2, hostbuf, ": ");
-		p = &buf[strlen(buf)];
-		SM_VA_START(ap, msg);
-		(void) sm_vsnprintf(p, SPACELEFT(buf, p), msg, ap);
-		SM_VA_END(ap);
-		addheader("X-Authentication-Warning", buf, 0, e, true);
-		if (LogLevel > 3)
-			sm_syslog(LOG_INFO, e->e_id,
-				  "Authentication-Warning: %.400s",
-				  buf);
+#endif /* NETINET6 */
 	}
+
+	(void) sm_strlcpyn(buf, sizeof(buf), 2, hostbuf, ": ");
+	p = &buf[strlen(buf)];
+	SM_VA_START(ap, msg);
+	(void) sm_vsnprintf(p, SPACELEFT(buf, p), msg, ap);
+	SM_VA_END(ap);
+	addheader("X-Authentication-Warning", buf, 0, e, true);
+	if (LogLevel > 3)
+		sm_syslog(LOG_INFO, e->e_id,
+			  "Authentication-Warning: %.400s", buf);
 }
 /*
 **  GETEXTENV -- get from external environment
@@ -3613,7 +3711,7 @@ sm_setuserenv(envar, value)
 	/* XXX enforce reasonable size? */
 	i = strlen(envar) + 1;
 	l = strlen(value) + i + 1;
-	p = (char *) xalloc(l);
+	p = (char *) sm_malloc_tagged_x(l, "setuserenv", 0, 0);
 	(void) sm_strlcpyn(p, l, 3, envar, "=", value);
 
 	while (*evp != NULL && strncmp(*evp, p, i) != 0)
@@ -3711,7 +3809,7 @@ sigusr1(sig)
 	dumpstate("user signal");
 # if SM_HEAP_CHECK
 	dumpstab();
-# endif /* SM_HEAP_CHECK */
+# endif
 	errno = save_errno;
 	return SIGFUNC_RETURN;
 }
@@ -4014,28 +4112,29 @@ sm_printoptions(options)
 **
 **	Parameters:
 **		str -- the input line.
+**		mq -- "quote" meta chars?
 **
 **	Returns:
-**		none.
+**		meta quoting performed?
 **
 **	Side Effects:
-**		replaces \0octal in str with octal value.
+**		replaces \0octal in str with octal value,
+**		optionally (meta) quotes meta chars.
 */
 
-static bool to8bit __P((char *));
+static bool to8bit __P((char *, bool));
 
 static bool
-to8bit(str)
+to8bit(str, mq)
 	char *str;
+	bool mq;
 {
 	int c, len;
 	char *out, *in;
-	bool changed;
 
 	if (str == NULL)
 		return false;
 	in = out = str;
-	changed = false;
 	len = 0;
 	while ((c = (*str++ & 0377)) != '\0')
 	{
@@ -4054,21 +4153,21 @@ to8bit(str)
 				++str;
 				++len;
 			}
-			changed = true;
+			mq = true;
 			c = oct;
 		}
 		*out++ = c;
 	}
 	*out++ = c;
-	if (changed)
+	if (mq)
 	{
 		char *q;
 
-		q = quote_internal_chars(in, in, &len);
+		q = quote_internal_chars(in, in, &len, NULL);
 		if (q != in)
 			sm_strlcpy(in, q, len);
 	}
-	return changed;
+	return mq;
 }
 
 /*
@@ -4107,6 +4206,13 @@ testmodeline(line, e)
 	char lbuf[MAXLINE];
 	extern unsigned char TokTypeNoC[];
 	bool eightbit;
+#if _FFR_8BITENVADDR
+	int len = sizeof(exbuf);
+#endif
+#if _FFR_TESTS
+	extern void t_hostsig __P((ADDRESS *, char *, MAILER *));
+	extern void t_parsehostsig __P((char *, MAILER *));
+#endif
 
 	/* skip leading spaces */
 	while (*line == ' ')
@@ -4114,6 +4220,7 @@ testmodeline(line, e)
 
 	lbp = NULL;
 	eightbit = false;
+	maps_reset_chged("testmodeline");
 	switch (line[0])
 	{
 	  case '#':
@@ -4156,10 +4263,10 @@ testmodeline(line, e)
 				register char *wd;
 				char delim;
 
-				while (*p != '\0' && isascii(*p) && isspace(*p))
+				while (*p != '\0' && SM_ISSPACE(*p))
 					p++;
 				wd = p;
-				while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+				while (*p != '\0' && !(SM_ISSPACE(*p)))
 					p++;
 				delim = *p;
 				*p = '\0';
@@ -4264,7 +4371,36 @@ testmodeline(line, e)
 	  case '$':
 		if (line[1] == '=')
 		{
+#if _FFR_DYN_CLASS
+			MAP *dynmap;
+			STAB *st;
+#endif
+
 			mid = macid(&line[2]);
+#if _FFR_DYN_CLASS
+			if (mid != 0 &&
+			    (st = stab(macname(mid), ST_DYNMAP, ST_FIND)) != NULL)
+			{
+				dynmap = &st->s_dynclass;
+				q = dynmap->map_class->map_cname;
+				if (SM_IS_EMPTY(q))
+					q = "implicit";
+				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+					"$=%s not possible for a dynamic class, use\n",
+					line + 2);
+				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+					"makemap -u %s %s",
+					q, dynmap->map_file);
+				if (!SM_IS_EMPTY(dynmap->map_tag))
+				{
+					(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+					" | grep -i '^%s:'",
+					dynmap->map_tag);
+				}
+				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT, "\n");
+				return;
+			}
+#endif
 			if (mid != 0)
 				stabapply(dump_class, mid);
 			return;
@@ -4286,12 +4422,12 @@ testmodeline(line, e)
 
 	  case '/':		/* miscellaneous commands */
 		p = &line[strlen(line)];
-		while (--p >= line && isascii(*p) && isspace(*p))
+		while (--p >= line && SM_ISSPACE(*p))
 			*p = '\0';
 		p = strpbrk(line, " \t");
 		if (p != NULL)
 		{
-			while (isascii(*p) && isspace(*p))
+			while (SM_ISSPACE(*p))
 				*p++ = '\0';
 		}
 		else
@@ -4302,13 +4438,13 @@ testmodeline(line, e)
 					     "Usage: /[canon|map|mx|parse|try|tryflags]\n");
 			return;
 		}
-		if (sm_strcasecmp(&line[1], "quit") == 0)
+		if (SM_STRCASEEQ(&line[1], "quit"))
 		{
 			CurEnv->e_id = NULL;
 			finis(true, true, ExitStat);
 			/* NOTREACHED */
 		}
-		if (sm_strcasecmp(&line[1], "mx") == 0)
+		if (SM_STRCASEEQ(&line[1], "mx"))
 		{
 #if NAMED_BIND
 			/* look up MX records */
@@ -4322,11 +4458,16 @@ testmodeline(line, e)
 						     "Usage: /mx address\n");
 				return;
 			}
-			nmx = getmxrr(p, mxhosts, NULL, false, &rcode, true,
-				      NULL);
-			(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
-					     "getmxrr(%s) returns %d value(s):\n",
-				p, nmx);
+			nmx = getmxrr(p, mxhosts, NULL, TRYFALLBACK, &rcode,
+				      NULL, -1, NULL);
+			if (nmx == NULLMX)
+				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+						     "getmxrr(%s) returns null MX (See RFC7505)\n",
+						     p);
+			else
+				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+						     "getmxrr(%s) returns %d value(s):\n",
+						     p, nmx);
 			for (i = 0; i < nmx; i++)
 				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 						     "\t%s\n", mxhosts[i]);
@@ -4335,7 +4476,7 @@ testmodeline(line, e)
 					     "No MX code compiled in\n");
 #endif /* NAMED_BIND */
 		}
-		else if (sm_strcasecmp(&line[1], "canon") == 0)
+		else if (SM_STRCASEEQ(&line[1], "canon"))
 		{
 			char host[MAXHOSTNAMELEN];
 
@@ -4357,7 +4498,7 @@ testmodeline(line, e)
 					     "getcanonname(%s) returns %s\n",
 					     p, host);
 		}
-		else if (sm_strcasecmp(&line[1], "map") == 0)
+		else if (SM_STRCASEEQ(&line[1], "map"))
 		{
 			auto int rcode = EX_OK;
 			char *av[2];
@@ -4368,7 +4509,7 @@ testmodeline(line, e)
 						     "Usage: /map mapname key\n");
 				return;
 			}
-			for (q = p; *q != '\0' && !(isascii(*q) && isspace(*q));			     q++)
+			for (q = p; *q != '\0' && !(SM_ISSPACE(*q)); q++)
 				continue;
 			if (*q == '\0')
 			{
@@ -4406,7 +4547,25 @@ testmodeline(line, e)
 						     "returns %s (%d)\n", p,
 						     rcode);
 		}
-		else if (sm_strcasecmp(&line[1], "try") == 0)
+		else if (SM_STRCASEEQ(&line[1], "sender"))
+		{
+			setsender(p, CurEnv, NULL, '\0', false);
+			(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+					     "addr=%s\n",
+					     e->e_from.q_user);
+		}
+		else if (SM_STRCASEEQ(&line[1], "expand"))
+		{
+			if (*p == '\0')
+			{
+				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+						     "Usage: /expand string\n");
+				return;
+			}
+			expand(p, exbuf, sizeof(exbuf), CurEnv);
+			xputs(smioout, exbuf);
+		}
+		else if (SM_STRCASEEQ(&line[1], "try"))
 		{
 			MAILER *m;
 			STAB *st;
@@ -4415,7 +4574,7 @@ testmodeline(line, e)
 			q = strpbrk(p, " \t");
 			if (q != NULL)
 			{
-				while (isascii(*q) && isspace(*q))
+				while (SM_ISSPACE(*q))
 					*q++ = '\0';
 			}
 			if (q == NULL || *q == '\0')
@@ -4438,13 +4597,20 @@ testmodeline(line, e)
 							: "envelope",
 				     bitset(RF_SENDERADDR, tryflags) ? "sender"
 							: "recipient", q, p);
+#if _FFR_8BITENVADDR
+			q = quote_internal_chars(q, exbuf, &len, NULL);
+#endif
 			p = remotename(q, m, tryflags, &rcode, CurEnv);
+#if _FFR_8BITENVADDR
+			dequote_internal_chars(p, exbuf, sizeof(exbuf));
+			p = exbuf;
+#endif
 			(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 					     "Rcode = %d, addr = %s\n",
 					     rcode, p == NULL ? "<NULL>" : p);
 			e->e_to = NULL;
 		}
-		else if (sm_strcasecmp(&line[1], "tryflags") == 0)
+		else if (SM_STRCASEEQ(&line[1], "tryflags"))
 		{
 			if (*p == '\0')
 			{
@@ -4484,7 +4650,11 @@ testmodeline(line, e)
 			macdefine(&e->e_macro, A_TEMP,
 				macid("{addr_type}"), exbuf);
 		}
-		else if (sm_strcasecmp(&line[1], "parse") == 0)
+		else if (SM_STRCASEEQ(&line[1], "parse")
+#if _FFR_TESTS
+			 || SM_STRCASEEQ(&line[1], "hostsig")
+#endif
+			)
 		{
 			if (*p == '\0')
 			{
@@ -4492,6 +4662,9 @@ testmodeline(line, e)
 						     "Usage: /parse address\n");
 				return;
 			}
+#if _FFR_8BITENVADDR
+			p = quote_internal_chars(p, exbuf, &len, NULL);
+#endif
 			q = crackaddr(p, e);
 			(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 					     "Cracked address = ");
@@ -4502,16 +4675,26 @@ testmodeline(line, e)
 							"header" : "envelope",
 					     bitset(RF_SENDERADDR, tryflags) ?
 							"sender" : "recipient");
+/* XXX p must be [i] */
 			if (parseaddr(p, &a, tryflags, '\0', NULL, e, true)
 			    == NULL)
 				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 						     "Cannot parse\n");
 			else if (a.q_host != NULL && a.q_host[0] != '\0')
-				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+			{
+#if _FFR_TESTS
+				if (SM_STRCASEEQ(&line[1], "hostsig"))
+					t_hostsig(&a, NULL, NULL);
+				else
+#endif /* _FFR_TESTS */
+				{
+					(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 						     "mailer %s, host %s, user %s\n",
 						     a.q_mailer->m_name,
 						     a.q_host,
 						     a.q_user);
+				}
+			}
 			else
 				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
 						     "mailer %s, user %s\n",
@@ -4519,23 +4702,23 @@ testmodeline(line, e)
 						     a.q_user);
 			e->e_to = NULL;
 		}
-		else if (sm_strcasecmp(&line[1], "header") == 0)
+		else if (SM_STRCASEEQ(&line[1], "header"))
 		{
 			unsigned long ul;
 
 			ul = chompheader(p, CHHDR_CHECK|CHHDR_USER, NULL, e);
 			(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
-					     "ul = %lu\n", ul);
+					     "ul = %#0.8lx\n", ul);
 		}
 #if NETINET || NETINET6
-		else if (sm_strcasecmp(&line[1], "gethostbyname") == 0)
+		else if (SM_STRCASEEQ(&line[1], "gethostbyname"))
 		{
 			int family = AF_INET;
 
 			q = strpbrk(p, " \t");
 			if (q != NULL)
 			{
-				while (isascii(*q) && isspace(*q))
+				while (SM_ISSPACE(*q))
 					*q++ = '\0';
 # if NETINET6
 				if (*q != '\0' && (strcmp(q, "inet6") == 0 ||
@@ -4546,6 +4729,83 @@ testmodeline(line, e)
 			(void) sm_gethostbyname(p, family);
 		}
 #endif /* NETINET || NETINET6 */
+#if DANE
+		else if (SM_STRCASEEQ(&line[1], "dnslookup"))
+		{
+			DNS_REPLY_T *r;
+			int rr_type, family;
+			unsigned int flags;
+
+			rr_type = T_A;
+			family = AF_INET;
+			flags = RR_AS_TEXT;
+			q = strpbrk(p, " \t");
+			if (q != NULL)
+			{
+				char *pflags;
+
+				while (SM_ISSPACE(*q))
+					*q++ = '\0';
+				pflags = strpbrk(q, " \t");
+				if (pflags != NULL)
+				{
+					while (SM_ISSPACE(*pflags))
+						*pflags++ = '\0';
+				}
+				rr_type = dns_string_to_type(q);
+				if (rr_type == T_A)
+					family = AF_INET;
+# if NETINET6
+				if (rr_type == T_AAAA)
+					family = AF_INET6;
+# endif
+				while (pflags != NULL && *pflags != '\0' &&
+					!SM_ISSPACE(*pflags))
+				{
+					if (*pflags == 'c')
+						flags |= RR_NO_CNAME;
+					else if (*pflags == 'o')
+						flags |= RR_ONLY_CNAME;
+					else if (*pflags == 'T')
+						flags &= ~RR_AS_TEXT;
+					++pflags;
+				}
+			}
+			r = dns_lookup_int(p, C_IN, rr_type,
+					0, 0, 0, flags, NULL, NULL);
+			if (r != NULL && family >= 0)
+			{
+				(void) dns2he(r, family);
+				dns_free_data(r);
+				r = NULL;
+			}
+		}
+# if _FFR_TESTS
+		else if (SM_STRCASEEQ(&line[1], "hostsignature"))
+		{
+			STAB *st;
+			MAILER *m;
+
+			st = stab("esmtp", ST_MAILER, ST_FIND);
+			if (NULL == st)
+			{
+				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+						     "Unknown mailer esmtp\n");
+				return;
+			}
+			m = st->s_mailer;
+			if (NULL == m)
+			{
+				(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
+						     "Unknown mailer esmtp\n");
+				return;
+			}
+			t_hostsig(NULL, p, m);
+		}
+		else if (SM_STRCASEEQ(&line[1], "parsesig"))
+			t_parsehostsig(p, NULL);
+# endif /* _FFR_TESTS */
+#endif /* DANE */
 		else
 		{
 			(void) sm_io_fprintf(smioout, SM_TIME_DEFAULT,
@@ -4555,11 +4815,10 @@ testmodeline(line, e)
 		(void) sm_io_flush(smioout, SM_TIME_DEFAULT);
 		return;
 	}
-
-	for (p = line; isascii(*p) && isspace(*p); p++)
+	for (p = line; SM_ISSPACE(*p); p++)
 		continue;
 	q = p;
-	while (*p != '\0' && !(isascii(*p) && isspace(*p)))
+	while (*p != '\0' && !(SM_ISSPACE(*p)))
 		p++;
 	if (*p == '\0')
 	{
@@ -4569,7 +4828,7 @@ testmodeline(line, e)
 	}
 	*p = '\0';
 	if (tTd(23, 101))
-		eightbit = to8bit(p + 1);
+		eightbit = to8bit(p + 1, tTd(23, 102));
 	if (invalidaddr(p + 1, NULL, true))
 		return;
 	do
@@ -4578,6 +4837,7 @@ testmodeline(line, e)
 		char pvpbuf[PSBUFSIZE];
 
 		pvp = prescan(++p, ',', pvpbuf, sizeof(pvpbuf), &delimptr,
+				tTd(23, 103) ? ExtTokenTab :
 			      ConfigLevel >= 9 ? TokTypeNoC : ExtTokenTab, false);
 		if (pvp == NULL)
 			continue;

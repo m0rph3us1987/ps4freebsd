@@ -18,8 +18,6 @@
  * information: Portions Copyright [yyyy] [name of copyright owner]
  *
  * CDDL HEADER END
- *
- * $FreeBSD$
  */
 /*
  * Copyright 2005 Sun Microsystems, Inc.  All rights reserved.
@@ -29,6 +27,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/dtrace_impl.h>
 #include <sys/kernel.h>
 #include <sys/stack.h>
 #include <sys/pcpu.h>
@@ -47,13 +46,12 @@
 extern uintptr_t kernbase;
 uintptr_t kernelbase = (uintptr_t) &kernbase;
 
-#define INKERNEL(va) (((vm_offset_t)(va)) >= USRSTACK && \
-	 ((vm_offset_t)(va)) < VM_MAX_KERNEL_ADDRESS)
-
 uint8_t dtrace_fuword8_nocheck(void *);
 uint16_t dtrace_fuword16_nocheck(void *);
 uint32_t dtrace_fuword32_nocheck(void *);
 uint64_t dtrace_fuword64_nocheck(void *);
+
+int	dtrace_ustackdepth_max = 2048;
 
 void
 dtrace_getpcstack(pc_t *pcstack, int pcstack_limit, int aframes,
@@ -74,7 +72,8 @@ dtrace_getpcstack(pc_t *pcstack, int pcstack_limit, int aframes,
 
 	frame = (struct i386_frame *)ebp;
 	while (depth < pcstack_limit) {
-		if (!INKERNEL(frame))
+		if (!kstack_contains(curthread, (vm_offset_t)frame,
+		    sizeof(*frame)))
 			break;
 
 		callpc = frame->f_retaddr;
@@ -92,9 +91,7 @@ dtrace_getpcstack(pc_t *pcstack, int pcstack_limit, int aframes,
 			pcstack[depth++] = callpc;
 		}
 
-		if (frame->f_frame <= frame ||
-		    (vm_offset_t)frame->f_frame >=
-		    (vm_offset_t)ebp + KSTACK_PAGES * PAGE_SIZE)
+		if (frame->f_frame <= frame)
 			break;
 		frame = frame->f_frame;
 	}
@@ -113,11 +110,13 @@ dtrace_getustack_common(uint64_t *pcstack, int pcstack_limit, uintptr_t pc,
 	uintptr_t oldcontext = lwp->lwp_oldcontext; /* XXX signal stack. */
 	size_t s1, s2;
 #endif
+	uintptr_t oldsp;
 	volatile uint16_t *flags =
 	    (volatile uint16_t *)&cpu_core[curcpu].cpuc_dtrace_flags;
 	int ret = 0;
 
 	ASSERT(pcstack == NULL || pcstack_limit > 0);
+	ASSERT(dtrace_ustackdepth_max > 0);
 
 #ifdef notyet /* XXX signal stack. */
 	if (p->p_model == DATAMODEL_NATIVE) {
@@ -130,7 +129,16 @@ dtrace_getustack_common(uint64_t *pcstack, int pcstack_limit, uintptr_t pc,
 #endif
 
 	while (pc != 0) {
-		ret++;
+		/*
+		 * We limit the number of times we can go around this
+		 * loop to account for a circular stack.
+		 */
+		if (ret++ >= dtrace_ustackdepth_max) {
+			*flags |= CPU_DTRACE_BADSTACK;
+			cpu_core[curcpu].cpuc_dtrace_illval = sp;
+			break;
+		}
+
 		if (pcstack != NULL) {
 			*pcstack++ = (uint64_t)pc;
 			pcstack_limit--;
@@ -140,6 +148,8 @@ dtrace_getustack_common(uint64_t *pcstack, int pcstack_limit, uintptr_t pc,
 
 		if (sp == 0)
 			break;
+
+		oldsp = sp;
 
 #ifdef notyet /* XXX signal stack. */ 
 		if (oldcontext == sp + s1 || oldcontext == sp + s2) {
@@ -178,6 +188,12 @@ dtrace_getustack_common(uint64_t *pcstack, int pcstack_limit, uintptr_t pc,
 			offsetof(struct i386_frame, f_retaddr)));
 		sp = dtrace_fuword32((void *)sp);
 #endif /* ! notyet */
+
+		if (sp == oldsp) {
+			*flags |= CPU_DTRACE_BADSTACK;
+			cpu_core[curcpu].cpuc_dtrace_illval = sp;
+			break;
+		}
 
 		/*
 		 * This is totally bogus:  if we faulted, we're going to clear
@@ -405,25 +421,30 @@ zero:
 uint64_t
 dtrace_getarg(int arg, int aframes)
 {
-	uintptr_t val;
+	struct trapframe *frame;
 	struct i386_frame *fp = (struct i386_frame *)dtrace_getfp();
-	uintptr_t *stack;
+	uintptr_t *stack, val;
 	int i;
 
 	for (i = 1; i <= aframes; i++) {
 		fp = fp->f_frame;
 
-		if (P2ROUNDUP(fp->f_retaddr, 4) ==
+		if (roundup2(fp->f_retaddr, 4) ==
 		    (long)dtrace_invop_callsite) {
 			/*
 			 * If we pass through the invalid op handler, we will
-			 * use the pointer that it passed to the stack as the
-			 * second argument to dtrace_invop() as the pointer to
-			 * the stack.  When using this stack, we must step
-			 * beyond the EIP/RIP that was pushed when the trap was
-			 * taken -- hence the "+ 1" below.
+			 * use the trap frame pointer that it pushed on the
+			 * stack as the second argument to dtrace_invop() as
+			 * the pointer to the stack.  When using this stack, we
+			 * must skip the third argument to dtrace_invop(),
+			 * which is included in the i386_frame.
 			 */
-			stack = ((uintptr_t **)&fp[1])[0] + 1;
+			frame = (struct trapframe *)(((uintptr_t **)&fp[1])[0]);
+			/*
+			 * Skip the three hardware-saved registers and the
+			 * return address.
+			 */
+			stack = (uintptr_t *)frame->tf_isp + 4;
 			goto load;
 		}
 
@@ -461,14 +482,11 @@ dtrace_getstackdepth(int aframes)
 	frame = (struct i386_frame *)ebp;
 	depth++;
 	for(;;) {
-		if (!INKERNEL((long) frame))
-			break;
-		if (!INKERNEL((long) frame->f_frame))
+		if (!kstack_contains(curthread, (vm_offset_t)frame,
+		    sizeof(*frame)))
 			break;
 		depth++;
-		if (frame->f_frame <= frame ||
-		    (vm_offset_t)frame->f_frame >=
-		    (vm_offset_t)ebp + KSTACK_PAGES * PAGE_SIZE)
+		if (frame->f_frame <= frame)
 			break;
 		frame = frame->f_frame;
 	}
@@ -479,7 +497,7 @@ dtrace_getstackdepth(int aframes)
 }
 
 ulong_t
-dtrace_getreg(struct trapframe *rp, uint_t reg)
+dtrace_getreg(struct trapframe *frame, uint_t reg)
 {
 	struct pcb *pcb;
 	int regmap[] = {  /* Order is dependent on reg.d */
@@ -524,41 +542,41 @@ dtrace_getreg(struct trapframe *rp, uint_t reg)
 		}
 		return (pcb->pcb_gs);
 	case REG_FS:
-		return (rp->tf_fs);
+		return (frame->tf_fs);
 	case REG_ES:
-		return (rp->tf_es);
+		return (frame->tf_es);
 	case REG_DS:
-		return (rp->tf_ds);
+		return (frame->tf_ds);
 	case REG_RDI:
-		return (rp->tf_edi);
+		return (frame->tf_edi);
 	case REG_RSI:
-		return (rp->tf_esi);
+		return (frame->tf_esi);
 	case REG_RBP:
-		return (rp->tf_ebp);
+		return (frame->tf_ebp);
 	case REG_RSP:
-		return (rp->tf_isp);
+		return (frame->tf_isp);
 	case REG_RBX:
-		return (rp->tf_ebx);
+		return (frame->tf_ebx);
 	case REG_RCX:
-		return (rp->tf_ecx);
+		return (frame->tf_ecx);
 	case REG_RAX:
-		return (rp->tf_eax);
+		return (frame->tf_eax);
 	case REG_TRAPNO:
-		return (rp->tf_trapno);
+		return (frame->tf_trapno);
 	case REG_ERR:
-		return (rp->tf_err);
+		return (frame->tf_err);
 	case REG_RIP:
-		return (rp->tf_eip);
+		return (frame->tf_eip);
 	case REG_CS:
-		return (rp->tf_cs);
+		return (frame->tf_cs);
 	case REG_RFL:
-		return (rp->tf_eflags);
+		return (frame->tf_eflags);
 #if 0
 	case REG_RSP:
-		return (rp->tf_esp);
+		return (frame->tf_esp);
 #endif
 	case REG_SS:
-		return (rp->tf_ss);
+		return (frame->tf_ss);
 	default:
 		DTRACE_CPUFLAG_SET(CPU_DTRACE_ILLOP);
 		return (0);

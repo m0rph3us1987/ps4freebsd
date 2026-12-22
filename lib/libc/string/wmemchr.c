@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c)1999 Citrus Project,
  * All rights reserved.
  *
@@ -32,12 +34,10 @@
 __RCSID("$NetBSD: wmemchr.c,v 1.1 2000/12/23 23:14:37 itojun Exp $");
 #endif /* LIBC_SCCS and not lint */
 #endif
-__FBSDID("$FreeBSD$");
-
 #include <wchar.h>
 
 wchar_t	*
-wmemchr(const wchar_t *s, wchar_t c, size_t n)
+(wmemchr)(const wchar_t *s, wchar_t c, size_t n)
 {
 	size_t i;
 

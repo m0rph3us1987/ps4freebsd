@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1997 Robert Nordier
  * All rights reserved.
  *
@@ -24,11 +26,6 @@
  * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-
-#ifndef lint
-static const char rcsid[] =
-  "$FreeBSD$";
-#endif /* not lint */
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -84,7 +81,7 @@ static const char *stripath(const char *path);
 static int distfile(const char *path);
 static int disttype(const char *name);
 static int fail(const char *path, const char *msg);
-static void usage(void);
+static void usage(void) __dead2;
 
 int
 main(int argc, char *argv[])
@@ -149,7 +146,7 @@ main(int argc, char *argv[])
 	    arg[0] = *argv;
 	    if ((ftsp = fts_open(arg, FTS_LOGICAL, NULL)) == NULL)
 		err(2, "fts_open");
-	    while ((f = fts_read(ftsp)) != NULL)
+	    while (errno = 0, (f = fts_read(ftsp)) != NULL)
 		switch (f->fts_info) {
 		case FTS_DC:
 		    rval = fail(f->fts_path, "Directory causes a cycle");

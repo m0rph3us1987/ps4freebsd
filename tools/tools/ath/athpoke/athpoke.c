@@ -25,8 +25,6 @@
  * IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGES.
- *
- * $FreeBSD$
  */
 #include "diag.h"
 
@@ -91,7 +89,7 @@ main(int argc, char *argv[])
 	atd.ad_out_data = (caddr_t) &state.revs;
 	atd.ad_out_size = sizeof(state.revs);
 	if (ioctl(s, SIOCGATHDIAG, &atd) < 0)
-		err(1, atd.ad_name);
+		err(1, "%s", atd.ad_name);
 
 	argc -= optind;
 	argv += optind;
@@ -123,7 +121,7 @@ static uint32_t
 regread(int s, struct ath_diag *atd, uint32_t r)
 {
 	HAL_REGRANGE ra;
-	uint32_t v[2];
+	uint32_t v[3];
 
 	ra.start = r;
 	ra.end = 0;
@@ -134,8 +132,8 @@ regread(int s, struct ath_diag *atd, uint32_t r)
 	atd->ad_out_size = sizeof(v);
 	atd->ad_id = HAL_DIAG_REGS | ATH_DIAG_IN | ATH_DIAG_DYN;
 	if (ioctl(s, SIOCGATHDIAG, atd) < 0)
-		err(1, atd->ad_name);
-	return v[1];
+		err(1, "%s", atd->ad_name);
+	return v[2];
 }
 
 static void
@@ -149,7 +147,7 @@ regwrite(int s, struct ath_diag *atd, uint32_t r, uint32_t v)
 	atd->ad_in_size = sizeof(rw);
 	atd->ad_id = HAL_DIAG_SETREGS | ATH_DIAG_IN;
 	if (ioctl(s, SIOCGATHDIAG, atd) < 0)
-		err(1, atd->ad_name);
+		err(1, "%s", atd->ad_name);
 }
 
 static int

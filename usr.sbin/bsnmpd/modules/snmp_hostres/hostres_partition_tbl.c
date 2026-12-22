@@ -25,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*
@@ -50,11 +48,7 @@
 #include "hostres_oid.h"
 #include "hostres_tree.h"
 
-#ifdef PC98
-#define	HR_FREEBSD_PART_TYPE	0xc494
-#else
 #define	HR_FREEBSD_PART_TYPE	165
-#endif
 
 /* Maximum length for label and id including \0 */
 #define	PART_STR_MLEN	(128 + 1)
@@ -177,7 +171,7 @@ partition_entry_create(int32_t ds_index, const char *chunk_name)
 
 		if (next_partition_index > INT_MAX) {
 			/* Unrecoverable error - die clean and quicly*/
-		        syslog(LOG_ERR, "%s: hrPartitionTable index wrap",
+			syslog(LOG_ERR, "%s: hrPartitionTable index wrap",
 			    __func__);
 			errx(EX_SOFTWARE, "hrPartitionTable index wrap");
 		}
@@ -316,7 +310,7 @@ handle_chunk(int32_t ds_index, const char *chunk_name, off_t chunk_size)
 
 	assert(chunk_name != NULL);
 	assert(chunk_name[0] != '\0');
-	if (chunk_name == NULL || chunk_name == '\0')
+	if (chunk_name == NULL || chunk_name[0] == '\0')
 		return;
 
 	HRDBG("ANALYZE chunk %s", chunk_name);
@@ -488,7 +482,7 @@ partition_tbl_handle_disk(int32_t ds_index, const char *disk_dev_name)
 
 	/*
 	 * Get the "SUN" GEOM class.
-	 * Here we'll find all the info needed about the BSD slices.
+	 * Here we'll find all the info needed about the SUN slices.
 	 */
 	if ((classp = find_class(&mesh, "SUN")) != NULL) {
 		get_bsd_sun(classp, ds_index, disk_dev_name);

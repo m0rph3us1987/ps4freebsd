@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Nathan Whitehorn
  * All rights reserved
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _MACHINE_DBDMA_H_
@@ -146,5 +146,8 @@ void dbdma_insert_nop(dbdma_channel_t *chan, int slot);
 void dbdma_insert_branch(dbdma_channel_t *chan, int slot, int to_slot);
 
 void dbdma_sync_commands(dbdma_channel_t *chan, bus_dmasync_op_t op);
+
+void dbdma_save_state(dbdma_channel_t *chan);
+void dbdma_restore_state(dbdma_channel_t *chan);
 
 #endif /* _MACHINE_DBDMA_H_ */

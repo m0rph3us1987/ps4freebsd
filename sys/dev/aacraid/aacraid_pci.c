@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Michael Smith
  * Copyright (c) 2001 Scott Long
  * Copyright (c) 2000 BSDi
@@ -29,8 +31,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * PCI bus interface and resource allocation.
  */
@@ -72,7 +72,7 @@ static device_method_t aacraid_methods[] = {
 
 	DEVMETHOD(bus_print_child,	bus_generic_print_child),
 	DEVMETHOD(bus_driver_added,	bus_generic_driver_added),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t aacraid_pci_driver = {
@@ -80,11 +80,6 @@ static driver_t aacraid_pci_driver = {
 	aacraid_methods,
 	sizeof(struct aac_softc)
 };
-
-static devclass_t	aacraid_devclass;
-
-DRIVER_MODULE(aacraid, pci, aacraid_pci_driver, aacraid_devclass, 0, 0);
-MODULE_DEPEND(aacraid, pci, 1, 1, 1);
 
 struct aac_ident
 {
@@ -102,21 +97,23 @@ struct aac_ident
 	 "Adaptec RAID Controller"},
 	{0x9005, 0x028d, 0, 0, AAC_HWIF_SRCV, 0,
 	 "Adaptec RAID Controller"},
-	{0x9005, 0x028f, 0, 0, AAC_HWIF_SRCV, 0,
-	 "Adaptec RAID Controller"},
 	{0, 0, 0, 0, 0, 0, 0}
 };
+
+DRIVER_MODULE(aacraid, pci, aacraid_pci_driver, 0, 0);
+MODULE_PNP_INFO("U16:vendor;U16:device", pci, aacraid,
+    aacraid_family_identifiers,
+    nitems(aacraid_family_identifiers) - 1);
+MODULE_DEPEND(aacraid, pci, 1, 1, 1);
 
 static struct aac_ident *
 aac_find_ident(device_t dev)
 {
 	struct aac_ident *m;
-	u_int16_t vendid, devid, sub_vendid, sub_devid;
+	u_int16_t vendid, devid;
 
 	vendid = pci_get_vendor(dev);
 	devid = pci_get_device(dev);
-	sub_vendid = pci_get_subvendor(dev);
-	sub_devid = pci_get_subdevice(dev);
 
 	for (m = aacraid_family_identifiers; m->vendor != 0; m++) {
 		if ((m->vendor == vendid) && (m->device == devid))

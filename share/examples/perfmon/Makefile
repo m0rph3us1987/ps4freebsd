@@ -1,7 +1,7 @@
-# $FreeBSD$
-
+PACKAGE=examples
+FILESDIR=${SHAREDIR}/examples/${PROG}
 PROG=	perfmon
-NO_MAN=
+MAN=
 
 install:
 

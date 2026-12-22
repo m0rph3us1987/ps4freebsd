@@ -1,4 +1,3 @@
-# $FreeBSD: stable/9/lib/libz/Versions.def 205486 2010-03-22 22:12:27Z delphij $
 
 ZLIB_1.2.4.0 {
 };
@@ -9,9 +8,21 @@ ZLIB_1.2.7.0 {
 ZLIB_1.2.7.1 {
 } ZLIB_1.2.7.0;
 
+ZLIB_1.2.9 {
+} ZLIB_1.2.7.1;
+
+ZLIB_1.2.12 {
+} ZLIB_1.2.9;
+
+ZLIB_1.3.1.2 {
+} ZLIB_1.2.12;
+
+ZLIB_1.3.2 {
+} ZLIB_1.3.1.2;
+
 FBSD_1.2 {
 } ZLIB_1.2.4.0;
 
-ZLIBprivate_1.0 {
-} ZLIB_1.2.4.0;
+FBSD_1.6 {
+} FBSD_1.2;
 

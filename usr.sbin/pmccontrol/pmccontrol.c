@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2003,2004 Joseph Koshy
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * SUCH DAMAGE.
  *
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/queue.h>
@@ -66,7 +65,7 @@ __FBSDID("$FreeBSD$");
 
 #define	PMCC_PROGRAM_NAME	"pmccontrol"
 
-STAILQ_HEAD(pmcc_op_list, pmcc_op) head = STAILQ_HEAD_INITIALIZER(head);
+static STAILQ_HEAD(pmcc_op_list, pmcc_op) head = STAILQ_HEAD_INITIALIZER(head);
 
 struct pmcc_op {
 	char	op_cpu;
@@ -94,24 +93,15 @@ static char usage_message[] =
 	"       " PMCC_PROGRAM_NAME " [-e pmc | -d pmc | -c cpu] ...";
 
 #if DEBUG
-FILE *debug_stream = NULL;
+static FILE *debug_stream = NULL;
 #endif
 
 #if DEBUG
 #define DEBUG_MSG(...)					                \
-	(void) fprintf(debug_stream, "[pmccontrol] " __VA_ARGS__);
+	(void) fprintf(debug_stream, "[pmccontrol] " __VA_ARGS__)
 #else
 #define DEBUG_MSG(m)		/*  */
 #endif /* !DEBUG */
-
-int pmc_syscall = -1;
-
-#define PMC_CALL(cmd, params)						\
-if ((error = syscall(pmc_syscall, PMC_OP_##cmd, (params))) != 0)	\
-{									\
-	DEBUG_MSG("ERROR: syscall [" #cmd "]");				\
-	exit(EX_OSERR);							\
-}
 
 #if DEBUG
 /* log debug messages to a separate file */
@@ -150,16 +140,14 @@ pmcc_do_enable_disable(struct pmcc_op_list *op_list)
 			err(EX_OSERR,
 			    "Unable to determine the number of PMCs in CPU %d",
 			    c);
-		npmc = t > npmc ? t : npmc;
+		npmc = MAX(t, npmc);
 	}
 
 	if (npmc == 0)
 		errx(EX_CONFIG, "No PMCs found");
 
-	if ((map = malloc(npmc * ncpu)) == NULL)
+	if ((map = calloc(npmc, ncpu)) == NULL)
 		err(EX_SOFTWARE, "Out of memory");
-
-	(void) memset(map, PMCC_OP_IGNORE, npmc*ncpu);
 
 	error = 0;
 	STAILQ_FOREACH(np, op_list, op_next) {
@@ -250,11 +238,6 @@ pmcc_do_list_state(void)
 	ncpu = pc->pm_ncpu;
 
 	for (c = cpu = 0; cpu < ncpu; cpu++) {
-#if	defined(__i386__) || defined(__amd64__)
-		if (pc->pm_cputype == PMC_CPU_INTEL_PIV &&
-		    CPU_ISSET(cpu, &logical_cpus_mask))
-			continue; /* skip P4-style 'logical' cpus */
-#endif
 		if (pmc_pmcinfo(cpu, &pi) < 0) {
 			if (errno == ENXIO)
 				continue;
@@ -299,6 +282,13 @@ pmcc_do_list_events(void)
 	const char **eventnamelist;
 	const struct pmc_cpuinfo *ci;
 
+	/* First, try pmu events. */
+	if (pmc_pmu_enabled()) {
+		pmc_pmu_print_counters(NULL);
+		return (0);
+	}
+
+	/* Otherwise, use the legacy pmc(3) interfaces. */
 	if (pmc_cpuinfo(&ci) != 0)
 		err(EX_OSERR, "Unable to determine CPU information");
 

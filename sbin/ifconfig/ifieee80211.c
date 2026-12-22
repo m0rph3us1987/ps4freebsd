@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2001 The Aerospace Corporation.  All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 /*-
@@ -70,11 +70,13 @@
 #include <net/if_media.h>
 #include <net/route.h>
 
+#define WANT_NET80211	1
 #include <net80211/ieee80211_ioctl.h>
 #include <net80211/ieee80211_freebsd.h>
 #include <net80211/ieee80211_superg.h>
 #include <net80211/ieee80211_tdma.h>
 #include <net80211/ieee80211_mesh.h>
+#include <net80211/ieee80211_wps.h>
 
 #include <assert.h>
 #include <ctype.h>
@@ -88,9 +90,13 @@
 #include <unistd.h>
 #include <stdarg.h>
 #include <stddef.h>		/* NB: for offsetof */
+#include <locale.h>
+#include <langinfo.h>
 
 #include "ifconfig.h"
-#include "regdomain.h"
+
+#include <lib80211/lib80211_regdomain.h>
+#include <lib80211/lib80211_ioctl.h>
 
 #ifndef IEEE80211_FIXED_RATE_NONE
 #define	IEEE80211_FIXED_RATE_NONE	0xff
@@ -117,6 +123,28 @@
 #define	IEEE80211_NODE_ASSOCID	0x020000	/* xmit requires associd */
 #define	IEEE80211_NODE_AMSDU_RX	0x040000	/* AMSDU rx enabled */
 #define	IEEE80211_NODE_AMSDU_TX	0x080000	/* AMSDU tx enabled */
+#define	IEEE80211_NODE_VHT	0x100000	/* VHT enabled */
+#define	IEEE80211_NODE_LDPC	0x200000	/* LDPC enabled */
+#define	IEEE80211_NODE_UAPSD	0x400000	/* UAPSD enabled */
+#endif
+
+/* XXX should also figure out where to put these for k/u-space sharing. */
+#ifndef IEEE80211_FVHT_VHT
+#define	IEEE80211_FVHT_VHT	0x000000001	/* CONF: VHT supported */
+#define	IEEE80211_FVHT_USEVHT40	0x000000002	/* CONF: Use VHT40 */
+#define	IEEE80211_FVHT_USEVHT80	0x000000004	/* CONF: Use VHT80 */
+#define	IEEE80211_FVHT_USEVHT80P80 0x000000008	/* CONF: Use VHT 80+80 */
+#define	IEEE80211_FVHT_USEVHT160 0x000000010	/* CONF: Use VHT160 */
+#define	IEEE80211_FVHT_STBC_TX  0x00000020	/* CONF: STBC tx enabled */
+#define	IEEE80211_FVHT_STBC_RX  0x00000040	/* CONF: STBC rx enabled */
+#endif
+
+/* Helper macros unified. */
+#ifndef	_IEEE80211_MASKSHIFT
+#define	_IEEE80211_MASKSHIFT(_v, _f)	(((_v) & _f) >> _f##_S)
+#endif
+#ifndef	_IEEE80211_SHIFTMASK
+#define	_IEEE80211_SHIFTMASK(_v, _f)	(((_v) << _f##_S) & _f)
 #endif
 
 #define	MAXCHAN	1536		/* max 1.5K channels */
@@ -141,20 +169,22 @@ static const char *modename[IEEE80211_MODE_MAX] = {
 	[IEEE80211_MODE_11NA]	  = "11na",
 	[IEEE80211_MODE_11NG]	  = "11ng",
 	[IEEE80211_MODE_HALF]	  = "half",
-	[IEEE80211_MODE_QUARTER]  = "quarter"
+	[IEEE80211_MODE_QUARTER]  = "quarter",
+	[IEEE80211_MODE_VHT_2GHZ] = "11acg",
+	[IEEE80211_MODE_VHT_5GHZ] = "11ac",
 };
 
-static void set80211(int s, int type, int val, int len, void *data);
-static int get80211(int s, int type, void *data, int len);
-static int get80211len(int s, int type, void *data, int len, int *plen);
-static int get80211val(int s, int type, int *val);
+static void set80211(if_ctx *ctx, int type, int val, int len, void *data);
+static int get80211(if_ctx *ctx, int type, void *data, int len);
+static int get80211len(if_ctx *ctx, int type, void *data, int len, int *plen);
+static int get80211val(if_ctx *ctx, int type, int *val);
 static const char *get_string(const char *val, const char *sep,
     u_int8_t *buf, int *lenp);
 static void print_string(const u_int8_t *buf, int len);
 static void print_regdomain(const struct ieee80211_regdomain *, int);
-static void print_channels(int, const struct ieee80211req_chaninfo *,
+static void print_channels(if_ctx *, const struct ieee80211req_chaninfo *,
     int allchans, int verbose);
-static void regdomain_makechannels(struct ieee80211_regdomain_req *,
+static void regdomain_makechannels(if_ctx *, struct ieee80211_regdomain_req *,
     const struct ieee80211_devcaps_req *);
 static const char *mesh_linkstate_string(uint8_t state);
 
@@ -167,18 +197,34 @@ static struct ieee80211_txparams_req txparams;
 static int gottxparams = 0;
 static struct ieee80211_channel curchan;
 static int gotcurchan = 0;
-static struct ifmediareq *ifmr;
+static struct ifmediareq *global_ifmr;
+
+/* HT */
 static int htconf = 0;
-static	int gothtconf = 0;
+static int gothtconf = 0;
 
 static void
-gethtconf(int s)
+gethtconf(if_ctx *ctx)
 {
 	if (gothtconf)
 		return;
-	if (get80211val(s, IEEE80211_IOC_HTCONF, &htconf) < 0)
+	if (get80211val(ctx, IEEE80211_IOC_HTCONF, &htconf) < 0)
 		warn("unable to get HT configuration information");
 	gothtconf = 1;
+}
+
+/* VHT */
+static int vhtconf = 0;
+static int gotvhtconf = 0;
+
+static void
+getvhtconf(if_ctx *ctx)
+{
+	if (gotvhtconf)
+		return;
+	if (get80211val(ctx, IEEE80211_IOC_VHTCONF, &vhtconf) < 0)
+		warn("unable to get VHT configuration information");
+	gotvhtconf = 1;
 }
 
 /*
@@ -186,18 +232,19 @@ gethtconf(int s)
  * to handle mapping between frequency and IEEE channel number.
  */
 static void
-getchaninfo(int s)
+getchaninfo(if_ctx *ctx)
 {
 	if (chaninfo != NULL)
 		return;
 	chaninfo = malloc(IEEE80211_CHANINFO_SIZE(MAXCHAN));
 	if (chaninfo == NULL)
 		errx(1, "no space for channel list");
-	if (get80211(s, IEEE80211_IOC_CHANINFO, chaninfo,
+	if (get80211(ctx, IEEE80211_IOC_CHANINFO, chaninfo,
 	    IEEE80211_CHANINFO_SIZE(MAXCHAN)) < 0)
 		err(1, "unable to get channel information");
-	ifmr = ifmedia_getstate(s);
-	gethtconf(s);
+	global_ifmr = ifmedia_getstate(ctx);
+	gethtconf(ctx);
+	getvhtconf(ctx);
 }
 
 static struct regdata *
@@ -220,7 +267,7 @@ getregdata(void)
  * 11b > 11g.
  */
 static int
-canpromote(int i, int from, int to)
+canpromote(unsigned int i, uint32_t from, uint32_t to)
 {
 	const struct ieee80211_channel *fc = &chaninfo->ic_chans[i];
 	u_int j;
@@ -253,8 +300,11 @@ canpromote(int i, int from, int to)
  * channe list (e.g. mode 11a); we want to honor that to avoid
  * confusing behaviour.
  */
+/*
+ * XXX VHT
+ */
 static int
-promote(int i)
+promote(unsigned int i)
 {
 	/*
 	 * Query the current mode of the interface in case it's
@@ -270,7 +320,7 @@ promote(int i)
 	 *     the socket descriptor down to here so we can make
 	 *     the ifmedia_getstate call ourselves.
 	 */
-	int chanmode = ifmr != NULL ? IFM_MODE(ifmr->ifm_current) : IFM_AUTO;
+	int chanmode = global_ifmr != NULL ? IFM_MODE(global_ifmr->ifm_current) : IFM_AUTO;
 
 	/* when ambiguous promote to ``best'' */
 	/* NB: we abitrarily pick HT40+ over HT40- */
@@ -300,7 +350,7 @@ promote(int i)
 }
 
 static void
-mapfreq(struct ieee80211_channel *chan, int freq, int flags)
+mapfreq(struct ieee80211_channel *chan, uint16_t freq, unsigned int flags)
 {
 	u_int i;
 
@@ -320,7 +370,7 @@ mapfreq(struct ieee80211_channel *chan, int freq, int flags)
 }
 
 static void
-mapchan(struct ieee80211_channel *chan, int ieee, int flags)
+mapchan(struct ieee80211_channel *chan, uint8_t ieee, unsigned int flags)
 {
 	u_int i;
 
@@ -340,16 +390,16 @@ mapchan(struct ieee80211_channel *chan, int ieee, int flags)
 }
 
 static const struct ieee80211_channel *
-getcurchan(int s)
+getcurchan(if_ctx *ctx)
 {
 	if (gotcurchan)
 		return &curchan;
-	if (get80211(s, IEEE80211_IOC_CURCHAN, &curchan, sizeof(curchan)) < 0) {
+	if (get80211(ctx, IEEE80211_IOC_CURCHAN, &curchan, sizeof(curchan)) < 0) {
 		int val;
 		/* fall back to legacy ioctl */
-		if (get80211val(s, IEEE80211_IOC_CHANNEL, &val) < 0)
+		if (get80211val(ctx, IEEE80211_IOC_CHANNEL, &val) < 0)
 			err(-1, "cannot figure out current channel");
-		getchaninfo(s);
+		getchaninfo(ctx);
 		mapchan(&curchan, val, 0);
 	}
 	gotcurchan = 1;
@@ -359,6 +409,10 @@ getcurchan(int s)
 static enum ieee80211_phymode
 chan2mode(const struct ieee80211_channel *c)
 {
+	if (IEEE80211_IS_CHAN_VHTA(c))
+		return IEEE80211_MODE_VHT_5GHZ;
+	if (IEEE80211_IS_CHAN_VHTG(c))
+		return IEEE80211_MODE_VHT_2GHZ;
 	if (IEEE80211_IS_CHAN_HTA(c))
 		return IEEE80211_MODE_11NA;
 	if (IEEE80211_IS_CHAN_HTG(c))
@@ -385,62 +439,62 @@ chan2mode(const struct ieee80211_channel *c)
 }
 
 static void
-getroam(int s)
+getroam(if_ctx *ctx)
 {
 	if (gotroam)
 		return;
-	if (get80211(s, IEEE80211_IOC_ROAM,
+	if (get80211(ctx, IEEE80211_IOC_ROAM,
 	    &roamparams, sizeof(roamparams)) < 0)
 		err(1, "unable to get roaming parameters");
 	gotroam = 1;
 }
 
 static void
-setroam_cb(int s, void *arg)
+setroam_cb(if_ctx *ctx, void *arg)
 {
 	struct ieee80211_roamparams_req *roam = arg;
-	set80211(s, IEEE80211_IOC_ROAM, 0, sizeof(*roam), roam);
+	set80211(ctx, IEEE80211_IOC_ROAM, 0, sizeof(*roam), roam);
 }
 
 static void
-gettxparams(int s)
+gettxparams(if_ctx *ctx)
 {
 	if (gottxparams)
 		return;
-	if (get80211(s, IEEE80211_IOC_TXPARAMS,
+	if (get80211(ctx, IEEE80211_IOC_TXPARAMS,
 	    &txparams, sizeof(txparams)) < 0)
 		err(1, "unable to get transmit parameters");
 	gottxparams = 1;
 }
 
 static void
-settxparams_cb(int s, void *arg)
+settxparams_cb(if_ctx *ctx, void *arg)
 {
 	struct ieee80211_txparams_req *txp = arg;
-	set80211(s, IEEE80211_IOC_TXPARAMS, 0, sizeof(*txp), txp);
+	set80211(ctx, IEEE80211_IOC_TXPARAMS, 0, sizeof(*txp), txp);
 }
 
 static void
-getregdomain(int s)
+getregdomain(if_ctx *ctx)
 {
 	if (gotregdomain)
 		return;
-	if (get80211(s, IEEE80211_IOC_REGDOMAIN,
+	if (get80211(ctx, IEEE80211_IOC_REGDOMAIN,
 	    &regdomain, sizeof(regdomain)) < 0)
 		err(1, "unable to get regulatory domain info");
 	gotregdomain = 1;
 }
 
 static void
-getdevcaps(int s, struct ieee80211_devcaps_req *dc)
+getdevcaps(if_ctx *ctx, struct ieee80211_devcaps_req *dc)
 {
-	if (get80211(s, IEEE80211_IOC_DEVCAPS, dc,
+	if (get80211(ctx, IEEE80211_IOC_DEVCAPS, dc,
 	    IEEE80211_DEVCAPS_SPACE(dc)) < 0)
 		err(1, "unable to get device capabilities");
 }
 
 static void
-setregdomain_cb(int s, void *arg)
+setregdomain_cb(if_ctx *ctx, void *arg)
 {
 	struct ieee80211_regdomain_req *req;
 	struct ieee80211_regdomain *rd = arg;
@@ -494,23 +548,26 @@ setregdomain_cb(int s, void *arg)
 	if (dc == NULL)
 		errx(1, "no space for device capabilities");
 	dc->dc_chaninfo.ic_nchans = MAXCHAN;
-	getdevcaps(s, dc);
+	getdevcaps(ctx, dc);
 #if 0
 	if (verbose) {
 		printf("drivercaps: 0x%x\n", dc->dc_drivercaps);
 		printf("cryptocaps: 0x%x\n", dc->dc_cryptocaps);
 		printf("htcaps    : 0x%x\n", dc->dc_htcaps);
+		printf("vhtcaps   : 0x%x\n", dc->dc_vhtcaps);
+#if 0
 		memcpy(chaninfo, &dc->dc_chaninfo,
 		    IEEE80211_CHANINFO_SPACE(&dc->dc_chaninfo));
 		print_channels(s, &dc->dc_chaninfo, 1/*allchans*/, 1/*verbose*/);
+#endif
 	}
 #endif
 	req = malloc(IEEE80211_REGDOMAIN_SIZE(dc->dc_chaninfo.ic_nchans));
 	if (req == NULL)
 		errx(1, "no space for regdomain request");
 	req->rd = *rd;
-	regdomain_makechannels(req, dc);
-	if (verbose) {
+	regdomain_makechannels(ctx, req, dc);
+	if (ctx->args->verbose) {
 		LINE_INIT(':');
 		print_regdomain(rd, 1/*verbose*/);
 		LINE_BREAK();
@@ -522,11 +579,11 @@ setregdomain_cb(int s, void *arg)
 			errx(1, "no space for channel list");
 		memcpy(chaninfo, &req->chaninfo,
 		    IEEE80211_CHANINFO_SPACE(&req->chaninfo));
-		print_channels(s, &req->chaninfo, 1/*allchans*/, 1/*verbose*/);
+		print_channels(ctx, &req->chaninfo, 1/*allchans*/, 1/*verbose*/);
 	}
 	if (req->chaninfo.ic_nchans == 0)
 		errx(1, "no channels calculated");
-	set80211(s, IEEE80211_IOC_REGDOMAIN, 0,
+	set80211(ctx, IEEE80211_IOC_REGDOMAIN, 0,
 	    IEEE80211_REGDOMAIN_SPACE(req), req);
 	free(req);
 	free(dc);
@@ -548,7 +605,7 @@ isanyarg(const char *arg)
 }
 
 static void
-set80211ssid(const char *val, int d, int s, const struct afswtch *rafp)
+set80211ssid(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int		ssid;
 	int		len;
@@ -566,11 +623,11 @@ set80211ssid(const char *val, int d, int s, const struct afswtch *rafp)
 	if (get_string(val, NULL, data, &len) == NULL)
 		exit(1);
 
-	set80211(s, IEEE80211_IOC_SSID, ssid, len, data);
+	set80211(ctx, IEEE80211_IOC_SSID, ssid, len, data);
 }
 
 static void
-set80211meshid(const char *val, int d, int s, const struct afswtch *rafp)
+set80211meshid(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int		len;
 	u_int8_t	data[IEEE80211_NWID_LEN];
@@ -580,11 +637,11 @@ set80211meshid(const char *val, int d, int s, const struct afswtch *rafp)
 	if (get_string(val, NULL, data, &len) == NULL)
 		exit(1);
 
-	set80211(s, IEEE80211_IOC_MESH_ID, 0, len, data);
+	set80211(ctx, IEEE80211_IOC_MESH_ID, 0, len, data);
 }	
 
 static void
-set80211stationname(const char *val, int d, int s, const struct afswtch *rafp)
+set80211stationname(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int			len;
 	u_int8_t		data[33];
@@ -593,7 +650,7 @@ set80211stationname(const char *val, int d, int s, const struct afswtch *rafp)
 	len = sizeof(data);
 	get_string(val, NULL, data, &len);
 
-	set80211(s, IEEE80211_IOC_STATIONNAME, 0, len, data);
+	set80211(ctx, IEEE80211_IOC_STATIONNAME, 0, len, data);
 }
 
 /*
@@ -608,12 +665,13 @@ set80211stationname(const char *val, int d, int s, const struct afswtch *rafp)
  * The result is not validated here; it's assumed to be
  * checked against the channel table fetched from the kernel.
  */ 
-static int
+static unsigned int
 getchannelflags(const char *val, int freq)
 {
 #define	_CHAN_HT	0x80000000
 	const char *cp;
 	int flags;
+	int is_vht = 0;
 
 	flags = 0;
 
@@ -634,6 +692,9 @@ getchannelflags(const char *val, int freq)
 			case 'g':		/* 802.11g */
 				flags |= IEEE80211_CHAN_G;
 				break;
+			case 'v':		/* vht: 802.11ac */
+				is_vht = 1;
+				/* Fallthrough */
 			case 'h':		/* ht = 802.11n */
 			case 'n':		/* 802.11n */
 				flags |= _CHAN_HT;	/* NB: private */
@@ -672,6 +733,15 @@ getchannelflags(const char *val, int freq)
 			flags |= IEEE80211_CHAN_HT20;
 			break;
 		case 40:
+		case 80:
+		case 160:
+			/* Handle the 80/160 VHT flag */
+			if (cw == 80)
+				flags |= IEEE80211_CHAN_VHT80;
+			else if (cw == 160)
+				flags |= IEEE80211_CHAN_VHT160;
+
+			/* Fallthrough */
 			if (ep != NULL && *ep == '+')
 				flags |= IEEE80211_CHAN_HT40U;
 			else if (ep != NULL && *ep == '-')
@@ -681,6 +751,7 @@ getchannelflags(const char *val, int freq)
 			errx(-1, "%s: Invalid channel width\n", val);
 		}
 	}
+
 	/*
 	 * Cleanup specifications.
 	 */ 
@@ -693,6 +764,7 @@ getchannelflags(const char *val, int freq)
 		 * are also usable for legacy operation; e.g. freq:n/40.
 		 */
 		flags &= ~IEEE80211_CHAN_HT;
+		flags &= ~IEEE80211_CHAN_VHT;
 	} else {
 		/*
 		 * Remove private indicator that this is an HT channel
@@ -712,15 +784,34 @@ getchannelflags(const char *val, int freq)
 				mapchan(&chan, freq, 0);
 			flags |= (chan.ic_flags & IEEE80211_CHAN_HT);
 		}
+
+		/*
+		 * If VHT is enabled, then also set the VHT flag and the
+		 * relevant channel up/down.
+		 */
+		if (is_vht && (flags & IEEE80211_CHAN_HT)) {
+			/*
+			 * XXX yes, maybe we should just have VHT, and reuse
+			 * HT20/HT40U/HT40D
+			 */
+			if (flags & IEEE80211_CHAN_VHT80)
+				;
+			else if (flags & IEEE80211_CHAN_HT20)
+				flags |= IEEE80211_CHAN_VHT20;
+			else if (flags & IEEE80211_CHAN_HT40U)
+				flags |= IEEE80211_CHAN_VHT40U;
+			else if (flags & IEEE80211_CHAN_HT40D)
+				flags |= IEEE80211_CHAN_VHT40D;
+		}
 	}
 	return flags;
 #undef _CHAN_HT
 }
 
 static void
-getchannel(int s, struct ieee80211_channel *chan, const char *val)
+getchannel(if_ctx *ctx, struct ieee80211_channel *chan, const char *val)
 {
-	int v, flags;
+	unsigned int v, flags;
 	char *eptr;
 
 	memset(chan, 0, sizeof(*chan));
@@ -728,7 +819,7 @@ getchannel(int s, struct ieee80211_channel *chan, const char *val)
 		chan->ic_freq = IEEE80211_CHAN_ANY;
 		return;
 	}
-	getchaninfo(s);
+	getchaninfo(ctx);
 	errno = 0;
 	v = strtol(val, &eptr, 10);
 	if (val[0] == '\0' || val == eptr || errno == ERANGE ||
@@ -745,27 +836,27 @@ getchannel(int s, struct ieee80211_channel *chan, const char *val)
 }
 
 static void
-set80211channel(const char *val, int d, int s, const struct afswtch *rafp)
+set80211channel(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	struct ieee80211_channel chan;
 
-	getchannel(s, &chan, val);
-	set80211(s, IEEE80211_IOC_CURCHAN, 0, sizeof(chan), &chan);
+	getchannel(ctx, &chan, val);
+	set80211(ctx, IEEE80211_IOC_CURCHAN, 0, sizeof(chan), &chan);
 }
 
 static void
-set80211chanswitch(const char *val, int d, int s, const struct afswtch *rafp)
+set80211chanswitch(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	struct ieee80211_chanswitch_req csr;
 
-	getchannel(s, &csr.csa_chan, val);
+	getchannel(ctx, &csr.csa_chan, val);
 	csr.csa_mode = 1;
 	csr.csa_count = 5;
-	set80211(s, IEEE80211_IOC_CHANSWITCH, 0, sizeof(csr), &csr);
+	set80211(ctx, IEEE80211_IOC_CHANSWITCH, 0, sizeof(csr), &csr);
 }
 
 static void
-set80211authmode(const char *val, int d, int s, const struct afswtch *rafp)
+set80211authmode(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int	mode;
 
@@ -783,11 +874,11 @@ set80211authmode(const char *val, int d, int s, const struct afswtch *rafp)
 		errx(1, "unknown authmode");
 	}
 
-	set80211(s, IEEE80211_IOC_AUTHMODE, mode, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_AUTHMODE, mode, 0, NULL);
 }
 
 static void
-set80211powersavemode(const char *val, int d, int s, const struct afswtch *rafp)
+set80211powersavemode(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int	mode;
 
@@ -805,28 +896,28 @@ set80211powersavemode(const char *val, int d, int s, const struct afswtch *rafp)
 		errx(1, "unknown powersavemode");
 	}
 
-	set80211(s, IEEE80211_IOC_POWERSAVE, mode, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_POWERSAVE, mode, 0, NULL);
 }
 
 static void
-set80211powersave(const char *val, int d, int s, const struct afswtch *rafp)
+set80211powersave(if_ctx *ctx, const char *val __unused, int d)
 {
 	if (d == 0)
-		set80211(s, IEEE80211_IOC_POWERSAVE, IEEE80211_POWERSAVE_OFF,
+		set80211(ctx, IEEE80211_IOC_POWERSAVE, IEEE80211_POWERSAVE_OFF,
 		    0, NULL);
 	else
-		set80211(s, IEEE80211_IOC_POWERSAVE, IEEE80211_POWERSAVE_ON,
+		set80211(ctx, IEEE80211_IOC_POWERSAVE, IEEE80211_POWERSAVE_ON,
 		    0, NULL);
 }
 
 static void
-set80211powersavesleep(const char *val, int d, int s, const struct afswtch *rafp)
+set80211powersavesleep(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_POWERSAVESLEEP, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_POWERSAVESLEEP, atoi(val), 0, NULL);
 }
 
 static void
-set80211wepmode(const char *val, int d, int s, const struct afswtch *rafp)
+set80211wepmode(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int	mode;
 
@@ -840,13 +931,13 @@ set80211wepmode(const char *val, int d, int s, const struct afswtch *rafp)
 		errx(1, "unknown wep mode");
 	}
 
-	set80211(s, IEEE80211_IOC_WEP, mode, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_WEP, mode, 0, NULL);
 }
 
 static void
-set80211wep(const char *val, int d, int s, const struct afswtch *rafp)
+set80211wep(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_WEP, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_WEP, d, 0, NULL);
 }
 
 static int
@@ -856,16 +947,16 @@ isundefarg(const char *arg)
 }
 
 static void
-set80211weptxkey(const char *val, int d, int s, const struct afswtch *rafp)
+set80211weptxkey(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	if (isundefarg(val))
-		set80211(s, IEEE80211_IOC_WEPTXKEY, IEEE80211_KEYIX_NONE, 0, NULL);
+		set80211(ctx, IEEE80211_IOC_WEPTXKEY, IEEE80211_KEYIX_NONE, 0, NULL);
 	else
-		set80211(s, IEEE80211_IOC_WEPTXKEY, atoi(val)-1, 0, NULL);
+		set80211(ctx, IEEE80211_IOC_WEPTXKEY, atoi(val)-1, 0, NULL);
 }
 
 static void
-set80211wepkey(const char *val, int d, int s, const struct afswtch *rafp)
+set80211wepkey(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int		key = 0;
 	int		len;
@@ -880,22 +971,22 @@ set80211wepkey(const char *val, int d, int s, const struct afswtch *rafp)
 	len = sizeof(data);
 	get_string(val, NULL, data, &len);
 
-	set80211(s, IEEE80211_IOC_WEPKEY, key, len, data);
+	set80211(ctx, IEEE80211_IOC_WEPKEY, key, len, data);
 }
 
 /*
- * This function is purely a NetBSD compatability interface.  The NetBSD
+ * This function is purely a NetBSD compatibility interface.  The NetBSD
  * interface is too inflexible, but it's there so we'll support it since
  * it's not all that hard.
  */
 static void
-set80211nwkey(const char *val, int d, int s, const struct afswtch *rafp)
+set80211nwkey(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int		txkey;
 	int		i, len;
 	u_int8_t	data[IEEE80211_KEYBUF_SIZE];
 
-	set80211(s, IEEE80211_IOC_WEP, IEEE80211_WEP_ON, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_WEP, IEEE80211_WEP_ON, 0, NULL);
 
 	if (isdigit((int)val[0]) && val[1] == ':') {
 		txkey = val[0]-'0'-1;
@@ -908,7 +999,7 @@ set80211nwkey(const char *val, int d, int s, const struct afswtch *rafp)
 			if (val == NULL)
 				exit(1);
 
-			set80211(s, IEEE80211_IOC_WEPKEY, i, len, data);
+			set80211(ctx, IEEE80211_IOC_WEPKEY, i, len, data);
 		}
 	} else {
 		bzero(data, sizeof(data));
@@ -916,25 +1007,25 @@ set80211nwkey(const char *val, int d, int s, const struct afswtch *rafp)
 		get_string(val, NULL, data, &len);
 		txkey = 0;
 
-		set80211(s, IEEE80211_IOC_WEPKEY, 0, len, data);
+		set80211(ctx, IEEE80211_IOC_WEPKEY, 0, len, data);
 
 		bzero(data, sizeof(data));
 		for (i = 1; i < 4; i++)
-			set80211(s, IEEE80211_IOC_WEPKEY, i, 0, data);
+			set80211(ctx, IEEE80211_IOC_WEPKEY, i, 0, data);
 	}
 
-	set80211(s, IEEE80211_IOC_WEPTXKEY, txkey, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_WEPTXKEY, txkey, 0, NULL);
 }
 
 static void
-set80211rtsthreshold(const char *val, int d, int s, const struct afswtch *rafp)
+set80211rtsthreshold(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_RTSTHRESHOLD,
+	set80211(ctx, IEEE80211_IOC_RTSTHRESHOLD,
 		isundefarg(val) ? IEEE80211_RTS_MAX : atoi(val), 0, NULL);
 }
 
 static void
-set80211protmode(const char *val, int d, int s, const struct afswtch *rafp)
+set80211protmode(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int	mode;
 
@@ -948,11 +1039,11 @@ set80211protmode(const char *val, int d, int s, const struct afswtch *rafp)
 		errx(1, "unknown protection mode");
 	}
 
-	set80211(s, IEEE80211_IOC_PROTMODE, mode, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_PROTMODE, mode, 0, NULL);
 }
 
 static void
-set80211htprotmode(const char *val, int d, int s, const struct afswtch *rafp)
+set80211htprotmode(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int	mode;
 
@@ -964,11 +1055,11 @@ set80211htprotmode(const char *val, int d, int s, const struct afswtch *rafp)
 		errx(1, "unknown protection mode");
 	}
 
-	set80211(s, IEEE80211_IOC_HTPROTMODE, mode, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_HTPROTMODE, mode, 0, NULL);
 }
 
 static void
-set80211txpower(const char *val, int d, int s, const struct afswtch *rafp)
+set80211txpower(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	double v = atof(val);
 	int txpow;
@@ -976,7 +1067,7 @@ set80211txpower(const char *val, int d, int s, const struct afswtch *rafp)
 	txpow = (int) (2*v);
 	if (txpow != 2*v)
 		errx(-1, "invalid tx power (must be .5 dBm units)");
-	set80211(s, IEEE80211_IOC_TXPOWER, txpow, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_TXPOWER, txpow, 0, NULL);
 }
 
 #define	IEEE80211_ROAMING_DEVICE	0
@@ -984,7 +1075,7 @@ set80211txpower(const char *val, int d, int s, const struct afswtch *rafp)
 #define	IEEE80211_ROAMING_MANUAL	2
 
 static void
-set80211roaming(const char *val, int d, int s, const struct afswtch *rafp)
+set80211roaming(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int mode;
 
@@ -997,41 +1088,41 @@ set80211roaming(const char *val, int d, int s, const struct afswtch *rafp)
 	} else {
 		errx(1, "unknown roaming mode");
 	}
-	set80211(s, IEEE80211_IOC_ROAMING, mode, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_ROAMING, mode, 0, NULL);
 }
 
 static void
-set80211wme(const char *val, int d, int s, const struct afswtch *rafp)
+set80211wme(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_WME, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_WME, d, 0, NULL);
 }
 
 static void
-set80211hidessid(const char *val, int d, int s, const struct afswtch *rafp)
+set80211hidessid(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_HIDESSID, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_HIDESSID, d, 0, NULL);
 }
 
 static void
-set80211apbridge(const char *val, int d, int s, const struct afswtch *rafp)
+set80211apbridge(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_APBRIDGE, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_APBRIDGE, d, 0, NULL);
 }
 
 static void
-set80211fastframes(const char *val, int d, int s, const struct afswtch *rafp)
+set80211fastframes(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_FF, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_FF, d, 0, NULL);
 }
 
 static void
-set80211dturbo(const char *val, int d, int s, const struct afswtch *rafp)
+set80211dturbo(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_TURBOP, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_TURBOP, d, 0, NULL);
 }
 
 static void
-set80211chanlist(const char *val, int d, int s, const struct afswtch *rafp)
+set80211chanlist(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	struct ieee80211req_chanlist chanlist;
 	char *temp, *cp, *tp;
@@ -1078,13 +1169,13 @@ set80211chanlist(const char *val, int d, int s, const struct afswtch *rafp)
 			break;
 		cp = tp;
 	}
-	set80211(s, IEEE80211_IOC_CHANLIST, 0, sizeof(chanlist), &chanlist);
+	set80211(ctx, IEEE80211_IOC_CHANLIST, 0, sizeof(chanlist), &chanlist);
+	free(temp);
 }
 
 static void
-set80211bssid(const char *val, int d, int s, const struct afswtch *rafp)
+set80211bssid(if_ctx *ctx, const char *val, int dummy __unused)
 {
-
 	if (!isanyarg(val)) {
 		char *temp;
 		struct sockaddr_dl sdl;
@@ -1099,12 +1190,12 @@ set80211bssid(const char *val, int d, int s, const struct afswtch *rafp)
 		free(temp);
 		if (sdl.sdl_alen != IEEE80211_ADDR_LEN)
 			errx(1, "malformed link-level address");
-		set80211(s, IEEE80211_IOC_BSSID, 0,
+		set80211(ctx, IEEE80211_IOC_BSSID, 0,
 			IEEE80211_ADDR_LEN, LLADDR(&sdl));
 	} else {
 		uint8_t zerobssid[IEEE80211_ADDR_LEN];
 		memset(zerobssid, 0, sizeof(zerobssid));
-		set80211(s, IEEE80211_IOC_BSSID, 0,
+		set80211(ctx, IEEE80211_IOC_BSSID, 0,
 			IEEE80211_ADDR_LEN, zerobssid);
 	}
 }
@@ -1123,94 +1214,95 @@ getac(const char *ac)
 	errx(1, "unknown wme access class %s", ac);
 }
 
-static
-DECL_CMD_FUNC2(set80211cwmin, ac, val)
+static void
+set80211cwmin(if_ctx *ctx, const char *ac, const char *val)
 {
-	set80211(s, IEEE80211_IOC_WME_CWMIN, atoi(val), getac(ac), NULL);
-}
-
-static
-DECL_CMD_FUNC2(set80211cwmax, ac, val)
-{
-	set80211(s, IEEE80211_IOC_WME_CWMAX, atoi(val), getac(ac), NULL);
-}
-
-static
-DECL_CMD_FUNC2(set80211aifs, ac, val)
-{
-	set80211(s, IEEE80211_IOC_WME_AIFS, atoi(val), getac(ac), NULL);
-}
-
-static
-DECL_CMD_FUNC2(set80211txoplimit, ac, val)
-{
-	set80211(s, IEEE80211_IOC_WME_TXOPLIMIT, atoi(val), getac(ac), NULL);
-}
-
-static
-DECL_CMD_FUNC(set80211acm, ac, d)
-{
-	set80211(s, IEEE80211_IOC_WME_ACM, 1, getac(ac), NULL);
-}
-static
-DECL_CMD_FUNC(set80211noacm, ac, d)
-{
-	set80211(s, IEEE80211_IOC_WME_ACM, 0, getac(ac), NULL);
-}
-
-static
-DECL_CMD_FUNC(set80211ackpolicy, ac, d)
-{
-	set80211(s, IEEE80211_IOC_WME_ACKPOLICY, 1, getac(ac), NULL);
-}
-static
-DECL_CMD_FUNC(set80211noackpolicy, ac, d)
-{
-	set80211(s, IEEE80211_IOC_WME_ACKPOLICY, 0, getac(ac), NULL);
-}
-
-static
-DECL_CMD_FUNC2(set80211bsscwmin, ac, val)
-{
-	set80211(s, IEEE80211_IOC_WME_CWMIN, atoi(val),
-		getac(ac)|IEEE80211_WMEPARAM_BSS, NULL);
-}
-
-static
-DECL_CMD_FUNC2(set80211bsscwmax, ac, val)
-{
-	set80211(s, IEEE80211_IOC_WME_CWMAX, atoi(val),
-		getac(ac)|IEEE80211_WMEPARAM_BSS, NULL);
-}
-
-static
-DECL_CMD_FUNC2(set80211bssaifs, ac, val)
-{
-	set80211(s, IEEE80211_IOC_WME_AIFS, atoi(val),
-		getac(ac)|IEEE80211_WMEPARAM_BSS, NULL);
-}
-
-static
-DECL_CMD_FUNC2(set80211bsstxoplimit, ac, val)
-{
-	set80211(s, IEEE80211_IOC_WME_TXOPLIMIT, atoi(val),
-		getac(ac)|IEEE80211_WMEPARAM_BSS, NULL);
-}
-
-static
-DECL_CMD_FUNC(set80211dtimperiod, val, d)
-{
-	set80211(s, IEEE80211_IOC_DTIM_PERIOD, atoi(val), 0, NULL);
-}
-
-static
-DECL_CMD_FUNC(set80211bintval, val, d)
-{
-	set80211(s, IEEE80211_IOC_BEACON_INTERVAL, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_WME_CWMIN, atoi(val), getac(ac), NULL);
 }
 
 static void
-set80211macmac(int s, int op, const char *val)
+set80211cwmax(if_ctx *ctx, const char *ac, const char *val)
+{
+	set80211(ctx, IEEE80211_IOC_WME_CWMAX, atoi(val), getac(ac), NULL);
+}
+
+static void
+set80211aifs(if_ctx *ctx, const char *ac, const char *val)
+{
+	set80211(ctx, IEEE80211_IOC_WME_AIFS, atoi(val), getac(ac), NULL);
+}
+
+static void
+set80211txoplimit(if_ctx *ctx, const char *ac, const char *val)
+{
+	set80211(ctx, IEEE80211_IOC_WME_TXOPLIMIT, atoi(val), getac(ac), NULL);
+}
+
+static void
+set80211acm(if_ctx *ctx, const char *ac, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_WME_ACM, 1, getac(ac), NULL);
+}
+
+static void
+set80211noacm(if_ctx *ctx, const char *ac, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_WME_ACM, 0, getac(ac), NULL);
+}
+
+static void
+set80211ackpolicy(if_ctx *ctx, const char *ac, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_WME_ACKPOLICY, 1, getac(ac), NULL);
+}
+static void
+set80211noackpolicy(if_ctx *ctx, const char *ac, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_WME_ACKPOLICY, 0, getac(ac), NULL);
+}
+
+static void
+set80211bsscwmin(if_ctx *ctx, const char *ac, const char *val)
+{
+	set80211(ctx, IEEE80211_IOC_WME_CWMIN, atoi(val),
+		getac(ac)|IEEE80211_WMEPARAM_BSS, NULL);
+}
+
+static void
+set80211bsscwmax(if_ctx *ctx, const char *ac, const char *val)
+{
+	set80211(ctx, IEEE80211_IOC_WME_CWMAX, atoi(val),
+		getac(ac)|IEEE80211_WMEPARAM_BSS, NULL);
+}
+
+static void
+set80211bssaifs(if_ctx *ctx, const char *ac, const char *val)
+{
+	set80211(ctx, IEEE80211_IOC_WME_AIFS, atoi(val),
+		getac(ac)|IEEE80211_WMEPARAM_BSS, NULL);
+}
+
+static void
+set80211bsstxoplimit(if_ctx *ctx, const char *ac, const char *val)
+{
+	set80211(ctx, IEEE80211_IOC_WME_TXOPLIMIT, atoi(val),
+		getac(ac)|IEEE80211_WMEPARAM_BSS, NULL);
+}
+
+static void
+set80211dtimperiod(if_ctx *ctx, const char *val, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_DTIM_PERIOD, atoi(val), 0, NULL);
+}
+
+static void
+set80211bintval(if_ctx *ctx, const char *val, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_BEACON_INTERVAL, atoi(val), 0, NULL);
+}
+
+static void
+set80211macmac(if_ctx *ctx, int op, const char *val)
 {
 	char *temp;
 	struct sockaddr_dl sdl;
@@ -1225,23 +1317,23 @@ set80211macmac(int s, int op, const char *val)
 	free(temp);
 	if (sdl.sdl_alen != IEEE80211_ADDR_LEN)
 		errx(1, "malformed link-level address");
-	set80211(s, op, 0, IEEE80211_ADDR_LEN, LLADDR(&sdl));
+	set80211(ctx, op, 0, IEEE80211_ADDR_LEN, LLADDR(&sdl));
 }
 
-static
-DECL_CMD_FUNC(set80211addmac, val, d)
+static void
+set80211addmac(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211macmac(s, IEEE80211_IOC_ADDMAC, val);
+	set80211macmac(ctx, IEEE80211_IOC_ADDMAC, val);
 }
 
-static
-DECL_CMD_FUNC(set80211delmac, val, d)
+static void
+set80211delmac(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211macmac(s, IEEE80211_IOC_DELMAC, val);
+	set80211macmac(ctx, IEEE80211_IOC_DELMAC, val);
 }
 
-static
-DECL_CMD_FUNC(set80211kickmac, val, d)
+static void
+set80211kickmac(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	char *temp;
 	struct sockaddr_dl sdl;
@@ -1261,17 +1353,17 @@ DECL_CMD_FUNC(set80211kickmac, val, d)
 	mlme.im_op = IEEE80211_MLME_DEAUTH;
 	mlme.im_reason = IEEE80211_REASON_AUTH_EXPIRE;
 	memcpy(mlme.im_macaddr, LLADDR(&sdl), IEEE80211_ADDR_LEN);
-	set80211(s, IEEE80211_IOC_MLME, 0, sizeof(mlme), &mlme);
-}
-
-static
-DECL_CMD_FUNC(set80211maccmd, val, d)
-{
-	set80211(s, IEEE80211_IOC_MACCMD, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_MLME, 0, sizeof(mlme), &mlme);
 }
 
 static void
-set80211meshrtmac(int s, int req, const char *val)
+set80211maccmd(if_ctx *ctx, const char *val __unused, int d)
+{
+	set80211(ctx, IEEE80211_IOC_MACCMD, d, 0, NULL);
+}
+
+static void
+set80211meshrtmac(if_ctx *ctx, int req, const char *val)
 {
 	char *temp;
 	struct sockaddr_dl sdl;
@@ -1286,30 +1378,30 @@ set80211meshrtmac(int s, int req, const char *val)
 	free(temp);
 	if (sdl.sdl_alen != IEEE80211_ADDR_LEN)
 		errx(1, "malformed link-level address");
-	set80211(s, IEEE80211_IOC_MESH_RTCMD, req,
+	set80211(ctx, IEEE80211_IOC_MESH_RTCMD, req,
 	    IEEE80211_ADDR_LEN, LLADDR(&sdl));
 }
 
-static
-DECL_CMD_FUNC(set80211addmeshrt, val, d)
+static void
+set80211addmeshrt(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211meshrtmac(s, IEEE80211_MESH_RTCMD_ADD, val);
+	set80211meshrtmac(ctx, IEEE80211_MESH_RTCMD_ADD, val);
 }
 
-static
-DECL_CMD_FUNC(set80211delmeshrt, val, d)
+static void
+set80211delmeshrt(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211meshrtmac(s, IEEE80211_MESH_RTCMD_DELETE, val);
+	set80211meshrtmac(ctx, IEEE80211_MESH_RTCMD_DELETE, val);
 }
 
-static
-DECL_CMD_FUNC(set80211meshrtcmd, val, d)
+static void
+set80211meshrtcmd(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_MESH_RTCMD, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_MESH_RTCMD, d, 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211hwmprootmode, val, d)
+static void
+set80211hwmprootmode(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int mode;
 
@@ -1321,43 +1413,73 @@ DECL_CMD_FUNC(set80211hwmprootmode, val, d)
 		mode = IEEE80211_HWMP_ROOTMODE_RANN;
 	else
 		mode = IEEE80211_HWMP_ROOTMODE_DISABLED;
-	set80211(s, IEEE80211_IOC_HWMP_ROOTMODE, mode, 0, NULL);
-}
-
-static
-DECL_CMD_FUNC(set80211hwmpmaxhops, val, d)
-{
-	set80211(s, IEEE80211_IOC_HWMP_MAXHOPS, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_HWMP_ROOTMODE, mode, 0, NULL);
 }
 
 static void
-set80211pureg(const char *val, int d, int s, const struct afswtch *rafp)
+set80211hwmpmaxhops(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_PUREG, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_HWMP_MAXHOPS, atoi(val), 0, NULL);
 }
 
 static void
-set80211bgscan(const char *val, int d, int s, const struct afswtch *rafp)
+set80211pureg(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_BGSCAN, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_PUREG, d, 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211bgscanidle, val, d)
+static void
+set80211quiet(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_BGSCAN_IDLE, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_QUIET, d, 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211bgscanintvl, val, d)
+static void
+set80211quietperiod(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_BGSCAN_INTERVAL, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_QUIET_PERIOD, atoi(val), 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211scanvalid, val, d)
+static void
+set80211quietcount(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_SCANVALID, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_QUIET_COUNT, atoi(val), 0, NULL);
+}
+
+static void
+set80211quietduration(if_ctx *ctx, const char *val, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_QUIET_DUR, atoi(val), 0, NULL);
+}
+
+static void
+set80211quietoffset(if_ctx *ctx, const char *val, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_QUIET_OFFSET, atoi(val), 0, NULL);
+}
+
+static void
+set80211bgscan(if_ctx *ctx, const char *val __unused, int d)
+{
+	set80211(ctx, IEEE80211_IOC_BGSCAN, d, 0, NULL);
+}
+
+static void
+set80211bgscanidle(if_ctx *ctx, const char *val, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_BGSCAN_IDLE, atoi(val), 0, NULL);
+}
+
+static void
+set80211bgscanintvl(if_ctx *ctx, const char *val, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_BGSCAN_INTERVAL, atoi(val), 0, NULL);
+}
+
+static void
+set80211scanvalid(if_ctx *ctx, const char *val, int dummy __unused)
+{
+	set80211(ctx, IEEE80211_IOC_SCANVALID, atoi(val), 0, NULL);
 }
 
 /*
@@ -1415,6 +1537,10 @@ getmodeflags(const char *val)
 			case 'q':		/* 1/4-width channels */
 				flags |= IEEE80211_CHAN_QUARTER;
 				break;
+			case 'v':
+				/* XXX set HT too? */
+				flags |= IEEE80211_CHAN_VHT;
+				break;
 			default:
 				errx(-1, "%s: Invalid mode attribute %c\n",
 				    val, *cp);
@@ -1423,9 +1549,6 @@ getmodeflags(const char *val)
 	}
 	return flags;
 }
-
-#define	IEEE80211_CHAN_HTA	(IEEE80211_CHAN_HT|IEEE80211_CHAN_5GHZ)
-#define	IEEE80211_CHAN_HTG	(IEEE80211_CHAN_HT|IEEE80211_CHAN_2GHZ)
 
 #define	_APPLY(_flags, _base, _param, _v) do {				\
     if (_flags & IEEE80211_CHAN_HT) {					\
@@ -1495,8 +1618,8 @@ getmodeflags(const char *val)
     _APPLY1(_flags, _base, _param, _v);					\
 } while (0)
 
-static
-DECL_CMD_FUNC(set80211roamrssi, val, d)
+static void
+set80211roamrssi(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	double v = atof(val);
 	int rssi, flags;
@@ -1505,9 +1628,9 @@ DECL_CMD_FUNC(set80211roamrssi, val, d)
 	if (rssi != 2*v)
 		errx(-1, "invalid rssi (must be .5 dBm units)");
 	flags = getmodeflags(val);
-	getroam(s);
+	getroam(ctx);
 	if (flags == 0) {		/* NB: no flags => current channel */
-		flags = getcurchan(s)->ic_flags;
+		flags = getcurchan(ctx)->ic_flags;
 		_APPLY1(flags, roamparams, rssi, rssi);
 	} else
 		_APPLY(flags, roamparams, rssi, rssi);
@@ -1526,64 +1649,64 @@ getrate(const char *val, const char *tag)
 	return rate;		/* NB: returns 2x the specified value */
 }
 
-static
-DECL_CMD_FUNC(set80211roamrate, val, d)
+static void
+set80211roamrate(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int rate, flags;
 
 	rate = getrate(val, "roam");
 	flags = getmodeflags(val);
-	getroam(s);
+	getroam(ctx);
 	if (flags == 0) {		/* NB: no flags => current channel */
-		flags = getcurchan(s)->ic_flags;
+		flags = getcurchan(ctx)->ic_flags;
 		_APPLY_RATE1(flags, roamparams, rate, rate);
 	} else
 		_APPLY_RATE(flags, roamparams, rate, rate);
 	callback_register(setroam_cb, &roamparams);
 }
 
-static
-DECL_CMD_FUNC(set80211mcastrate, val, d)
+static void
+set80211mcastrate(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int rate, flags;
 
 	rate = getrate(val, "mcast");
 	flags = getmodeflags(val);
-	gettxparams(s);
+	gettxparams(ctx);
 	if (flags == 0) {		/* NB: no flags => current channel */
-		flags = getcurchan(s)->ic_flags;
+		flags = getcurchan(ctx)->ic_flags;
 		_APPLY_RATE1(flags, txparams, mcastrate, rate);
 	} else
 		_APPLY_RATE(flags, txparams, mcastrate, rate);
 	callback_register(settxparams_cb, &txparams);
 }
 
-static
-DECL_CMD_FUNC(set80211mgtrate, val, d)
+static void
+set80211mgtrate(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int rate, flags;
 
 	rate = getrate(val, "mgmt");
 	flags = getmodeflags(val);
-	gettxparams(s);
+	gettxparams(ctx);
 	if (flags == 0) {		/* NB: no flags => current channel */
-		flags = getcurchan(s)->ic_flags;
+		flags = getcurchan(ctx)->ic_flags;
 		_APPLY_RATE1(flags, txparams, mgmtrate, rate);
 	} else
 		_APPLY_RATE(flags, txparams, mgmtrate, rate);
 	callback_register(settxparams_cb, &txparams);
 }
 
-static
-DECL_CMD_FUNC(set80211ucastrate, val, d)
+static void
+set80211ucastrate(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int flags;
 
-	gettxparams(s);
+	gettxparams(ctx);
 	flags = getmodeflags(val);
 	if (isanyarg(val)) {
 		if (flags == 0) {	/* NB: no flags => current channel */
-			flags = getcurchan(s)->ic_flags;
+			flags = getcurchan(ctx)->ic_flags;
 			_APPLY1(flags, txparams, ucastrate,
 			    IEEE80211_FIXED_RATE_NONE);
 		} else
@@ -1592,7 +1715,7 @@ DECL_CMD_FUNC(set80211ucastrate, val, d)
 	} else {
 		int rate = getrate(val, "ucast");
 		if (flags == 0) {	/* NB: no flags => current channel */
-			flags = getcurchan(s)->ic_flags;
+			flags = getcurchan(ctx)->ic_flags;
 			_APPLY_RATE1(flags, txparams, ucastrate, rate);
 		} else
 			_APPLY_RATE(flags, txparams, ucastrate, rate);
@@ -1600,15 +1723,15 @@ DECL_CMD_FUNC(set80211ucastrate, val, d)
 	callback_register(settxparams_cb, &txparams);
 }
 
-static
-DECL_CMD_FUNC(set80211maxretry, val, d)
+static void
+set80211maxretry(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int v = atoi(val), flags;
 
 	flags = getmodeflags(val);
-	gettxparams(s);
+	gettxparams(ctx);
 	if (flags == 0) {		/* NB: no flags => current channel */
-		flags = getcurchan(s)->ic_flags;
+		flags = getcurchan(ctx)->ic_flags;
 		_APPLY1(flags, txparams, maxretry, v);
 	} else
 		_APPLY(flags, txparams, maxretry, v);
@@ -1616,66 +1739,101 @@ DECL_CMD_FUNC(set80211maxretry, val, d)
 }
 #undef _APPLY_RATE
 #undef _APPLY
-#undef IEEE80211_CHAN_HTA
-#undef IEEE80211_CHAN_HTG
 
-static
-DECL_CMD_FUNC(set80211fragthreshold, val, d)
+static void
+set80211fragthreshold(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_FRAGTHRESHOLD,
+	set80211(ctx, IEEE80211_IOC_FRAGTHRESHOLD,
 		isundefarg(val) ? IEEE80211_FRAG_MAX : atoi(val), 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211bmissthreshold, val, d)
+static void
+set80211bmissthreshold(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_BMISSTHRESHOLD,
+	set80211(ctx, IEEE80211_IOC_BMISSTHRESHOLD,
 		isundefarg(val) ? IEEE80211_HWBMISS_MAX : atoi(val), 0, NULL);
 }
 
 static void
-set80211burst(const char *val, int d, int s, const struct afswtch *rafp)
+set80211burst(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_BURST, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_BURST, d, 0, NULL);
 }
 
 static void
-set80211doth(const char *val, int d, int s, const struct afswtch *rafp)
+set80211doth(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_DOTH, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_DOTH, d, 0, NULL);
 }
 
 static void
-set80211dfs(const char *val, int d, int s, const struct afswtch *rafp)
+set80211dfs(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_DFS, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_DFS, d, 0, NULL);
 }
 
 static void
-set80211shortgi(const char *val, int d, int s, const struct afswtch *rafp)
+set80211shortgi(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_SHORTGI,
+	set80211(ctx, IEEE80211_IOC_SHORTGI,
 		d ? (IEEE80211_HTCAP_SHORTGI20 | IEEE80211_HTCAP_SHORTGI40) : 0,
 		0, NULL);
 }
 
+/* XXX 11ac density/size is different */
 static void
-set80211ampdu(const char *val, int d, int s, const struct afswtch *rafp)
+set80211ampdu(if_ctx *ctx, const char *val __unused, int d)
 {
 	int ampdu;
 
-	if (get80211val(s, IEEE80211_IOC_AMPDU, &ampdu) < 0)
-		errx(-1, "cannot get AMPDU setting");
+	if (get80211val(ctx, IEEE80211_IOC_AMPDU, &ampdu) < 0)
+		errx(-1, "cannot set AMPDU setting");
 	if (d < 0) {
 		d = -d;
 		ampdu &= ~d;
 	} else
 		ampdu |= d;
-	set80211(s, IEEE80211_IOC_AMPDU, ampdu, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_AMPDU, ampdu, 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211ampdulimit, val, d)
+static void
+set80211stbc(if_ctx *ctx, const char *val __unused, int d)
+{
+	int stbc;
+
+	if (get80211val(ctx, IEEE80211_IOC_STBC, &stbc) < 0)
+		errx(-1, "cannot set STBC setting");
+	if (d < 0) {
+		d = -d;
+		stbc &= ~d;
+	} else
+		stbc |= d;
+	set80211(ctx, IEEE80211_IOC_STBC, stbc, 0, NULL);
+}
+
+static void
+set80211ldpc(if_ctx *ctx, const char *val __unused, int d)
+{
+        int ldpc;
+ 
+        if (get80211val(ctx, IEEE80211_IOC_LDPC, &ldpc) < 0)
+                errx(-1, "cannot set LDPC setting");
+        if (d < 0) {
+                d = -d;
+                ldpc &= ~d;
+        } else
+                ldpc |= d;
+        set80211(ctx, IEEE80211_IOC_LDPC, ldpc, 0, NULL);
+}
+
+static void
+set80211uapsd(if_ctx *ctx, const char *val __unused, int d)
+{
+	set80211(ctx, IEEE80211_IOC_UAPSD, d, 0, NULL);
+}
+
+static void
+set80211ampdulimit(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int v;
 
@@ -1699,11 +1857,12 @@ DECL_CMD_FUNC(set80211ampdulimit, val, d)
 	default:
 		errx(-1, "invalid A-MPDU limit %s", val);
 	}
-	set80211(s, IEEE80211_IOC_AMPDU_LIMIT, v, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_AMPDU_LIMIT, v, 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211ampdudensity, val, d)
+/* XXX 11ac density/size is different */
+static void
+set80211ampdudensity(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	int v;
 
@@ -1737,143 +1896,162 @@ DECL_CMD_FUNC(set80211ampdudensity, val, d)
 	default:
 		errx(-1, "invalid A-MPDU density %s", val);
 	}
-	set80211(s, IEEE80211_IOC_AMPDU_DENSITY, v, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_AMPDU_DENSITY, v, 0, NULL);
 }
 
 static void
-set80211amsdu(const char *val, int d, int s, const struct afswtch *rafp)
+set80211amsdu(if_ctx *ctx, const char *val __unused, int d)
 {
 	int amsdu;
 
-	if (get80211val(s, IEEE80211_IOC_AMSDU, &amsdu) < 0)
+	if (get80211val(ctx, IEEE80211_IOC_AMSDU, &amsdu) < 0)
 		err(-1, "cannot get AMSDU setting");
 	if (d < 0) {
 		d = -d;
 		amsdu &= ~d;
 	} else
 		amsdu |= d;
-	set80211(s, IEEE80211_IOC_AMSDU, amsdu, 0, NULL);
-}
-
-static
-DECL_CMD_FUNC(set80211amsdulimit, val, d)
-{
-	set80211(s, IEEE80211_IOC_AMSDU_LIMIT, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_AMSDU, amsdu, 0, NULL);
 }
 
 static void
-set80211puren(const char *val, int d, int s, const struct afswtch *rafp)
+set80211amsdulimit(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_PUREN, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_AMSDU_LIMIT, atoi(val), 0, NULL);
 }
 
 static void
-set80211htcompat(const char *val, int d, int s, const struct afswtch *rafp)
+set80211puren(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_HTCOMPAT, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_PUREN, d, 0, NULL);
 }
 
 static void
-set80211htconf(const char *val, int d, int s, const struct afswtch *rafp)
+set80211htcompat(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_HTCONF, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_HTCOMPAT, d, 0, NULL);
+}
+
+static void
+set80211htconf(if_ctx *ctx, const char *val __unused, int d)
+{
+	set80211(ctx, IEEE80211_IOC_HTCONF, d, 0, NULL);
 	htconf = d;
 }
 
 static void
-set80211dwds(const char *val, int d, int s, const struct afswtch *rafp)
+set80211dwds(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_DWDS, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_DWDS, d, 0, NULL);
 }
 
 static void
-set80211inact(const char *val, int d, int s, const struct afswtch *rafp)
+set80211inact(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_INACTIVITY, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_INACTIVITY, d, 0, NULL);
 }
 
 static void
-set80211tsn(const char *val, int d, int s, const struct afswtch *rafp)
+set80211tsn(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_TSN, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_TSN, d, 0, NULL);
 }
 
 static void
-set80211dotd(const char *val, int d, int s, const struct afswtch *rafp)
+set80211dotd(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_DOTD, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_DOTD, d, 0, NULL);
 }
 
 static void
-set80211smps(const char *val, int d, int s, const struct afswtch *rafp)
+set80211smps(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_SMPS, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_SMPS, d, 0, NULL);
 }
 
 static void
-set80211rifs(const char *val, int d, int s, const struct afswtch *rafp)
+set80211rifs(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_RIFS, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_RIFS, d, 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211tdmaslot, val, d)
+static void
+set80211vhtconf(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_TDMA_SLOT, atoi(val), 0, NULL);
+	if (get80211val(ctx, IEEE80211_IOC_VHTCONF, &vhtconf) < 0)
+		errx(-1, "cannot set VHT setting");
+	if (d < 0) {
+		d = -d;
+		vhtconf &= ~d;
+	} else
+		vhtconf |= d;
+	set80211(ctx, IEEE80211_IOC_VHTCONF, vhtconf, 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211tdmaslotcnt, val, d)
+static void
+set80211tdmaslot(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_TDMA_SLOTCNT, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_TDMA_SLOT, atoi(val), 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211tdmaslotlen, val, d)
+static void
+set80211tdmaslotcnt(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_TDMA_SLOTLEN, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_TDMA_SLOTCNT, atoi(val), 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211tdmabintval, val, d)
+static void
+set80211tdmaslotlen(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_TDMA_BINTERVAL, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_TDMA_SLOTLEN, atoi(val), 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211meshttl, val, d)
+static void
+set80211tdmabintval(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_MESH_TTL, atoi(val), 0, NULL);
+	set80211(ctx, IEEE80211_IOC_TDMA_BINTERVAL, atoi(val), 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211meshforward, val, d)
+static void
+set80211meshttl(if_ctx *ctx, const char *val, int dummy __unused)
 {
-	set80211(s, IEEE80211_IOC_MESH_FWRD, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_MESH_TTL, atoi(val), 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211meshpeering, val, d)
+static void
+set80211meshforward(if_ctx *ctx, const char *val __unused, int d)
 {
-	set80211(s, IEEE80211_IOC_MESH_AP, d, 0, NULL);
+	set80211(ctx, IEEE80211_IOC_MESH_FWRD, d, 0, NULL);
 }
 
-static
-DECL_CMD_FUNC(set80211meshmetric, val, d)
+static void
+set80211meshgate(if_ctx *ctx, const char *val __unused, int d)
+{
+	set80211(ctx, IEEE80211_IOC_MESH_GATE, d, 0, NULL);
+}
+
+static void
+set80211meshpeering(if_ctx *ctx, const char *val __unused, int d)
+{
+	set80211(ctx, IEEE80211_IOC_MESH_AP, d, 0, NULL);
+}
+
+static void
+set80211meshmetric(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	char v[12];
 	
 	memcpy(v, val, sizeof(v));
-	set80211(s, IEEE80211_IOC_MESH_PR_METRIC, 0, 0, v);
+	set80211(ctx, IEEE80211_IOC_MESH_PR_METRIC, 0, 0, v);
 }
 
-static
-DECL_CMD_FUNC(set80211meshpath, val, d)
+static void
+set80211meshpath(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	char v[12];
 	
 	memcpy(v, val, sizeof(v));
-	set80211(s, IEEE80211_IOC_MESH_PR_PATH, 0, 0, v);
+	set80211(ctx, IEEE80211_IOC_MESH_PR_PATH, 0, 0, v);
 }
 
 static int
@@ -1885,14 +2063,14 @@ regdomain_sort(const void *a, const void *b)
 	const struct ieee80211_channel *cb = b;
 
 	return ca->ic_freq == cb->ic_freq ?
-	    (ca->ic_flags & CHAN_ALL) - (cb->ic_flags & CHAN_ALL) :
+	    (int)(ca->ic_flags & CHAN_ALL) - (int)(cb->ic_flags & CHAN_ALL) :
 	    ca->ic_freq - cb->ic_freq;
 #undef CHAN_ALL
 }
 
 static const struct ieee80211_channel *
 chanlookup(const struct ieee80211_channel chans[], int nchans,
-	int freq, int flags)
+	int freq, uint32_t flags)
 {
 	int i;
 
@@ -1907,11 +2085,9 @@ chanlookup(const struct ieee80211_channel chans[], int nchans,
 }
 
 static int
-chanfind(const struct ieee80211_channel chans[], int nchans, int flags)
+chanfind(const struct ieee80211_channel chans[], int nchans, uint32_t flags)
 {
-	int i;
-
-	for (i = 0; i < nchans; i++) {
+	for (int i = 0; i < nchans; i++) {
 		const struct ieee80211_channel *c = &chans[i];
 		if ((c->ic_flags & flags) == flags)
 			return 1;
@@ -1923,7 +2099,7 @@ chanfind(const struct ieee80211_channel chans[], int nchans, int flags)
  * Check channel compatibility.
  */
 static int
-checkchan(const struct ieee80211req_chaninfo *avail, int freq, int flags)
+checkchan(const struct ieee80211req_chaninfo *avail, int freq, uint32_t flags)
 {
 	flags &= ~REQ_FLAGS;
 	/*
@@ -1931,10 +2107,6 @@ checkchan(const struct ieee80211req_chaninfo *avail, int freq, int flags)
 	 * everything below is to deal with channels that we
 	 * want to include but that are not explicitly listed.
 	 */
-	if (flags & IEEE80211_CHAN_HT40) {
-		/* NB: we use an HT40 channel center that matches HT20 */
-		flags = (flags &~ IEEE80211_CHAN_HT40) | IEEE80211_CHAN_HT20;
-	}
 	if (chanlookup(avail->ic_chans, avail->ic_nchans, freq, flags) != NULL)
 		return 1;
 	if (flags & IEEE80211_CHAN_GSM) {
@@ -1971,7 +2143,7 @@ checkchan(const struct ieee80211req_chaninfo *avail, int freq, int flags)
 }
 
 static void
-regdomain_addchans(struct ieee80211req_chaninfo *ci,
+regdomain_addchans(if_ctx *ctx, struct ieee80211req_chaninfo *ci,
 	const netband_head *bands,
 	const struct ieee80211_regdomain *reg,
 	uint32_t chanFlags,
@@ -1982,10 +2154,12 @@ regdomain_addchans(struct ieee80211req_chaninfo *ci,
 	struct ieee80211_channel *c, *prev;
 	int freq, hi_adj, lo_adj, channelSep;
 	uint32_t flags;
+	const int verbose = ctx->args->verbose;
 
 	hi_adj = (chanFlags & IEEE80211_CHAN_HT40U) ? -20 : 0;
 	lo_adj = (chanFlags & IEEE80211_CHAN_HT40D) ? 20 : 0;
 	channelSep = (chanFlags & IEEE80211_CHAN_2GHZ) ? 0 : 40;
+
 	LIST_FOREACH(nb, bands, next) {
 		b = nb->band;
 		if (verbose) {
@@ -1996,6 +2170,7 @@ regdomain_addchans(struct ieee80211req_chaninfo *ci,
 			putchar('\n');
 		}
 		prev = NULL;
+
 		for (freq = b->freqStart + lo_adj;
 		     freq <= b->freqEnd + hi_adj; freq += b->chanSep) {
 			/*
@@ -2006,6 +2181,51 @@ regdomain_addchans(struct ieee80211req_chaninfo *ci,
 			 * then constrained according by channel separation.
 			 */
 			flags = nb->flags | b->flags;
+
+			/*
+			 * VHT first - HT is a subset.
+			 */
+			if (flags & IEEE80211_CHAN_VHT) {
+				if ((chanFlags & IEEE80211_CHAN_VHT20) &&
+				    (flags & IEEE80211_CHAN_VHT20) == 0) {
+					if (verbose)
+						printf("%u: skip, not a "
+						    "VHT20 channel\n", freq);
+					continue;
+				}
+				if ((chanFlags & IEEE80211_CHAN_VHT40) &&
+				    (flags & IEEE80211_CHAN_VHT40) == 0) {
+					if (verbose)
+						printf("%u: skip, not a "
+						    "VHT40 channel\n", freq);
+					continue;
+				}
+				if ((chanFlags & IEEE80211_CHAN_VHT80) &&
+				    (flags & IEEE80211_CHAN_VHT80) == 0) {
+					if (verbose)
+						printf("%u: skip, not a "
+						    "VHT80 channel\n", freq);
+					continue;
+				}
+				if ((chanFlags & IEEE80211_CHAN_VHT160) &&
+				    (flags & IEEE80211_CHAN_VHT160) == 0) {
+					if (verbose)
+						printf("%u: skip, not a "
+						    "VHT160 channel\n", freq);
+					continue;
+				}
+				if ((chanFlags & IEEE80211_CHAN_VHT80P80) &&
+				    (flags & IEEE80211_CHAN_VHT80P80) == 0) {
+					if (verbose)
+						printf("%u: skip, not a "
+						    "VHT80+80 channel\n", freq);
+					continue;
+				}
+				flags &= ~IEEE80211_CHAN_VHT;
+				flags |= chanFlags & IEEE80211_CHAN_VHT;
+			}
+
+			/* Now, constrain HT */
 			if (flags & IEEE80211_CHAN_HT) {
 				/*
 				 * HT channels are generated specially; we're
@@ -2096,6 +2316,7 @@ regdomain_addchans(struct ieee80211req_chaninfo *ci,
 
 static void
 regdomain_makechannels(
+	if_ctx *ctx,
 	struct ieee80211_regdomain_req *req,
 	const struct ieee80211_devcaps_req *dc)
 {
@@ -2134,36 +2355,93 @@ regdomain_makechannels(
 		 */
 		ci->ic_nchans = 0;
 		if (!LIST_EMPTY(&rd->bands_11b))
-			regdomain_addchans(ci, &rd->bands_11b, reg,
+			regdomain_addchans(ctx, ci, &rd->bands_11b, reg,
 			    IEEE80211_CHAN_B, &dc->dc_chaninfo);
 		if (!LIST_EMPTY(&rd->bands_11g))
-			regdomain_addchans(ci, &rd->bands_11g, reg,
+			regdomain_addchans(ctx, ci, &rd->bands_11g, reg,
 			    IEEE80211_CHAN_G, &dc->dc_chaninfo);
 		if (!LIST_EMPTY(&rd->bands_11a))
-			regdomain_addchans(ci, &rd->bands_11a, reg,
+			regdomain_addchans(ctx, ci, &rd->bands_11a, reg,
 			    IEEE80211_CHAN_A, &dc->dc_chaninfo);
 		if (!LIST_EMPTY(&rd->bands_11na) && dc->dc_htcaps != 0) {
-			regdomain_addchans(ci, &rd->bands_11na, reg,
+			regdomain_addchans(ctx, ci, &rd->bands_11na, reg,
 			    IEEE80211_CHAN_A | IEEE80211_CHAN_HT20,
 			    &dc->dc_chaninfo);
 			if (dc->dc_htcaps & IEEE80211_HTCAP_CHWIDTH40) {
-				regdomain_addchans(ci, &rd->bands_11na, reg,
+				regdomain_addchans(ctx, ci, &rd->bands_11na, reg,
 				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40U,
 				    &dc->dc_chaninfo);
-				regdomain_addchans(ci, &rd->bands_11na, reg,
+				regdomain_addchans(ctx, ci, &rd->bands_11na, reg,
 				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40D,
 				    &dc->dc_chaninfo);
 			}
 		}
+		if (!LIST_EMPTY(&rd->bands_11ac) && dc->dc_vhtcaps != 0) {
+			regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+			    IEEE80211_CHAN_A | IEEE80211_CHAN_HT20 |
+			    IEEE80211_CHAN_VHT20,
+			    &dc->dc_chaninfo);
+
+			/* VHT40 is a function of HT40.. */
+			if (dc->dc_htcaps & IEEE80211_HTCAP_CHWIDTH40) {
+				regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40U |
+				    IEEE80211_CHAN_VHT40U,
+				    &dc->dc_chaninfo);
+				regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40D |
+				    IEEE80211_CHAN_VHT40D,
+				    &dc->dc_chaninfo);
+			}
+
+			/* VHT80 is mandatory (and so should be VHT40 above). */
+			if (1) {
+				regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40U |
+				    IEEE80211_CHAN_VHT80,
+				    &dc->dc_chaninfo);
+				regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40D |
+				    IEEE80211_CHAN_VHT80,
+				    &dc->dc_chaninfo);
+			}
+
+			/* VHT160 */
+			if (IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_IS_160MHZ(
+			    dc->dc_vhtcaps)) {
+				regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40U |
+				    IEEE80211_CHAN_VHT160,
+				    &dc->dc_chaninfo);
+				regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40D |
+				    IEEE80211_CHAN_VHT160,
+				    &dc->dc_chaninfo);
+			}
+
+			/* VHT80P80 */
+			if (IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_IS_160_80P80MHZ(
+			    dc->dc_vhtcaps)) {
+				regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40U |
+				    IEEE80211_CHAN_VHT80P80,
+				    &dc->dc_chaninfo);
+				regdomain_addchans(ctx, ci, &rd->bands_11ac, reg,
+				    IEEE80211_CHAN_A | IEEE80211_CHAN_HT40D |
+				    IEEE80211_CHAN_VHT80P80,
+				    &dc->dc_chaninfo);
+			}
+		}
+
 		if (!LIST_EMPTY(&rd->bands_11ng) && dc->dc_htcaps != 0) {
-			regdomain_addchans(ci, &rd->bands_11ng, reg,
+			regdomain_addchans(ctx, ci, &rd->bands_11ng, reg,
 			    IEEE80211_CHAN_G | IEEE80211_CHAN_HT20,
 			    &dc->dc_chaninfo);
 			if (dc->dc_htcaps & IEEE80211_HTCAP_CHWIDTH40) {
-				regdomain_addchans(ci, &rd->bands_11ng, reg,
+				regdomain_addchans(ctx, ci, &rd->bands_11ng, reg,
 				    IEEE80211_CHAN_G | IEEE80211_CHAN_HT40U,
 				    &dc->dc_chaninfo);
-				regdomain_addchans(ci, &rd->bands_11ng, reg,
+				regdomain_addchans(ctx, ci, &rd->bands_11ng, reg,
 				    IEEE80211_CHAN_G | IEEE80211_CHAN_HT40D,
 				    &dc->dc_chaninfo);
 			}
@@ -2214,8 +2492,8 @@ defaultcountry(const struct regdomain *rd)
 	regdomain.isocc[1] = cc->isoname[1];
 }
 
-static
-DECL_CMD_FUNC(set80211regdomain, val, d)
+static void
+set80211regdomain(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	struct regdata *rdp = getregdata();
 	const struct regdomain *rd;
@@ -2230,7 +2508,7 @@ DECL_CMD_FUNC(set80211regdomain, val, d)
 		if (eptr == val || rd == NULL)
 			errx(1, "unknown regdomain %s", val);
 	}
-	getregdomain(s);
+	getregdomain(ctx);
 	regdomain.regdomain = rd->sku;
 	if (regdomain.country == 0 && rd->cc != NULL) {
 		/*
@@ -2242,8 +2520,8 @@ DECL_CMD_FUNC(set80211regdomain, val, d)
 	callback_register(setregdomain_cb, &regdomain);
 }
 
-static
-DECL_CMD_FUNC(set80211country, val, d)
+static void
+set80211country(if_ctx *ctx, const char *val, int dummy __unused)
 {
 	struct regdata *rdp = getregdata();
 	const struct country *cc;
@@ -2258,7 +2536,7 @@ DECL_CMD_FUNC(set80211country, val, d)
 		if (eptr == val || cc == NULL)
 			errx(1, "unknown ISO country code %s", val);
 	}
-	getregdomain(s);
+	getregdomain(ctx);
 	regdomain.regdomain = cc->rd->sku;
 	regdomain.country = cc->code;
 	regdomain.isocc[0] = cc->isoname[0];
@@ -2267,17 +2545,17 @@ DECL_CMD_FUNC(set80211country, val, d)
 }
 
 static void
-set80211location(const char *val, int d, int s, const struct afswtch *rafp)
+set80211location(if_ctx *ctx, const char *val __unused, int d)
 {
-	getregdomain(s);
+	getregdomain(ctx);
 	regdomain.location = d;
 	callback_register(setregdomain_cb, &regdomain);
 }
 
 static void
-set80211ecm(const char *val, int d, int s, const struct afswtch *rafp)
+set80211ecm(if_ctx *ctx, const char *val __unused, int d)
 {
-	getregdomain(s);
+	getregdomain(ctx);
 	regdomain.ecm = d;
 	callback_register(setregdomain_cb, &regdomain);
 }
@@ -2386,6 +2664,8 @@ getflags(int flags)
 		if (flags & IEEE80211_NODE_HTCOMPAT)
 			*cp++ = '+';
 	}
+	if (flags & IEEE80211_NODE_VHT)
+		*cp++ = 'V';
 	if (flags & IEEE80211_NODE_WPS)
 		*cp++ = 'W';
 	if (flags & IEEE80211_NODE_TSN)
@@ -2411,15 +2691,19 @@ getflags(int flags)
 		*cp++ = 't';
 	if (flags & IEEE80211_NODE_AMSDU_RX)
 		*cp++ = 'r';
+	if (flags & IEEE80211_NODE_UAPSD)
+		*cp++ = 'U';
+	if (flags & IEEE80211_NODE_LDPC)
+		*cp++ = 'L';
 	*cp = '\0';
 	return flagstring;
 }
 
 static void
-printie(const char* tag, const uint8_t *ie, size_t ielen, int maxlen)
+printie(if_ctx *ctx, const char* tag, const uint8_t *ie, size_t ielen, unsigned int maxlen)
 {
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
 		maxlen -= strlen(tag)+2;
 		if (2*ielen > maxlen)
 			maxlen--;
@@ -2453,16 +2737,15 @@ printie(const char* tag, const uint8_t *ie, size_t ielen, int maxlen)
  */
 
 static void
-printwmeparam(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printwmeparam(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
-#define	MS(_v, _f)	(((_v) & _f) >> _f##_S)
 	static const char *acnames[] = { "BE", "BK", "VO", "VI" };
 	const struct ieee80211_wme_param *wme =
 	    (const struct ieee80211_wme_param *) ie;
 	int i;
 
 	printf("%s", tag);
-	if (!verbose)
+	if (!ctx->args->verbose)
 		return;
 	printf("<qosinfo 0x%x", wme->param_qosInfo);
 	ie += offsetof(struct ieee80211_wme_param, params_acParams);
@@ -2470,24 +2753,24 @@ printwmeparam(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 		const struct ieee80211_wme_acparams *ac =
 		    &wme->params_acParams[i];
 
-		printf(" %s[%saifsn %u cwmin %u cwmax %u txop %u]"
-			, acnames[i]
-			, MS(ac->acp_aci_aifsn, WME_PARAM_ACM) ? "acm " : ""
-			, MS(ac->acp_aci_aifsn, WME_PARAM_AIFSN)
-			, MS(ac->acp_logcwminmax, WME_PARAM_LOGCWMIN)
-			, MS(ac->acp_logcwminmax, WME_PARAM_LOGCWMAX)
-			, LE_READ_2(&ac->acp_txop)
-		);
+		printf(" %s[%saifsn %u cwmin %u cwmax %u txop %u]", acnames[i],
+		    _IEEE80211_MASKSHIFT(ac->acp_aci_aifsn, WME_PARAM_ACM) ?
+			"acm " : "",
+		    _IEEE80211_MASKSHIFT(ac->acp_aci_aifsn, WME_PARAM_AIFSN),
+		    _IEEE80211_MASKSHIFT(ac->acp_logcwminmax,
+			WME_PARAM_LOGCWMIN),
+		    _IEEE80211_MASKSHIFT(ac->acp_logcwminmax,
+			WME_PARAM_LOGCWMAX),
+		    LE_READ_2(&ac->acp_txop));
 	}
 	printf(">");
-#undef MS
 }
 
 static void
-printwmeinfo(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printwmeinfo(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
 		const struct ieee80211_wme_info *wme =
 		    (const struct ieee80211_wme_info *) ie;
 		printf("<version 0x%x info 0x%x>",
@@ -2496,10 +2779,268 @@ printwmeinfo(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 }
 
 static void
-printhtcap(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printhecap(if_ctx *ctx, const char *tag, const uint8_t *ie)
+{
+	const struct ieee80211_he_cap_elem *hecap;
+	const struct ieee80211_he_mcs_nss_supp *mcsnss;
+	unsigned int i;
+	uint8_t chw;
+
+	printf("%s", tag);
+	if (!ctx->args->verbose)
+		return;
+
+	/* Check that the right size. */
+	if (ie[1] < 1 + sizeof(*hecap) + 4) {
+		printf("<err: he_cap inval. length %#0x>", ie[1]);
+		return;
+	}
+	/* Skip Element ID, Length, EID Extension. */
+	hecap = (const struct ieee80211_he_cap_elem *)(ie + 3);
+
+	/* XXX-BZ we need to somehow decode each field? */
+	printf("<mac_cap");
+	for (i = 0; i < nitems(hecap->mac_cap_info); i++)
+		printf(" %#04x", hecap->mac_cap_info[i]);
+	printf(" phy_cap");
+	for (i = 0; i < nitems(hecap->phy_cap_info); i++)
+		printf(" %#04x", hecap->phy_cap_info[i]);
+
+	chw = hecap->phy_cap_info[0];
+	ie = (const uint8_t *)(const void *)(hecap + 1);
+	mcsnss = (const struct ieee80211_he_mcs_nss_supp *)ie;
+	/* Cannot use <=  as < is a delimiter. */
+	printf(" rx/tx_he_mcs map: loweq80 %#06x/%#06x",
+	    mcsnss->rx_mcs_80, mcsnss->tx_mcs_80);
+	ie += 2;
+	if ((chw & (1<<2)) != 0) {
+		printf(" 160 %#06x/%#06x",
+		    mcsnss->rx_mcs_160, mcsnss->tx_mcs_160);
+		ie += 2;
+	}
+	if ((chw & (1<<3)) != 0) {
+		printf(" 80+80 %#06x/%#06x",
+		    mcsnss->rx_mcs_80p80, mcsnss->tx_mcs_80p80);
+		ie += 2;
+	}
+	/* TODO: ppet = (struct ... *)ie; */
+
+	printf(">");
+}
+
+static void
+printheoper(if_ctx *ctx, const char *tag, const uint8_t *ie)
 {
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
+		const struct ieee80211_he_operation *heoper;
+		uint32_t params;
+
+		/* Check that the right size. */
+		if (ie[1] < 1 + sizeof(*heoper)) {
+			printf("<err: he_oper inval. length %#0x>", ie[1]);
+			return;
+		}
+		/* Skip Element ID, Length, EID Extension. */
+		heoper = (const struct ieee80211_he_operation *)(ie + 3);
+
+		/* XXX-BZ we need to somehow decode each field? */
+		params = heoper->he_oper_params & 0x00ffffff;
+		printf("<params %#08x", params);
+		printf(" bss_col %#04x", (heoper->he_oper_params & 0xff000000) >> 24);
+		printf(" mcs_nss %#06x", heoper->he_mcs_nss_set);
+		if ((params & (1 << 14)) != 0) {
+			printf(" vht_op 0-3");
+		}
+		if ((params & (1 << 15)) != 0) {
+			printf(" max_coh_bssid 0-1");
+		}
+		if ((params & (1 << 17)) != 0) {
+			printf(" 6ghz_op 0-5");
+		}
+		printf(">");
+	}
+}
+
+static void
+printmuedcaparamset(if_ctx *ctx, const char *tag, const uint8_t *ie)
+{
+	static const char *acnames[] = { "BE", "BK", "VO", "VI" };
+	const struct ieee80211_mu_edca_param_set *mu_edca;
+	int i;
+
+	printf("%s", tag);
+	if (!ctx->args->verbose)
+		return;
+
+	/* Check that the right size. */
+	if (ie[1] != 1 + sizeof(*mu_edca)) {
+		printf("<err: mu_edca inval. length %#04x>", ie[1]);
+		return;
+	}
+	/* Skip Element ID, Length, EID Extension. */
+	mu_edca = (const struct ieee80211_mu_edca_param_set *)(ie + 3);
+
+	printf("<qosinfo 0x%x", mu_edca->mu_qos_info);
+	ie++;
+	for (i = 0; i < WME_NUM_AC; i++) {
+		const struct ieee80211_he_mu_edca_param_ac_rec *ac =
+		    &mu_edca->param_ac_recs[i];
+
+		printf(" %s[aifsn %u ecwmin %u ecwmax %u timer %u]", acnames[i],
+		    ac->aifsn,
+		    _IEEE80211_MASKSHIFT(ac->ecw_min_max, WME_PARAM_LOGCWMIN),
+		    _IEEE80211_MASKSHIFT(ac->ecw_min_max, WME_PARAM_LOGCWMAX),
+		    ac->mu_edca_timer);
+	}
+	printf(">");
+}
+
+static void
+printsupopclass(if_ctx *ctx, const char *tag, const u_int8_t *ie)
+{
+	uint8_t len, i;
+
+	printf("%s", tag);
+	if (!ctx->args->verbose)
+		return;
+
+	/* Check that the right size. */
+	len = ie[1];
+	if (len < 2) {
+		printf("<err: sup_op_class inval. length %#04x>", ie[1]);
+		return;
+	}
+
+	ie += 2;
+	i = 0;
+	printf("<cur op class %u", *ie);
+	i++;
+	if (i < len && *(ie + i) != 130)
+		printf(" op classes");
+	while (i < len && *(ie + i) != 130) {
+		printf(" %u", *(ie + i));
+		i++;
+	}
+	if (i > 1 && i < len && *(ie + i) != 130) {
+		printf(" parsing error at %#0x>", i);
+		return;
+	}
+	/* Skip OneHundredAndThirty Delimiter. */
+	i++;
+	if (i < len && *(ie + i) != 0)
+		printf(" ext seq");
+	while (i < len && *(ie + i) != 0) {
+		printf(" %u", *(ie + i));
+		i++;
+	}
+	if (i > 1 && i < len && *(ie + i) != 0) {
+		printf(" parsing error at %#0x>", i);
+		return;
+	}
+	/* Skip Zero Delimiter. */
+	i++;
+	if ((i + 1) < len)
+		printf(" duple seq");
+	while ((i + 1) < len) {
+		printf(" %u/%u", *(ie + i), *(ie + i + 1));
+		i += 2;
+	}
+	printf(">");
+}
+
+static void
+printvhtcap(if_ctx *ctx, const char *tag, const u_int8_t *ie)
+{
+	printf("%s", tag);
+	if (ctx->args->verbose) {
+		const struct ieee80211_vht_cap *vhtcap;
+		uint32_t vhtcap_info;
+
+		/* Check that the right size. */
+		if (ie[1] != sizeof(*vhtcap)) {
+			printf("<err: vht_cap inval. length>");
+			return;
+		}
+		/* Skip Element ID and Length. */
+		vhtcap = (const struct ieee80211_vht_cap *)(ie + 2);
+
+		vhtcap_info = LE_READ_4(&vhtcap->vht_cap_info);
+		printf("<cap 0x%08x", vhtcap_info);
+		printf(" rx_mcs_map 0x%x",
+		    LE_READ_2(&vhtcap->supp_mcs.rx_mcs_map));
+		printf(" rx_highest %d",
+		    LE_READ_2(&vhtcap->supp_mcs.rx_highest) & 0x1fff);
+		printf(" tx_mcs_map 0x%x",
+		    LE_READ_2(&vhtcap->supp_mcs.tx_mcs_map));
+		printf(" tx_highest %d",
+		    LE_READ_2(&vhtcap->supp_mcs.tx_highest) & 0x1fff);
+
+		printf(">");
+	}
+}
+
+static void
+printvhtinfo(if_ctx *ctx, const char *tag, const u_int8_t *ie)
+{
+	printf("%s", tag);
+	if (ctx->args->verbose) {
+		const struct ieee80211_vht_operation *vhtinfo;
+
+		/* Check that the right size. */
+		if (ie[1] != sizeof(*vhtinfo)) {
+			printf("<err: vht_operation inval. length>");
+			return;
+		}
+		/* Skip Element ID and Length. */
+		vhtinfo = (const struct ieee80211_vht_operation *)(ie + 2);
+
+		printf("<chw %d freq0_idx %d freq1_idx %d basic_mcs_set 0x%04x>",
+		    vhtinfo->chan_width,
+		    vhtinfo->center_freq_seq0_idx,
+		    vhtinfo->center_freq_seq1_idx,
+		    LE_READ_2(&vhtinfo->basic_mcs_set));
+	}
+}
+
+static void
+printvhtpwrenv(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
+{
+	printf("%s", tag);
+	static const char *txpwrmap[] = {
+		"20",
+		"40",
+		"80",
+		"160",
+	};
+	if (ctx->args->verbose) {
+		const struct ieee80211_ie_vht_txpwrenv *vhtpwr =
+		    (const struct ieee80211_ie_vht_txpwrenv *) ie;
+		size_t i, n;
+		const char *sep = "";
+
+		/* Get count; trim at ielen */
+		n = (vhtpwr->tx_info &
+		    IEEE80211_VHT_TXPWRENV_INFO_COUNT_MASK) + 1;
+		/* Trim at ielen */
+		if (n + 3 > ielen)
+			n = ielen - 3;
+		printf("<tx_info 0x%02x pwr:[", vhtpwr->tx_info);
+		for (i = 0; i < n; i++) {
+			printf("%s%s:%.2f", sep, txpwrmap[i],
+			    ((float) ((int8_t) ie[i+3])) / 2.0);
+			sep = " ";
+		}
+
+		printf("]>");
+	}
+}
+
+static void
+printhtcap(if_ctx *ctx, const char *tag, const u_int8_t *ie)
+{
+	printf("%s", tag);
+	if (ctx->args->verbose) {
 		const struct ieee80211_ie_htcap *htcap =
 		    (const struct ieee80211_ie_htcap *) ie;
 		const char *sep;
@@ -2530,10 +3071,10 @@ printhtcap(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 }
 
 static void
-printhtinfo(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printhtinfo(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
 		const struct ieee80211_ie_htinfo *htinfo =
 		    (const struct ieee80211_ie_htinfo *) ie;
 		const char *sep;
@@ -2562,11 +3103,11 @@ printhtinfo(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 }
 
 static void
-printathie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printathie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
 
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
 		const struct ieee80211_ath_ie *ath =
 			(const struct ieee80211_ath_ie *)ie;
 
@@ -2593,16 +3134,11 @@ printathie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 
 
 static void
-printmeshconf(const char *tag, const uint8_t *ie, size_t ielen, int maxlen)
+printmeshconf(if_ctx *ctx, const char *tag, const uint8_t *ie)
 {
-#define MATCHOUI(field, oui, string)					\
-do {									\
-	if (memcmp(field, oui, 4) == 0)					\
-		printf("%s", string);					\
-} while (0)
 
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
 		const struct ieee80211_meshconf_ie *mconf =
 			(const struct ieee80211_meshconf_ie *)ie;
 		printf("<PATH:");
@@ -2633,7 +3169,39 @@ do {									\
 		printf(" FORM:0x%x CAPS:0x%x>", mconf->conf_form,
 		    mconf->conf_cap);
 	}
-#undef MATCHOUI
+}
+
+static void
+printbssload(if_ctx *ctx, const char *tag, const uint8_t *ie)
+{
+	printf("%s", tag);
+	if (ctx->args->verbose) {
+		const struct ieee80211_bss_load_ie *bssload =
+		    (const struct ieee80211_bss_load_ie *) ie;
+		printf("<sta count %d, chan load %d, aac %d>",
+		    LE_READ_2(&bssload->sta_count),
+		    bssload->chan_load,
+		    bssload->aac);
+	}
+}
+
+static void
+printapchanrep(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
+{
+	printf("%s", tag);
+	if (ctx->args->verbose) {
+		const struct ieee80211_ap_chan_report_ie *ap =
+		    (const struct ieee80211_ap_chan_report_ie *) ie;
+		const char *sep = "";
+
+		printf("<class %u, chan:[", ap->i_class);
+
+		for (size_t i = 3; i < ielen; i++) {
+			printf("%s%u", sep, ie[i]);
+			sep = ",";
+		}
+		printf("]>");
+	}
 }
 
 static const char *
@@ -2677,12 +3245,12 @@ wpa_keymgmt(const u_int8_t *sel)
 }
 
 static void
-printwpaie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printwpaie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
 	u_int8_t len = ie[1];
 
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
 		const char *sep;
 		int n;
 
@@ -2739,6 +3307,12 @@ rsn_cipher(const u_int8_t *sel)
 		return "AES-CCMP";
 	case RSN_SEL(RSN_CSE_WRAP):
 		return "AES-OCB";
+	case RSN_SEL(RSN_CSE_GCMP_128):
+		return "AES-GCMP";
+	case RSN_SEL(RSN_CSE_CCMP_256):
+		return "AES-CCMP-256";
+	case RSN_SEL(RSN_CSE_GCMP_256):
+		return "AES-GCMP-256";
 	}
 	return "?";
 #undef WPA_SEL
@@ -2755,6 +3329,10 @@ rsn_keymgmt(const u_int8_t *sel)
 		return "8021X-UNSPEC";
 	case RSN_SEL(RSN_ASE_8021X_PSK):
 		return "8021X-PSK";
+	case RSN_SEL(RSN_ASE_8021X_UNSPEC_SHA256):
+		return "8021X-UNSPEC-SHA256";
+	case RSN_SEL(RSN_ASE_8021X_PSK_SHA256):
+		return "8021X-PSK-256";
 	case RSN_SEL(RSN_ASE_NONE):
 		return "NONE";
 	}
@@ -2763,10 +3341,10 @@ rsn_keymgmt(const u_int8_t *sel)
 }
 
 static void
-printrsnie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printrsnie(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 {
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
 		const char *sep;
 		int n;
 
@@ -2805,12 +3383,32 @@ printrsnie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 	}
 }
 
-/* XXX move to a public include file */
-#define IEEE80211_WPS_DEV_PASS_ID	0x1012
-#define IEEE80211_WPS_SELECTED_REG	0x1041
-#define IEEE80211_WPS_SETUP_STATE	0x1044
-#define IEEE80211_WPS_UUID_E		0x1047
-#define IEEE80211_WPS_VERSION		0x104a
+static void
+printrsnxe(if_ctx *ctx, const char *tag, const u_int8_t *ie)
+{
+	size_t n;
+
+	printf("%s", tag);
+	if (!ctx->args->verbose)
+		return;
+
+	ie += 2;
+
+	n = (*ie & 0x0f);
+	printf("<%zu", n + 1);
+
+	/* We do not yet know about more than n=1 (0). */
+	if (n != 0)
+		goto end;
+
+	if (*ie & 0x10)
+		printf(" PTWTOPS");
+	if (*ie & 0x20)
+		printf(" SAE h-t-e");
+
+end:
+	printf(">");
+}
 
 #define BE_READ_2(p)					\
 	((u_int16_t)					\
@@ -2818,12 +3416,12 @@ printrsnie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 	  (((const u_int8_t *)(p))[0] <<  8)))
 
 static void
-printwpsie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printwpsie(if_ctx *ctx, const char *tag, const u_int8_t *ie)
 {
 	u_int8_t len = ie[1];
 
 	printf("%s", tag);
-	if (verbose) {
+	if (ctx->args->verbose) {
 		static const char *dev_pass_id[] = {
 			"D",	/* Default (PIN) */
 			"U",	/* User-specified */
@@ -2833,6 +3431,7 @@ printwpsie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 			"R"	/* Registrar-specified */
 		};
 		int n;
+		int f;
 
 		ie +=6, len -= 4;		/* NB: len is payload only */
 
@@ -2841,33 +3440,203 @@ printwpsie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 		while (len) {
 			uint16_t tlv_type = BE_READ_2(ie);
 			uint16_t tlv_len  = BE_READ_2(ie + 2);
+			uint16_t cfg_mthd;
+
+			/* some devices broadcast invalid WPS frames */
+			if (tlv_len > len) {
+				printf("bad frame length tlv_type=0x%02x "
+				    "tlv_len=%d len=%d", tlv_type, tlv_len,
+				    len);
+				break;
+			}
 
 			ie += 4, len -= 4;
 
 			switch (tlv_type) {
-			case IEEE80211_WPS_VERSION:
+			case IEEE80211_WPS_ATTR_VERSION:
 				printf("v:%d.%d", *ie >> 4, *ie & 0xf);
 				break;
-			case IEEE80211_WPS_SETUP_STATE:
-				/* Only 1 and 2 are valid */
-				if (*ie == 0 || *ie >= 3)
-					printf(" state:B");
+			case IEEE80211_WPS_ATTR_AP_SETUP_LOCKED:
+				printf(" ap_setup:%s", *ie ? "locked" :
+				    "unlocked");
+				break;
+			case IEEE80211_WPS_ATTR_CONFIG_METHODS:
+			case IEEE80211_WPS_ATTR_SELECTED_REGISTRAR_CONFIG_METHODS:
+				if (tlv_type == IEEE80211_WPS_ATTR_SELECTED_REGISTRAR_CONFIG_METHODS)
+					printf(" sel_reg_cfg_mthd:");
 				else
-					printf(" st:%s", *ie == 1 ? "N" : "C");
+					printf(" cfg_mthd:" );
+				cfg_mthd = BE_READ_2(ie);
+				f = 0;
+				for (n = 15; n >= 0; n--) {
+					if (f) {
+						printf(",");
+						f = 0;
+					}
+					switch (cfg_mthd & (1 << n)) {
+					case 0:
+						break;
+					case IEEE80211_WPS_CONFIG_USBA:
+						printf("usba");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_ETHERNET:
+						printf("ethernet");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_LABEL:
+						printf("label");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_DISPLAY:
+						if (!(cfg_mthd &
+						    (IEEE80211_WPS_CONFIG_VIRT_DISPLAY |
+						    IEEE80211_WPS_CONFIG_PHY_DISPLAY)))
+						    {
+							printf("display");
+							f++;
+						}
+						break;
+					case IEEE80211_WPS_CONFIG_EXT_NFC_TOKEN:
+						printf("ext_nfc_tokenk");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_INT_NFC_TOKEN:
+						printf("int_nfc_token");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_NFC_INTERFACE:
+						printf("nfc_interface");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_PUSHBUTTON:
+						if (!(cfg_mthd &
+						    (IEEE80211_WPS_CONFIG_VIRT_PUSHBUTTON |
+						    IEEE80211_WPS_CONFIG_PHY_PUSHBUTTON))) {
+							printf("push_button");
+							f++;
+						}
+						break;
+					case IEEE80211_WPS_CONFIG_KEYPAD:
+						printf("keypad");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_VIRT_PUSHBUTTON:
+						printf("virtual_push_button");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_PHY_PUSHBUTTON:
+						printf("physical_push_button");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_P2PS:
+						printf("p2ps");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_VIRT_DISPLAY:
+						printf("virtual_display");
+						f++;
+						break;
+					case IEEE80211_WPS_CONFIG_PHY_DISPLAY:
+						printf("physical_display");
+						f++;
+						break;
+					default:
+						printf("unknown_wps_config<%04x>",
+						    cfg_mthd & (1 << n));
+						f++;
+						break;
+					}
+				}
 				break;
-			case IEEE80211_WPS_SELECTED_REG:
-				printf(" sel:%s", *ie ? "T" : "F");
+			case IEEE80211_WPS_ATTR_DEV_NAME:
+				printf(" device_name:<%.*s>", tlv_len, ie);
 				break;
-			case IEEE80211_WPS_DEV_PASS_ID:
+			case IEEE80211_WPS_ATTR_DEV_PASSWORD_ID:
 				n = LE_READ_2(ie);
-				if (n < nitems(dev_pass_id))
+				if (n < (int)nitems(dev_pass_id))
 					printf(" dpi:%s", dev_pass_id[n]);
 				break;
-			case IEEE80211_WPS_UUID_E:
+			case IEEE80211_WPS_ATTR_MANUFACTURER:
+				printf(" manufacturer:<%.*s>", tlv_len, ie);
+				break;
+			case IEEE80211_WPS_ATTR_MODEL_NAME:
+				printf(" model_name:<%.*s>", tlv_len, ie);
+				break;
+			case IEEE80211_WPS_ATTR_MODEL_NUMBER:
+				printf(" model_number:<%.*s>", tlv_len, ie);
+				break;
+			case IEEE80211_WPS_ATTR_PRIMARY_DEV_TYPE:
+				printf(" prim_dev:");
+				for (n = 0; n < tlv_len; n++)
+					printf("%02x", ie[n]);
+				break;
+			case IEEE80211_WPS_ATTR_RF_BANDS:
+				printf(" rf:");
+				f = 0;
+				for (n = 7; n >= 0; n--) {
+					if (f) {
+						printf(",");
+						f = 0;
+					}
+					switch (*ie & (1 << n)) {
+					case 0:
+						break;
+					case IEEE80211_WPS_RF_BAND_24GHZ:
+						printf("2.4Ghz");
+						f++;
+						break;
+					case IEEE80211_WPS_RF_BAND_50GHZ:
+						printf("5Ghz");
+						f++;
+						break;
+					case IEEE80211_WPS_RF_BAND_600GHZ:
+						printf("60Ghz");
+						f++;
+						break;
+					default:
+						printf("unknown<%02x>",
+						    *ie & (1 << n));
+						f++;
+						break;
+					}
+				}
+				break;
+			case IEEE80211_WPS_ATTR_RESPONSE_TYPE:
+				printf(" resp_type:0x%02x", *ie);
+				break;
+			case IEEE80211_WPS_ATTR_SELECTED_REGISTRAR:
+				printf(" sel:%s", *ie ? "T" : "F");
+				break;
+			case IEEE80211_WPS_ATTR_SERIAL_NUMBER:
+				printf(" serial_number:<%.*s>", tlv_len, ie);
+				break;
+			case IEEE80211_WPS_ATTR_UUID_E:
 				printf(" uuid-e:");
 				for (n = 0; n < (tlv_len - 1); n++)
 					printf("%02x-", ie[n]);
 				printf("%02x", ie[n]);
+				break;
+			case IEEE80211_WPS_ATTR_VENDOR_EXT:
+				printf(" vendor:");
+				for (n = 0; n < tlv_len; n++)
+					printf("%02x", ie[n]);
+				break;
+			case IEEE80211_WPS_ATTR_WPS_STATE:
+				switch (*ie) {
+				case IEEE80211_WPS_STATE_NOT_CONFIGURED:
+					printf(" state:N");
+					break;
+				case IEEE80211_WPS_STATE_CONFIGURED:
+					printf(" state:C");
+					break;
+				default:
+					printf(" state:B<%02x>", *ie);
+					break;
+				}
+				break;
+			default:
+				printf(" unknown_wps_attr:0x%x", tlv_type);
 				break;
 			}
 			ie += tlv_len, len -= tlv_len;
@@ -2877,10 +3646,10 @@ printwpsie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 }
 
 static void
-printtdmaie(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printtdmaie(if_ctx *ctx, const char *tag, const u_int8_t *ie, size_t ielen)
 {
 	printf("%s", tag);
-	if (verbose && ielen >= sizeof(struct ieee80211_tdma_param)) {
+	if (ctx->args->verbose && ielen >= sizeof(struct ieee80211_tdma_param)) {
 		const struct ieee80211_tdma_param *tdma =
 		   (const struct ieee80211_tdma_param *) ie;
 
@@ -2935,7 +3704,7 @@ copy_essid(char buf[], size_t bufsize, const u_int8_t *essid, size_t essid_len)
 }
 
 static void
-printssid(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printssid(const char *tag, const u_int8_t *ie, int maxlen)
 {
 	char ssid[2*IEEE80211_NWID_LEN+1];
 
@@ -2943,14 +3712,13 @@ printssid(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 }
 
 static void
-printrates(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printrates(const char *tag, const u_int8_t *ie, size_t ielen)
 {
 	const char *sep;
-	int i;
 
 	printf("%s", tag);
 	sep = "<";
-	for (i = 2; i < ielen; i++) {
+	for (size_t i = 2; i < ielen; i++) {
 		printf("%s%s%d", sep,
 		    ie[i] & IEEE80211_RATE_BASIC ? "B" : "",
 		    ie[i] & IEEE80211_RATE_VAL);
@@ -2960,7 +3728,7 @@ printrates(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 }
 
 static void
-printcountry(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
+printcountry(const char *tag, const u_int8_t *ie)
 {
 	const struct ieee80211_country_ie *cie =
 	   (const struct ieee80211_country_ie *) ie;
@@ -2979,14 +3747,6 @@ printcountry(const char *tag, const u_int8_t *ie, size_t ielen, int maxlen)
 	}
 	printf(">");
 }
-
-/* unaligned little endian access */     
-#define LE_READ_4(p)					\
-	((u_int32_t)					\
-	 ((((const u_int8_t *)(p))[0]      ) |		\
-	  (((const u_int8_t *)(p))[1] <<  8) |		\
-	  (((const u_int8_t *)(p))[2] << 16) |		\
-	  (((const u_int8_t *)(p))[3] << 24)))
 
 static __inline int
 iswpaoui(const u_int8_t *frm)
@@ -3027,13 +3787,30 @@ iswpsoui(const uint8_t *frm)
 }
 
 static const char *
-iename(int elemid)
+ie_ext_name(uint8_t ext_elemid)
 {
+	static char iename_buf[32];
+
+	switch (ext_elemid) {
+	case IEEE80211_ELEMID_EXT_HE_CAPA:		return " HECAP";
+	case IEEE80211_ELEMID_EXT_HE_OPER:		return " HEOPER";
+	case IEEE80211_ELEMID_EXT_MU_EDCA_PARAM_SET:	return " MU_EDCA_PARAM_SET";
+	}
+	snprintf(iename_buf, sizeof(iename_buf), " ELEMID_EXT_%d",
+	    ext_elemid & 0xff);
+	return (const char *) iename_buf;
+}
+
+static const char *
+iename(uint8_t elemid, const u_int8_t *vp)
+{
+	static char iename_buf[64];
 	switch (elemid) {
 	case IEEE80211_ELEMID_FHPARMS:	return " FHPARMS";
 	case IEEE80211_ELEMID_CFPARMS:	return " CFPARMS";
 	case IEEE80211_ELEMID_TIM:	return " TIM";
 	case IEEE80211_ELEMID_IBSSPARMS:return " IBSSPARMS";
+	case IEEE80211_ELEMID_BSSLOAD:	return " BSSLOAD";
 	case IEEE80211_ELEMID_CHALLENGE:return " CHALLENGE";
 	case IEEE80211_ELEMID_PWRCNSTR:	return " PWRCNSTR";
 	case IEEE80211_ELEMID_PWRCAP:	return " PWRCAP";
@@ -3045,26 +3822,71 @@ iename(int elemid)
 	case IEEE80211_ELEMID_MEASREP:	return " MEASREP";
 	case IEEE80211_ELEMID_QUIET:	return " QUIET";
 	case IEEE80211_ELEMID_IBSSDFS:	return " IBSSDFS";
+	case IEEE80211_ELEMID_RESERVED_47:
+					return " RESERVED_47";
+	case IEEE80211_ELEMID_SUP_OP_CLASS:
+					return " SUP_OP_CLASS";
+	case IEEE80211_ELEMID_MOBILITY_DOMAIN:
+					return " MOBILITY_DOMAIN";
+	case IEEE80211_ELEMID_RRM_ENACAPS:
+					return " RRM_ENCAPS";
+	case IEEE80211_ELEMID_OVERLAP_BSS_SCAN_PARAM:
+					return " OVERLAP_BSS";
 	case IEEE80211_ELEMID_TPC:	return " TPC";
 	case IEEE80211_ELEMID_CCKM:	return " CCKM";
+	case IEEE80211_ELEMID_EXTCAP:	return " EXTCAP";
+	case IEEE80211_ELEMID_RSN_EXT:	return " RSNXE";
+	case IEEE80211_ELEMID_EXTFIELD:
+		if (vp[1] >= 1)
+			return ie_ext_name(vp[2]);
+		break;
 	}
-	return " ???";
+	snprintf(iename_buf, sizeof(iename_buf), " ELEMID_%d",
+	    elemid);
+	return (const char *) iename_buf;
 }
 
 static void
-printies(const u_int8_t *vp, int ielen, int maxcols)
+printexties(if_ctx *ctx, const u_int8_t *vp, unsigned int maxcols)
 {
+	const int verbose = ctx->args->verbose;
+
+	if (vp[1] < 1)
+		return;
+
+	switch (vp[2]) {
+	case IEEE80211_ELEMID_EXT_HE_CAPA:
+		printhecap(ctx, " HECAP", vp);
+		break;
+	case IEEE80211_ELEMID_EXT_HE_OPER:
+		printheoper(ctx, " HEOPER", vp);
+		break;
+	case IEEE80211_ELEMID_EXT_MU_EDCA_PARAM_SET:
+		printmuedcaparamset(ctx, " MU_EDCA_PARAM_SET", vp);
+		break;
+	default:
+		if (verbose)
+			printie(ctx, iename(vp[0], vp), vp, 2+vp[1], maxcols);
+		break;
+	}
+}
+
+static void
+printies(if_ctx *ctx, const u_int8_t *vp, int ielen, unsigned int maxcols)
+{
+	const int verbose = ctx->args->verbose;
+
 	while (ielen > 0) {
 		switch (vp[0]) {
 		case IEEE80211_ELEMID_SSID:
 			if (verbose)
-				printssid(" SSID", vp, 2+vp[1], maxcols);
+				printssid(" SSID", vp, maxcols);
 			break;
 		case IEEE80211_ELEMID_RATES:
 		case IEEE80211_ELEMID_XRATES:
 			if (verbose)
 				printrates(vp[0] == IEEE80211_ELEMID_RATES ?
-				    " RATES" : " XRATES", vp, 2+vp[1], maxcols);
+				    " RATES" : " XRATES", vp, 2+vp[1]);
 			break;
 		case IEEE80211_ELEMID_DSPARMS:
 			if (verbose)
@@ -3072,7 +3894,7 @@ printies(const u_int8_t *vp, int ielen, int maxcols)
 			break;
 		case IEEE80211_ELEMID_COUNTRY:
 			if (verbose)
-				printcountry(" COUNTRY", vp, 2+vp[1], maxcols);
+				printcountry(" COUNTRY", vp);
 			break;
 		case IEEE80211_ELEMID_ERP:
 			if (verbose)
@@ -3080,40 +3902,64 @@ printies(const u_int8_t *vp, int ielen, int maxcols)
 			break;
 		case IEEE80211_ELEMID_VENDOR:
 			if (iswpaoui(vp))
-				printwpaie(" WPA", vp, 2+vp[1], maxcols);
+				printwpaie(ctx, " WPA", vp);
 			else if (iswmeinfo(vp))
-				printwmeinfo(" WME", vp, 2+vp[1], maxcols);
+				printwmeinfo(ctx, " WME", vp);
 			else if (iswmeparam(vp))
-				printwmeparam(" WME", vp, 2+vp[1], maxcols);
+				printwmeparam(ctx, " WME", vp);
 			else if (isatherosoui(vp))
-				printathie(" ATH", vp, 2+vp[1], maxcols);
+				printathie(ctx, " ATH", vp);
 			else if (iswpsoui(vp))
-				printwpsie(" WPS", vp, 2+vp[1], maxcols);
+				printwpsie(ctx, " WPS", vp);
 			else if (istdmaoui(vp))
-				printtdmaie(" TDMA", vp, 2+vp[1], maxcols);
+				printtdmaie(ctx, " TDMA", vp, 2+vp[1]);
 			else if (verbose)
-				printie(" VEN", vp, 2+vp[1], maxcols);
-			break;
+					printie(ctx, " VEN", vp, 2+vp[1], maxcols);
+				break;
 		case IEEE80211_ELEMID_RSN:
-			printrsnie(" RSN", vp, 2+vp[1], maxcols);
+			printrsnie(ctx, " RSN", vp, 2+vp[1]);
 			break;
 		case IEEE80211_ELEMID_HTCAP:
-			printhtcap(" HTCAP", vp, 2+vp[1], maxcols);
+			printhtcap(ctx, " HTCAP", vp);
+			break;
+		case IEEE80211_ELEMID_SUP_OP_CLASS:
+			printsupopclass(ctx, " SUP_OP_CLASS", vp);
 			break;
 		case IEEE80211_ELEMID_HTINFO:
 			if (verbose)
-				printhtinfo(" HTINFO", vp, 2+vp[1], maxcols);
+				printhtinfo(ctx, " HTINFO", vp);
 			break;
 		case IEEE80211_ELEMID_MESHID:
 			if (verbose)
-				printssid(" MESHID", vp, 2+vp[1], maxcols);
+				printssid(" MESHID", vp, maxcols);
 			break;
 		case IEEE80211_ELEMID_MESHCONF:
-			printmeshconf(" MESHCONF", vp, 2+vp[1], maxcols);
+			printmeshconf(ctx, " MESHCONF", vp);
+			break;
+		case IEEE80211_ELEMID_VHT_CAP:
+			printvhtcap(ctx, " VHTCAP", vp);
+			break;
+		case IEEE80211_ELEMID_VHT_OPMODE:
+			printvhtinfo(ctx, " VHTOPMODE", vp);
+			break;
+		case IEEE80211_ELEMID_VHT_PWR_ENV:
+			printvhtpwrenv(ctx, " VHTPWRENV", vp, 2+vp[1]);
+			break;
+		case IEEE80211_ELEMID_BSSLOAD:
+			printbssload(ctx, " BSSLOAD", vp);
+			break;
+		case IEEE80211_ELEMID_APCHANREP:
+			printapchanrep(ctx, " APCHANREP", vp, 2+vp[1]);
+			break;
+		case IEEE80211_ELEMID_RSN_EXT:
+			printrsnxe(ctx, " RSNXE", vp);
+			break;
+		case IEEE80211_ELEMID_EXTFIELD:
+			printexties(ctx, vp, maxcols);
 			break;
 		default:
 			if (verbose)
-				printie(iename(vp[0]), vp, 2+vp[1], maxcols);
+				printie(ctx, iename(vp[0], vp), vp, 2+vp[1], maxcols);
 			break;
 		}
 		ielen -= 2+vp[1];
@@ -3124,33 +3970,60 @@ printies(const u_int8_t *vp, int ielen, int maxcols)
 static void
 printmimo(const struct ieee80211_mimo_info *mi)
 {
-	/* NB: don't muddy display unless there's something to show */
-	if (mi->rssi[0] != 0 || mi->rssi[1] != 0 || mi->rssi[2] != 0) {
-		/* XXX ignore EVM for now */
-		printf(" (rssi %d:%d:%d nf %d:%d:%d)",
-		    mi->rssi[0], mi->rssi[1], mi->rssi[2],
-		    mi->noise[0], mi->noise[1], mi->noise[2]);
+	int i;
+	int r = 0;
+
+	for (i = 0; i < IEEE80211_MAX_CHAINS; i++) {
+		if (mi->ch[i].rssi[0] != 0) {
+			r = 1;
+			break;
+		}
 	}
+
+	/* NB: don't muddy display unless there's something to show */
+	if (r == 0)
+		return;
+
+	/* XXX TODO: ignore EVM; secondary channels for now */
+	printf(" (rssi %.1f:%.1f:%.1f:%.1f nf %d:%d:%d:%d)",
+	    mi->ch[0].rssi[0] / 2.0,
+	    mi->ch[1].rssi[0] / 2.0,
+	    mi->ch[2].rssi[0] / 2.0,
+	    mi->ch[3].rssi[0] / 2.0,
+	    mi->ch[0].noise[0],
+	    mi->ch[1].noise[0],
+	    mi->ch[2].noise[0],
+	    mi->ch[3].noise[0]);
 }
 
 static void
-list_scan(int s)
+printbssidname(const struct ether_addr *n)
+{
+	char name[MAXHOSTNAMELEN + 1];
+
+	if (ether_ntohost(name, n) != 0)
+		return;
+
+	printf(" (%s)", name);
+}
+
+static void
+list_scan(if_ctx *ctx)
 {
 	uint8_t buf[24*1024];
 	char ssid[IEEE80211_NWID_LEN+1];
 	const uint8_t *cp;
-	int len, ssidmax, idlen;
+	int len, idlen;
 
-	if (get80211len(s, IEEE80211_IOC_SCAN_RESULTS, buf, sizeof(buf), &len) < 0)
+	if (get80211len(ctx, IEEE80211_IOC_SCAN_RESULTS, buf, sizeof(buf), &len) < 0)
 		errx(1, "unable to get scan results");
-	if (len < sizeof(struct ieee80211req_scan_result))
+	if (len < (int)sizeof(struct ieee80211req_scan_result))
 		return;
 
-	getchaninfo(s);
+	getchaninfo(ctx);
 
-	ssidmax = verbose ? IEEE80211_NWID_LEN - 1 : 14;
-	printf("%-*.*s  %-17.17s  %4s %4s  %-7s  %3s %4s\n"
-		, ssidmax, ssidmax, "SSID/MESH ID"
+	printf("%-*.*s  %-17.17s  %4s %4s   %-7s  %3s %4s\n"
+		, IEEE80211_NWID_LEN, IEEE80211_NWID_LEN, "SSID/MESH ID"
 		, "BSSID"
 		, "CHAN"
 		, "RATE"
@@ -3163,7 +4036,7 @@ list_scan(int s)
 		const struct ieee80211req_scan_result *sr;
 		const uint8_t *vp, *idp;
 
-		sr = (const struct ieee80211req_scan_result *) cp;
+		sr = (const struct ieee80211req_scan_result *)(const void *) cp;
 		vp = cp + sr->isr_ie_off;
 		if (sr->isr_meshid_len) {
 			idp = vp + sr->isr_ssid_len;
@@ -3172,9 +4045,9 @@ list_scan(int s)
 			idp = vp;
 			idlen = sr->isr_ssid_len;
 		}
-		printf("%-*.*s  %s  %3d  %3dM %3d:%-3d  %3d %-4.4s"
-			, ssidmax
-			  , copy_essid(ssid, ssidmax, idp, idlen)
+		printf("%-*.*s  %s  %3d  %3dM %4d:%-4d %4d %-4.4s"
+			, IEEE80211_NWID_LEN
+			  , copy_essid(ssid, IEEE80211_NWID_LEN, idp, idlen)
 			  , ssid
 			, ether_ntoa((const struct ether_addr *) sr->isr_bssid)
 			, ieee80211_mhz2ieee(sr->isr_freq, sr->isr_flags)
@@ -3183,15 +4056,16 @@ list_scan(int s)
 			, sr->isr_intval
 			, getcaps(sr->isr_capinfo)
 		);
-		printies(vp + sr->isr_ssid_len + sr->isr_meshid_len,
+		printies(ctx, vp + sr->isr_ssid_len + sr->isr_meshid_len,
 		    sr->isr_ie_len, 24);
+		printbssidname((const struct ether_addr *)sr->isr_bssid);
 		printf("\n");
 		cp += sr->isr_len, len -= sr->isr_len;
-	} while (len >= sizeof(struct ieee80211req_scan_result));
+	} while (len >= (int)sizeof(struct ieee80211req_scan_result));
 }
 
 static void
-scan_and_wait(int s)
+scan_and_wait(if_ctx *ctx)
 {
 	struct ieee80211_scan_req sr;
 	struct ieee80211req ireq;
@@ -3202,8 +4076,8 @@ scan_and_wait(int s)
 		perror("socket(PF_ROUTE,SOCK_RAW)");
 		return;
 	}
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name));
+	memset(&ireq, 0, sizeof(ireq));
+	strlcpy(ireq.i_name, ctx->ifname, sizeof(ireq.i_name));
 	ireq.i_type = IEEE80211_IOC_SCAN_REQ;
 
 	memset(&sr, 0, sizeof(sr));
@@ -3221,7 +4095,7 @@ scan_and_wait(int s)
 	 * possible errors from net80211, even if no new scan could be
 	 * started there might still be a valid scan cache.
 	 */
-	if (ioctl(s, SIOCS80211, &ireq) == 0) {
+	if (ioctl_ctx(ctx, SIOCS80211, &ireq) == 0) {
 		char buf[2048];
 		struct if_announcemsghdr *ifan;
 		struct rt_msghdr *rtm;
@@ -3231,7 +4105,7 @@ scan_and_wait(int s)
 				perror("read(PF_ROUTE)");
 				break;
 			}
-			rtm = (struct rt_msghdr *) buf;
+			rtm = (struct rt_msghdr *)(void *)buf;
 			if (rtm->rtm_version != RTM_VERSION)
 				break;
 			ifan = (struct if_announcemsghdr *) rtm;
@@ -3241,14 +4115,14 @@ scan_and_wait(int s)
 	close(sroute);
 }
 
-static
-DECL_CMD_FUNC(set80211scan, val, d)
+static void
+set80211scan(if_ctx *ctx, const char *val __unused, int dummy __unused)
 {
-	scan_and_wait(s);
-	list_scan(s);
+	scan_and_wait(ctx);
+	list_scan(ctx);
 }
 
-static enum ieee80211_opmode get80211opmode(int s);
+static enum ieee80211_opmode get80211opmode(if_ctx *ctx);
 
 static int
 gettxseq(const struct ieee80211req_sta_info *si)
@@ -3268,26 +4142,26 @@ gettxseq(const struct ieee80211req_sta_info *si)
 static int
 getrxseq(const struct ieee80211req_sta_info *si)
 {
-	int i, rxseq;
+	int rxseq;
 
 	if ((si->isi_state & IEEE80211_NODE_QOS) == 0)
 		return si->isi_rxseqs[0];
 	/* XXX not right but usually what folks want */
 	rxseq = 0;
-	for (i = 0; i < IEEE80211_TID_SIZE; i++)
+	for (unsigned int i = 0; i < IEEE80211_TID_SIZE; i++)
 		if (si->isi_rxseqs[i] > rxseq)
 			rxseq = si->isi_rxseqs[i];
 	return rxseq;
 }
 
 static void
-list_stations(int s)
+list_stations(if_ctx *ctx)
 {
 	union {
 		struct ieee80211req_sta_req req;
 		uint8_t buf[24*1024];
 	} u;
-	enum ieee80211_opmode opmode = get80211opmode(s);
+	enum ieee80211_opmode opmode = get80211opmode(ctx);
 	const uint8_t *cp;
 	int len;
 
@@ -3297,15 +4171,15 @@ list_stations(int s)
 		/*
 		 * Get information about the associated AP.
 		 */
-		(void) get80211(s, IEEE80211_IOC_BSSID,
+		(void) get80211(ctx, IEEE80211_IOC_BSSID,
 		    u.req.is_u.macaddr, IEEE80211_ADDR_LEN);
 	}
-	if (get80211len(s, IEEE80211_IOC_STA_INFO, &u, sizeof(u), &len) < 0)
+	if (get80211len(ctx, IEEE80211_IOC_STA_INFO, &u, sizeof(u), &len) < 0)
 		errx(1, "unable to get station information");
-	if (len < sizeof(struct ieee80211req_sta_info))
+	if (len < (int)sizeof(struct ieee80211req_sta_info))
 		return;
 
-	getchaninfo(s);
+	getchaninfo(ctx);
 
 	if (opmode == IEEE80211_M_MBSS)
 		printf("%-17.17s %4s %5s %5s %7s %4s %4s %4s %6s %6s\n"
@@ -3320,8 +4194,8 @@ list_stations(int s)
 			, "TXSEQ"
 			, "RXSEQ"
 		);
-	else 
-		printf("%-17.17s %4s %4s %4s %4s %4s %6s %6s %4s %-7s\n"
+	else
+		printf("%-17.17s %4s %4s %4s %4s %4s %6s %6s %4s %-12s\n"
 			, "ADDR"
 			, "AID"
 			, "CHAN"
@@ -3337,7 +4211,7 @@ list_stations(int s)
 	do {
 		const struct ieee80211req_sta_info *si;
 
-		si = (const struct ieee80211req_sta_info *) cp;
+		si = (const struct ieee80211req_sta_info *)(const void *)cp;
 		if (si->isi_len < sizeof(*si))
 			break;
 		if (opmode == IEEE80211_M_MBSS)
@@ -3355,8 +4229,8 @@ list_stations(int s)
 				, gettxseq(si)
 				, getrxseq(si)
 			);
-		else 
-			printf("%s %4u %4d %3dM %4.1f %4d %6d %6d %-4.4s %-7.7s"
+		else
+			printf("%s %4u %4d %3dM %4.1f %4d %6d %6d %-4.4s %-12.12s"
 				, ether_ntoa((const struct ether_addr*)
 				    si->isi_macaddr)
 				, IEEE80211_AID(si->isi_associd)
@@ -3370,11 +4244,11 @@ list_stations(int s)
 				, getcaps(si->isi_capinfo)
 				, getflags(si->isi_state)
 			);
-		printies(cp + si->isi_ie_off, si->isi_ie_len, 24);
+		printies(ctx, cp + si->isi_ie_off, si->isi_ie_len, 24);
 		printmimo(&si->isi_mimo);
 		printf("\n");
 		cp += si->isi_len, len -= si->isi_len;
-	} while (len >= sizeof(struct ieee80211req_sta_info));
+	} while (len >= (int)sizeof(struct ieee80211req_sta_info));
 }
 
 static const char *
@@ -3417,14 +4291,34 @@ get_chaninfo(const struct ieee80211_channel *c, int precise,
 	if (IEEE80211_IS_CHAN_TURBO(c))
 		strlcat(buf, " Turbo", bsize);
 	if (precise) {
-		if (IEEE80211_IS_CHAN_HT20(c))
+		if (IEEE80211_IS_CHAN_VHT80P80(c))
+			strlcat(buf, " vht/80p80", bsize);
+		else if (IEEE80211_IS_CHAN_VHT160(c))
+			strlcat(buf, " vht/160", bsize);
+		else if (IEEE80211_IS_CHAN_VHT80(c) &&
+		    IEEE80211_IS_CHAN_HT40D(c))
+			strlcat(buf, " vht/80-", bsize);
+		else if (IEEE80211_IS_CHAN_VHT80(c) &&
+		    IEEE80211_IS_CHAN_HT40U(c))
+			strlcat(buf, " vht/80+", bsize);
+		else if (IEEE80211_IS_CHAN_VHT80(c))
+			strlcat(buf, " vht/80", bsize);
+		else if (IEEE80211_IS_CHAN_VHT40D(c))
+			strlcat(buf, " vht/40-", bsize);
+		else if (IEEE80211_IS_CHAN_VHT40U(c))
+			strlcat(buf, " vht/40+", bsize);
+		else if (IEEE80211_IS_CHAN_VHT20(c))
+			strlcat(buf, " vht/20", bsize);
+		else if (IEEE80211_IS_CHAN_HT20(c))
 			strlcat(buf, " ht/20", bsize);
 		else if (IEEE80211_IS_CHAN_HT40D(c))
 			strlcat(buf, " ht/40-", bsize);
 		else if (IEEE80211_IS_CHAN_HT40U(c))
 			strlcat(buf, " ht/40+", bsize);
 	} else {
-		if (IEEE80211_IS_CHAN_HT(c))
+		if (IEEE80211_IS_CHAN_VHT(c))
+			strlcat(buf, " vht", bsize);
+		else if (IEEE80211_IS_CHAN_HT(c))
 			strlcat(buf, " ht", bsize);
 	}
 	return buf;
@@ -3455,6 +4349,17 @@ print_chaninfo(const struct ieee80211_channel *c, int verb)
 static int
 chanpref(const struct ieee80211_channel *c)
 {
+
+	if (IEEE80211_IS_CHAN_VHT80P80(c))
+		return 90;
+	if (IEEE80211_IS_CHAN_VHT160(c))
+		return 80;
+	if (IEEE80211_IS_CHAN_VHT80(c))
+		return 70;
+	if (IEEE80211_IS_CHAN_VHT40(c))
+		return 60;
+	if (IEEE80211_IS_CHAN_VHT20(c))
+		return 50;
 	if (IEEE80211_IS_CHAN_HT40(c))
 		return 40;
 	if (IEEE80211_IS_CHAN_HT20(c))
@@ -3477,13 +4382,13 @@ chanpref(const struct ieee80211_channel *c)
 }
 
 static void
-print_channels(int s, const struct ieee80211req_chaninfo *chans,
+print_channels(if_ctx *ctx, const struct ieee80211req_chaninfo *chans,
 	int allchans, int verb)
 {
 	struct ieee80211req_chaninfo *achans;
 	uint8_t reported[IEEE80211_CHAN_BYTES];
 	const struct ieee80211_channel *c;
-	int i, half;
+	unsigned int i, half;
 
 	achans = malloc(IEEE80211_CHANINFO_SPACE(chans));
 	if (achans == NULL)
@@ -3493,7 +4398,7 @@ print_channels(int s, const struct ieee80211req_chaninfo *chans,
 	if (!allchans) {
 		struct ieee80211req_chanlist active;
 
-		if (get80211(s, IEEE80211_IOC_CHANLIST, &active, sizeof(active)) < 0)
+		if (get80211(ctx, IEEE80211_IOC_CHANLIST, &active, sizeof(active)) < 0)
 			errx(1, "unable to get active channel list");
 		for (i = 0; i < chans->ic_nchans; i++) {
 			c = &chans->ic_chans[i];
@@ -3546,10 +4451,10 @@ print_channels(int s, const struct ieee80211req_chaninfo *chans,
 }
 
 static void
-list_channels(int s, int allchans)
+list_channels(if_ctx *ctx, int allchans)
 {
-	getchaninfo(s);
-	print_channels(s, chaninfo, allchans, verbose);
+	getchaninfo(ctx);
+	print_channels(ctx, chaninfo, allchans, ctx->args->verbose);
 }
 
 static void
@@ -3572,14 +4477,14 @@ print_txpow_verbose(const struct ieee80211_channel *c)
 }
 
 static void
-list_txpow(int s)
+list_txpow(if_ctx *ctx)
 {
 	struct ieee80211req_chaninfo *achans;
 	uint8_t reported[IEEE80211_CHAN_BYTES];
 	struct ieee80211_channel *c, *prev;
-	int i, half;
+	unsigned int i, half;
 
-	getchaninfo(s);
+	getchaninfo(ctx);
 	achans = malloc(IEEE80211_CHANINFO_SPACE(chaninfo));
 	if (achans == NULL)
 		errx(1, "no space for active channel list");
@@ -3588,8 +4493,9 @@ list_txpow(int s)
 	for (i = 0; i < chaninfo->ic_nchans; i++) {
 		c = &chaninfo->ic_chans[i];
 		/* suppress duplicates as above */
-		if (isset(reported, c->ic_ieee) && !verbose) {
+		if (isset(reported, c->ic_ieee) && !ctx->args->verbose) {
 			/* XXX we assume duplicates are adjacent */
+			assert(achans->ic_nchans > 0);
 			prev = &achans->ic_chans[achans->ic_nchans-1];
 			/* display highest power on channel */
 			if (c->ic_maxpower > prev->ic_maxpower)
@@ -3599,7 +4505,7 @@ list_txpow(int s)
 			setbit(reported, c->ic_ieee);
 		}
 	}
-	if (!verbose) {
+	if (!ctx->args->verbose) {
 		half = achans->ic_nchans / 2;
 		if (achans->ic_nchans % 2)
 			half++;
@@ -3623,20 +4529,15 @@ list_txpow(int s)
 }
 
 static void
-list_keys(int s)
+list_keys(int s __unused)
 {
 }
 
-#define	IEEE80211_C_BITS \
-	"\20\1STA\002803ENCAP\7FF\10TURBOP\11IBSS\12PMGT" \
-	"\13HOSTAP\14AHDEMO\15SWRETRY\16TXPMGT\17SHSLOT\20SHPREAMBLE" \
-	"\21MONITOR\22DFS\23MBSS\30WPA1\31WPA2\32BURST\33WME\34WDS\36BGSCAN" \
-	"\37TXFRAG\40TDMA"
-
 static void
-list_capabilities(int s)
+list_capabilities(if_ctx *ctx)
 {
 	struct ieee80211_devcaps_req *dc;
+	const int verbose = ctx->args->verbose;
 
 	if (verbose)
 		dc = malloc(IEEE80211_DEVCAPS_SIZE(MAXCHAN));
@@ -3645,7 +4546,7 @@ list_capabilities(int s)
 	if (dc == NULL)
 		errx(1, "no space for device capabilities");
 	dc->dc_chaninfo.ic_nchans = verbose ? MAXCHAN : 1;
-	getdevcaps(s, dc);
+	getdevcaps(ctx, dc);
 	printb("drivercaps", dc->dc_drivercaps, IEEE80211_C_BITS);
 	if (dc->dc_cryptocaps != 0 || verbose) {
 		putchar('\n');
@@ -3655,24 +4556,28 @@ list_capabilities(int s)
 		putchar('\n');
 		printb("htcaps", dc->dc_htcaps, IEEE80211_HTCAP_BITS);
 	}
+	if (dc->dc_vhtcaps != 0 || verbose) {
+		putchar('\n');
+		printb("vhtcaps", dc->dc_vhtcaps, IEEE80211_VHTCAP_BITS);
+	}
+
 	putchar('\n');
 	if (verbose) {
 		chaninfo = &dc->dc_chaninfo;	/* XXX */
-		print_channels(s, &dc->dc_chaninfo, 1/*allchans*/, verbose);
+		print_channels(ctx, &dc->dc_chaninfo, 1/*allchans*/, verbose);
 	}
 	free(dc);
 }
 
 static int
-get80211wme(int s, int param, int ac, int *val)
+get80211wme(if_ctx *ctx, int param, int ac, int *val)
 {
-	struct ieee80211req ireq;
+	struct ieee80211req ireq = {};
 
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name));
+	strlcpy(ireq.i_name, ctx->ifname, sizeof(ireq.i_name));
 	ireq.i_type = param;
 	ireq.i_len = ac;
-	if (ioctl(s, SIOCG80211, &ireq) < 0) {
+	if (ioctl_ctx(ctx, SIOCG80211, &ireq) < 0) {
 		warn("cannot get WME parameter %d, ac %d%s",
 		    param, ac & IEEE80211_WMEPARAM_VAL,
 		    ac & IEEE80211_WMEPARAM_BSS ? " (BSS)" : "");
@@ -3683,33 +4588,33 @@ get80211wme(int s, int param, int ac, int *val)
 }
 
 static void
-list_wme_aci(int s, const char *tag, int ac)
+list_wme_aci(if_ctx *ctx, const char *tag, int ac)
 {
 	int val;
 
 	printf("\t%s", tag);
 
 	/* show WME BSS parameters */
-	if (get80211wme(s, IEEE80211_IOC_WME_CWMIN, ac, &val) != -1)
+	if (get80211wme(ctx, IEEE80211_IOC_WME_CWMIN, ac, &val) != -1)
 		printf(" cwmin %2u", val);
-	if (get80211wme(s, IEEE80211_IOC_WME_CWMAX, ac, &val) != -1)
+	if (get80211wme(ctx, IEEE80211_IOC_WME_CWMAX, ac, &val) != -1)
 		printf(" cwmax %2u", val);
-	if (get80211wme(s, IEEE80211_IOC_WME_AIFS, ac, &val) != -1)
+	if (get80211wme(ctx, IEEE80211_IOC_WME_AIFS, ac, &val) != -1)
 		printf(" aifs %2u", val);
-	if (get80211wme(s, IEEE80211_IOC_WME_TXOPLIMIT, ac, &val) != -1)
+	if (get80211wme(ctx, IEEE80211_IOC_WME_TXOPLIMIT, ac, &val) != -1)
 		printf(" txopLimit %3u", val);
-	if (get80211wme(s, IEEE80211_IOC_WME_ACM, ac, &val) != -1) {
+	if (get80211wme(ctx, IEEE80211_IOC_WME_ACM, ac, &val) != -1) {
 		if (val)
 			printf(" acm");
-		else if (verbose)
+		else if (ctx->args->verbose)
 			printf(" -acm");
 	}
 	/* !BSS only */
 	if ((ac & IEEE80211_WMEPARAM_BSS) == 0) {
-		if (get80211wme(s, IEEE80211_IOC_WME_ACKPOLICY, ac, &val) != -1) {
+		if (get80211wme(ctx, IEEE80211_IOC_WME_ACKPOLICY, ac, &val) != -1) {
 			if (!val)
 				printf(" -ack");
-			else if (verbose)
+			else if (ctx->args->verbose)
 				printf(" ack");
 		}
 	}
@@ -3717,19 +4622,19 @@ list_wme_aci(int s, const char *tag, int ac)
 }
 
 static void
-list_wme(int s)
+list_wme(if_ctx *ctx)
 {
 	static const char *acnames[] = { "AC_BE", "AC_BK", "AC_VI", "AC_VO" };
 	int ac;
 
-	if (verbose) {
+	if (ctx->args->verbose) {
 		/* display both BSS and local settings */
 		for (ac = WME_AC_BE; ac <= WME_AC_VO; ac++) {
 	again:
 			if (ac & IEEE80211_WMEPARAM_BSS)
-				list_wme_aci(s, "     ", ac);
+				list_wme_aci(ctx, "     ", ac);
 			else
-				list_wme_aci(s, acnames[ac], ac);
+				list_wme_aci(ctx, acnames[ac], ac);
 			if ((ac & IEEE80211_WMEPARAM_BSS) == 0) {
 				ac |= IEEE80211_WMEPARAM_BSS;
 				goto again;
@@ -3739,22 +4644,25 @@ list_wme(int s)
 	} else {
 		/* display only channel settings */
 		for (ac = WME_AC_BE; ac <= WME_AC_VO; ac++)
-			list_wme_aci(s, acnames[ac], ac);
+			list_wme_aci(ctx, acnames[ac], ac);
 	}
 }
 
 static void
-list_roam(int s)
+list_roam(if_ctx *ctx)
 {
 	const struct ieee80211_roamparam *rp;
 	int mode;
 
-	getroam(s);
+	getroam(ctx);
 	for (mode = IEEE80211_MODE_11A; mode < IEEE80211_MODE_MAX; mode++) {
 		rp = &roamparams.params[mode];
 		if (rp->rssi == 0 && rp->rate == 0)
 			continue;
-		if (mode == IEEE80211_MODE_11NA || mode == IEEE80211_MODE_11NG) {
+		if (mode == IEEE80211_MODE_11NA ||
+		    mode == IEEE80211_MODE_11NG ||
+		    mode == IEEE80211_MODE_VHT_2GHZ ||
+		    mode == IEEE80211_MODE_VHT_5GHZ) {
 			if (rp->rssi & 1)
 				LINE_CHECK("roam:%-7.7s rssi %2u.5dBm  MCS %2u    ",
 				    modename[mode], rp->rssi/2,
@@ -3774,32 +4682,54 @@ list_roam(int s)
 	}
 }
 
+/* XXX TODO: rate-to-string method... */
+static const char*
+get_mcs_mbs_rate_str(uint8_t rate)
+{
+	return (rate & IEEE80211_RATE_MCS) ? "MCS " : "Mb/s";
+}
+
+static uint8_t
+get_rate_value(uint8_t rate)
+{
+	if (rate & IEEE80211_RATE_MCS)
+		return (rate &~ IEEE80211_RATE_MCS);
+	return (rate / 2);
+}
+
 static void
-list_txparams(int s)
+list_txparams(if_ctx *ctx)
 {
 	const struct ieee80211_txparam *tp;
 	int mode;
 
-	gettxparams(s);
+	gettxparams(ctx);
 	for (mode = IEEE80211_MODE_11A; mode < IEEE80211_MODE_MAX; mode++) {
 		tp = &txparams.params[mode];
 		if (tp->mgmtrate == 0 && tp->mcastrate == 0)
 			continue;
-		if (mode == IEEE80211_MODE_11NA || mode == IEEE80211_MODE_11NG) {
+		if (mode == IEEE80211_MODE_11NA ||
+		    mode == IEEE80211_MODE_11NG ||
+		    mode == IEEE80211_MODE_VHT_2GHZ ||
+		    mode == IEEE80211_MODE_VHT_5GHZ) {
 			if (tp->ucastrate == IEEE80211_FIXED_RATE_NONE)
-				LINE_CHECK("%-7.7s ucast NONE    mgmt %2u MCS  "
-				    "mcast %2u MCS  maxretry %u",
+				LINE_CHECK("%-7.7s ucast NONE    mgmt %2u %s "
+				    "mcast %2u %s maxretry %u",
 				    modename[mode],
-				    tp->mgmtrate &~ IEEE80211_RATE_MCS,
-				    tp->mcastrate &~ IEEE80211_RATE_MCS,
+				    get_rate_value(tp->mgmtrate),
+				    get_mcs_mbs_rate_str(tp->mgmtrate),
+				    get_rate_value(tp->mcastrate),
+				    get_mcs_mbs_rate_str(tp->mcastrate),
 				    tp->maxretry);
 			else
-				LINE_CHECK("%-7.7s ucast %2u MCS  mgmt %2u MCS  "
-				    "mcast %2u MCS  maxretry %u",
+				LINE_CHECK("%-7.7s ucast %2u MCS  mgmt %2u %s "
+				    "mcast %2u %s maxretry %u",
 				    modename[mode],
 				    tp->ucastrate &~ IEEE80211_RATE_MCS,
-				    tp->mgmtrate &~ IEEE80211_RATE_MCS,
-				    tp->mcastrate &~ IEEE80211_RATE_MCS,
+				    get_rate_value(tp->mgmtrate),
+				    get_mcs_mbs_rate_str(tp->mgmtrate),
+				    get_rate_value(tp->mcastrate),
+				    get_mcs_mbs_rate_str(tp->mcastrate),
 				    tp->maxretry);
 		} else {
 			if (tp->ucastrate == IEEE80211_FIXED_RATE_NONE)
@@ -3841,19 +4771,18 @@ printpolicy(int policy)
 }
 
 static void
-list_mac(int s)
+list_mac(if_ctx *ctx)
 {
-	struct ieee80211req ireq;
+	struct ieee80211req ireq = {};
 	struct ieee80211req_maclist *acllist;
 	int i, nacls, policy, len;
 	uint8_t *data;
 	char c;
 
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name)); /* XXX ?? */
+	strlcpy(ireq.i_name, ctx->ifname, sizeof(ireq.i_name)); /* XXX ?? */
 	ireq.i_type = IEEE80211_IOC_MACCMD;
 	ireq.i_val = IEEE80211_MACCMD_POLICY;
-	if (ioctl(s, SIOCG80211, &ireq) < 0) {
+	if (ioctl_ctx(ctx, SIOCG80211, &ireq) < 0) {
 		if (errno == EINVAL) {
 			printf("No acl policy loaded\n");
 			return;
@@ -3873,15 +4802,15 @@ list_mac(int s)
 		printf("policy: unknown (%u)\n", policy);
 		c = '?';
 	}
-	if (verbose || c == '?')
+	if (ctx->args->verbose || c == '?')
 		printpolicy(policy);
 
 	ireq.i_val = IEEE80211_MACCMD_LIST;
 	ireq.i_len = 0;
-	if (ioctl(s, SIOCG80211, &ireq) < 0)
+	if (ioctl_ctx(ctx, SIOCG80211, &ireq) < 0)
 		err(1, "unable to get mac acl list size");
 	if (ireq.i_len == 0) {		/* NB: no acls */
-		if (!(verbose || c == '?'))
+		if (!(ctx->args->verbose || c == '?'))
 			printpolicy(policy);
 		return;
 	}
@@ -3892,7 +4821,7 @@ list_mac(int s)
 		err(1, "out of memory for acl list");
 
 	ireq.i_data = data;
-	if (ioctl(s, SIOCG80211, &ireq) < 0)
+	if (ioctl_ctx(ctx, SIOCG80211, &ireq) < 0)
 		err(1, "unable to get mac acl list");
 	nacls = len / sizeof(*acllist);
 	acllist = (struct ieee80211req_maclist *) data;
@@ -3935,33 +4864,32 @@ print_regdomain(const struct ieee80211_regdomain *reg, int verb)
 }
 
 static void
-list_regdomain(int s, int channelsalso)
+list_regdomain(if_ctx *ctx, int channelsalso)
 {
-	getregdomain(s);
+	getregdomain(ctx);
 	if (channelsalso) {
-		getchaninfo(s);
+		getchaninfo(ctx);
 		spacer = ':';
 		print_regdomain(&regdomain, 1);
 		LINE_BREAK();
-		print_channels(s, chaninfo, 1/*allchans*/, 1/*verbose*/);
+		print_channels(ctx, chaninfo, 1/*allchans*/, 1/*verbose*/);
 	} else
-		print_regdomain(&regdomain, verbose);
+		print_regdomain(&regdomain, ctx->args->verbose);
 }
 
 static void
-list_mesh(int s)
+list_mesh(if_ctx *ctx)
 {
-	struct ieee80211req ireq;
+	struct ieee80211req ireq = {};
 	struct ieee80211req_mesh_route routes[128];
 	struct ieee80211req_mesh_route *rt;
 
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name));
+	strlcpy(ireq.i_name, ctx->ifname, sizeof(ireq.i_name));
 	ireq.i_type = IEEE80211_IOC_MESH_RTCMD;
 	ireq.i_val = IEEE80211_MESH_RTCMD_LIST;
 	ireq.i_data = &routes;
 	ireq.i_len = sizeof(routes);
-	if (ioctl(s, SIOCG80211, &ireq) < 0)
+	if (ioctl_ctx(ctx, SIOCG80211, &ireq) < 0)
 	 	err(1, "unable to get the Mesh routing table");
 
 	printf("%-17.17s %-17.17s %4s %4s %4s %6s %s\n"
@@ -3973,70 +4901,75 @@ list_mesh(int s)
 		, "MSEQ"
 		, "FLAGS");
 
-	for (rt = &routes[0]; rt - &routes[0] < ireq.i_len / sizeof(*rt); rt++){
+	for (unsigned int i = 0; i < ireq.i_len / sizeof(*rt); i++) {
+		rt = &routes[i];
 		printf("%s ",
 		    ether_ntoa((const struct ether_addr *)rt->imr_dest));
 		printf("%s %4u   %4u   %6u %6u    %c%c\n",
 			ether_ntoa((const struct ether_addr *)rt->imr_nexthop),
 			rt->imr_nhops, rt->imr_metric, rt->imr_lifetime,
 			rt->imr_lastmseq,
+			(rt->imr_flags & IEEE80211_MESHRT_FLAGS_DISCOVER) ?
+			    'D' :
 			(rt->imr_flags & IEEE80211_MESHRT_FLAGS_VALID) ?
 			    'V' : '!',
 			(rt->imr_flags & IEEE80211_MESHRT_FLAGS_PROXY) ?
-			    'P' : ' ');
+			    'P' :
+			(rt->imr_flags & IEEE80211_MESHRT_FLAGS_GATE) ?
+			    'G' :' ');
 	}
 }
 
-static
-DECL_CMD_FUNC(set80211list, arg, d)
+static void
+set80211list(if_ctx *ctx, const char *arg, int dummy __unused)
 {
+	int s = ctx->io_s;
 #define	iseq(a,b)	(strncasecmp(a,b,sizeof(b)-1) == 0)
 
 	LINE_INIT('\t');
 
 	if (iseq(arg, "sta"))
-		list_stations(s);
+		list_stations(ctx);
 	else if (iseq(arg, "scan") || iseq(arg, "ap"))
-		list_scan(s);
+		list_scan(ctx);
 	else if (iseq(arg, "chan") || iseq(arg, "freq"))
-		list_channels(s, 1);
+		list_channels(ctx, 1);
 	else if (iseq(arg, "active"))
-		list_channels(s, 0);
+		list_channels(ctx, 0);
 	else if (iseq(arg, "keys"))
 		list_keys(s);
 	else if (iseq(arg, "caps"))
-		list_capabilities(s);
+		list_capabilities(ctx);
 	else if (iseq(arg, "wme") || iseq(arg, "wmm"))
-		list_wme(s);
+		list_wme(ctx);
 	else if (iseq(arg, "mac"))
-		list_mac(s);
+		list_mac(ctx);
 	else if (iseq(arg, "txpow"))
-		list_txpow(s);
+		list_txpow(ctx);
 	else if (iseq(arg, "roam"))
-		list_roam(s);
+		list_roam(ctx);
 	else if (iseq(arg, "txparam") || iseq(arg, "txparm"))
-		list_txparams(s);
+		list_txparams(ctx);
 	else if (iseq(arg, "regdomain"))
-		list_regdomain(s, 1);
+		list_regdomain(ctx, 1);
 	else if (iseq(arg, "countries"))
 		list_countries();
 	else if (iseq(arg, "mesh"))
-		list_mesh(s);
+		list_mesh(ctx);
 	else
-		errx(1, "Don't know how to list %s for %s", arg, name);
+		errx(1, "Don't know how to list %s for %s", arg, ctx->ifname);
 	LINE_BREAK();
 #undef iseq
 }
 
 static enum ieee80211_opmode
-get80211opmode(int s)
+get80211opmode(if_ctx *ctx)
 {
-	struct ifmediareq ifmr;
+	struct ifmediareq ifmr = {};
 
-	(void) memset(&ifmr, 0, sizeof(ifmr));
-	(void) strncpy(ifmr.ifm_name, name, sizeof(ifmr.ifm_name));
+	strlcpy(ifmr.ifm_name, ctx->ifname, sizeof(ifmr.ifm_name));
 
-	if (ioctl(s, SIOCGIFMEDIA, (caddr_t)&ifmr) >= 0) {
+	if (ioctl_ctx(ctx, SIOCGIFMEDIA, (caddr_t)&ifmr) >= 0) {
 		if (ifmr.ifm_current & IFM_IEEE80211_ADHOC) {
 			if (ifmr.ifm_current & IFM_FLAG0)
 				return IEEE80211_M_AHDEMO;
@@ -4045,6 +4978,8 @@ get80211opmode(int s)
 		}
 		if (ifmr.ifm_current & IFM_IEEE80211_HOSTAP)
 			return IEEE80211_M_HOSTAP;
+		if (ifmr.ifm_current & IFM_IEEE80211_IBSS)
+			return IEEE80211_M_IBSS;
 		if (ifmr.ifm_current & IFM_IEEE80211_MONITOR)
 			return IEEE80211_M_MONITOR;
 		if (ifmr.ifm_current & IFM_IEEE80211_MBSS)
@@ -4076,6 +5011,9 @@ printcipher(int s, struct ieee80211req *ireq, int keylenop)
 	case IEEE80211_CIPHER_AES_CCM:
 		printf("AES-CCM");
 		break;
+	case IEEE80211_CIPHER_AES_GCM_128:
+		printf("AES-GCM");
+		break;
 	case IEEE80211_CIPHER_CKIP:
 		printf("CKIP");
 		break;
@@ -4090,43 +5028,61 @@ printcipher(int s, struct ieee80211req *ireq, int keylenop)
 #endif
 
 static void
-printkey(const struct ieee80211req_key *ik)
+printkey_index(uint16_t keyix, char *buf, size_t buflen)
+{
+	buf[0] = '\0';
+	if (keyix == IEEE80211_KEYIX_NONE) {
+		snprintf(buf, buflen, "ucast");
+	} else {
+		snprintf(buf, buflen, "%u", keyix+1);
+	}
+}
+
+static void
+printkey(if_ctx *ctx, const struct ieee80211req_key *ik)
 {
 	static const uint8_t zerodata[IEEE80211_KEYBUF_SIZE];
 	u_int keylen = ik->ik_keylen;
 	int printcontents;
+	const int verbose = ctx->args->verbose;
+	const bool printkeys = ctx->args->printkeys;
+	char keyix[16];
 
 	printcontents = printkeys &&
 		(memcmp(ik->ik_keydata, zerodata, keylen) != 0 || verbose);
 	if (printcontents)
 		LINE_BREAK();
+	printkey_index(ik->ik_keyix, keyix, sizeof(keyix));
 	switch (ik->ik_type) {
 	case IEEE80211_CIPHER_WEP:
 		/* compatibility */
-		LINE_CHECK("wepkey %u:%s", ik->ik_keyix+1,
+		LINE_CHECK("wepkey %s:%s", keyix,
 		    keylen <= 5 ? "40-bit" :
 		    keylen <= 13 ? "104-bit" : "128-bit");
 		break;
 	case IEEE80211_CIPHER_TKIP:
 		if (keylen > 128/8)
 			keylen -= 128/8;	/* ignore MIC for now */
-		LINE_CHECK("TKIP %u:%u-bit", ik->ik_keyix+1, 8*keylen);
+		LINE_CHECK("TKIP %s:%u-bit", keyix, 8*keylen);
 		break;
 	case IEEE80211_CIPHER_AES_OCB:
-		LINE_CHECK("AES-OCB %u:%u-bit", ik->ik_keyix+1, 8*keylen);
+		LINE_CHECK("AES-OCB %s:%u-bit", keyix, 8*keylen);
 		break;
 	case IEEE80211_CIPHER_AES_CCM:
-		LINE_CHECK("AES-CCM %u:%u-bit", ik->ik_keyix+1, 8*keylen);
+		LINE_CHECK("AES-CCM %s:%u-bit", keyix, 8*keylen);
+		break;
+	case IEEE80211_CIPHER_AES_GCM_128:
+		LINE_CHECK("AES-GCM %s:%u-bit", keyix, 8*keylen);
 		break;
 	case IEEE80211_CIPHER_CKIP:
-		LINE_CHECK("CKIP %u:%u-bit", ik->ik_keyix+1, 8*keylen);
+		LINE_CHECK("CKIP %s:%u-bit", keyix, 8*keylen);
 		break;
 	case IEEE80211_CIPHER_NONE:
-		LINE_CHECK("NULL %u:%u-bit", ik->ik_keyix+1, 8*keylen);
+		LINE_CHECK("NULL %s:%u-bit", keyix, 8*keylen);
 		break;
 	default:
-		LINE_CHECK("UNKNOWN (0x%x) %u:%u-bit",
-			ik->ik_type, ik->ik_keyix+1, 8*keylen);
+		LINE_CHECK("UNKNOWN (0x%x) %s:%u-bit",
+			ik->ik_type, keyix, 8*keylen);
 		break;
 	}
 	if (printcontents) {
@@ -4173,34 +5129,52 @@ printrate(const char *tag, int v, int defrate, int defmcs)
 }
 
 static int
-getid(int s, int ix, void *data, size_t len, int *plen, int mesh)
+getid(if_ctx *ctx, int ix, void *data, size_t len, int *plen, int mesh)
 {
-	struct ieee80211req ireq;
+	struct ieee80211req ireq = {};
 
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name));
+	strlcpy(ireq.i_name, ctx->ifname, sizeof(ireq.i_name));
 	ireq.i_type = (!mesh) ? IEEE80211_IOC_SSID : IEEE80211_IOC_MESH_ID;
 	ireq.i_val = ix;
 	ireq.i_data = data;
 	ireq.i_len = len;
-	if (ioctl(s, SIOCG80211, &ireq) < 0)
+	if (ioctl_ctx(ctx, SIOCG80211, &ireq) < 0)
 		return -1;
 	*plen = ireq.i_len;
 	return 0;
 }
 
-static void
-ieee80211_status(int s)
+static int
+getdevicename(if_ctx *ctx, void *data, size_t len, int *plen)
 {
+	struct ieee80211req ireq = {};
+
+	strlcpy(ireq.i_name, ctx->ifname, sizeof(ireq.i_name));
+	ireq.i_type = IEEE80211_IOC_IC_NAME;
+	ireq.i_val = -1;
+	ireq.i_data = data;
+	ireq.i_len = len;
+	if (ioctl_ctx(ctx, SIOCG80211, &ireq) < 0)
+		return (-1);
+	*plen = ireq.i_len;
+	return (0);
+}
+
+static void
+ieee80211_status(if_ctx *ctx)
+{
+	int s = ctx->io_s;
 	static const uint8_t zerobssid[IEEE80211_ADDR_LEN];
-	enum ieee80211_opmode opmode = get80211opmode(s);
+	uint8_t bssid[IEEE80211_ADDR_LEN];
+	enum ieee80211_opmode opmode = get80211opmode(ctx);
 	int i, num, wpa, wme, bgscan, bgscaninterval, val, len, wepmode;
 	uint8_t data[32];
 	const struct ieee80211_channel *c;
 	const struct ieee80211_roamparam *rp;
 	const struct ieee80211_txparam *tp;
+	const int verbose = ctx->args->verbose;
 
-	if (getid(s, -1, data, sizeof(data), &len, 0) < 0) {
+	if (getid(ctx, -1, data, sizeof(data), &len, 0) < 0) {
 		/* If we can't get the SSID, this isn't an 802.11 device. */
 		return;
 	}
@@ -4218,15 +5192,15 @@ ieee80211_status(int s)
 	printf("\t");
 	if (opmode == IEEE80211_M_MBSS) {
 		printf("meshid ");
-		getid(s, 0, data, sizeof(data), &len, 1);
+		getid(ctx, 0, data, sizeof(data), &len, 1);
 		print_string(data, len);
 	} else {
-		if (get80211val(s, IEEE80211_IOC_NUMSSIDS, &num) < 0)
+		if (get80211val(ctx, IEEE80211_IOC_NUMSSIDS, &num) < 0)
 			num = 0;
 		printf("ssid ");
 		if (num > 1) {
 			for (i = 0; i < num; i++) {
-				if (getid(s, i, data, sizeof(data), &len, 0) >= 0 && len > 0) {
+				if (getid(ctx, i, data, sizeof(data), &len, 0) >= 0 && len > 0) {
 					printf(" %d:", i + 1);
 					print_string(data, len);
 				}
@@ -4234,7 +5208,7 @@ ieee80211_status(int s)
 		} else
 			print_string(data, len);
 	}
-	c = getcurchan(s);
+	c = getcurchan(ctx);
 	if (c->ic_freq != IEEE80211_CHAN_ANY) {
 		char buf[14];
 		printf(" channel %d (%u MHz%s)", c->ic_ieee, c->ic_freq,
@@ -4242,11 +5216,13 @@ ieee80211_status(int s)
 	} else if (verbose)
 		printf(" channel UNDEF");
 
-	if (get80211(s, IEEE80211_IOC_BSSID, data, IEEE80211_ADDR_LEN) >= 0 &&
-	    (memcmp(data, zerobssid, sizeof(zerobssid)) != 0 || verbose))
-		printf(" bssid %s", ether_ntoa((struct ether_addr *)data));
+	if (get80211(ctx, IEEE80211_IOC_BSSID, bssid, IEEE80211_ADDR_LEN) >= 0 &&
+	    (memcmp(bssid, zerobssid, sizeof(zerobssid)) != 0 || verbose)) {
+		printf(" bssid %s", ether_ntoa((struct ether_addr *)bssid));
+		printbssidname((struct ether_addr *)bssid);
+	}
 
-	if (get80211len(s, IEEE80211_IOC_STATIONNAME, data, sizeof(data), &len) != -1) {
+	if (get80211len(ctx, IEEE80211_IOC_STATIONNAME, data, sizeof(data), &len) != -1) {
 		printf("\n\tstationname ");
 		print_string(data, len);
 	}
@@ -4254,10 +5230,10 @@ ieee80211_status(int s)
 	spacer = ' ';		/* force first break */
 	LINE_BREAK();
 
-	list_regdomain(s, 0);
+	list_regdomain(ctx, 0);
 
 	wpa = 0;
-	if (get80211val(s, IEEE80211_IOC_AUTHMODE, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_AUTHMODE, &val) != -1) {
 		switch (val) {
 		case IEEE80211_AUTH_NONE:
 			LINE_CHECK("authmode NONE");
@@ -4272,7 +5248,7 @@ ieee80211_status(int s)
 			LINE_CHECK("authmode 802.1x");
 			break;
 		case IEEE80211_AUTH_WPA:
-			if (get80211val(s, IEEE80211_IOC_WPA, &wpa) < 0)
+			if (get80211val(ctx, IEEE80211_IOC_WPA, &wpa) < 0)
 				wpa = 1;	/* default to WPA1 */
 			switch (wpa) {
 			case 2:
@@ -4296,13 +5272,13 @@ ieee80211_status(int s)
 	}
 
 	if (wpa || verbose) {
-		if (get80211val(s, IEEE80211_IOC_WPS, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_WPS, &val) != -1) {
 			if (val)
 				LINE_CHECK("wps");
 			else if (verbose)
 				LINE_CHECK("-wps");
 		}
-		if (get80211val(s, IEEE80211_IOC_TSN, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_TSN, &val) != -1) {
 			if (val)
 				LINE_CHECK("tsn");
 			else if (verbose)
@@ -4347,7 +5323,7 @@ ieee80211_status(int s)
 #endif
 	}
 
-	if (get80211val(s, IEEE80211_IOC_WEP, &wepmode) != -1 &&
+	if (get80211val(ctx, IEEE80211_IOC_WEP, &wepmode) != -1 &&
 	    wepmode != IEEE80211_WEP_NOSUP) {
 
 		switch (wepmode) {
@@ -4370,7 +5346,7 @@ ieee80211_status(int s)
 		 * to print WEP status.
 		 */
 
-		if (get80211val(s, IEEE80211_IOC_WEPTXKEY, &val) < 0) {
+		if (get80211val(ctx, IEEE80211_IOC_WEPTXKEY, &val) < 0) {
 			warn("WEP support, but no tx key!");
 			goto end;
 		}
@@ -4379,7 +5355,7 @@ ieee80211_status(int s)
 		else if (wepmode != IEEE80211_WEP_OFF || verbose)
 			LINE_CHECK("deftxkey UNDEF");
 
-		if (get80211val(s, IEEE80211_IOC_NUMWEPKEYS, &num) < 0) {
+		if (get80211val(ctx, IEEE80211_IOC_NUMWEPKEYS, &num) < 0) {
 			warn("WEP support, but no NUMWEPKEYS support!");
 			goto end;
 		}
@@ -4389,21 +5365,38 @@ ieee80211_status(int s)
 
 			memset(&ik, 0, sizeof(ik));
 			ik.ik_keyix = i;
-			if (get80211(s, IEEE80211_IOC_WPAKEY, &ik, sizeof(ik)) < 0) {
-				warn("WEP support, but can get keys!");
+			if (get80211(ctx, IEEE80211_IOC_WPAKEY, &ik, sizeof(ik)) < 0) {
+				warn("WEP support, but cannot get keys!");
 				goto end;
 			}
 			if (ik.ik_keylen != 0) {
 				if (verbose)
 					LINE_BREAK();
-				printkey(&ik);
+				printkey(ctx, &ik);
 			}
 		}
+		if (opmode == IEEE80211_M_STA && wpa >= 2) {
+			struct ieee80211req_key ik;
+			int error;
+
+			memset(&ik, 0, sizeof(ik));
+			ik.ik_keyix = IEEE80211_KEYIX_NONE;
+			memcpy(ik.ik_macaddr, bssid, sizeof(ik.ik_macaddr));
+			error = get80211(ctx, IEEE80211_IOC_WPAKEY, &ik, sizeof(ik));
+			if (error == 0 && ik.ik_keylen != 0) {
+				if (verbose)
+					LINE_BREAK();
+				printkey(ctx, &ik);
+				i++;
+			}
+		}
+		if (i > 0 && verbose)
+			LINE_BREAK();
 end:
 		;
 	}
 
-	if (get80211val(s, IEEE80211_IOC_POWERSAVE, &val) != -1 &&
+	if (get80211val(ctx, IEEE80211_IOC_POWERSAVE, &val) != -1 &&
 	    val != IEEE80211_POWERSAVE_NOSUP ) {
 		if (val != IEEE80211_POWERSAVE_OFF || verbose) {
 			switch (val) {
@@ -4420,47 +5413,47 @@ end:
 				LINE_CHECK("powersavemode PSP-CAM");
 				break;
 			}
-			if (get80211val(s, IEEE80211_IOC_POWERSAVESLEEP, &val) != -1)
+			if (get80211val(ctx, IEEE80211_IOC_POWERSAVESLEEP, &val) != -1)
 				LINE_CHECK("powersavesleep %d", val);
 		}
 	}
 
-	if (get80211val(s, IEEE80211_IOC_TXPOWER, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_TXPOWER, &val) != -1) {
 		if (val & 1)
 			LINE_CHECK("txpower %d.5", val/2);
 		else
 			LINE_CHECK("txpower %d", val/2);
 	}
 	if (verbose) {
-		if (get80211val(s, IEEE80211_IOC_TXPOWMAX, &val) != -1)
+		if (get80211val(ctx, IEEE80211_IOC_TXPOWMAX, &val) != -1)
 			LINE_CHECK("txpowmax %.1f", val/2.);
 	}
 
-	if (get80211val(s, IEEE80211_IOC_DOTD, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_DOTD, &val) != -1) {
 		if (val)
 			LINE_CHECK("dotd");
 		else if (verbose)
 			LINE_CHECK("-dotd");
 	}
 
-	if (get80211val(s, IEEE80211_IOC_RTSTHRESHOLD, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_RTSTHRESHOLD, &val) != -1) {
 		if (val != IEEE80211_RTS_MAX || verbose)
 			LINE_CHECK("rtsthreshold %d", val);
 	}
 
-	if (get80211val(s, IEEE80211_IOC_FRAGTHRESHOLD, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_FRAGTHRESHOLD, &val) != -1) {
 		if (val != IEEE80211_FRAG_MAX || verbose)
 			LINE_CHECK("fragthreshold %d", val);
 	}
 	if (opmode == IEEE80211_M_STA || verbose) {
-		if (get80211val(s, IEEE80211_IOC_BMISSTHRESHOLD, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_BMISSTHRESHOLD, &val) != -1) {
 			if (val != IEEE80211_HWBMISS_MAX || verbose)
 				LINE_CHECK("bmiss %d", val);
 		}
 	}
 
 	if (!verbose) {
-		gettxparams(s);
+		gettxparams(ctx);
 		tp = &txparams.params[chan2mode(c)];
 		printrate("ucastrate", tp->ucastrate,
 		    IEEE80211_FIXED_RATE_NONE, IEEE80211_FIXED_RATE_NONE);
@@ -4472,19 +5465,19 @@ end:
 			LINE_CHECK("maxretry %d", tp->maxretry);
 	} else {
 		LINE_BREAK();
-		list_txparams(s);
+		list_txparams(ctx);
 	}
 
 	bgscaninterval = -1;
-	(void) get80211val(s, IEEE80211_IOC_BGSCAN_INTERVAL, &bgscaninterval);
+	(void) get80211val(ctx, IEEE80211_IOC_BGSCAN_INTERVAL, &bgscaninterval);
 
-	if (get80211val(s, IEEE80211_IOC_SCANVALID, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_SCANVALID, &val) != -1) {
 		if (val != bgscaninterval || verbose)
 			LINE_CHECK("scanvalid %u", val);
 	}
 
 	bgscan = 0;
-	if (get80211val(s, IEEE80211_IOC_BGSCAN, &bgscan) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_BGSCAN, &bgscan) != -1) {
 		if (bgscan)
 			LINE_CHECK("bgscan");
 		else if (verbose)
@@ -4493,31 +5486,33 @@ end:
 	if (bgscan || verbose) {
 		if (bgscaninterval != -1)
 			LINE_CHECK("bgscanintvl %u", bgscaninterval);
-		if (get80211val(s, IEEE80211_IOC_BGSCAN_IDLE, &val) != -1)
+		if (get80211val(ctx, IEEE80211_IOC_BGSCAN_IDLE, &val) != -1)
 			LINE_CHECK("bgscanidle %u", val);
 		if (!verbose) {
-			getroam(s);
+			getroam(ctx);
 			rp = &roamparams.params[chan2mode(c)];
 			if (rp->rssi & 1)
 				LINE_CHECK("roam:rssi %u.5", rp->rssi/2);
 			else
 				LINE_CHECK("roam:rssi %u", rp->rssi/2);
-			LINE_CHECK("roam:rate %u", rp->rate/2);
+			LINE_CHECK("roam:rate %s%u",
+			    (rp->rate & IEEE80211_RATE_MCS) ? "MCS " : "",
+			    get_rate_value(rp->rate));
 		} else {
 			LINE_BREAK();
-			list_roam(s);
+			list_roam(ctx);
 			LINE_BREAK();
 		}
 	}
 
 	if (IEEE80211_IS_CHAN_ANYG(c) || verbose) {
-		if (get80211val(s, IEEE80211_IOC_PUREG, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_PUREG, &val) != -1) {
 			if (val)
 				LINE_CHECK("pureg");
 			else if (verbose)
 				LINE_CHECK("-pureg");
 		}
-		if (get80211val(s, IEEE80211_IOC_PROTMODE, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_PROTMODE, &val) != -1) {
 			switch (val) {
 			case IEEE80211_PROTMODE_OFF:
 				LINE_CHECK("protmode OFF");
@@ -4536,7 +5531,7 @@ end:
 	}
 
 	if (IEEE80211_IS_CHAN_HT(c) || verbose) {
-		gethtconf(s);
+		gethtconf(ctx);
 		switch (htconf & 3) {
 		case 0:
 		case 2:
@@ -4550,13 +5545,13 @@ end:
 				LINE_CHECK("ht");
 			break;
 		}
-		if (get80211val(s, IEEE80211_IOC_HTCOMPAT, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_HTCOMPAT, &val) != -1) {
 			if (!val)
 				LINE_CHECK("-htcompat");
 			else if (verbose)
 				LINE_CHECK("htcompat");
 		}
-		if (get80211val(s, IEEE80211_IOC_AMPDU, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_AMPDU, &val) != -1) {
 			switch (val) {
 			case 0:
 				LINE_CHECK("-ampdu");
@@ -4573,7 +5568,8 @@ end:
 				break;
 			}
 		}
-		if (get80211val(s, IEEE80211_IOC_AMPDU_LIMIT, &val) != -1) {
+		/* XXX 11ac density/size is different */
+		if (get80211val(ctx, IEEE80211_IOC_AMPDU_LIMIT, &val) != -1) {
 			switch (val) {
 			case IEEE80211_HTCAP_MAXRXAMPDU_8K:
 				LINE_CHECK("ampdulimit 8k");
@@ -4589,7 +5585,8 @@ end:
 				break;
 			}
 		}
-		if (get80211val(s, IEEE80211_IOC_AMPDU_DENSITY, &val) != -1) {
+		/* XXX 11ac density/size is different */
+		if (get80211val(ctx, IEEE80211_IOC_AMPDU_DENSITY, &val) != -1) {
 			switch (val) {
 			case IEEE80211_HTCAP_MPDUDENSITY_NA:
 				if (verbose)
@@ -4618,7 +5615,7 @@ end:
 				break;
 			}
 		}
-		if (get80211val(s, IEEE80211_IOC_AMSDU, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_AMSDU, &val) != -1) {
 			switch (val) {
 			case 0:
 				LINE_CHECK("-amsdu");
@@ -4636,13 +5633,13 @@ end:
 			}
 		}
 		/* XXX amsdu limit */
-		if (get80211val(s, IEEE80211_IOC_SHORTGI, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_SHORTGI, &val) != -1) {
 			if (val)
 				LINE_CHECK("shortgi");
 			else if (verbose)
 				LINE_CHECK("-shortgi");
 		}
-		if (get80211val(s, IEEE80211_IOC_HTPROTMODE, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_HTPROTMODE, &val) != -1) {
 			if (val == IEEE80211_PROTMODE_OFF)
 				LINE_CHECK("htprotmode OFF");
 			else if (val != IEEE80211_PROTMODE_RTSCTS)
@@ -4650,13 +5647,13 @@ end:
 			else if (verbose)
 				LINE_CHECK("htprotmode RTSCTS");
 		}
-		if (get80211val(s, IEEE80211_IOC_PUREN, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_PUREN, &val) != -1) {
 			if (val)
 				LINE_CHECK("puren");
 			else if (verbose)
 				LINE_CHECK("-puren");
 		}
-		if (get80211val(s, IEEE80211_IOC_SMPS, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_SMPS, &val) != -1) {
 			if (val == IEEE80211_HTCAP_SMPS_DYNAMIC)
 				LINE_CHECK("smpsdyn");
 			else if (val == IEEE80211_HTCAP_SMPS_ENA)
@@ -4664,15 +5661,86 @@ end:
 			else if (verbose)
 				LINE_CHECK("-smps");
 		}
-		if (get80211val(s, IEEE80211_IOC_RIFS, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_RIFS, &val) != -1) {
 			if (val)
 				LINE_CHECK("rifs");
 			else if (verbose)
 				LINE_CHECK("-rifs");
 		}
+
+		/* XXX VHT STBC? */
+		if (get80211val(ctx, IEEE80211_IOC_STBC, &val) != -1) {
+			switch (val) {
+			case 0:
+				LINE_CHECK("-stbc");
+				break;
+			case 1:
+				LINE_CHECK("stbctx -stbcrx");
+				break;
+			case 2:
+				LINE_CHECK("-stbctx stbcrx");
+				break;
+			case 3:
+				if (verbose)
+					LINE_CHECK("stbc");
+				break;
+			}
+		}
+		if (get80211val(ctx, IEEE80211_IOC_LDPC, &val) != -1) {
+			switch (val) {
+			case 0:
+				LINE_CHECK("-ldpc");
+				break;
+			case 1:
+				LINE_CHECK("ldpctx -ldpcrx");
+				break;
+			case 2:
+				LINE_CHECK("-ldpctx ldpcrx");
+				break;
+			case 3:
+				if (verbose)
+					LINE_CHECK("ldpc");
+				break;
+			}
+		}
+		if (get80211val(ctx, IEEE80211_IOC_UAPSD, &val) != -1) {
+			switch (val) {
+			case 0:
+				LINE_CHECK("-uapsd");
+				break;
+			case 1:
+				LINE_CHECK("uapsd");
+				break;
+			}
+		}
 	}
 
-	if (get80211val(s, IEEE80211_IOC_WME, &wme) != -1) {
+	if (IEEE80211_IS_CHAN_VHT(c) || verbose) {
+		getvhtconf(ctx);
+		if (vhtconf & IEEE80211_FVHT_VHT) {
+			LINE_CHECK("vht");
+
+			if (vhtconf & IEEE80211_FVHT_USEVHT40)
+				LINE_CHECK("vht40");
+			else
+				LINE_CHECK("-vht40");
+			if (vhtconf & IEEE80211_FVHT_USEVHT80)
+				LINE_CHECK("vht80");
+			else
+				LINE_CHECK("-vht80");
+			if (vhtconf & IEEE80211_FVHT_USEVHT160)
+				LINE_CHECK("vht160");
+			else
+				LINE_CHECK("-vht160");
+			if (vhtconf & IEEE80211_FVHT_USEVHT80P80)
+				LINE_CHECK("vht80p80");
+			else
+				LINE_CHECK("-vht80p80");
+		} else if (verbose)
+			LINE_CHECK("-vht");
+	}
+
+	if (get80211val(ctx, IEEE80211_IOC_WME, &wme) != -1) {
 		if (wme)
 			LINE_CHECK("wme");
 		else if (verbose)
@@ -4680,26 +5748,26 @@ end:
 	} else
 		wme = 0;
 
-	if (get80211val(s, IEEE80211_IOC_BURST, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_BURST, &val) != -1) {
 		if (val)
 			LINE_CHECK("burst");
 		else if (verbose)
 			LINE_CHECK("-burst");
 	}
 
-	if (get80211val(s, IEEE80211_IOC_FF, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_FF, &val) != -1) {
 		if (val)
 			LINE_CHECK("ff");
 		else if (verbose)
 			LINE_CHECK("-ff");
 	}
-	if (get80211val(s, IEEE80211_IOC_TURBOP, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_TURBOP, &val) != -1) {
 		if (val)
 			LINE_CHECK("dturbo");
 		else if (verbose)
 			LINE_CHECK("-dturbo");
 	}
-	if (get80211val(s, IEEE80211_IOC_DWDS, &val) != -1) {
+	if (get80211val(ctx, IEEE80211_IOC_DWDS, &val) != -1) {
 		if (val)
 			LINE_CHECK("dwds");
 		else if (verbose)
@@ -4707,41 +5775,41 @@ end:
 	}
 
 	if (opmode == IEEE80211_M_HOSTAP) {
-		if (get80211val(s, IEEE80211_IOC_HIDESSID, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_HIDESSID, &val) != -1) {
 			if (val)
 				LINE_CHECK("hidessid");
 			else if (verbose)
 				LINE_CHECK("-hidessid");
 		}
-		if (get80211val(s, IEEE80211_IOC_APBRIDGE, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_APBRIDGE, &val) != -1) {
 			if (!val)
 				LINE_CHECK("-apbridge");
 			else if (verbose)
 				LINE_CHECK("apbridge");
 		}
-		if (get80211val(s, IEEE80211_IOC_DTIM_PERIOD, &val) != -1)
+		if (get80211val(ctx, IEEE80211_IOC_DTIM_PERIOD, &val) != -1)
 			LINE_CHECK("dtimperiod %u", val);
 
-		if (get80211val(s, IEEE80211_IOC_DOTH, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_DOTH, &val) != -1) {
 			if (!val)
 				LINE_CHECK("-doth");
 			else if (verbose)
 				LINE_CHECK("doth");
 		}
-		if (get80211val(s, IEEE80211_IOC_DFS, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_DFS, &val) != -1) {
 			if (!val)
 				LINE_CHECK("-dfs");
 			else if (verbose)
 				LINE_CHECK("dfs");
 		}
-		if (get80211val(s, IEEE80211_IOC_INACTIVITY, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_INACTIVITY, &val) != -1) {
 			if (!val)
 				LINE_CHECK("-inact");
 			else if (verbose)
 				LINE_CHECK("inact");
 		}
 	} else {
-		if (get80211val(s, IEEE80211_IOC_ROAMING, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_ROAMING, &val) != -1) {
 			if (val != IEEE80211_ROAMING_AUTO || verbose) {
 				switch (val) {
 				case IEEE80211_ROAMING_DEVICE:
@@ -4763,15 +5831,15 @@ end:
 	}
 
 	if (opmode == IEEE80211_M_AHDEMO) {
-		if (get80211val(s, IEEE80211_IOC_TDMA_SLOT, &val) != -1)
+		if (get80211val(ctx, IEEE80211_IOC_TDMA_SLOT, &val) != -1)
 			LINE_CHECK("tdmaslot %u", val);
-		if (get80211val(s, IEEE80211_IOC_TDMA_SLOTCNT, &val) != -1)
+		if (get80211val(ctx, IEEE80211_IOC_TDMA_SLOTCNT, &val) != -1)
 			LINE_CHECK("tdmaslotcnt %u", val);
-		if (get80211val(s, IEEE80211_IOC_TDMA_SLOTLEN, &val) != -1)
+		if (get80211val(ctx, IEEE80211_IOC_TDMA_SLOTLEN, &val) != -1)
 			LINE_CHECK("tdmaslotlen %u", val);
-		if (get80211val(s, IEEE80211_IOC_TDMA_BINTERVAL, &val) != -1)
+		if (get80211val(ctx, IEEE80211_IOC_TDMA_BINTERVAL, &val) != -1)
 			LINE_CHECK("tdmabintval %u", val);
-	} else if (get80211val(s, IEEE80211_IOC_BEACON_INTERVAL, &val) != -1) {
+	} else if (get80211val(ctx, IEEE80211_IOC_BEACON_INTERVAL, &val) != -1) {
 		/* XXX default define not visible */
 		if (val != 100 || verbose)
 			LINE_CHECK("bintval %u", val);
@@ -4779,36 +5847,42 @@ end:
 
 	if (wme && verbose) {
 		LINE_BREAK();
-		list_wme(s);
+		list_wme(ctx);
 	}
 
 	if (opmode == IEEE80211_M_MBSS) {
-		if (get80211val(s, IEEE80211_IOC_MESH_TTL, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_MESH_TTL, &val) != -1) {
 			LINE_CHECK("meshttl %u", val);
 		}
-		if (get80211val(s, IEEE80211_IOC_MESH_AP, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_MESH_AP, &val) != -1) {
 			if (val)
 				LINE_CHECK("meshpeering");
 			else
 				LINE_CHECK("-meshpeering");
 		}
-		if (get80211val(s, IEEE80211_IOC_MESH_FWRD, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_MESH_FWRD, &val) != -1) {
 			if (val)
 				LINE_CHECK("meshforward");
 			else
 				LINE_CHECK("-meshforward");
 		}
-		if (get80211len(s, IEEE80211_IOC_MESH_PR_METRIC, data, 12,
+		if (get80211val(ctx, IEEE80211_IOC_MESH_GATE, &val) != -1) {
+			if (val)
+				LINE_CHECK("meshgate");
+			else
+				LINE_CHECK("-meshgate");
+		}
+		if (get80211len(ctx, IEEE80211_IOC_MESH_PR_METRIC, data, 12,
 		    &len) != -1) {
 			data[len] = '\0';
 			LINE_CHECK("meshmetric %s", data);
 		}
-		if (get80211len(s, IEEE80211_IOC_MESH_PR_PATH, data, 12,
+		if (get80211len(ctx, IEEE80211_IOC_MESH_PR_PATH, data, 12,
 		    &len) != -1) {
 			data[len] = '\0';
 			LINE_CHECK("meshpath %s", data);
 		}
-		if (get80211val(s, IEEE80211_IOC_HWMP_ROOTMODE, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_HWMP_ROOTMODE, &val) != -1) {
 			switch (val) {
 			case IEEE80211_HWMP_ROOTMODE_DISABLED:
 				LINE_CHECK("hwmprootmode DISABLED");
@@ -4827,71 +5901,48 @@ end:
 				break;
 			}
 		}
-		if (get80211val(s, IEEE80211_IOC_HWMP_MAXHOPS, &val) != -1) {
+		if (get80211val(ctx, IEEE80211_IOC_HWMP_MAXHOPS, &val) != -1) {
 			LINE_CHECK("hwmpmaxhops %u", val);
 		}
 	}
 
 	LINE_BREAK();
+
+	if (getdevicename(ctx, data, sizeof(data), &len) < 0)
+		return;
+	LINE_CHECK("parent interface: %s", data);
+
+	LINE_BREAK();
 }
 
 static int
-get80211(int s, int type, void *data, int len)
+get80211(if_ctx *ctx, int type, void *data, int len)
 {
-	struct ieee80211req ireq;
 
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name));
-	ireq.i_type = type;
-	ireq.i_data = data;
-	ireq.i_len = len;
-	return ioctl(s, SIOCG80211, &ireq);
+	return (lib80211_get80211(ctx->io_s, ctx->ifname, type, data, len));
 }
 
 static int
-get80211len(int s, int type, void *data, int len, int *plen)
+get80211len(if_ctx *ctx, int type, void *data, int len, int *plen)
 {
-	struct ieee80211req ireq;
 
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name));
-	ireq.i_type = type;
-	ireq.i_len = len;
-	assert(ireq.i_len == len);	/* NB: check for 16-bit truncation */
-	ireq.i_data = data;
-	if (ioctl(s, SIOCG80211, &ireq) < 0)
-		return -1;
-	*plen = ireq.i_len;
-	return 0;
+	return (lib80211_get80211len(ctx->io_s, ctx->ifname, type, data, len, plen));
 }
 
 static int
-get80211val(int s, int type, int *val)
+get80211val(if_ctx *ctx, int type, int *val)
 {
-	struct ieee80211req ireq;
 
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name));
-	ireq.i_type = type;
-	if (ioctl(s, SIOCG80211, &ireq) < 0)
-		return -1;
-	*val = ireq.i_val;
-	return 0;
+	return (lib80211_get80211val(ctx->io_s, ctx->ifname, type, val));
 }
 
 static void
-set80211(int s, int type, int val, int len, void *data)
+set80211(if_ctx *ctx, int type, int val, int len, void *data)
 {
-	struct ieee80211req	ireq;
+	int ret;
 
-	(void) memset(&ireq, 0, sizeof(ireq));
-	(void) strncpy(ireq.i_name, name, sizeof(ireq.i_name));
-	ireq.i_type = type;
-	ireq.i_val = val;
-	ireq.i_len = len;
-	assert(ireq.i_len == len);	/* NB: check for 16-bit truncation */
-	ireq.i_data = data;
-	if (ioctl(s, SIOCS80211, &ireq) < 0)
+	ret = lib80211_set80211(ctx->io_s, ctx->ifname, type, val, len, data);
+	if (ret < 0)
 		err(1, "SIOCS80211");
 }
 
@@ -4956,16 +6007,21 @@ print_string(const u_int8_t *buf, int len)
 {
 	int i;
 	int hasspc;
+	int utf8;
 
 	i = 0;
 	hasspc = 0;
+
+	setlocale(LC_CTYPE, "");
+	utf8 = strncmp("UTF-8", nl_langinfo(CODESET), 5) == 0;
+
 	for (; i < len; i++) {
-		if (!isprint(buf[i]) && buf[i] != '\0')
+		if (!isprint(buf[i]) && buf[i] != '\0' && !utf8)
 			break;
 		if (isspace(buf[i]))
 			hasspc++;
 	}
-	if (i == len) {
+	if (i == len || utf8) {
 		if (hasspc || len == 0 || buf[0] == '\0')
 			printf("\"%.*s\"", len, buf);
 		else
@@ -4977,6 +6033,44 @@ print_string(const u_int8_t *buf, int len)
 	}
 }
 
+static void
+setdefregdomain(if_ctx *ctx)
+{
+	struct regdata *rdp = getregdata();
+	const struct regdomain *rd;
+
+	/* Check if regdomain/country was already set by a previous call. */
+	/* XXX is it possible? */
+	if (regdomain.regdomain != 0 ||
+	    regdomain.country != CTRY_DEFAULT)
+		return;
+
+	getregdomain(ctx);
+
+	/* Check if it was already set by the driver. */
+	if (regdomain.regdomain != 0 ||
+	    regdomain.country != CTRY_DEFAULT)
+		return;
+
+	/* Set FCC/US as default. */
+	rd = lib80211_regdomain_findbysku(rdp, SKU_FCC);
+	if (rd == NULL)
+		errx(1, "FCC regdomain was not found");
+
+	regdomain.regdomain = rd->sku;
+	if (rd->cc != NULL)
+		defaultcountry(rd);
+
+	/* Send changes to net80211. */
+	setregdomain_cb(ctx, &regdomain);
+
+	/* Cleanup (so it can be overridden by subsequent parameters). */
+	regdomain.regdomain = 0;
+	regdomain.country = CTRY_DEFAULT;
+	regdomain.isocc[0] = 0;
+	regdomain.isocc[1] = 0;
+}
+
 /*
  * Virtual AP cloning support.
  */
@@ -4985,7 +6079,7 @@ static struct ieee80211_clone_params params = {
 };
 
 static void
-wlan_create(int s, struct ifreq *ifr)
+wlan_create(if_ctx *ctx, struct ifreq *ifr)
 {
 	static const uint8_t zerobssid[IEEE80211_ADDR_LEN];
 
@@ -4996,18 +6090,19 @@ wlan_create(int s, struct ifreq *ifr)
 	    memcmp(params.icp_bssid, zerobssid, sizeof(zerobssid)) == 0)
 		errx(1, "no bssid specified for WDS (use wlanbssid)");
 	ifr->ifr_data = (caddr_t) &params;
-	if (ioctl(s, SIOCIFCREATE2, ifr) < 0)
-		err(1, "SIOCIFCREATE2");
+	ifcreate_ioctl(ctx, ifr);
+
+	setdefregdomain(ctx);
 }
 
-static
-DECL_CMD_FUNC(set80211clone_wlandev, arg, d)
+static void
+set80211clone_wlandev(if_ctx *ctx __unused, const char *arg, int dummy __unused)
 {
 	strlcpy(params.icp_parent, arg, IFNAMSIZ);
 }
 
-static
-DECL_CMD_FUNC(set80211clone_wlanbssid, arg, d)
+static void
+set80211clone_wlanbssid(if_ctx *ctx __unused, const char *arg, int dummy __unused)
 {
 	const struct ether_addr *ea;
 
@@ -5017,8 +6112,8 @@ DECL_CMD_FUNC(set80211clone_wlanbssid, arg, d)
 	memcpy(params.icp_bssid, ea->octet, IEEE80211_ADDR_LEN);
 }
 
-static
-DECL_CMD_FUNC(set80211clone_wlanaddr, arg, d)
+static void
+set80211clone_wlanaddr(if_ctx *ctx __unused, const char *arg, int dummy __unused)
 {
 	const struct ether_addr *ea;
 
@@ -5029,8 +6124,8 @@ DECL_CMD_FUNC(set80211clone_wlanaddr, arg, d)
 	params.icp_flags |= IEEE80211_CLONE_MACADDR;
 }
 
-static
-DECL_CMD_FUNC(set80211clone_wlanmode, arg, d)
+static void
+set80211clone_wlanmode(if_ctx *ctx, const char *arg, int dummy __unused)
 {
 #define	iseq(a,b)	(strncasecmp(a,b,sizeof(b)-1) == 0)
 	if (iseq(arg, "sta"))
@@ -5051,12 +6146,12 @@ DECL_CMD_FUNC(set80211clone_wlanmode, arg, d)
 	} else if (iseq(arg, "mesh") || iseq(arg, "mp")) /* mesh point */
 		params.icp_opmode = IEEE80211_M_MBSS;
 	else
-		errx(1, "Don't know to create %s for %s", arg, name);
+		errx(1, "Don't know to create %s for %s", arg, ctx->ifname);
 #undef iseq
 }
 
 static void
-set80211clone_beacons(const char *val, int d, int s, const struct afswtch *rafp)
+set80211clone_beacons(if_ctx *ctx __unused, const char *val __unused, int d)
 {
 	/* NB: inverted sense */
 	if (d)
@@ -5066,7 +6161,7 @@ set80211clone_beacons(const char *val, int d, int s, const struct afswtch *rafp)
 }
 
 static void
-set80211clone_bssid(const char *val, int d, int s, const struct afswtch *rafp)
+set80211clone_bssid(if_ctx *ctx __unused, const char *val __unused, int d)
 {
 	if (d)
 		params.icp_flags |= IEEE80211_CLONE_BSSID;
@@ -5075,7 +6170,7 @@ set80211clone_bssid(const char *val, int d, int s, const struct afswtch *rafp)
 }
 
 static void
-set80211clone_wdslegacy(const char *val, int d, int s, const struct afswtch *rafp)
+set80211clone_wdslegacy(if_ctx *ctx __unused, const char *val __unused, int d)
 {
 	if (d)
 		params.icp_flags |= IEEE80211_CLONE_WDSLEGACY;
@@ -5154,6 +6249,12 @@ static struct cmd ieee80211_cmds[] = {
 	DEF_CMD_ARG("bgscanidle",	set80211bgscanidle),
 	DEF_CMD_ARG("bgscanintvl",	set80211bgscanintvl),
 	DEF_CMD_ARG("scanvalid",	set80211scanvalid),
+	DEF_CMD("quiet",	1,	set80211quiet),
+	DEF_CMD("-quiet",	0,	set80211quiet),
+	DEF_CMD_ARG("quiet_count",	set80211quietcount),
+	DEF_CMD_ARG("quiet_period",	set80211quietperiod),
+	DEF_CMD_ARG("quiet_duration",	set80211quietduration),
+	DEF_CMD_ARG("quiet_offset",	set80211quietoffset),
 	DEF_CMD_ARG("roam:rssi",	set80211roamrssi),
 	DEF_CMD_ARG("roam:rate",	set80211roamrate),
 	DEF_CMD_ARG("mcastrate",	set80211mcastrate),
@@ -5183,6 +6284,20 @@ static struct cmd ieee80211_cmds[] = {
 	DEF_CMD("amsdu",	3,	set80211amsdu),		/* NB: tx+rx */
 	DEF_CMD("-amsdu",	-3,	set80211amsdu),
 	DEF_CMD_ARG("amsdulimit",	set80211amsdulimit),
+	DEF_CMD("stbcrx",	2,	set80211stbc),
+	DEF_CMD("-stbcrx",	-2,	set80211stbc),
+	DEF_CMD("stbctx",	1,	set80211stbc),
+	DEF_CMD("-stbctx",	-1,	set80211stbc),
+	DEF_CMD("stbc",		3,	set80211stbc),		/* NB: tx+rx */
+	DEF_CMD("-stbc",	-3,	set80211stbc),
+	DEF_CMD("ldpcrx",	2,	set80211ldpc),
+	DEF_CMD("-ldpcrx",	-2,	set80211ldpc),
+	DEF_CMD("ldpctx",	1,	set80211ldpc),
+	DEF_CMD("-ldpctx",	-1,	set80211ldpc),
+	DEF_CMD("ldpc",		3,	set80211ldpc),		/* NB: tx+rx */
+	DEF_CMD("-ldpc",	-3,	set80211ldpc),
+	DEF_CMD("uapsd",	1,	set80211uapsd),
+	DEF_CMD("-uapsd",	0,	set80211uapsd),
 	DEF_CMD("puren",	1,	set80211puren),
 	DEF_CMD("-puren",	0,	set80211puren),
 	DEF_CMD("doth",		1,	set80211doth),
@@ -5215,6 +6330,22 @@ static struct cmd ieee80211_cmds[] = {
 	DEF_CMD("-ht40",	0,	set80211htconf),
 	DEF_CMD("ht",		3,	set80211htconf),	/* NB: 20+40 */
 	DEF_CMD("-ht",		0,	set80211htconf),
+	DEF_CMD("vht",		IEEE80211_FVHT_VHT,		set80211vhtconf),
+	DEF_CMD("-vht",		-IEEE80211_FVHT_VHT,		set80211vhtconf),
+	DEF_CMD("vht40",	IEEE80211_FVHT_USEVHT40,	set80211vhtconf),
+	DEF_CMD("-vht40",	-IEEE80211_FVHT_USEVHT40,	set80211vhtconf),
+	DEF_CMD("vht80",	IEEE80211_FVHT_USEVHT80,	set80211vhtconf),
+	DEF_CMD("-vht80",	-IEEE80211_FVHT_USEVHT80,	set80211vhtconf),
+	DEF_CMD("vht160",	IEEE80211_FVHT_USEVHT160,	set80211vhtconf),
+	DEF_CMD("-vht160",	-IEEE80211_FVHT_USEVHT160,	set80211vhtconf),
+	DEF_CMD("vht80p80",	IEEE80211_FVHT_USEVHT80P80,	set80211vhtconf),
+	DEF_CMD("-vht80p80",	-IEEE80211_FVHT_USEVHT80P80,	set80211vhtconf),
+	DEF_CMD("vhtstbctx",	IEEE80211_FVHT_STBC_TX,		set80211vhtconf),
+	DEF_CMD("-vhtstbctx",	-IEEE80211_FVHT_STBC_TX,	set80211vhtconf),
+	DEF_CMD("vhtstbcrx",	IEEE80211_FVHT_STBC_RX,		set80211vhtconf),
+	DEF_CMD("-vhtstbcrx",	-IEEE80211_FVHT_STBC_RX,	set80211vhtconf),
+	DEF_CMD("vhtstbc",	(IEEE80211_FVHT_STBC_TX|IEEE80211_FVHT_STBC_RX),	set80211vhtconf),
+	DEF_CMD("-vhtstbc",	-(IEEE80211_FVHT_STBC_TX|IEEE80211_FVHT_STBC_RX),	set80211vhtconf),
 	DEF_CMD("rifs",		1,	set80211rifs),
 	DEF_CMD("-rifs",	0,	set80211rifs),
 	DEF_CMD("smps",		IEEE80211_HTCAP_SMPS_ENA,	set80211smps),
@@ -5231,6 +6362,8 @@ static struct cmd ieee80211_cmds[] = {
 	DEF_CMD_ARG("meshttl",		set80211meshttl),
 	DEF_CMD("meshforward",	1,	set80211meshforward),
 	DEF_CMD("-meshforward",	0,	set80211meshforward),
+	DEF_CMD("meshgate",	1,	set80211meshgate),
+	DEF_CMD("-meshgate",	0,	set80211meshgate),
 	DEF_CMD("meshpeering",	1,	set80211meshpeering),
 	DEF_CMD("-meshpeering",	0,	set80211meshpeering),
 	DEF_CMD_ARG("meshmetric",	set80211meshmetric),
@@ -5262,10 +6395,8 @@ static struct afswtch af_ieee80211 = {
 static __constructor void
 ieee80211_ctor(void)
 {
-	int i;
-
-	for (i = 0; i < nitems(ieee80211_cmds);  i++)
+	for (size_t i = 0; i < nitems(ieee80211_cmds);  i++)
 		cmd_register(&ieee80211_cmds[i]);
 	af_register(&af_ieee80211);
-	clone_setdefcallback("wlan", wlan_create);
+	clone_setdefcallback_prefix("wlan", wlan_create);
 }

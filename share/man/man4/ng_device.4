@@ -22,14 +22,12 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd October 19, 2004
+.Dd September 15, 2026
 .Dt NG_DEVICE 4
 .Os
 .Sh NAME
 .Nm ng_device
-.Nd device netgraph node type
+.Nd device interface netgraph node
 .Sh SYNOPSIS
 .In netgraph/ng_device.h
 .Sh DESCRIPTION
@@ -48,7 +46,7 @@ etc.
 .Pp
 The first node is created as
 .Pa /dev/ngd0 ,
-all subsequent nodes
+subsequent nodes are
 .Pa /dev/ngd1 , /dev/ngd2 ,
 etc.
 .Sh HOOKS
@@ -64,10 +62,18 @@ will be forwarded to the hook.
 .Sh CONTROL MESSAGES
 The
 .Nm device
-node supports one non-generic control message:
+node supports the generic control messages, plus the following:
 .Bl -tag -width 3n
 .It Dv NGM_DEVICE_GET_DEVNAME
-Returns device name corresponding to a node.
+Returns the device name corresponding to the node.
+.It Dv NGM_DEVICE_ETHERALIGN
+Apply the system ETHER_ALIGN offset to mbufs sent out the node's hook,
+if running on an architecture that requires strict alignment.
+Use this option when the data being injected via the device node ultimately
+ends up being fed into the protocol stack as ethernet packets (e.g., via
+an
+.Xr ng_eiface 4
+node).
 .El
 .\" Additionally, the node accepts
 .\" .Xr ioctl 2 Ns s
@@ -92,5 +98,5 @@ The
 node type was first implemented in
 .Fx 5.0 .
 .Sh AUTHORS
-.An Mark Santcroos Aq marks@ripe.net
-.An Gleb Smirnoff Aq glebius@FreeBSD.org
+.An Mark Santcroos Aq Mt marks@ripe.net
+.An Gleb Smirnoff Aq Mt glebius@FreeBSD.org

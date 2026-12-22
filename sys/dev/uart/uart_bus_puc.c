@@ -1,7 +1,9 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Marcel Moolenaar.  All rights reserved.
  * Copyright (c) 2002 JF Hay.  All rights reserved.
- * Copyright (c) 2001 M. Warner Losh.  All rights reserved.
+ * Copyright (c) 2001 M. Warner Losh <imp@FreeBSD.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -23,9 +25,6 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -53,7 +52,7 @@ static device_method_t uart_puc_methods[] = {
 	/* Serdev interface */
 	DEVMETHOD(serdev_ihand,		uart_bus_ihand),
 	DEVMETHOD(serdev_ipend,		uart_bus_ipend),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t uart_puc_driver = {
@@ -81,7 +80,7 @@ uart_puc_probe(device_t dev)
 
 	if (BUS_READ_IVAR(parent, dev, PUC_IVAR_CLOCK, &rclk))
 		rclk = 0;
-	return (uart_bus_probe(dev, 0, rclk, 0, 0));
+	return (uart_bus_probe(dev, 0, 0, rclk, 0, 0, 0));
 }
 
-DRIVER_MODULE(uart, puc, uart_puc_driver, uart_devclass, 0, 0);
+DRIVER_MODULE(uart, puc, uart_puc_driver, 0, 0);

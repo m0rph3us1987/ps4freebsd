@@ -23,8 +23,6 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd August 7, 2009
 .Dt IPS 4
 .Os
@@ -114,7 +112,7 @@ Unable to obtain adapter or drive configuration.
 A buffer input/output error has occurred.
 .Bq Er ENXIO
 .El
-.Ss General adapter errors:
+.Ss General adapter errors :
 .Bl -diag
 .It Attaching bus failed
 .Pp
@@ -146,7 +144,7 @@ The adapter is disabled.
 .Pp
 The driver was unable to allocate resources for the device.
 .El
-.Ss Error messages due to DMA:
+.Ss Error messages due to DMA :
 .Bl -diag
 .It can't alloc command dma tag
 .It can't alloc SG dma tag
@@ -155,7 +153,7 @@ The driver was unable to allocate resources for the device.
 .Pp
 Failure to map or allocate DMA resources.
 .El
-.Ss Cache, buffer, and command errors:
+.Ss Cache, buffer, and command errors :
 .Bl -diag
 .It failed to initialize command buffers
 .It no mem for command slots!
@@ -187,9 +185,9 @@ driver does not use the
 subsystem.
 .Sh SEE ALSO
 .Xr aac 4 ,
-.Xr mfi 4 ,
 .Xr ch 4 ,
 .Xr da 4 ,
+.Xr mfi 4 ,
 .Xr sysctl 8
 .Sh AUTHORS
 The
@@ -198,7 +196,7 @@ driver was written by
 .An -nosplit
 .An David Jefferys
 and
-.An Scott Long Aq scottl@FreeBSD.org .
+.An Scott Long Aq Mt scottl@FreeBSD.org .
 .Pp
 This manual page was written by
-.An Tom Rhodes Aq trhodes@FreeBSD.org .
+.An Tom Rhodes Aq Mt trhodes@FreeBSD.org .

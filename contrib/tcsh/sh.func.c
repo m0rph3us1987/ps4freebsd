@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/sh.func.c,v 3.162 2011/02/26 00:07:06 christos Exp $ */
 /*
  * sh.func.c: csh builtin functions
  */
@@ -31,9 +30,6 @@
  * SUCH DAMAGE.
  */
 #include "sh.h"
-
-RCSID("$tcsh: sh.func.c,v 3.162 2011/02/26 00:07:06 christos Exp $")
-
 #include "ed.h"
 #include "tw.h"
 #include "tc.h"
@@ -78,7 +74,7 @@ isbfunc(struct command *t)
 
     /*
      * We never match a builtin that has quoted the first
-     * character; this has been the traditional way to escape 
+     * character; this has been the traditional way to escape
      * builtin commands.
      */
     if (*cp & QUOTE)
@@ -203,7 +199,7 @@ dohup(Char **v, struct command *c)
     if (intty)
 	stderror(ERR_NAME | ERR_TERMINAL);
     if (setintr == 0)
-	(void) signal(SIGHUP, SIG_DFL);
+    	sigset_interrupting(SIGHUP, SIG_DFL);
 }
 
 
@@ -230,7 +226,7 @@ dofiletest(Char **v, struct command *c)
     globbed = v;
     cleanup_push(globbed, blk_cleanup);
 
-    while (*(fileptr = v++) != '\0') {
+    while (*(fileptr = v++) != NULL) {
 	res = filetest(ftest, &fileptr, 0);
 	cleanup_push(res, xfree);
 	xprintf("%S", res);
@@ -563,7 +559,7 @@ void
 dowhile(Char **v, struct command *c)
 {
     int status;
-    int again = whyles != 0 && 
+    int again = whyles != 0 &&
 			  SEEKEQ(&whyles->w_start, &lineloc) &&
 			  whyles->w_fename == 0;
 
@@ -769,7 +765,7 @@ search(int type, int level, Char *goal)
     }
     cleanup_push(&word, Strbuf_cleanup);
     do {
-	    
+
 	if (intty) {
 	    histent = xmalloc(sizeof(*histent));
 	    ohistent = xmalloc(sizeof(*histent));
@@ -799,8 +795,16 @@ search(int type, int level, Char *goal)
 	    break;
 
 	case TC_IF:
-	    while (getword(&word))
+	    while (getword(&word)) {
+		if (intty) {
+		    histent->word = Strsave(word.s);
+		    histent->next = xmalloc(sizeof(*histent));
+		    histent->next->prev = histent;
+		    histent = histent->next;
+		}
 		continue;
+	    }
+
 	    if ((type == TC_IF || type == TC_ELSE) &&
 		eq(word.s, STRthen))
 		level++;
@@ -883,7 +887,7 @@ search(int type, int level, Char *goal)
 	    savehist(ohistent, 0);
 	    freelex(ohistent);
 	    xfree(ohistent);
-	} else 
+	} else
 	    (void) getword(NULL);
     } while (level >= 0);
  end:
@@ -891,9 +895,9 @@ search(int type, int level, Char *goal)
 }
 
 static struct wordent *
-histgetword(struct wordent *histent) 
+histgetword(struct wordent *histent)
 {
-    int found = 0, first;
+    int first;
     eChar c, d;
     int e;
     struct Strbuf *tmp;
@@ -914,10 +918,9 @@ histgetword(struct wordent *histent)
 	    while (c != CHAR_ERR && c != '\n');
 	if (c == CHAR_ERR)
 	    goto past;
-	if (c == '\n') 
+	if (c == '\n')
 	    goto nl;
 	unreadc(c);
-	found = 1;
 	first = 1;
 	do {
 	    e = (c == '\\');
@@ -939,9 +942,9 @@ histgetword(struct wordent *histent)
 	    }
 	    if (c == CHAR_ERR)
 		goto past;
-	    
+
 	    Strbuf_append1(tmp, (Char) c);
-	    
+
 	    if (!first && !d && c == '(' && !e) {
 		break;
 	    }
@@ -964,7 +967,7 @@ histgetword(struct wordent *histent)
 	    return histent;
 	}
     }
-    
+
 past:
     switch (Stype) {
 
@@ -1038,10 +1041,21 @@ getword(struct Strbuf *wp)
 		goto past;
 	    if (wp)
 		Strbuf_append1(wp, (Char) c);
+	    if (!d && c == ')') {
+		if (!first && wp) {
+		    goto past_word_end;
+		} else {
+		    if (wp) {
+			wp->len = 1;
+			Strbuf_terminate(wp);
+		    }
+		    return found;
+		}
+	    }
 	    if (!first && !d && c == '(') {
 		if (wp)
 		    goto past_word_end;
-		else 
+		else
 		    break;
 	    }
 	    first = 0;
@@ -1138,7 +1152,7 @@ wfree(void)
 
 #ifdef FDEBUG
 	xprintf("start->type %c start->a_seek %d start->f_seek %d\n",
-		foo[wp->w_start.type+1], 
+		foo[wp->w_start.type+1],
 		wp->w_start.a_seek, wp->w_start.f_seek);
 	xprintf("end->type %c end->a_seek %d end->f_seek %d\n",
 		foo[wp->w_end.type + 1], wp->w_end.a_seek, wp->w_end.f_seek);
@@ -1150,12 +1164,12 @@ wfree(void)
 	if (wp->w_end.type != TCSH_I_SEEK && wp->w_start.type == wp->w_end.type &&
 	    wp->w_start.type == o.type) {
 	    if (wp->w_end.type == TCSH_F_SEEK) {
-		if (o.f_seek >= wp->w_start.f_seek && 
+		if (o.f_seek >= wp->w_start.f_seek &&
 		    (wp->w_end.f_seek == 0 || o.f_seek < wp->w_end.f_seek))
 		    break;
 	    }
 	    else {
-		if (o.a_seek >= wp->w_start.a_seek && 
+		if (o.a_seek >= wp->w_start.a_seek &&
 		    (wp->w_end.a_seek == 0 || o.a_seek < wp->w_end.a_seek))
 		    break;
 	    }
@@ -1324,7 +1338,7 @@ xlate_cr_cleanup(void *dummy)
 
 /*ARGSUSED*/
 void
-doprintenv(Char **v, struct command *c) 
+doprintenv(Char **v, struct command *c)
 {
     Char   *e;
 
@@ -1381,7 +1395,7 @@ dosetenv(Char **v, struct command *c)
 	stderror(ERR_NAME | ERR_VARBEGIN);
     do {
 	lp++;
-    } while (alnum(*lp));
+    } while (alnum(*lp) || *lp == '.');
     if (*lp != '\0')
 	stderror(ERR_NAME | ERR_VARALNUM);
 
@@ -1409,7 +1423,7 @@ dosetenv(Char **v, struct command *c)
     /* dspkanji/dspmbyte autosetting */
     /* PATCH IDEA FROM Issei.Suzuki VERY THANKS */
 #if defined(DSPMBYTE)
-    if(eq(vp, STRLANG) && !adrof(CHECK_MBYTEVAR)) {
+    if (eq(vp, STRLANG) && !adrof(CHECK_MBYTEVAR)) {
 	autoset_dspmbyte(lp);
     }
 #endif
@@ -1503,9 +1517,8 @@ dosetenv(Char **v, struct command *c)
 	/*
 	 * convert to canonical pathname (possibly resolving symlinks)
 	 */
-	canon = dcanon(lp, lp);
 	cleanup_ignore(lp);
-	cleanup_until(lp);
+	canon = dcanon(lp, lp);
 	cleanup_push(canon, xfree);
 	setv(STRhome, quote(canon), VAR_READWRITE); /* lp memory used here */
 	cleanup_ignore(canon);
@@ -1540,6 +1553,11 @@ dosetenv(Char **v, struct command *c)
 #ifdef COLOR_LS_F
     if (eq(vp, STRLS_COLORS)) {
         parseLS_COLORS(lp);
+	cleanup_until(lp);
+	return;
+    }
+    if (eq(vp, STRLSCOLORS)) {
+        parseLSCOLORS(lp);
 	cleanup_until(lp);
 	return;
     }
@@ -1592,7 +1610,7 @@ dounsetenv(Char **v, struct command *c)
     name = xmalloc((maxi + 1) * sizeof(Char));
     cleanup_push(name, xfree);
 
-    while (++v && *v) 
+    while (++v && *v)
 	for (maxi = 1; maxi;)
 	    for (maxi = 0, ep = STR_environ; *ep; ep++) {
 		for (n = name, p = *ep; *p && *p != '='; *n++ = *p++)
@@ -1670,6 +1688,8 @@ dounsetenv(Char **v, struct command *c)
 #ifdef COLOR_LS_F
 		else if (eq(name, STRLS_COLORS))
 		    parseLS_COLORS(n);
+		else if (eq(name, STRLSCOLORS))
+		    parseLSCOLORS(n);
 #endif /* COLOR_LS_F */
 #ifdef NLS_CATALOGS
 		else if (eq(name, STRNLSPATH)) {
@@ -1877,7 +1897,7 @@ doumask(Char **v, struct command *c)
 #  endif
 # endif
 
-struct limits limits[] = 
+struct limits limits[] =
 {
 # ifdef RLIMIT_CPU
     { RLIMIT_CPU, 	"cputime",	1,	"seconds"	},
@@ -1927,6 +1947,14 @@ struct limits limits[] =
     { RLIMIT_NOFILE, 	"descriptors", 1,	""		},
 # endif /* RLIMIT_NOFILE */
 
+# ifdef RLIMIT_NPTS
+    { RLIMIT_NPTS,	"pseudoterminals", 1,	""		},
+# endif /* RLIMIT_NPTS */
+
+# ifdef RLIMIT_KQUEUES
+    { RLIMIT_KQUEUES,	"kqueues",	1,	""		},
+# endif /* RLIMIT_KQUEUES */
+
 # ifdef RLIMIT_CONCUR
     { RLIMIT_CONCUR, 	"concurrency", 1,	"thread(s)"	},
 # endif /* RLIMIT_CONCUR */
@@ -1939,6 +1967,10 @@ struct limits limits[] =
     { RLIMIT_NPROC,	"maxproc",	1,	""		},
 # endif /* RLIMIT_NPROC */
 
+# ifdef RLIMIT_NTHR
+    { RLIMIT_NTHR,	"maxthread",	1,	""		},
+# endif /* RLIMIT_NTHR */
+
 # if defined(RLIMIT_OFILE) && !defined(RLIMIT_NOFILE)
     { RLIMIT_OFILE,	"openfiles",	1,	""		},
 # endif /* RLIMIT_OFILE && !defined(RLIMIT_NOFILE) */
@@ -1947,33 +1979,37 @@ struct limits limits[] =
     { RLIMIT_SBSIZE,	"sbsize",	1,	""		},
 # endif /* RLIMIT_SBSIZE */
 
-# ifdef RLIMIT_SWAP 
-    { RLIMIT_SWAP,	"swapsize",	1024,	"kbytes"	}, 
-# endif /* RLIMIT_SWAP */ 
+# ifdef RLIMIT_SWAP
+    { RLIMIT_SWAP,	"swapsize",	1024,	"kbytes"	},
+# endif /* RLIMIT_SWAP */
 
-# ifdef RLIMIT_LOCKS 
-    { RLIMIT_LOCKS,	"maxlocks",	1,	""		}, 
-# endif /* RLIMIT_LOCKS */ 
+# ifdef RLIMIT_LOCKS
+    { RLIMIT_LOCKS,	"maxlocks",	1,	""		},
+# endif /* RLIMIT_LOCKS */
 
-# ifdef RLIMIT_SIGPENDING 
-    { RLIMIT_SIGPENDING,"maxsignal",	1,	""		}, 
-# endif /* RLIMIT_SIGPENDING */ 
+# ifdef RLIMIT_POSIXLOCKS
+    { RLIMIT_POSIXLOCKS,"posixlocks",	1,	""		},
+# endif /* RLIMIT_POSIXLOCKS */
 
-# ifdef RLIMIT_MSGQUEUE 
-    { RLIMIT_MSGQUEUE,	"maxmessage",	1,	""		}, 
-# endif /* RLIMIT_MSGQUEUE */ 
+# ifdef RLIMIT_SIGPENDING
+    { RLIMIT_SIGPENDING,"maxsignal",	1,	""		},
+# endif /* RLIMIT_SIGPENDING */
 
-# ifdef RLIMIT_NICE 
-    { RLIMIT_NICE,	"maxnice",	1,	""		}, 
-# endif /* RLIMIT_NICE */ 
+# ifdef RLIMIT_MSGQUEUE
+    { RLIMIT_MSGQUEUE,	"maxmessage",	1,	""		},
+# endif /* RLIMIT_MSGQUEUE */
 
-# ifdef RLIMIT_RTPRIO 
-    { RLIMIT_RTPRIO,	"maxrtprio",	1,	""		}, 
-# endif /* RLIMIT_RTPRIO */ 
+# ifdef RLIMIT_NICE
+    { RLIMIT_NICE,	"maxnice",	1,	""		},
+# endif /* RLIMIT_NICE */
 
-# ifdef RLIMIT_RTTIME 
-    { RLIMIT_RTTIME,	"maxrttime",	1,	"usec"		}, 
-# endif /* RLIMIT_RTTIME */ 
+# ifdef RLIMIT_RTPRIO
+    { RLIMIT_RTPRIO,	"maxrtprio",	1,	""		},
+# endif /* RLIMIT_RTPRIO */
+
+# ifdef RLIMIT_RTTIME
+    { RLIMIT_RTTIME,	"maxrttime",	1,	"usec"		},
+# endif /* RLIMIT_RTTIME */
 
     { -1, 		NULL, 		0, 	NULL		}
 };
@@ -2407,12 +2443,20 @@ doeval_cleanup(void *xstate)
     didcch = state->didcch;
 #endif /* CLOSE_ON_EXEC */
     didfds = state->didfds;
-    xclose(SHIN);
-    xclose(SHOUT);
-    xclose(SHDIAG);
+    if (state->saveIN != SHIN)
+	xclose(SHIN);
+    if (state->saveOUT != SHOUT)
+	xclose(SHOUT);
+    if (state->saveDIAG != SHDIAG)
+	xclose(SHDIAG);
     close_on_exec(SHIN = dmove(state->saveIN, state->SHIN), 1);
     close_on_exec(SHOUT = dmove(state->saveOUT, state->SHOUT), 1);
     close_on_exec(SHDIAG = dmove(state->saveDIAG, state->SHDIAG), 1);
+    if (didfds) {
+	close_on_exec(dcopy(SHIN, 0), 1);
+	close_on_exec(dcopy(SHOUT, 1), 1);
+	close_on_exec(dcopy(SHDIAG, 2), 1);
+    }
 }
 
 static Char **Ggv;
@@ -2581,11 +2625,11 @@ iconv_catgets(nl_catd ctd, int set_id, int msg_id, const char *s)
 {
     static char *buf = NULL;
     static size_t buf_size = 0;
-  
+
     char *orig, *dest, *p;
     ICONV_CONST char *src;
     size_t src_size, dest_size;
-  
+
     orig = xcatgets(ctd, set_id, msg_id, s);
     if (catgets_iconv == (iconv_t)-1 || orig == s)
         return orig;
@@ -2606,7 +2650,7 @@ iconv_catgets(nl_catd ctd, int set_id, int msg_id, const char *s)
 		dest = p + (dest - buf);
 		buf = p;
 		break;
-		
+
 	    case EILSEQ: case EINVAL: default:
 		return orig;
 	    }
@@ -2680,4 +2724,23 @@ nlsclose(void)
 	    handle_pending_signals();
     }
 #endif /* NLS_CATALOGS */
+}
+
+int
+getYN(const char *prompt)
+{
+    int doit;
+    char c;
+
+    xprintf("%s", prompt);
+    flush();
+    (void) force_read(SHIN, &c, sizeof(c));
+    /*
+     * Perhaps we should use the yesexpr from the
+     * actual locale
+     */
+    doit = (strchr(CGETS(22, 14, "Yy"), c) != NULL);
+    while (c != '\n' && force_read(SHIN, &c, sizeof(c)) == sizeof(c))
+	continue;
+    return doit;
 }

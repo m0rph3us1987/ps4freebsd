@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause AND BSD-3-Clause
+ *
  * Copyright 2008 by Marco Trillo. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -21,8 +23,6 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 /*-
  * Copyright (c) 2002, 2003 Tsubai Masanari.  All rights reserved.
@@ -87,18 +87,18 @@ struct i2s_softc {
 	phandle_t 		 node;
 	phandle_t		 soundnode;
 	struct resource 	*reg;
-	u_int 			 output_mask;
+	unsigned int 			 output_mask;
 	struct mtx 		 port_mtx;
 };
 
 static int 	i2s_probe(device_t);
 static int 	i2s_attach(device_t);
 static void 	i2s_postattach(void *);
-static int 	i2s_setup(struct i2s_softc *, u_int, u_int, u_int);
+static int 	i2s_setup(struct i2s_softc *, unsigned int, unsigned int, unsigned int);
 static void     i2s_mute_headphone (struct i2s_softc *, int);
 static void     i2s_mute_lineout   (struct i2s_softc *, int);
 static void     i2s_mute_speaker   (struct i2s_softc *, int);
-static void 	i2s_set_outputs(void *, u_int);
+static void 	i2s_set_outputs(void *, unsigned int);
 
 static struct intr_config_hook 	*i2s_delayed_attach = NULL;
 
@@ -109,8 +109,7 @@ static device_method_t pcm_i2s_methods[] = {
 	/* Device interface. */
 	DEVMETHOD(device_probe,		i2s_probe),
 	DEVMETHOD(device_attach, 	i2s_attach),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t pcm_i2s_driver = {
@@ -119,7 +118,7 @@ static driver_t pcm_i2s_driver = {
 	PCM_SOFTC_SIZE
 };
 
-DRIVER_MODULE(pcm_i2s, macio, pcm_i2s_driver, pcm_devclass, 0, 0);
+DRIVER_MODULE(pcm_i2s, macio, pcm_i2s_driver, 0, 0);
 MODULE_DEPEND(pcm_i2s, sound, SOUND_MINVER, SOUND_PREFVER, SOUND_MAXVER);
 
 static int	aoagpio_probe(device_t);
@@ -129,8 +128,7 @@ static device_method_t aoagpio_methods[] = {
 	/* Device interface. */
 	DEVMETHOD(device_probe,		aoagpio_probe),
 	DEVMETHOD(device_attach,	aoagpio_attach),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 struct aoagpio_softc {
@@ -146,10 +144,8 @@ static driver_t aoagpio_driver = {
 	aoagpio_methods,
 	sizeof(struct aoagpio_softc)
 };
-static devclass_t aoagpio_devclass;
 
-DRIVER_MODULE(aoagpio, macgpio, aoagpio_driver, aoagpio_devclass, 0, 0);
-
+DRIVER_MODULE(aoagpio, macgpio, aoagpio_driver, 0, 0);
 
 /*****************************************************************************
 			Probe and attachment routines.
@@ -177,7 +173,7 @@ i2s_probe(device_t self)
 	if (subchild != 0 && OF_getprop(subchild, "name", subchildname,
 	    sizeof(subchildname)) > 0 && strcmp(subchildname, "lightshow") == 0)
 		return (ENXIO);
-	
+
 	device_set_desc(self, "Apple I2S Audio Controller");
 
 	return (0);
@@ -193,7 +189,7 @@ i2s_attach(device_t self)
 	void			*dbdma_ih;
 	int 			 rid, oirq, err;
 	phandle_t 		 port;
-	
+
 	sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
 
 	sc->aoa.sc_dev = self;
@@ -205,7 +201,7 @@ i2s_attach(device_t self)
 	sc->soundnode = of_find_firstchild_byname(port, "sound");
 	if (sc->soundnode == -1)
 		return (ENXIO);
- 
+
 	mtx_init(&sc->port_mtx, "port_mtx", NULL, MTX_DEF);
 
 	/* Map the controller register space. */
@@ -245,17 +241,15 @@ i2s_attach(device_t self)
 	 * Register a hook for delayed attach in order to allow
 	 * the I2C controller to attach.
 	 */
-	if ((i2s_delayed_attach = malloc(sizeof(struct intr_config_hook), 
-	    M_TEMP, M_WAITOK | M_ZERO)) == NULL)
-		return (ENOMEM);
-
+	i2s_delayed_attach = malloc(sizeof(struct intr_config_hook),
+	    M_TEMP, M_WAITOK | M_ZERO);
 	i2s_delayed_attach->ich_func = i2s_postattach;
 	i2s_delayed_attach->ich_arg = sc;
 
 	if (config_intrhook_establish(i2s_delayed_attach) != 0)
 		return (ENOMEM);
 
-	return (aoa_attach(sc));
+	return (0);
 }
 
 /*****************************************************************************
@@ -303,7 +297,7 @@ aoagpio_int(void *cookie)
 	struct aoagpio_softc	*sc;
 
 	sc = device_get_softc(self);
-	
+
 	if (macgpio_read(self) & GPIO_LEVEL_RO)
 		sc->level = sc->detect_active;
 	else
@@ -431,8 +425,8 @@ aoagpio_attach(device_t gpio)
 /* Number of clock sources we can use. */
 #define NCLKS	   3
 static const struct i2s_clksrc {
-	u_int cs_clock;
-	u_int cs_reg;
+	unsigned int cs_clock;
+	unsigned int cs_reg;
 } clksrc[NCLKS] = {
 	{49152000, CLKSRC_49MHz},
 	{45158400, CLKSRC_45MHz},
@@ -446,11 +440,11 @@ static const struct i2s_clksrc {
    or greater to the number of bits per frame. */
 
 static int
-i2s_setup(struct i2s_softc *sc, u_int rate, u_int wordsize, u_int sclk_fs)
+i2s_setup(struct i2s_softc *sc, unsigned int rate, unsigned int wordsize, unsigned int sclk_fs)
 {
-	u_int mclk, mdiv, sdiv;
-	u_int reg = 0, x, wordformat;
-	u_int i;
+	unsigned int mclk, mdiv, sdiv;
+	unsigned int reg = 0, x, wordformat;
+	unsigned int i;
 
 	/* Make sure the settings are consistent... */
 	if ((wordsize * 2) > sclk_fs)
@@ -458,7 +452,7 @@ i2s_setup(struct i2s_softc *sc, u_int rate, u_int wordsize, u_int sclk_fs)
 
 	if (sclk_fs != 32 && sclk_fs != 64)
 		return (EINVAL);
-	
+
 	/*
 	 *	Find a clock source to derive the master clock (MCLK)
 	 *	and the I2S bit block (SCLK) and set the divisors as
@@ -476,7 +470,7 @@ i2s_setup(struct i2s_softc *sc, u_int rate, u_int wordsize, u_int sclk_fs)
 	}
 	if (reg == 0)
 		return (EINVAL);
-	
+
 	switch (mdiv) {
 	/* exception cases */
 	case 1:
@@ -512,7 +506,7 @@ i2s_setup(struct i2s_softc *sc, u_int rate, u_int wordsize, u_int sclk_fs)
 	 * 	revisited if we want to add recording from SPDIF some day.
 	 */
 	reg |= SCLK_MASTER;
-	
+
 	switch (sclk_fs) {
 	case 64:
 		reg |= SERIAL_64x;
@@ -580,7 +574,6 @@ i2s_setup(struct i2s_softc *sc, u_int rate, u_int wordsize, u_int sclk_fs)
 	return (0);
 }
 
-
 /* XXX this does not belong here. */
 static phandle_t
 of_find_firstchild_byname(phandle_t node, const char *req_name)
@@ -599,8 +592,7 @@ of_find_firstchild_byname(phandle_t node, const char *req_name)
 	return (-1);
 }
 
-
-static u_int
+static unsigned int
 gpio_read(enum gpio_ctrl ctrl)
 {
 	struct aoagpio_softc *sc;
@@ -612,10 +604,10 @@ gpio_read(enum gpio_ctrl ctrl)
 }
 
 static void
-gpio_write(enum gpio_ctrl ctrl, u_int x)
+gpio_write(enum gpio_ctrl ctrl, unsigned int x)
 {
 	struct aoagpio_softc 	*sc;
-	u_int 			 reg;
+	unsigned int 			 reg;
 
 	if ((sc = gpio_ctrls[ctrl]) == NULL)
 		return;
@@ -630,7 +622,7 @@ gpio_write(enum gpio_ctrl ctrl, u_int x)
 static void 
 i2s_cint(struct i2s_softc *sc)
 {
-	u_int mask = 0;
+	unsigned int mask = 0;
 
 	if (gpio_ctrls[HEADPHONE_DETECT] && 
 	    gpio_ctrls[HEADPHONE_DETECT]->level)
@@ -667,7 +659,7 @@ i2s_audio_hw_reset(struct i2s_softc *sc)
 
 		gpio_write(AUDIO_HW_RESET, !reset_active);   /* Negate RESET */
 		DELAY(RESET_RELEASE_TIME);
-	
+
 	} else {
 		DPRINTF(("no audio_hw_reset\n"));
 	}
@@ -699,7 +691,7 @@ MUTE_CONTROL(headphone, HEADPHONE)
 MUTE_CONTROL(lineout, LINEOUT)
 
 static void
-i2s_set_outputs(void *ptr, u_int mask)
+i2s_set_outputs(void *ptr, unsigned int mask)
 {
 	struct i2s_softc 	*sc = ptr;
 
@@ -745,9 +737,13 @@ i2s_postattach(void *xsc)
 	/* Reset the codec. */
 	i2s_audio_hw_reset(sc);
 
-	/* If we have a codec, initialize it. */
-	if (i2s_mixer)
-		mixer_init(self, i2s_mixer_class, i2s_mixer);
+	/*
+	 * Attach the DBDMA engine and the PCM layer, along with the codec's
+	 * mixer, if we have one. This is deferred until now because the codec
+	 * only becomes available once the I2C controller has attached.
+	 */
+	if (aoa_attach(sc, i2s_mixer_class, i2s_mixer) != 0)
+		device_printf(self, "could not attach PCM layer\n");
 
 	/* Read initial port status. */
 	i2s_cint(sc);
@@ -760,4 +756,3 @@ i2s_postattach(void *xsc)
 	config_intrhook_disestablish(i2s_delayed_attach);
 	free(i2s_delayed_attach, M_TEMP);
 }
-

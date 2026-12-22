@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009 Alan L. Cox <alc@cs.rice.edu>
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _MACHINE_VM_H_
@@ -39,5 +39,34 @@
 #define	VM_MEMATTR_WRITE_BACK		0x08
 #define	VM_MEMATTR_WRITE_THROUGH	0x10
 #define	VM_MEMATTR_PREFETCHABLE		0x20
+
+#define	VM_MEMATTR_DEVICE		VM_MEMATTR_DEFAULT
+
+#ifdef _KERNEL
+#include <sys/_null.h>
+
+static inline const char *
+vm_memattr_name(vm_memattr_t memattr)
+{
+	switch (memattr) {
+	case VM_MEMATTR_DEFAULT:
+		return ("default");
+	case VM_MEMATTR_UNCACHEABLE:
+		return ("uncacheable");
+	case VM_MEMATTR_CACHEABLE:
+		return ("cacheable");
+	case VM_MEMATTR_WRITE_COMBINING:
+		return ("write-combining");
+	case VM_MEMATTR_WRITE_BACK:
+		return ("write-back");
+	case VM_MEMATTR_WRITE_THROUGH:
+		return ("write-through");
+	case VM_MEMATTR_PREFETCHABLE:
+		return ("prefetchable");
+	default:
+		return (NULL);
+	}
+}
+#endif
 
 #endif /* !_MACHINE_VM_H_ */

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2008 Yahoo!, Inc.
  * All rights reserved.
  * Written by: John Baldwin <jhb@FreeBSD.org>
@@ -27,9 +29,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__RCSID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/errno.h>
@@ -122,6 +121,8 @@ show_events(int ac, char **av)
 			break;
 		case '?':
 		default:
+			free(log);
+			close(fd);
 			return (EINVAL);
 		}
 	}
@@ -130,8 +131,11 @@ show_events(int ac, char **av)
 
 	/* Build a list of valid entries and sort them by sequence. */
 	entries = malloc(sizeof(MPI_LOG_0_ENTRY *) * log->NumLogEntries);
-	if (entries == NULL)
+	if (entries == NULL) {
+		free(log);
+		close(fd);
 		return (ENOMEM);
+	}
 	num_events = 0;
 	for (i = 0; i < log->NumLogEntries; i++) {
 		if (log->LogEntry[i].LogEntryQualifier ==
@@ -152,6 +156,7 @@ show_events(int ac, char **av)
 	}
 	
 	free(entries);
+	free(log);
 	close(fd);
 
 	return (0);

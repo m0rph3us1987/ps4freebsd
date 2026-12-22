@@ -1,14 +1,14 @@
-# $FreeBSD$
+.include "../Makefile.inc"
 
-.include "${.CURDIR}/../Makefile.inc"
+.include "../Makefile.crypto"
 
 .PATH.c:${HOSTAPD_DISTDIR}
 
+PACKAGE=	hostapd
 PROG=	hostapd_cli
-SRCS=	hostapd_cli.c wpa_ctrl.c os_unix.c
+SRCS=	hostapd_cli.c
 
-CFLAGS+= -DCONFIG_CTRL_IFACE
-CFLAGS+= -DCONFIG_CTRL_IFACE_UNIX
+LIBADD+=	util wpacommon wpautils
 
 MAN=	hostapd_cli.8
 

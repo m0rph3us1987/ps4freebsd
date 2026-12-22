@@ -1,6 +1,8 @@
 /*	$NetBSD: rpc_generic.c,v 1.4 2000/09/28 09:07:04 kleink Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2009, Sun Microsystems, Inc.
  * All rights reserved.
  *
@@ -31,10 +33,7 @@
  * Copyright (c) 1986-1991 by Sun Microsystems Inc. 
  */
 
-/* #pragma ident	"@(#)rpc_generic.c	1.17	94/04/24 SMI" */
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * rpc_generic.c, Miscl routines for RPC.
  *
@@ -60,14 +59,16 @@ __FBSDID("$FreeBSD$");
 #include <rpc/rpc.h>
 #include <rpc/nettype.h>
 #include <rpc/rpcsec_gss.h>
+#include <rpc/rpcsec_tls.h>
 
 #include <rpc/rpc_com.h>
+#include <rpc/krpc.h>
+
+#include <vm/vm.h>
+#include <vm/pmap.h>
+#include <vm/vm_param.h>
 
 extern	u_long sb_max_adj;	/* not defined in socketvar.h */
-
-#if __FreeBSD_version < 700000
-#define strrchr rindex
-#endif
 
 /* Provide an entry point hook for the rpcsec_gss module. */
 struct rpc_gss_entries	rpc_gss_entries;
@@ -142,8 +143,7 @@ __rpc_get_t_size(int af, int proto, int size)
  * Find the appropriate address buffer size
  */
 u_int
-__rpc_get_a_size(af)
-	int af;
+__rpc_get_a_size(int af)
 {
 	switch (af) {
 	case AF_INET:
@@ -185,20 +185,17 @@ int
 __rpc_socket2sockinfo(struct socket *so, struct __rpc_sockinfo *sip)
 {
 	int type, proto;
-	struct sockaddr *sa;
+	struct sockaddr_storage ss = { .ss_len = sizeof(ss) };
 	sa_family_t family;
 	struct sockopt opt;
 	int error;
 
-	CURVNET_SET(so->so_vnet);
-	error = so->so_proto->pr_usrreqs->pru_sockaddr(so, &sa);
-	CURVNET_RESTORE();
+	error = sosockaddr(so, (struct sockaddr *)&ss);
 	if (error)
 		return 0;
 
-	sip->si_alen = sa->sa_len;
-	family = sa->sa_family;
-	free(sa, M_SONAME);
+	sip->si_alen = ss.ss_len;
+	family = ss.ss_family;
 
 	opt.sopt_dir = SOPT_GET;
 	opt.sopt_level = SOL_SOCKET;
@@ -305,12 +302,14 @@ __rpc_taddr2uaddr_af(int af, const struct netbuf *nbuf)
 	struct sockaddr_in6 *sin6;
 	char namebuf6[INET6_ADDRSTRLEN];
 #endif
-	u_int16_t port;
+	uint16_t port;
 
 	sbuf_new(&sb, NULL, 0, SBUF_AUTOEXTEND);
 
 	switch (af) {
 	case AF_INET:
+		if (nbuf->len < sizeof(*sin))
+			return NULL;
 		sin = nbuf->buf;
 		if (inet_ntop(af, &sin->sin_addr, namebuf, sizeof namebuf)
 		    == NULL)
@@ -323,6 +322,8 @@ __rpc_taddr2uaddr_af(int af, const struct netbuf *nbuf)
 		break;
 #ifdef INET6
 	case AF_INET6:
+		if (nbuf->len < sizeof(*sin6))
+			return NULL;
 		sin6 = nbuf->buf;
 		if (inet_ntop(af, &sin6->sin6_addr, namebuf6, sizeof namebuf6)
 		    == NULL)
@@ -366,6 +367,10 @@ __rpc_uaddr2taddr_af(int af, const char *uaddr)
 
 	port = 0;
 	sin = NULL;
+
+	if (uaddr == NULL)
+		return NULL;
+
 	addrstr = strdup(uaddr, M_RPC);
 	if (addrstr == NULL)
 		return NULL;
@@ -390,15 +395,11 @@ __rpc_uaddr2taddr_af(int af, const char *uaddr)
 	}
 
 	ret = (struct netbuf *)malloc(sizeof *ret, M_RPC, M_WAITOK);
-	if (ret == NULL)
-		goto out;
 	
 	switch (af) {
 	case AF_INET:
 		sin = (struct sockaddr_in *)malloc(sizeof *sin, M_RPC,
 		    M_WAITOK);
-		if (sin == NULL)
-			goto out;
 		memset(sin, 0, sizeof *sin);
 		sin->sin_family = AF_INET;
 		sin->sin_port = htons(port);
@@ -415,8 +416,6 @@ __rpc_uaddr2taddr_af(int af, const char *uaddr)
 	case AF_INET6:
 		sin6 = (struct sockaddr_in6 *)malloc(sizeof *sin6, M_RPC,
 		    M_WAITOK);
-		if (sin6 == NULL)
-			goto out;
 		memset(sin6, 0, sizeof *sin6);
 		sin6->sin6_family = AF_INET6;
 		sin6->sin6_port = htons(port);
@@ -433,8 +432,6 @@ __rpc_uaddr2taddr_af(int af, const char *uaddr)
 	case AF_LOCAL:
 		sun = (struct sockaddr_un *)malloc(sizeof *sun, M_RPC,
 		    M_WAITOK);
-		if (sun == NULL)
-			goto out;
 		memset(sun, 0, sizeof *sun);
 		sun->sun_family = AF_LOCAL;
 		strncpy(sun->sun_path, addrstr, sizeof(sun->sun_path) - 1);
@@ -563,8 +560,7 @@ __rpc_getconfip(const char *nettype)
  * unset, i.e. iterate over all visible entries in netconfig.
  */
 void *
-__rpc_setconf(nettype)
-	const char *nettype;
+__rpc_setconf(const char *nettype)
 {
 	struct handle *handle;
 
@@ -684,8 +680,7 @@ __rpc_getconf(void *vhandle)
 }
 
 void
-__rpc_endconf(vhandle)
-	void * vhandle;
+__rpc_endconf(void *vhandle)
 {
 	struct handle *handle;
 
@@ -700,32 +695,30 @@ __rpc_endconf(vhandle)
 int
 __rpc_sockisbound(struct socket *so)
 {
-	struct sockaddr *sa;
+	struct sockaddr_storage ss = { .ss_len = sizeof(ss) };
 	int error, bound;
 
-	error = so->so_proto->pr_usrreqs->pru_sockaddr(so, &sa);
+	error = sosockaddr(so, (struct sockaddr *)&ss);
 	if (error)
 		return (0);
 
-	switch (sa->sa_family) {
+	switch (ss.ss_family) {
 		case AF_INET:
-			bound = (((struct sockaddr_in *) sa)->sin_port != 0);
+			bound = (((struct sockaddr_in *)&ss)->sin_port != 0);
 			break;
 #ifdef INET6
 		case AF_INET6:
-			bound = (((struct sockaddr_in6 *) sa)->sin6_port != 0);
+			bound = (((struct sockaddr_in6 *)&ss)->sin6_port != 0);
 			break;
 #endif
 		case AF_LOCAL:
 			/* XXX check this */
-			bound = (((struct sockaddr_un *) sa)->sun_path[0] != '\0');
+			bound = (((struct sockaddr_un *)&ss)->sun_path[0] != '\0');
 			break;
 		default:
 			bound = FALSE;
 			break;
 	}
-
-	free(sa, M_SONAME);
 
 	return bound;
 }
@@ -749,9 +742,7 @@ clnt_call_private(
 	struct mbuf *mrep;
 	enum clnt_stat stat;
 
-	MGET(mreq, M_WAIT, MT_DATA);
-	MCLGET(mreq, M_WAIT);
-	mreq->m_len = 0;
+	mreq = m_getcl(M_WAITOK, MT_DATA, 0);
 
 	xdrmbuf_create(&xdrs, mreq, XDR_ENCODE);
 	if (!xargs(&xdrs, argsp)) {
@@ -781,22 +772,22 @@ clnt_call_private(
 int
 bindresvport(struct socket *so, struct sockaddr *sa)
 {
+	struct sockaddr_storage ss = { .ss_len = sizeof(ss) };
 	int old, error, af;
-	bool_t freesa = FALSE;
 	struct sockaddr_in *sin;
 #ifdef INET6
 	struct sockaddr_in6 *sin6;
 #endif
 	struct sockopt opt;
 	int proto, portrange, portlow;
-	u_int16_t *portp;
+	uint16_t *portp;
 	socklen_t salen;
 
 	if (sa == NULL) {
-		error = so->so_proto->pr_usrreqs->pru_sockaddr(so, &sa);
+		sa = (struct sockaddr *)&ss;
+		error = sosockaddr(so, sa);
 		if (error)
 			return (error);
-		freesa = TRUE;
 		af = sa->sa_family;
 		salen = sa->sa_len;
 		memset(sa, 0, sa->sa_len);
@@ -837,15 +828,14 @@ bindresvport(struct socket *so, struct sockaddr *sa)
 		opt.sopt_val = &old;
 		opt.sopt_valsize = sizeof(old);
 		error = sogetopt(so, &opt);
-		if (error) {
-			goto out;
-		}
+		if (error)
+			return (error);
 
 		opt.sopt_dir = SOPT_SET;
 		opt.sopt_val = &portlow;
 		error = sosetopt(so, &opt);
 		if (error)
-			goto out;
+			return (error);
 	}
 
 	error = sobind(so, sa, curthread);
@@ -857,11 +847,96 @@ bindresvport(struct socket *so, struct sockaddr *sa)
 			sosetopt(so, &opt);
 		}
 	}
-out:
-	if (freesa)
-		free(sa, M_SONAME);
 
 	return (error);
+}
+
+/*
+ * Make sure an mbuf list is made up entirely of ext_pgs mbufs.
+ * This is needed for sosend() when KERN_TLS is being used.
+ * (There might also be a performance improvement for certain
+ *  network interfaces that handle ext_pgs mbufs efficiently.)
+ * It expects at least one non-ext_pgs mbuf followed by zero
+ * or more ext_pgs mbufs.  It does not handle the case where
+ * non-ext_pgs mbuf(s) follow ext_pgs ones.
+ * It also performs sanity checks on the resultant list.
+ * The "mp" argument list is consumed.
+ * The "maxextsiz" argument is the upper bound on the data
+ * size for each mbuf (usually 16K for KERN_TLS).
+ */
+struct mbuf *
+_rpc_copym_into_ext_pgs(struct mbuf *mp, int maxextsiz)
+{
+	struct mbuf *m, *m2, *m3, *mhead;
+	int tlen;
+
+	KASSERT((mp->m_flags & (M_EXT | M_EXTPG)) !=
+	    (M_EXT | M_EXTPG), ("_rpc_copym_into_ext_pgs:"
+	    " first mbuf is an ext_pgs"));
+	/*
+	 * Find the last non-ext_pgs mbuf and the total
+	 * length of the non-ext_pgs mbuf(s).
+	 * The first mbuf must always be a non-ext_pgs
+	 * mbuf.
+	 */
+	tlen = mp->m_len;
+	m2 = mp;
+	for (m = mp->m_next; m != NULL; m = m->m_next) {
+		if ((m->m_flags & M_EXTPG) != 0)
+			break;
+		tlen += m->m_len;
+		m2 = m;
+	}
+
+	/*
+	 * Copy the non-ext_pgs mbuf(s) into an ext_pgs
+	 * mbuf list.
+	 */
+	m2->m_next = NULL;
+	mhead = mb_mapped_to_unmapped(mp, tlen, maxextsiz,
+	    M_WAITOK, &m2);
+
+	/*
+	 * Link the ext_pgs list onto the newly copied
+	 * list and free up the non-ext_pgs mbuf(s).
+	 */
+	m2->m_next = m;
+	m_freem(mp);
+
+	/*
+	 * Sanity check the resultant mbuf list.  Check for and
+	 * remove any 0 length mbufs in the list, since the
+	 * KERN_TLS code does not expect any 0 length mbuf(s)
+	 * in the list.
+	 */
+	m3 = NULL;
+	m2 = mhead;
+	tlen = 0;
+	while (m2 != NULL) {
+		KASSERT(m2->m_len >= 0, ("_rpc_copym_into_ext_pgs:"
+		    " negative m_len"));
+		KASSERT((m2->m_flags & (M_EXT | M_EXTPG)) ==
+		    (M_EXT | M_EXTPG), ("_rpc_copym_into_ext_pgs:"
+			    " non-nomap mbuf in list"));
+		if (m2->m_len == 0) {
+			if (m3 != NULL)
+				m3->m_next = m2->m_next;
+			else
+				m = m2->m_next;
+			m2->m_next = NULL;
+			m_free(m2);
+			if (m3 != NULL)
+				m2 = m3->m_next;
+			else
+				m2 = m;
+		} else {
+			MBUF_EXT_PGS_ASSERT_SANITY(m2);
+			m3 = m2;
+			tlen += m2->m_len;
+			m2 = m2->m_next;
+		}
+	}
+	return (mhead);
 }
 
 /*
@@ -870,15 +945,31 @@ out:
 static int
 krpc_modevent(module_t mod, int type, void *data)
 {
+	int error = 0;
 
-	return (0);
+	switch (type) {
+	case MOD_LOAD:
+		rpcnl_init();
+		error = rpctls_init();
+		break;
+	case MOD_UNLOAD:
+		/*
+		 * Cannot be unloaded, since the rpctlssd or rpctlscd daemons
+		 * might be performing a rpctls syscall.
+		 */
+		/* FALLTHROUGH */
+	default:
+		error = EOPNOTSUPP;
+	}
+	return (error);
 }
 static moduledata_t krpc_mod = {
 	"krpc",
 	krpc_modevent,
 	NULL,
 };
-DECLARE_MODULE(krpc, krpc_mod, SI_SUB_VFS, SI_ORDER_ANY);
+DECLARE_MODULE(krpc, krpc_mod, SI_SUB_VFS, SI_ORDER_FIRST);
 
 /* So that loader and kldload(2) can find us, wherever we are.. */
 MODULE_VERSION(krpc, 1);
+MODULE_DEPEND(krpc, xdr, 1, 1, 1);

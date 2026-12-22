@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"	from: @(#)math.3	6.10 (Berkeley) 5/6/91
-.\" $FreeBSD$
-.\"
-.Dd December 5, 2010
+.Dd May 2, 2026
 .Dt MATH 3
 .Os
 .Sh NAME
@@ -39,7 +36,21 @@
 .Sh SYNOPSIS
 .In math.h
 .Sh DESCRIPTION
-These functions constitute the C math library.
+The math library includes the following components:
+.Bl -column "<complex.h>" "polymorphic (type-generic) versions of functions" -compact -offset indent
+.In math.h Ta basic routines and real-valued functions
+.In complex.h Ta complex number support
+.In tgmath.h Ta polymorphic (type-generic) versions of functions
+.In fenv.h Ta routines to control rounding and exceptions
+.El
+The rest of this manual page describes the functions provided by
+.In math.h .
+Please consult
+.Xr complex 3 ,
+.Xr tgmath 3 ,
+and
+.Xr fenv 3
+for information on the other components.
 .Sh "LIST OF FUNCTIONS"
 Each of the following
 .Vt double
@@ -104,8 +115,16 @@ scalbn	adjust exponent
 copysign	copy sign bit
 fabs	absolute value
 fdim	positive difference
-fmax	maximum function
-fmin	minimum function
+fmax	maximum function (legacy)
+fmaximum	maximum function (prefers \*(Na)
+fmaximum_num	maximum function (avoids \*(Na)
+fmaximum_mag	maximum magnitude (prefers \*(Na)
+fmaximum_mag_num	maximum magnitude (avoids \*(Na)
+fmin	minimum function (legacy)
+fminimum	minimum function (prefers \*(Na)
+fminimum_num	minimum function (avoids \*(Na)
+fminimum_mag	minimum magnitude (prefers \*(Na)
+fminimum_mag_num	minimum magnitude (avoids \*(Na)
 signbit	extract sign bit
 .El
 .Ss Not a Number Functions
@@ -200,8 +219,10 @@ so reproducible results cannot be guaranteed across platforms.
 For most of these functions, however, incorrect rounding occurs
 rarely, and then only in very-close-to-halfway cases.
 .Sh SEE ALSO
+.Xr complex 3 ,
 .Xr fenv 3 ,
 .Xr ieee 3 ,
+.Xr qmath 3 ,
 .Xr tgmath 3
 .Sh HISTORY
 A math library with many of the present functions appeared in
@@ -220,12 +241,6 @@ and
 .Vt long double
 values, were written for or imported into subsequent versions of FreeBSD.
 .Sh BUGS
-Some of the
-.Vt "long double"
-math functions in
-.St -isoC-99
-are not available.
-.Pp
 Many of the routines to compute transcendental functions produce
 inaccurate results in other than the default rounding mode.
 .Pp

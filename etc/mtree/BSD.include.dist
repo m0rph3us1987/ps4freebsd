@@ -1,99 +1,202 @@
-# $FreeBSD$
 #
 # Please see the file src/etc/mtree/README before making changes to this file.
 #
 
-/set type=dir uname=root gname=wheel mode=0755
+/set type=dir uname=root gname=wheel mode=0755 tags=package=clibs-dev
 .
-    altq
-    ..
     arpa
     ..
-    bsm
+    atf-c               tags=package=atf-dev
     ..
-    bsnmp
+    atf-c++             tags=package=atf-dev
+    ..
+    bsm                 tags=package=audit-dev
+    ..
+    bsnmp               tags=package=bsnmp-dev
     ..
     c++
-        4.2
-            backward
+        v1
+            __algorithm
             ..
-            bits
+            __atomic
+                support
+                ..
             ..
-            debug
+            __bit
             ..
-            ext
-                pb_ds
-                    detail
-                        basic_tree_policy
-                        ..
-                        bin_search_tree_
-                        ..
-                        binary_heap_
-                        ..
-                        binomial_heap_
-                        ..
-                        binomial_heap_base_
-                        ..
-                        cc_hash_table_map_
-                        ..
-                        eq_fn
-                        ..
-                        gp_hash_table_map_
-                        ..
-                        hash_fn
-                        ..
-                        left_child_next_sibling_heap_
-                        ..
-                        list_update_map_
-                        ..
-                        list_update_policy
-                        ..
-                        ov_tree_map_
-                        ..
-                        pairing_heap_
-                        ..
-                        pat_trie_
-                        ..
-                        rb_tree_map_
-                        ..
-                        rc_binomial_heap_
-                        ..
-                        resize_policy
-                        ..
-                        splay_tree_
-                        ..
-                        thin_heap_
-                        ..
-                        tree_policy
-                        ..
-                        trie_policy
-                        ..
-                        unordered_iterator
-                        ..
+            __charconv
+            ..
+            __chrono
+            ..
+            __compare
+            ..
+            __concepts
+            ..
+            __condition_variable
+            ..
+            __configuration
+            ..
+            __coroutine
+            ..
+            __cstddef
+            ..
+            __cxx03
+                __algorithm
+                ..
+                __atomic
+                ..
+                __bit
+                ..
+                __chrono
+                ..
+                __condition_variable
+                ..
+                __configuration
+                ..
+                __debug_utils
+                ..
+                __exception
+                ..
+                __functional
+                ..
+                __fwd
+                ..
+                __ios
+                ..
+                __iterator
+                ..
+                __locale_dir
+                    locale_base_api
+                    ..
+                ..
+                __math
+                ..
+                __memory
+                ..
+                __mutex
+                ..
+                __numeric
+                ..
+                __ostream
+                ..
+                __random
+                ..
+                __string
+                ..
+                __system_error
+                ..
+                __thread
+                    support
+                    ..
+                ..
+                __tuple
+                ..
+                __type_traits
+                ..
+                __utility
+                ..
+                __variant
+                ..
+                experimental
+                ..
+                ext
+                ..
+            ..
+            __debug_utils
+            ..
+            __exception
+            ..
+            __expected
+            ..
+            __filesystem
+            ..
+            __flat_map
+            ..
+            __flat_set
+            ..
+            __format
+            ..
+            __functional
+            ..
+            __fwd
+            ..
+            __ios
+            ..
+            __iterator
+            ..
+            __locale_dir
+                locale_base_api
+                ..
+                support
+                    no_locale
                     ..
                 ..
             ..
-            tr1
+            __math
             ..
-        ..
-        v1
+            __mdspan
+            ..
+            __memory
+            ..
+            __memory_resource
+            ..
+            __mutex
+            ..
+            __new
+            ..
+            __numeric
+            ..
+            __ostream
+            ..
+            __pstl
+                backends
+                ..
+                cpu_algos
+                ..
+            ..
+            __random
+            ..
+            __ranges
+            ..
+            __stop_token
+            ..
+            __string
+            ..
+            __system_error
+            ..
+            __thread
+                support
+                ..
+            ..
+            __tuple
+            ..
+            __type_traits
+            ..
+            __utility
+            ..
+            __variant
+            ..
+            __vector
+            ..
             experimental
+                __simd
+                ..
             ..
             ext
-            ..
-            tr1
             ..
         ..
     ..
     cam
         ata
         ..
+        mmc
+        ..
+        nvme
+        ..
         scsi
         ..
     ..
-    clang
-        3.4.1
-        ..
+    casper              tags=package=libcasper-dev
     ..
     crypto
     ..
@@ -102,35 +205,41 @@
         ..
         agp
         ..
-        an
-        ..
-        bktr
-        ..
         ciss
+        ..
+        evdev
         ..
         filemon
         ..
         firewire
         ..
+        hid
+        ..
         hwpmc
         ..
-        ic
+        hyperv
         ..
-        ieee488
+        ic
         ..
         iicbus
         ..
         io
         ..
-        lmc
-        ..
         mfi
+        ..
+        mlx5
+        ..
+        mmc
         ..
         mpt
             mpilib
             ..
         ..
+        ntsync
+        ..
         nvme
+        ..
+        nvmf
         ..
         ofw
         ..
@@ -142,41 +251,45 @@
         ..
         ppbus
         ..
+        pwm
+        ..
         smbus
         ..
         speaker
         ..
+        tcp_log
+        ..
+        ufshci
+        ..
         usb
         ..
-        utopia
+        veriexec
         ..
         vkbd
         ..
-        wi
+        vmm
+        ..
+        wg
         ..
     ..
-    edit
-        readline
+    devdctl             tags=package=utilities-dev
+    ..
+    edit                tags=package=runtime-dev
+        readline        tags=package=runtime-dev
         ..
     ..
     fs
+        cuse
+        ..
         devfs
         ..
         fdescfs
-        ..
-        fifofs
         ..
         msdosfs
         ..
         nfs
         ..
-        ntfs
-        ..
         nullfs
-        ..
-        nwfs
-        ..
-        portalfs
         ..
         procfs
         ..
@@ -185,10 +298,6 @@
         udf
         ..
         unionfs
-        ..
-    ..
-    gcc
-        4.2
         ..
     ..
     geom
@@ -220,52 +329,58 @@
         ..
         stripe
         ..
+        union
+        ..
         virstor
         ..
     ..
-    gnu
-        posix
-        ..
+    gssapi              tags=package=kerberos-dev
     ..
-    gpib
+    gssrpc              tags=package=kerberos-dev
     ..
-    gssapi
-    ..
-    infiniband
-        complib 
+    infiniband          tags=package=utilities-dev
+        complib         tags=package=utilities-dev
         ..
-        iba
+        iba             tags=package=utilities-dev
         ..
-        opensm
+        opensm          tags=package=utilities-dev
         ..
-        vendor
+        vendor          tags=package=utilities-dev
         ..
     ..
     isofs
         cd9660
         ..
     ..
-    kadm5
+    kadm5               tags=package=kerberos-dev
     ..
-    libmilter
+    krb5                tags=package=kerberos-dev
     ..
-    lwres
+    lib80211            tags=package=runtime-dev
     ..
-    lzma
+    lib9p               tags=package=lib9p-dev
+    ..
+    libipt              tags=package=libipt-dev
+    ..
+    libmilter           tags=package=libmilter-dev
+    ..
+    libxo               tags=package=runtime-dev
+    ..
+    lzma                tags=package=xz-dev
     ..
     machine
         pc
         ..
     ..
     net
+        altq
+        ..
+        route
+        ..
     ..
     net80211
     ..
-    netatalk
-    ..
     netgraph
-        atm
-        ..
         bluetooth
             include
             ..
@@ -274,24 +389,24 @@
         ..
     ..
     netinet
+        cc
+        ..
+        netdump
+        ..
+        tcp_stacks
+        ..
     ..
     netinet6
     ..
     netipsec
     ..
-    netipx
-    ..
-    netnatm
-        api
-        ..
-        msg
-        ..
-        saal
-        ..
-        sig
+    netlink
+        route
         ..
     ..
-    netncp
+    netpfil
+        pf              tags=package=pf-dev
+        ..
     ..
     netsmb
     ..
@@ -301,26 +416,40 @@
     ..
     nfsserver
     ..
-    openssl
+    opencsd
+        c_api
+        ..
+        ete
+        ..
+        etmv3
+        ..
+        etmv4
+        ..
+        ptm
+        ..
+        stm
+        ..
     ..
-    pcap
+    openssl             tags=package=openssl-dev
+    ..
+    pcap                tags=package=utilities-dev
     ..
     protocols
     ..
-    rdma
-    ..
-    readline
+    rdma                tags=package=utilities-dev
     ..
     rpc
     ..
     rpcsvc
     ..
     security
-        audit
+        audit           tags=package=audit-dev
         ..
         mac_biba
         ..
         mac_bsdextended
+        ..
+        mac_grantbylabel
         ..
         mac_lomac
         ..
@@ -328,10 +457,16 @@
         ..
         mac_partition
         ..
+        mac_veriexec
+        ..
     ..
     ssp
     ..
     sys
+        disk
+        ..
+    ..
+    teken
     ..
     ufs
         ffs

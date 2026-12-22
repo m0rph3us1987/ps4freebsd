@@ -1,11 +1,9 @@
-# $FreeBSD$
+PACKAGE= rcmds
+PROG=	rpc.rusersd
+SRCS=	rusersd.c rusers_proc.c extern.h
+MAN=	rpc.rusersd.8
 
-PROG =	rpc.rusersd
-SRCS =	rusersd.c rusers_proc.c
-MAN =	rpc.rusersd.8
-
-DPADD=	${LIBRPCSVC} ${LIBUTIL}
-LDADD=	-lrpcsvc -lutil
+LIBADD=	rpcsvc
 
 #.if exists(/usr/X11R6/include/X11/extensions/xidle.h)
 #CFLAGS+= -DXIDLE

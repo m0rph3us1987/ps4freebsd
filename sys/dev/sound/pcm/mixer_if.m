@@ -25,7 +25,6 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-# $FreeBSD$
 #
 
 #include <dev/sound/pcm/sound.h>
@@ -61,7 +60,7 @@ METHOD int set {
 	unsigned right;
 };
 
-METHOD u_int32_t setrecsrc {
+METHOD uint32_t setrecsrc {
 	struct snd_mixer *m;
-	u_int32_t src;
+	uint32_t src;
 };

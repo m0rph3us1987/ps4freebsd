@@ -28,29 +28,28 @@
 .\" ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 .\" THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd May 29, 2011
 .Dt VGE 4
 .Os
 .Sh NAME
 .Nm vge
-.Nd "VIA Networking Technologies Velocity Gigabit Ethernet adapter driver"
+.Nd VIA Networking Technologies Velocity Gigabit Ethernet adapter driver
 .Sh SYNOPSIS
-To compile this driver into the kernel,
-place the following lines in your
-kernel configuration file:
-.Bd -ragged -offset indent
-.Cd "device miibus"
-.Cd "device vge"
-.Ed
+.Cd device miibus
+.Cd device vge
 .Pp
-Alternatively, to load the driver as a
-module at boot time, place the following line in
+In
 .Xr loader.conf 5 :
-.Bd -literal -offset indent
-if_vge_load="YES"
-.Ed
+.Cd if_vge_load="YES"
+.Cd hw.vge.msi_disable
+.Pp
+In
+.Xr loader.conf 5
+or
+.Xr sysctl.conf 5 :
+.Cd dev.vge.%d.int_holdoff
+.Cd dev.vge.%d.rx_coal_pkt
+.Cd dev.vge.%d.tx_coal_pkt
 .Sh DESCRIPTION
 The
 .Nm
@@ -82,7 +81,7 @@ groups, the driver will switch over to using the hash filter.
 The jumbo frame support can be enabled by setting the interface MTU
 to any value larger than the default of 1500 bytes, up to a maximum
 of 9000 bytes.
-Jumbo frames are disabled on the VT6130/VT6132 controllers because the TX 
+Jumbo frames are disabled on the VT6130/VT6132 controllers because the TX
 MAC will hang when trying to send a frame that is larger than 4K.
 The receive and transmit checksum offload support
 can be toggled on and off using the
@@ -222,4 +221,4 @@ device driver first appeared in
 The
 .Nm
 driver was written by
-.An Bill Paul Aq wpaul@windriver.com .
+.An Bill Paul Aq Mt wpaul@windriver.com .

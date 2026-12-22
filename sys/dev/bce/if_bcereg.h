@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2006-2014 QLogic Corporation
  *
  * Redistribution and use in source and binary forms, with or without
@@ -21,57 +23,10 @@
  * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef	_BCEREG_H_DEFINED
 #define _BCEREG_H_DEFINED
-
-#include <sys/param.h>
-#include <sys/endian.h>
-#include <sys/systm.h>
-#include <sys/sockio.h>
-#include <sys/mbuf.h>
-#include <sys/malloc.h>
-#include <sys/kernel.h>
-#include <sys/module.h>
-#include <sys/socket.h>
-#include <sys/sysctl.h>
-#include <sys/queue.h>
-
-#include <net/bpf.h>
-#include <net/ethernet.h>
-#include <net/if.h>
-#include <net/if_arp.h>
-#include <net/if_dl.h>
-#include <net/if_media.h>
-
-#include <net/if_types.h>
-#include <net/if_vlan_var.h>
-
-#include <netinet/in_systm.h>
-#include <netinet/in.h>
-#include <netinet/if_ether.h>
-#include <netinet/ip.h>
-#include <netinet/ip6.h>
-#include <netinet/tcp.h>
-#include <netinet/udp.h>
-
-#include <machine/bus.h>
-#include <machine/resource.h>
-#include <sys/bus.h>
-#include <sys/rman.h>
-
-#include <dev/mii/mii.h>
-#include <dev/mii/miivar.h>
-#include "miidevs.h"
-#include <dev/mii/brgphyreg.h>
-
-#include <dev/pci/pcireg.h>
-#include <dev/pci/pcivar.h>
-
-#include "miibus_if.h"
 
 /****************************************************************************/
 /* Conversion to FreeBSD type definitions.                                  */
@@ -281,7 +236,6 @@
  *
  * #define BCE_DEBUG
  * #define BCE_NVRAM_WRITE_SUPPORT
- * #define BCE_JUMBO_HDRSPLIT
  */
 
 /****************************************************************************/
@@ -455,7 +409,7 @@
 	u32 bce_debug_temp = bce_debug;				\
 	bce_debug |= cond;
 
-/* Restore the previously overriden debug level. */
+/* Restore the previously overridden debug level. */
 #define DBPOP()							\
 	bce_debug = bce_debug_temp;
 
@@ -533,19 +487,6 @@ default: DBPRINT(sc, BCE_INSANE_PHY,					\
 
 #endif /* BCE_DEBUG */
 
-
-#if __FreeBSD_version < 800054
-#if defined(__i386__) || defined(__amd64__)
-#define mb()    __asm volatile("mfence" ::: "memory")
-#define wmb()   __asm volatile("sfence" ::: "memory")
-#define rmb()   __asm volatile("lfence" ::: "memory")
-#else
-#define mb()
-#define rmb()
-#define wmb()
-#endif
-#endif
-
 /****************************************************************************/
 /* Device identification definitions.                                       */
 /****************************************************************************/
@@ -598,7 +539,6 @@ default: DBPRINT(sc, BCE_INSANE_PHY,					\
 /* A serdes chip will have the first bit of the bond id set. */
 #define BCE_CHIP_BOND_ID_SERDES_BIT	0x01
 
-
 /* shorthand one */
 #define BCE_ASICREV(x)			((x) >> 28)
 #define BCE_ASICREV_BCM5700		0x06
@@ -621,7 +561,6 @@ struct bce_type {
 /****************************************************************************/
 /* Byte order conversions.                                                  */
 /****************************************************************************/
-#if __FreeBSD_version >= 500000
 #define bce_htobe16(x) htobe16(x)
 #define bce_htobe32(x) htobe32(x)
 #define bce_htobe64(x) htobe64(x)
@@ -635,22 +574,6 @@ struct bce_type {
 #define bce_le16toh(x) le16toh(x)
 #define bce_le32toh(x) le32toh(x)
 #define bce_le64toh(x) le64toh(x)
-#else
-#define bce_htobe16(x) (x)
-#define bce_htobe32(x) (x)
-#define bce_htobe64(x) (x)
-#define bce_htole16(x) (x)
-#define bce_htole32(x) (x)
-#define bce_htole64(x) (x)
-
-#define bce_be16toh(x) (x)
-#define bce_be32toh(x) (x)
-#define bce_be64toh(x) (x)
-#define bce_le16toh(x) (x)
-#define bce_le32toh(x) (x)
-#define bce_le64toh(x) (x)
-#endif
-
 
 /****************************************************************************/
 /* NVRAM Access                                                             */
@@ -712,7 +635,6 @@ struct flash_spec {
 	const u8 *name;
 };
 
-
 /****************************************************************************/
 /* Shared Memory layout                                                     */
 /* The BCE bootcode will initialize this data area with port configurtion   */
@@ -734,7 +656,6 @@ struct flash_spec {
  * driver reset.
  */
 #define FW_ACK_TIME_OUT_MS			1000
-
 
 #define BCE_DRV_RESET_SIGNATURE			0x00000000
 #define BCE_DRV_RESET_SIGNATURE_MAGIC		0x4841564b /* HAVK */
@@ -1115,7 +1036,6 @@ struct flash_spec {
  */
 #define BCE_PCI_PCIX_CMD		0x42
 
-
 /****************************************************************************/
 /* Convenience definitions.                                                 */
 /****************************************************************************/
@@ -1166,7 +1086,6 @@ struct flash_spec {
 #define	BCE_ADDR_HI(y)			(0)
 #endif
 
-
 /****************************************************************************/
 /* Do not modify any of the following data structures, they are generated   */
 /* from RTL code.                                                           */
@@ -1197,7 +1116,6 @@ struct tx_bd {
 	u16 tx_bd_vlan_tag;
 };
 
-
 /*
  *  rx_bd definition
  */
@@ -1211,7 +1129,6 @@ struct rx_bd {
 #define RX_BD_FLAGS_END		(1<<2)
 #define RX_BD_FLAGS_START		(1<<3)
 };
-
 
 /*
  *  status_block definition
@@ -1302,7 +1219,6 @@ struct status_block {
 #endif
 };
 
-
 /*
  *  statistics_block definition
  */
@@ -1389,7 +1305,6 @@ struct statistics_block {
 	u32 stat_GenStat15;
 };
 
-
 /*
  *  l2_fhdr definition
  */
@@ -1465,7 +1380,6 @@ struct l2_fhdr {
 	"\02RULE_b1"		\
 	"\01RULE_b0"
 
-
 /*
  *  l2_tx_context definition (5706 and 5708)
  */
@@ -1512,7 +1426,6 @@ struct l2_fhdr {
 #define BCE_L2CTX_TX_TBDR_BHADDR_HI_XI		0x00000258
 #define BCE_L2CTX_TX_TBDR_BHADDR_LO_XI		0x0000025c
 
-
 /*
  *  l2_rx_context definition (5706, 5708, 5709, and 5716)
  */
@@ -1554,7 +1467,6 @@ struct l2_fhdr {
 #define BCE_L2CTX_RX_NX_PG_BDHADDR_HI		0x00000050
 #define BCE_L2CTX_RX_NX_PG_BDHADDR_LO		0x00000054
 #define BCE_L2CTX_RX_NX_PG_BDIDX		0x00000058
-
 
 /*
  *  l2_mq definitions (5706, 5708, 5709, and 5716)
@@ -1638,7 +1550,6 @@ struct l2_fhdr {
 #define BCE_PCICFG_STATUS_BIT_CLEAR_CMD		0x0000008c
 #define BCE_PCICFG_MAILBOX_QUEUE_ADDR			0x00000090
 #define BCE_PCICFG_MAILBOX_QUEUE_DATA			0x00000094
-
 
 /*
  *  pci_reg definition
@@ -1820,7 +1731,6 @@ struct l2_fhdr {
 
 #define BCE_PCI_MSI_ADDR_H				0x00000454
 #define BCE_PCI_MSI_ADDR_L				0x00000458
-
 
 /*
  *  misc_reg definition
@@ -2857,7 +2767,6 @@ struct l2_fhdr {
 #define BCE_MISC_OSCFUNDS_CTRL_IAMP_ADJ_2		 (2L<<10)
 #define BCE_MISC_OSCFUNDS_CTRL_IAMP_ADJ_3		 (3L<<10)
 
-
 /*
  *  dma_reg definition
  *  offset: 0xc00
@@ -3066,7 +2975,6 @@ struct l2_fhdr {
 
 #define BCE_DMA_FUSE_CTRL2_DATA			0x00000f14
 
-
 /*
  *  context_reg definition
  *  offset: 0x1000
@@ -3250,7 +3158,6 @@ struct l2_fhdr {
 #define BCE_CTX_CAM_CTRL_SEARCH							(1L<<29)
 #define BCE_CTX_CAM_CTRL_WRITE_REQ						(1L<<30)
 #define BCE_CTX_CAM_CTRL_READ_REQ						(1L<<31)
-
 
 /*
  *  emac_reg definition
@@ -3746,7 +3653,6 @@ struct l2_fhdr {
 #define BCE_EMAC_TX_STAT_AC21				0x000016d4
 #define BCE_EMAC_TXMAC_SUC_DBG_OVERRUNVEC		0x000016d8
 
-
 /*
  *  rpm_reg definition
  *  offset: 0x1800
@@ -4114,7 +4020,6 @@ struct l2_fhdr {
 #define BCE_RPM_ACPI_DBG_BUF_W32			0x000019f8
 #define BCE_RPM_ACPI_DBG_BUF_W33			0x000019fc
 
-
 /*
  *  rlup_reg definition
  *  offset: 0x2000
@@ -4123,7 +4028,6 @@ struct l2_fhdr {
 #define BCE_RLUP_FTQ_CTL					0x000023fc
 #define BCE_RLUP_FTQ_CTL_MAX_DEPTH			(0x3ffL<<12)
 #define BCE_RLUP_FTQ_CTL_CUR_DEPTH			(0x3ffL<<22)
-
 
 /*
  *  rv2pcsr_reg definition
@@ -4134,7 +4038,6 @@ struct l2_fhdr {
 #define BCE_RV2PCSR_FTQ_CTL_MAX_DEPTH		(0x3ffL<<12)
 #define BCE_RV2PCSR_FTQ_CTL_CUR_DEPTH		(0x3ffL<<22)
 
-
 /*
  *  rdma_reg definition
  *  offset: 0x2c00
@@ -4143,8 +4046,6 @@ struct l2_fhdr {
 #define BCE_RDMA_FTQ_CTL					0x00002ffc
 #define BCE_RDMA_FTQ_CTL_MAX_DEPTH			(0x3ffL<<12)
 #define BCE_RDMA_FTQ_CTL_CUR_DEPTH			(0x3ffL<<22)
-
-
 
 /*
  *  timer_reg definition
@@ -4165,7 +4066,6 @@ struct l2_fhdr {
 
 #define BCE_TIMER_25MHZ_FREE_RUN			0x00004448
 
-
 /*
  *  tsch_reg definition
  *  offset: 0x4c00
@@ -4175,8 +4075,6 @@ struct l2_fhdr {
 #define BCE_TSCH_FTQ_CTL					0x00004ffc
 #define BCE_TSCH_FTQ_CTL_MAX_DEPTH			(0x3ffL<<12)
 #define BCE_TSCH_FTQ_CTL_CUR_DEPTH			(0x3ffL<<22)
-
-
 
 /*
  *  rbuf_reg definition
@@ -4224,7 +4122,6 @@ struct l2_fhdr {
 #define BCE_RBUF_PKT_DATA				0x00208000
 #define BCE_RBUF_CLIST_DATA				0x00210000
 #define BCE_RBUF_BUF_DATA				0x00220000
-
 
 /*
  *  rv2p_reg definition
@@ -4381,7 +4278,6 @@ struct l2_fhdr {
 #define BCE_RV2P_MFTQ_CTL_MAX_DEPTH			 (0x3ffL<<12)
 #define BCE_RV2P_MFTQ_CTL_CUR_DEPTH			 (0x3ffL<<22)
 
-
 /*
  *  mq_reg definition
  *  offset: 0x3c00
@@ -4500,7 +4396,6 @@ struct l2_fhdr {
 #define BCE_MQ_MAP_L2_5_ENA							(0x1L<<31)
 #define BCE_MQ_MAP_L2_5_DEFAULT						0x83000b08
 
-
 /*
  *  csch_reg definition
  *  offset: 0x4000
@@ -4510,7 +4405,6 @@ struct l2_fhdr {
 #define BCE_CSCH_CH_FTQ_CTL				0x000043fc
 #define BCE_CSCH_CH_FTQ_CTL_MAX_DEPTH			(0x3ffL<<12)
 #define BCE_CSCH_CH_FTQ_CTL_CUR_DEPTH			(0x3ffL<<22)
-
 
 /*
  *  tbdr_reg definition
@@ -4578,7 +4472,6 @@ struct l2_fhdr {
 #define BCE_TBDR_FTQ_CTL_FORCE_INTERVENE		(1L<<2)
 #define BCE_TBDR_FTQ_CTL_MAX_DEPTH			(0x3ffL<<12)
 #define BCE_TBDR_FTQ_CTL_CUR_DEPTH			(0x3ffL<<22)
-
 
 /*
  *  tdma_reg definition
@@ -4668,7 +4561,6 @@ struct l2_fhdr {
 #define BCE_TDMA_FTQ_CTL_FORCE_INTERVENE		 (1L<<2)
 #define BCE_TDMA_FTQ_CTL_MAX_DEPTH			 (0x3ffL<<12)
 #define BCE_TDMA_FTQ_CTL_CUR_DEPTH			 (0x3ffL<<22)
-
 
 /*
  *  nvm_reg definition
@@ -4773,7 +4665,6 @@ struct l2_fhdr {
 #define BCE_NVM_WRITE1_WREN_CMD				 (0xffL<<0)
 #define BCE_NVM_WRITE1_WRDI_CMD				 (0xffL<<8)
 #define BCE_NVM_WRITE1_SR_DATA				 (0xffL<<16)
-
 
 /*
  *  hc_reg definition
@@ -5558,7 +5449,6 @@ struct l2_fhdr {
 #define BCE_HC_PERIODIC_TICKS_8_HC_PERIODIC_TICKS	 (0xffffL<<0)
 #define BCE_HC_PERIODIC_TICKS_8_HC_INT_PERIODIC_TICKS	 (0xffffL<<16)
 
-
 /*
  *  txp_reg definition
  *  offset: 0x40000
@@ -5639,7 +5529,6 @@ struct l2_fhdr {
 
 #define BCE_TXP_SCRATCH				0x00060000
 
-
 /*
  *  tpat_reg definition
  *  offset: 0x80000
@@ -5718,7 +5607,6 @@ struct l2_fhdr {
 #define BCE_TPAT_FTQ_CTL_CUR_DEPTH			 (0x3ffL<<22)
 
 #define BCE_TPAT_SCRATCH				0x000a0000
-
 
 /*
  *  rxp_reg definition
@@ -5820,7 +5708,6 @@ struct l2_fhdr {
 #define BCE_RXP_FTQ_CTL_CUR_DEPTH			 (0x3ffL<<22)
 
 #define BCE_RXP_SCRATCH				0x000e0000
-
 
 /*
  *  com_reg definition
@@ -5944,7 +5831,6 @@ struct l2_fhdr {
 
 #define BCE_COM_SCRATCH				0x00120000
 
-
 /*
  *  cp_reg definition
  *  offset: 0x180000
@@ -6025,7 +5911,6 @@ struct l2_fhdr {
 
 #define BCE_CP_SCRATCH					0x001a0000
 
-
 /*
  *  tas_reg definition
  *  offset: 0x1c0000
@@ -6034,7 +5919,6 @@ struct l2_fhdr {
 #define BCE_TAS_FTQ_CTL						0x001c03fc
 #define BCE_TAS_FTQ_CTL_MAX_DEPTH			(0x3ffL<<12)
 #define BCE_TAS_FTQ_CTL_CUR_DEPTH			(0x3ffL<<22)
-
 
 /*
  *  mcp_reg definition
@@ -6135,7 +6019,7 @@ struct l2_fhdr {
 /****************************************************************************/
 /* The following definitions refer to pre-defined locations in processor    */
 /* memory space which allows the driver to enable particular functionality  */
-/* within the firmware or read specfic information about the running        */
+/* within the firmware or read specific information about the running        */
 /* firmware.                                                                */
 /****************************************************************************/
 
@@ -6220,7 +6104,7 @@ struct l2_fhdr {
 #define RX_IDX(x) ((x) & USABLE_RX_BD_PER_PAGE)
 
 /*
- * To accomodate jumbo frames, the page chain should
+ * To accommodate jumbo frames, the page chain should
  * be 4 times larger than the receive chain.
  */
 #define DEFAULT_PG_PAGES		(DEFAULT_RX_PAGES * 4)
@@ -6380,14 +6264,9 @@ struct fw_info {
 #define BCE_IF_HWASSIST	(CSUM_TCP | CSUM_UDP)
 #endif
 
-#if __FreeBSD_version < 700000
-#define BCE_IF_CAPABILITIES (IFCAP_VLAN_MTU | 			\
-    IFCAP_VLAN_HWTAGGING | IFCAP_HWCSUM | IFCAP_JUMBO_MTU)
-#else
 #define BCE_IF_CAPABILITIES (IFCAP_VLAN_MTU |			\
     IFCAP_VLAN_HWTAGGING | IFCAP_HWCSUM |			\
     IFCAP_JUMBO_MTU | IFCAP_VLAN_HWCSUM)
-#endif
 
 #define BCE_MIN_MTU			60
 #define BCE_MIN_ETHER_MTU		64
@@ -6417,7 +6296,7 @@ struct bce_softc
 	struct mtx		bce_mtx;
 
 	/* Interface info */
-	struct ifnet		*bce_ifp;
+	if_t			bce_ifp;
 
 	/* Parent device handle */
 	device_t		bce_dev;
@@ -6738,6 +6617,7 @@ struct bce_softc
 	u32			l2fhdr_error_count;
 	u32			dma_map_addr_tx_failed_count;
 	u32			dma_map_addr_rx_failed_count;
+	u32			watchdog_timeouts;
 
 	/* Host coalescing block command register */
 	u32			hc_command;

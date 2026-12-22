@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005-2008 Poul-Henning Kamp
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <assert.h>
@@ -45,6 +45,7 @@ fifolog_create(const char *fn, off_t size, ssize_t recsize)
 {
 	int i, fd;
 	ssize_t u;
+	u_int uu;
 	off_t ms;
 	struct stat st;
 	char *buf;
@@ -79,7 +80,8 @@ fifolog_create(const char *fn, off_t size, ssize_t recsize)
 	}
 
 	/* For raw disk with larger sectors: use 1 sector */
-	i = ioctl(fd, DIOCGSECTORSIZE, &u);
+	i = ioctl(fd, DIOCGSECTORSIZE, &uu);
+	u = uu;
 	if (i == 0 && (u > recsize || (recsize % u) != 0))
 		recsize = u;
 

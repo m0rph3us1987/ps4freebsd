@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2007, 2008 Rui Paulo <rpaulo@FreeBSD.org>
  * All rights reserved.
  *
@@ -23,16 +25,22 @@
  * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  *
- * $FreeBSD$
- *
  */
 
 #define ASMC_MAXFANS	6
+#define ASMC_MAXVAL	32	/* Maximum SMC value size */
+#define ASMC_KEYLEN	4	/* SMC key name length */
+#define ASMC_TYPELEN	4	/* SMC type string length */
+#define ASMC_MAX_SENSORS	64	/* Max sensors per type */
+
+/* Maximum number of auto-detected temperature sensors */
+#define ASMC_TEMP_MAX		80
 
 struct asmc_softc {
 	device_t 		sc_dev;
 	struct mtx 		sc_mtx;
 	int 			sc_nfan;
+	int 			sc_nkeys;
 	int16_t			sms_rest_x;
 	int16_t			sms_rest_y;
 	int16_t			sms_rest_z;
@@ -40,16 +48,48 @@ struct asmc_softc {
 	struct sysctl_oid 	*sc_temp_tree;
 	struct sysctl_oid 	*sc_sms_tree;
 	struct sysctl_oid 	*sc_light_tree;
-	struct asmc_model 	*sc_model;
 	int 			sc_rid_port;
 	int 			sc_rid_irq;
 	struct resource 	*sc_ioport;
 	struct resource 	*sc_irq;
 	void 			*sc_cookie;
+	/* MMIO backend (T2 Macs) */
+	int			sc_rid_mem;
+	struct resource		*sc_iomem;
+	bool			sc_is_mmio;
+	int			sc_is_t2;	/* T2 fan float + per-fan manual */
 	int 			sc_sms_intrtype;
 	struct taskqueue 	*sc_sms_tq;
 	struct task 		sc_sms_task;
 	uint8_t			sc_sms_intr_works;
+	struct cdev		*sc_kbd_bkl;
+	uint32_t		sc_kbd_bkl_level;
+#ifdef ASMC_DEBUG
+	/* Raw key access */
+	struct sysctl_oid	*sc_raw_tree;
+	char			sc_rawkey[ASMC_KEYLEN + 1];
+	uint8_t			sc_rawval[ASMC_MAXVAL];
+	uint8_t			sc_rawlen;
+	char			sc_rawtype[ASMC_TYPELEN + 1];
+#endif
+	/* Voltage/Current/Power/Light sensors */
+	char			*sc_voltage_sensors[ASMC_MAX_SENSORS];
+	int			sc_voltage_count;
+	char			*sc_current_sensors[ASMC_MAX_SENSORS];
+	int			sc_current_count;
+	char			*sc_power_sensors[ASMC_MAX_SENSORS];
+	int			sc_power_count;
+	char			*sc_light_sensors[ASMC_MAX_SENSORS];
+	int			sc_light_count;
+	/* Auto-detected temperature sensors */
+	char			*sc_temp_sensors[ASMC_TEMP_MAX];
+	int			sc_temp_count;
+	/* Auto-detected capabilities */
+	int			sc_has_sms;
+	int			sc_has_light;
+	int			sc_light_len;	/* ASMC_LIGHT_{SHORT,LONG}LEN */
+	int			sc_has_safespeed;
+	int			sc_has_alsl;	/* ALSL interrupt source */
 };
 
 /*
@@ -68,15 +108,25 @@ struct asmc_softc {
 	bus_write_1(sc->sc_ioport, 0x04, val)
 #define ASMC_CMDREAD		0x10
 #define ASMC_CMDWRITE		0x11
+#define ASMC_CMDGETBYINDEX	0x12
+#define ASMC_CMDGETINFO		0x13
+
+#define ASMC_STATUS_AWAIT_DATA	0x04
+#define ASMC_STATUS_DATA_READY	0x05
+
+#define ASMC_KEYINFO_RESPLEN	6	/* getinfo: 1 len + 4 type + 1 attr */
+#define ASMC_MAXRETRIES		10
 
 /*
  * Interrupt port.
  */
 #define ASMC_INTPORT_READ(sc)	bus_read_1(sc->sc_ioport, 0x1f)
 
-
 /* Number of keys */
-#define ASMC_NKEYS		"#KEY"	/* RO; 4 bytes */ 
+#define ASMC_NKEYS		"#KEY"	/* RO; 4 bytes */
+
+/* Query the ASMC revision */
+#define ASMC_KEY_REV		"REV "  /* RO: 6 bytes */
 
 /*
  * Fan control via SMC.
@@ -109,11 +159,20 @@ struct asmc_softc {
 #define ASMC_SMS_INTSH		0x80	/* Shock Interrupt */
 
 /*
+ * Light Sensor.
+ */
+#define ASMC_ALSL_INT2A		0x2a	/* Ambient Light related Interrupt */
+
+/*
  * Keyboard backlight.
  */
-#define ASMC_KEY_LIGHTLEFT	"ALV0"	/* RO; 6 bytes */
+#define ASMC_LIGHT_SHORTLEN	6	/* ALV0 short format */
+#define ASMC_LIGHT_LONGLEN	10	/* ALV0 long format (10-byte) */
+#define ASMC_KEY_LIGHTLEFT	"ALV0"	/* RO; 6 or 10 bytes */
 #define ASMC_KEY_LIGHTRIGHT	"ALV1"	/* RO; 6 bytes */
 #define ASMC_KEY_LIGHTVALUE	"LKSB"	/* WO; 2 bytes */
+#define ASMC_KEY_LIGHTSRC	"ALSL"	/* RO; ambient light source */
+#define ASMC_KEY_FANSAFESPEED0	"F0Sf"	/* RO; 2 bytes */
 
 /*
  * Clamshell.
@@ -121,219 +180,99 @@ struct asmc_softc {
 #define ASMC_KEY_CLAMSHELL	"MSLD"	/* RO; 1 byte */
 
 /*
+ * Auto power-on after AC power loss (AUPO).
+ * When set, the machine boots automatically when AC power is restored
+ * after an unclean power loss.  This is NOT Wake-on-LAN.
+ */
+#define ASMC_KEY_AUPO		"AUPO"	/* RW; 1 byte */
+
+/*
  * Interrupt keys.
  */
 #define ASMC_KEY_INTOK		"NTOK"	/* WO; 1 byte */
 
 /*
- * Temperatures.
+ * System State Machine / diagnostics keys.
  *
- * First for MacBook, second for MacBook Pro, third for Intel Mac Mini,
- * fourth the Mac Pro 8-core and finally the MacBook Air.
- *
+ * MSSD - Mac System Shutdown cause (last shutdown reason code)
+ * MSSP - Mac System SleeP cause (last sleep reason code)
+ * MSAL - Mac System ALarm (thermal subsystem status bitmap)
+ * MSPS - Mac System Power State (current power state index)
+ * CLKT - CLocK Time (seconds since midnight, SMC RTC)
+ * MSTS - Mac System sTate/Status (SSM state; 0 = S0 awake)
  */
-/* maximum array size for temperatures including the last NULL */
-#define ASMC_TEMP_MAX		80
-#define ASMC_MB_TEMPS		{ "TB0T", "TN0P", "TN1P", "Th0H", "Th1H", \
-				  "TM0P", NULL }
-#define ASMC_MB_TEMPNAMES	{ "enclosure", "northbridge1", \
-				  "northbridge2", "heatsink1", \
-				  "heatsink2", "memory", }
-#define ASMC_MB_TEMPDESCS	{ "Enclosure Bottomside", \
-				  "Northbridge Point 1", \
-				  "Northbridge Point 2", "Heatsink 1", \
-				  "Heatsink 2", "Memory Bank A", }
+#define ASMC_KEY_CLKT		"CLKT"	/* RO; 4 bytes ui32 BE */
+#define ASMC_KEY_MSSD		"MSSD"	/* RO; 1 byte si8 */
+#define ASMC_KEY_MSSP		"MSSP"	/* RO; 1 byte si8 */
+#define ASMC_KEY_MSAL		"MSAL"	/* RO; 1 byte hex_ */
+#define ASMC_KEY_MSPS		"MSPS"	/* RO; 1 or 2 bytes hex_ */
+#define ASMC_KEY_MSTS		"MSTS"	/* RO; 1 byte ui8 */
 
-#define ASMC_MBP_TEMPS		{ "TB0T", "Th0H", "Th1H", "Tm0P", \
-				  "TG0H", "TG0P", "TG0T", NULL }
+#define ASMC_MSAL_TSS		0x01	/* TSS running */
+#define ASMC_MSAL_THERM_VALID	0x02	/* thermal calibration valid */
+#define ASMC_MSAL_CALIB_VALID	0x08	/* I/P calibration valid */
+#define ASMC_MSAL_PROCHOT	0x40	/* Prochot enabled */
+#define ASMC_MSAL_PLIMITS	0x80	/* plimits enabled */
 
-#define ASMC_MBP_TEMPNAMES	{ "enclosure", "heatsink1", \
-				  "heatsink2", "memory", "graphics", \
-				  "graphicssink", "unknown", }
+/*
+ * Board identity keys.
+ *
+ * RPlt - board platform identifier (e.g. "Mac-XXXX")
+ * RGEN - security chip generation (3 = T2)
+ */
+#define ASMC_KEY_RPLT		"RPlt"	/* RO; 8 bytes ch8* */
+#define ASMC_KEY_RGEN		"RGEN"	/* RO; 1 byte ui8 */
+#define ASMC_RPLT_MAXLEN	8	/* RPlt key data length */
 
-#define ASMC_MBP_TEMPDESCS	{ "Enclosure Bottomside", \
-				  "Heatsink 1", "Heatsink 2", \
-				  "Memory Controller", \
-				  "Graphics Chip", "Graphics Heatsink", \
-				  "Unknown", } 
+/*
+ * Shutdown/sleep cause codes (MSSD/MSSP values).
+ *
+ * Positive values indicate normal operation; negative values indicate
+ * fault conditions.
+ * Sources: Apple SMC firmware, VirtualSMC docs, macOS
+ * pmset/powermetrics output.
+ */
+struct asmc_cause {
+	int8_t		code;
+	const char	*desc;		/* shutdown description */
+	const char	*sleep_desc;	/* sleep description, or NULL if same */
+};
 
-#define ASMC_MBP4_TEMPS		{ "TB0T", "Th0H", "Th1H", "Th2H", "Tm0P", \
-				  "TG0H", "TG0D", "TC0D", "TC0P", "Ts0P", \
-				  "TTF0", "TW0P", NULL }
+#define ASMC_CAUSE_BUFLEN	48	/* "-128 (temperature-overlimit-timeout)\0" */
 
-#define ASMC_MBP4_TEMPNAMES	{ "enclosure", "heatsink1", "heatsink2", \
-				  "heatsink3", "memory", "graphicssink", \
-				  "graphics", "cpu", "cpu2", "unknown1", \
-				  "unknown2", "wireless", }
-
-#define ASMC_MBP4_TEMPDESCS	{ "Enclosure Bottomside", \
-				  "Main Heatsink 1", "Main Heatsink 2", \
-				  "Main Heatsink 3", \
-				  "Memory Controller", \
-				  "Graphics Chip Heatsink", \
-				  "Graphics Chip Diode", \
-				  "CPU Temperature Diode", "CPU Point 2", \
-				  "Unknown", "Unknown", \
-				  "Wireless Module", } 
-
-#define ASMC_MBP8_TEMPS		{ "TB0T", "TB1T", "TB2T", "TC0C", "TC0D", \
-				  "TC0E", "TC0F", "TC0P", "TC1C", "TC2C", \
-				  "TC3C", "TC4C", "TCFC", "TCGC", "TCSA", \
-				  "TCTD", "TG0D", "TG0P", "THSP", "TM0S", \
-				  "TMBS", "TP0P", "TPCD", "TW0P", "Th1H", \
-				  "Th2H", "Tm0P", "Ts0P", "Ts0S", NULL } 
-
-#define ASMC_MBP8_TEMPNAMES	{ "enclosure", "TB1T", "TB2T", "TC0C", "TC0D", \
-				  "TC0E", "TC0F", "TC0P", "TC1C", "TC2C", \
-				  "TC3C", "TC4C", "TCFC", "TCGC", "TCSA", \
-				  "TCTD", "graphics", "TG0P", "THSP", "TM0S", \
-				  "TMBS", "TP0P", "TPCD", "wireless", "Th1H", \
-				  "Th2H", "memory", "Ts0P", "Ts0S" } 
-
-#define ASMC_MBP8_TEMPDESCS	{ "Enclosure Bottomside", "TB1T", "TB2T", "TC0C", "TC0D", \
-				  "TC0E", "TC0F", "TC0P", "TC1C", "TC2C", \
-				  "TC3C", "TC4C", "TCFC", "TCGC", "TCSA", \
-				  "TCTD", "TG0D", "TG0P", "THSP", "TM0S", \
-				  "TMBS", "TP0P", "TPCD", "TW0P", "Th1H", \
-				  "Th2H", "Tm0P", "Ts0P", "Ts0S" } 
-
-#define ASMC_MBP11_TEMPS	{ "TB0T", "TB1T", "TB2T", "TBXT", "TC0E", \
-				  "TC0F", "TC0P", "TC1C", "TC2C", "TC3C", \
-				  "TC4C", "TCFC", "TCGC", "TCSA", "TCTD", \
-				  "TCXC", "TG0D", "TG0P", "TG1D", "TG1F", \
-				  "TG1d", "TH0A", "TH0B", "TH0F", "TH0R", \
-				  "TH0V", "TH0a", "TH0b", "TH0c", "TM0P", \
-				  "TM0S", "TP0P", "TPCD", "TW0P", "Ta0P", \
-				  "TaSP", "Th1H", "Th2H", "Ts0P", "Ts0S", \
-				  "Ts1S", NULL } 
-
-#define ASMC_MBP11_TEMPNAMES	{ "TB0T", "TB1T", "TB2T", "TBXT", "TC0E", \
-				  "TC0F", "TC0P", "TC1C", "TC2C", "TC3C", \
-				  "TC4C", "TCFC", "TCGC", "TCSA", "TCTD", \
-				  "TCXC", "TG0D", "TG0P", "TG1D", "TG1F", \
-				  "TG1d", "TH0A", "TH0B", "TH0F", "TH0R", \
-				  "TH0V", "TH0a", "TH0b", "TH0c", "TM0P", \
-				  "TM0S", "TP0P", "TPCD", "TW0P", "Ta0P", \
-				  "TaSP", "Th1H", "Th2H", "Ts0P", "Ts0S", \
-				  "Ts1S" } 
-
-#define ASMC_MBP11_TEMPDESCS	{ "TB0T", "TB1T", "TB2T", "TBXT", "TC0E", \
-				  "TC0F", "TC0P", "TC1C", "TC2C", "TC3C", \
-				  "TC4C", "TCFC", "TCGC", "TCSA", "TCTD", \
-				  "TCXC", "TG0D", "TG0P", "TG1D", "TG1F", \
-				  "TG1d", "TH0A", "TH0B", "TH0F", "TH0R", \
-				  "TH0V", "TH0a", "TH0b", "TH0c", "TM0P", \
-				  "TM0S", "TP0P", "TPCD", "TW0P", "Ta0P", \
-				  "TaSP", "Th1H", "Th2H", "Ts0P", "Ts0S", \
-				  "Ts1S" } 
-
-#define ASMC_MM_TEMPS		{ "TN0P", "TN1P", NULL }
-#define ASMC_MM_TEMPNAMES	{ "northbridge1", "northbridge2" }
-#define ASMC_MM_TEMPDESCS	{ "Northbridge Point 1", \
-				  "Northbridge Point 2" }
-
-#define ASMC_MM31_TEMPS		{ "TC0D", "TC0H", \
-				  "TC0P", "TH0P", \
-				  "TN0D", "TN0P", \
-				  "TW0P", NULL }
-
-#define ASMC_MM31_TEMPNAMES	{ "cpu0_die", "cpu0_heatsink", \
-				  "cpu0_proximity", "hdd_bay", \
-				  "northbridge_die", \
-				  "northbridge_proximity", \
-				  "wireless_module", }
-
-#define ASMC_MM31_TEMPDESCS	{ "CPU0 Die Core Temperature", \
-				  "CPU0 Heatsink Temperature", \
-				  "CPU0 Proximity Temperature", \
-				  "HDD Bay Temperature", \
-				  "Northbridge Die Core Temperature", \
-				  "Northbridge Proximity Temperature", \
-				  "Wireless Module Temperature", }
-
-#define ASMC_MP_TEMPS		{ "TA0P", "TCAG", "TCAH", "TCBG", "TCBH", \
-				  "TC0C", "TC0D", "TC0P", "TC1C", "TC1D", \
-				  "TC2C", "TC2D", "TC3C", "TC3D", "THTG", \
-				  "TH0P", "TH1P", "TH2P", "TH3P", "TMAP", \
-				  "TMAS", "TMBS", "TM0P", "TM0S", "TM1P", \
-				  "TM1S", "TM2P", "TM2S", "TM3S", "TM8P", \
-				  "TM8S", "TM9P", "TM9S", "TN0H", "TS0C", \
-				  NULL }
-
-#define ASMC_MP_TEMPNAMES	{ "TA0P", "TCAG", "TCAH", "TCBG", "TCBH", \
-				  "TC0C", "TC0D", "TC0P", "TC1C", "TC1D", \
-				  "TC2C", "TC2D", "TC3C", "TC3D", "THTG", \
-				  "TH0P", "TH1P", "TH2P", "TH3P", "TMAP", \
-				  "TMAS", "TMBS", "TM0P", "TM0S", "TM1P", \
-				  "TM1S", "TM2P", "TM2S", "TM3S", "TM8P", \
-				  "TM8S", "TM9P", "TM9S", "TN0H", "TS0C", }
-
-#define ASMC_MP_TEMPDESCS	{ "TA0P", "TCAG", "TCAH", "TCBG", "TCBH", \
-				  "TC0C", "TC0D", "TC0P", "TC1C", "TC1D", \
-				  "TC2C", "TC2D", "TC3C", "TC3D", "THTG", \
-				  "TH0P", "TH1P", "TH2P", "TH3P", "TMAP", \
-				  "TMAS", "TMBS", "TM0P", "TM0S", "TM1P", \
-				  "TM1S", "TM2P", "TM2S", "TM3S", "TM8P", \
-				  "TM8S", "TM9P", "TM9S", "TN0H", "TS0C", }
-
-#define ASMC_MP5_TEMPS		{ "TA0P", "TCAC", "TCAD", "TCAG", "TCAH", \
-				  "TCAS", "TCBC", "TCBD", "TCBG", "TCBH", \
-				  "TCBS", "TH1F", "TH1P", "TH1V", "TH2F", \
-				  "TH2P", "TH2V", "TH3F", "TH3P", "TH3V", \
-				  "TH4F", "TH4P", "TH4V", "THPS", "THTG", \
-				  "TM1P", "TM2P", "TM2V", "TM3P", "TM3V", \
-				  "TM4P", "TM5P", "TM6P", "TM6V", "TM7P", \
-				  "TM7V", "TM8P", "TM8V", "TM9V", "TMA1", \
-				  "TMA2", "TMA3", "TMA4", "TMB1", "TMB2", \
-				  "TMB3", "TMB4", "TMHS", "TMLS", "TMPS", \
-				  "TMPV", "TMTG", "TN0D", "TN0H", "TNTG", \
-				  "Te1F", "Te1P", "Te1S", "Te2F", "Te2S", \
-				  "Te3F", "Te3S", "Te4F", "Te4S", "Te5F", \
-				  "Te5S", "TeGG", "TeGP", "TeRG", "TeRP", \
-				  "TeRV", "Tp0C", "Tp1C", "TpPS", "TpTG", \
-				  NULL }
-
-#define ASMC_MP5_TEMPNAMES	{ "ambient", "TCAC", "TCAD", "TCAG", "TCAH", \
-				  "TCAS", "TCBC", "TCBD", "TCBG", "TCBH", \
-				  "TCBS", "TH1F", "TH1P", "TH1V", "TH2F", \
-				  "TH2P", "TH2V", "TH3F", "TH3P", "TH3V", \
-				  "TH4F", "TH4P", "TH4V", "THPS", "THTG", \
-				  "TM1P", "TM2P", "TM2V", "TM3P", "TM3V", \
-				  "TM4P", "TM5P", "TM6P", "TM6V", "TM7P", \
-				  "TM7V", "TM8P", "TM8V", "TM9V", "ram_a1", \
-				  "ram_a2", "ram_a3", "ram_a4", "ram_b1", "ram_b2", \
-				  "ram_b3", "ram_b4", "TMHS", "TMLS", "TMPS", \
-				  "TMPV", "TMTG", "TN0D", "TN0H", "TNTG", \
-				  "Te1F", "Te1P", "Te1S", "Te2F", "Te2S", \
-				  "Te3F", "Te3S", "Te4F", "Te4S", "Te5F", \
-				  "Te5S", "TeGG", "TeGP", "TeRG", "TeRP", \
-				  "TeRV", "Tp0C", "Tp1C", "TpPS", "TpTG", }
-
-#define ASMC_MP5_TEMPDESCS	{ "TA0P", "TCAC", "TCAD", "TCAG", "TCAH", \
-				  "TCAS", "TCBC", "TCBD", "TCBG", "TCBH", \
-				  "TCBS", "TH1F", "TH1P", "TH1V", "TH2F", \
-				  "TH2P", "TH2V", "TH3F", "TH3P", "TH3V", \
-				  "TH4F", "TH4P", "TH4V", "THPS", "THTG", \
-				  "TM1P", "TM2P", "TM2V", "TM3P", "TM3V", \
-				  "TM4P", "TM5P", "TM6P", "TM6V", "TM7P", \
-				  "TM7V", "TM8P", "TM8V", "TM9V", "TMA1", \
-				  "TMA2", "TMA3", "TMA4", "TMB1", "TMB2", \
-				  "TMB3", "TMB4", "TMHS", "TMLS", "TMPS", \
-				  "TMPV", "TMTG", "TN0D", "TN0H", "TNTG", \
-				  "Te1F", "Te1P", "Te1S", "Te2F", "Te2S", \
-				  "Te3F", "Te3S", "Te4F", "Te4S", "Te5F", \
-				  "Te5S", "TeGG", "TeGP", "TeRG", "TeRP", \
-				  "TeRV", "Tp0C", "Tp1C", "TpPS", "TpTG", }
-
-#define	ASMC_MBA_TEMPS		{ "TB0T", NULL }
-#define	ASMC_MBA_TEMPNAMES	{ "enclosure" }
-#define	ASMC_MBA_TEMPDESCS	{ "Enclosure Bottom" }
-
-#define	ASMC_MBA3_TEMPS		{ "TB0T", "TB1T", "TB2T", \
-				  "TC0D", "TC0E", "TC0P", NULL }
-
-#define	ASMC_MBA3_TEMPNAMES	{ "enclosure", "TB1T", "TB2T", \
-				  "TC0D", "TC0E", "TC0P" }
-
-#define	ASMC_MBA3_TEMPDESCS	{ "Enclosure Bottom", "TB1T", "TB2T", \
-				  "TC0D", "TC0E", "TC0P" }
+static const struct asmc_cause asmc_cause_table[] = {
+	{    5,	"good-shutdown",		"good-sleep" },
+	{    3,	"power-button",			NULL },
+	{    2,	"low-battery-sleep",		NULL },
+	{    1,	"overtemp-sleep",		NULL },
+	{    0,	"initial",			NULL },
+	{   -1,	"health-check",			NULL },
+	{   -2,	"power-supply",			NULL },
+	{   -3,	"temperature-multisleep",	NULL },
+	{   -4,	"sensor-fan",			NULL },
+	{  -30,	"temperature-overlimit-timeout",NULL },
+	{  -40,	"pswr-smrst",			NULL },	/* power supply watchdog reset */
+	{  -50,	"unmapped",			NULL },
+	{  -60,	"low-battery",			NULL },
+	{  -61,	"ninja-shutdown",		NULL },	/* sudden unexpected power loss */
+	{  -62,	"ninja-restart",		NULL },
+	{  -70,	"palm-rest-temperature",	NULL },
+	{  -71,	"sodimm-temperature",		NULL },
+	{  -72,	"heatpipe-temperature",		NULL },
+	{  -74,	"battery-temperature",		NULL },
+	{  -75,	"adapter-timeout",		NULL },
+	{  -77,	"manual-temperature",		NULL },
+	{  -78,	"adapter-current",		NULL },
+	{  -79,	"battery-current",		NULL },
+	{  -82,	"skin-temperature",		NULL },
+	{  -83,	"skin-temperature-sensors",	NULL },
+	{  -84,	"backup-temperature",		NULL },
+	{  -86,	"cpu-proximity-temperature",	NULL },
+	{  -95,	"cpu-temperature",		NULL },
+	{ -100,	"power-supply-temperature",	NULL },
+	{ -101,	"lcd-temperature",		NULL },
+	{ -102,	"rsm-power-fail",		NULL },
+	{ -103,	"battery-cuv",			NULL },	/* cell under-voltage */
+	{ -127,	"pmu-forced-shutdown",		NULL },
+	{ -128,	"unknown",			NULL },
+};

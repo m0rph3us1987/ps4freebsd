@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1989, 1993, 1994
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,46 +29,386 @@
  * SUCH DAMAGE.
  */
 
-#ifndef lint
-static const char copyright[] =
-"@(#) Copyright (c) 1989, 1993\n\
-	The Regents of the University of California.  All rights reserved.\n";
-#endif
-
-#if 0
-#ifndef lint
-static char sccsid[] = "@(#)calendar.c  8.3 (Berkeley) 3/25/94";
-#endif
-#endif
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <ctype.h>
 #include <err.h>
 #include <errno.h>
-#include <langinfo.h>
+#include <fcntl.h>
+#include <libutil.h>
 #include <locale.h>
 #include <pwd.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stringlist.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "pathnames.h"
 #include "calendar.h"
 
-const char *calendarFile = "calendar";	/* default calendar file */
-const char *calendarHomes[] = {".calendar", _PATH_INCLUDE};	/* HOME */
-const char *calendarNoMail = "nomail";	/* don't sent mail if this file exist */
+enum {
+	T_OK = 0,
+	T_ERR,
+	T_PROCESS,
+};
 
-char	path[MAXPATHLEN];
+const char *calendarFile = "calendar";	/* default calendar file */
+static const char *calendarHomes[] = {".calendar", _PATH_INCLUDE_LOCAL, _PATH_INCLUDE}; /* HOME */
+static const char *calendarNoMail = "nomail";/* don't sent mail if file exist */
+
+static char path[MAXPATHLEN];
+static const char *cal_home;
+static const char *cal_dir;
+static const char *cal_file;
+static int cal_line;
 
 struct fixs neaster, npaskha, ncny, nfullmoon, nnewmoon;
 struct fixs nmarequinox, nsepequinox, njunsolstice, ndecsolstice;
+
+static int cal_parse(FILE *in, FILE *out);
+
+static StringList *definitions = NULL;
+static struct event *events[MAXCOUNT];
+static char *extradata[MAXCOUNT];
+
+static char *
+trimlr(char **buf)
+{
+	char *walk = *buf;
+	char *sep;
+	char *last;
+
+	while (isspace(*walk))
+		walk++;
+	*buf = walk;
+
+	sep = walk;
+	while (*sep != '\0' && !isspace(*sep))
+		sep++;
+
+	if (*sep != '\0') {
+		last = sep + strlen(sep) - 1;
+		while (last > walk && isspace(*last))
+			last--;
+		*(last+1) = 0;
+	}
+
+	return (sep);
+}
+
+static FILE *
+cal_fopen(const char *file)
+{
+	static int cwdfd = -1;
+	FILE *fp;
+	char *home = getenv("HOME");
+	unsigned int i;
+	int fd;
+	struct stat sb;
+	static bool warned = false;
+	static char calendarhome[MAXPATHLEN];
+
+	if (home == NULL || *home == '\0') {
+		warnx("Cannot get home directory");
+		return (NULL);
+	}
+
+	/*
+	 * On -a runs, we would have done a chdir() earlier on, but we also
+	 * shouldn't have used the initial cwd anyways lest we bring
+	 * unpredictable behavior upon us.
+	 */
+	if (!doall && cwdfd == -1) {
+		cwdfd = open(".", O_DIRECTORY | O_PATH);
+		if (cwdfd == -1)
+			err(1, "open(cwd)");
+	}
+
+	/*
+	 * Check $PWD first as documented.
+	 */
+	if (cwdfd != -1) {
+		if ((fd = openat(cwdfd, file, O_RDONLY)) != -1) {
+			if ((fp = fdopen(fd, "r")) == NULL)
+				err(1, "fdopen(%s)", file);
+
+			cal_home = NULL;
+			cal_dir = NULL;
+			cal_file = file;
+			return (fp);
+		} else if (errno != ENOENT && errno != ENAMETOOLONG) {
+			err(1, "open(%s)", file);
+		}
+	}
+
+	if (chdir(home) != 0) {
+		warnx("Cannot enter home directory \"%s\"", home);
+		return (NULL);
+	}
+
+	for (i = 0; i < nitems(calendarHomes); i++) {
+		if (snprintf(calendarhome, sizeof (calendarhome), calendarHomes[i],
+			getlocalbase()) >= (int)sizeof (calendarhome))
+			continue;
+
+		if (chdir(calendarhome) != 0)
+			continue;
+
+		if ((fp = fopen(file, "r")) != NULL) {
+			cal_home = home;
+			cal_dir = calendarhome;
+			cal_file = file;
+			return (fp);
+		}
+	}
+
+	warnx("can't open calendar file \"%s\"", file);
+	if (!warned) {
+		snprintf(path, sizeof(path), _PATH_INCLUDE_LOCAL, getlocalbase());
+		if (stat(path, &sb) != 0) {
+			warnx("calendar data files now provided by calendar-data pkg.");
+			warned = true;
+		}
+	}
+
+	return (NULL);
+}
+
+static char*
+cal_path(void)
+{
+	static char buffer[MAXPATHLEN + 10];
+
+	if (cal_dir == NULL)
+		snprintf(buffer, sizeof(buffer), "%s", cal_file);
+	else if (cal_dir[0] == '/')
+		snprintf(buffer, sizeof(buffer), "%s/%s", cal_dir, cal_file);
+	else
+		snprintf(buffer, sizeof(buffer), "%s/%s/%s", cal_home, cal_dir, cal_file);
+	return (buffer);
+}
+
+#define	WARN0(format)		   \
+	warnx(format " in %s line %d", cal_path(), cal_line)
+#define	WARN1(format, arg1)		   \
+	warnx(format " in %s line %d", arg1, cal_path(), cal_line)
+
+static char*
+cmptoken(char *line, const char* token)
+{
+	char len = strlen(token);
+
+	if (strncmp(line, token, len) != 0)
+		return NULL;
+	return (line + len);
+}
+
+static int
+token(char *line, FILE *out, int *skip, int *unskip)
+{
+	char *walk, *sep, a, c;
+	const char *this_cal_home;
+	const char *this_cal_dir;
+	const char *this_cal_file;
+	int this_cal_line;
+
+	while (isspace(*line))
+		line++;
+
+	if (cmptoken(line, "endif")) {
+		if (*skip + *unskip == 0) {
+			WARN0("#endif without prior #ifdef or #ifndef");
+			return (T_ERR);
+		}
+		if (*skip > 0)
+			--*skip;
+		else
+			--*unskip;
+
+		return (T_OK);
+	}
+
+	walk = cmptoken(line, "ifdef");
+	if (walk != NULL) {
+		sep = trimlr(&walk);
+
+		if (*walk == '\0') {
+			WARN0("Expecting arguments after #ifdef");
+			return (T_ERR);
+		}
+		if (*sep != '\0') {
+			WARN1("Expecting a single word after #ifdef "
+			    "but got \"%s\"", walk);
+			return (T_ERR);
+		}
+
+		if (*skip != 0 ||
+		    definitions == NULL || sl_find(definitions, walk) == NULL)
+			++*skip;
+		else
+			++*unskip;
+		
+		return (T_OK);
+	}
+
+	walk = cmptoken(line, "ifndef");
+	if (walk != NULL) {
+		sep = trimlr(&walk);
+
+		if (*walk == '\0') {
+			WARN0("Expecting arguments after #ifndef");
+			return (T_ERR);
+		}
+		if (*sep != '\0') {
+			WARN1("Expecting a single word after #ifndef "
+			    "but got \"%s\"", walk);
+			return (T_ERR);
+		}
+
+		if (*skip != 0 ||
+		    (definitions != NULL && sl_find(definitions, walk) != NULL))
+			++*skip;
+		else
+			++*unskip;
+
+		return (T_OK);
+	}
+
+	walk = cmptoken(line, "else");
+	if (walk != NULL) {
+		(void)trimlr(&walk);
+
+		if (*walk != '\0') {
+			WARN0("Expecting no arguments after #else");
+			return (T_ERR);
+		}
+		if (*skip + *unskip == 0) {
+			WARN0("#else without prior #ifdef or #ifndef");
+			return (T_ERR);
+		}
+
+		if (*skip == 0) {
+			++*skip;
+			--*unskip;
+		} else if (*skip == 1) {
+			--*skip;
+			++*unskip;
+		}
+
+		return (T_OK);
+	}
+
+	if (*skip != 0)
+		return (T_OK);
+
+	walk = cmptoken(line, "include");
+	if (walk != NULL) {
+		(void)trimlr(&walk);
+
+		if (*walk == '\0') {
+			WARN0("Expecting arguments after #include");
+			return (T_ERR);
+		}
+
+		if (*walk != '<' && *walk != '\"') {
+			WARN0("Excecting '<' or '\"' after #include");
+			return (T_ERR);
+		}
+
+		a = *walk == '<' ? '>' : '\"';
+		walk++;
+		c = walk[strlen(walk) - 1];
+
+		if (a != c) {
+			WARN1("Unterminated include expecting '%c'", a);
+			return (T_ERR);
+		}
+		walk[strlen(walk) - 1] = '\0';
+
+		this_cal_home = cal_home;
+		this_cal_dir = cal_dir;
+		this_cal_file = cal_file;
+		this_cal_line = cal_line;
+		if (cal_parse(cal_fopen(walk), out))
+			return (T_ERR);
+		cal_home = this_cal_home;
+		cal_dir = this_cal_dir;
+		cal_file = this_cal_file;
+		cal_line = this_cal_line;
+
+		return (T_OK);
+	}
+
+	walk = cmptoken(line, "define");
+	if (walk != NULL) {
+		if (definitions == NULL)
+			definitions = sl_init();
+		sep = trimlr(&walk);
+		*sep = '\0';
+
+		if (*walk == '\0') {
+			WARN0("Expecting arguments after #define");
+			return (T_ERR);
+		}
+
+		if (sl_find(definitions, walk) == NULL)
+			sl_add(definitions, strdup(walk));
+		return (T_OK);
+	}
+
+	walk = cmptoken(line, "undef");
+	if (walk != NULL) {
+		if (definitions != NULL) {
+			sep = trimlr(&walk);
+
+			if (*walk == '\0') {
+				WARN0("Expecting arguments after #undef");
+				return (T_ERR);
+			}
+			if (*sep != '\0') {
+				WARN1("Expecting a single word after #undef "
+				    "but got \"%s\"", walk);
+				return (T_ERR);
+			}
+
+			walk = sl_find(definitions, walk);
+			if (walk != NULL)
+				walk[0] = '\0';
+		}
+		return (T_OK);
+	}
+
+	walk = cmptoken(line, "warning");
+	if (walk != NULL) {
+		(void)trimlr(&walk);
+		WARN1("Warning: %s", walk);
+	}
+
+	walk = cmptoken(line, "error");
+	if (walk != NULL) {
+		(void)trimlr(&walk);
+		WARN1("Error: %s", walk);
+		return (T_ERR);
+	}
+
+	WARN1("Undefined pre-processor command \"#%s\"", line);
+	return (T_ERR);
+}
+
+static void
+setup_locale(const char *locale)
+{
+	(void)setlocale(LC_ALL, locale);
+#ifdef WITH_ICONV
+	if (!doall)
+		set_new_encoding();
+#endif
+	setnnames();
+}
 
 #define	REPLACE(string, slen, struct_) \
 		if (strncasecmp(buf, (string), (slen)) == 0 && buf[(slen)]) { \
@@ -77,47 +419,82 @@ struct fixs nmarequinox, nsepequinox, njunsolstice, ndecsolstice;
 			struct_.len = strlen(buf + (slen));		      \
 			continue;					      \
 		}
-void
-cal(void)
+static int
+cal_parse(FILE *in, FILE *out)
 {
-	char *pp, p;
-	FILE *fp;
-	int ch, l;
-	int count, i;
+	char *mylocale = NULL;
+	char *line = NULL;
+	char *buf, *bufp;
+	size_t linecap = 0;
+	ssize_t linelen;
+	ssize_t l;
+	static int count = 0;
+	int i;
 	int month[MAXCOUNT];
 	int day[MAXCOUNT];
 	int year[MAXCOUNT];
-	char **extradata;	/* strings of 20 length */
+	int skip = 0;
+	int unskip = 0;
+	char *pp, p;
 	int flags;
-	static int d_first = -1;
-	char buf[2048 + 1];
-	struct event *events[MAXCOUNT];
-	struct tm tm;
-	char dbuf[80];
+	char *c, *cc;
+	bool incomment = false;
 
-	extradata = (char **)calloc(MAXCOUNT, sizeof(char *));
-	for (i = 0; i < MAXCOUNT; i++) {
-		extradata[i] = (char *)calloc(1, 20);
-	}
+	if (in == NULL)
+		return (1);
 
-	/* Unused */
-	tm.tm_sec = 0;
-	tm.tm_min = 0;
-	tm.tm_hour = 0;
-	tm.tm_wday = 0;
+	cal_line = 0;
+	while ((linelen = getline(&line, &linecap, in)) > 0) {
+		cal_line++;
+		buf = line;
+		if (buf[linelen - 1] == '\n')
+			buf[--linelen] = '\0';
 
-	count = 0;
-	if ((fp = opencal()) == NULL) {
-		free(extradata);
-		return;
-	}
-	while (fgets(buf, sizeof(buf), stdin) != NULL) {
-		if ((pp = strchr(buf, '\n')) != NULL)
-			*pp = '\0';
-		else
-			/* Flush this line */
-			while ((ch = getchar()) != '\n' && ch != EOF);
-		for (l = strlen(buf);
+		if (incomment) {
+			c = strstr(buf, "*/");
+			if (c) {
+				c += 2;
+				linelen -= c - buf;
+				buf = c;
+				incomment = false;
+			} else {
+				continue;
+			}
+		}
+		if (!incomment) {
+			bufp = buf;
+			do {
+				c = strstr(bufp, "//");
+				cc = strstr(bufp, "/*");
+				if (c != NULL && (cc == NULL || c - cc < 0)) {
+					bufp = c + 2;
+					/* ignore "//" within string to allow it in an URL */
+					if (c == buf || isspace(c[-1])) {
+						/* single line comment */
+						*c = '\0';
+						linelen = c - buf;
+						break;
+					}
+				} else if (cc != NULL) {
+					c = strstr(cc + 2, "*/");
+					if (c != NULL) { // 'a /* b */ c' -- cc=2, c=7+2
+						/* multi-line comment ending on same line */
+						c += 2;
+						memmove(cc, c, buf + linelen + 1 - c);
+						linelen -= c - cc;
+						bufp = cc;
+					} else {
+						/* multi-line comment */
+						*cc = '\0';
+						linelen = cc - buf;
+						incomment = true;
+						break;
+					}
+				}
+			} while (c != NULL || cc != NULL);
+		}
+
+		for (l = linelen;
 		     l > 0 && isspace((unsigned char)buf[l - 1]);
 		     l--)
 			;
@@ -125,13 +502,37 @@ cal(void)
 		if (buf[0] == '\0')
 			continue;
 
-		/* Parse special definitions: LANG, Easter, Paskha etc */
+		if (buf == line && *buf == '#') {
+			switch (token(buf+1, out, &skip, &unskip)) {
+			case T_ERR:
+				free(line);
+				return (1);
+			case T_OK:
+				continue;
+			case T_PROCESS:
+				break;
+			default:
+				break;
+			}
+		}
+
+		if (skip != 0)
+			continue;
+
+		/*
+		 * Setting LANG in user's calendar was an old workaround
+		 * for 'calendar -a' being run with C locale to properly
+		 * print user's calendars in their native languages.
+		 * Now that 'calendar -a' does fork with setusercontext(),
+		 * and does not run iconv(), this variable has little use.
+		 */
 		if (strncmp(buf, "LANG=", 5) == 0) {
-			(void)setlocale(LC_ALL, buf + 5);
-			d_first = (*nl_langinfo(D_MD_ORDER) == 'd');
-			setnnames();
+			if (mylocale == NULL)
+				mylocale = strdup(setlocale(LC_ALL, NULL));
+			setup_locale(buf + 5);
 			continue;
 		}
+		/* Parse special definitions: Easter, Paskha etc */
 		REPLACE("Easter=", 7, neaster);
 		REPLACE("Paskha=", 7, npaskha);
 		REPLACE("ChineseNewYear=", 15, ncny);
@@ -176,7 +577,8 @@ cal(void)
 		*pp = p;
 		if (count < 0) {
 			/* Show error status based on return value */
-			fprintf(stderr, "Ignored: %s\n", buf);
+			if (debug)
+				WARN1("Ignored: \"%s\"", buf);
 			if (count == -1)
 				continue;
 			count = -count + 1;
@@ -186,108 +588,89 @@ cal(void)
 		while (pp[1] == '\t')
 			pp++;
 
-		if (d_first < 0)
-			d_first = (*nl_langinfo(D_MD_ORDER) == 'd');
-
 		for (i = 0; i < count; i++) {
-			tm.tm_mon = month[i] - 1;
-			tm.tm_mday = day[i];
-			tm.tm_year = year[i] - 1900;
-			(void)strftime(dbuf, sizeof(dbuf),
-			    d_first ? "%e %b" : "%b %e", &tm);
 			if (debug)
-				fprintf(stderr, "got %s\n", pp);
-			events[i] = event_add(year[i], month[i], day[i], dbuf,
+				WARN1("got \"%s\"", pp);
+			events[i] = event_add(year[i], month[i], day[i],
 			    ((flags &= F_VARIABLE) != 0) ? 1 : 0, pp,
 			    extradata[i]);
 		}
 	}
+	while (skip-- > 0 || unskip-- > 0) {
+		cal_line++;
+		WARN0("Missing #endif assumed");
+	}
 
-	event_print_all(fp);
-	closecal(fp);
-	free(extradata);
+	free(line);
+	fclose(in);
+	if (mylocale != NULL) {
+		setup_locale(mylocale);
+		free(mylocale);
+	}
+
+	return (0);
+}
+
+void
+cal(void)
+{
+	FILE *fpin;
+	FILE *fpout;
+	int i;
+
+	for (i = 0; i < MAXCOUNT; i++)
+		extradata[i] = (char *)calloc(1, 20);
+
+
+	if ((fpin = opencalin()) == NULL)
+		return;
+
+	if ((fpout = opencalout()) == NULL) {
+		fclose(fpin);
+		return;
+	}
+
+	if (cal_parse(fpin, fpout))
+		return;
+
+	event_print_all(fpout);
+	closecal(fpout);
 }
 
 FILE *
-opencal(void)
+opencalin(void)
 {
-	uid_t uid;
-	size_t i;
-	int fd, found, pdes[2];
 	struct stat sbuf;
+	FILE *fpin;
 
-	/* open up calendar file as stdin */
-	if (!freopen(calendarFile, "r", stdin)) {
+	/* open up calendar file */
+	cal_file = calendarFile;
+	if ((fpin = fopen(calendarFile, "r")) == NULL) {
 		if (doall) {
 			if (chdir(calendarHomes[0]) != 0)
 				return (NULL);
 			if (stat(calendarNoMail, &sbuf) == 0)
 				return (NULL);
-			if (!freopen(calendarFile, "r", stdin))
+			if ((fpin = fopen(calendarFile, "r")) == NULL)
 				return (NULL);
 		} else {
-			char *home = getenv("HOME");
-			if (home == NULL || *home == '\0')
-				errx(1, "cannot get home directory");
-			if (chdir(home) != 0)
-				errx(1, "cannot enter home directory");
-			for (found = i = 0; i < sizeof(calendarHomes) /
-			    sizeof(calendarHomes[0]); i++)
-				if (chdir(calendarHomes[i]) == 0 &&
-				    freopen(calendarFile, "r", stdin)) {
-					found = 1;
-					break;
-				}
-			if (!found)
-				errx(1,
-				    "can't open calendar file \"%s\": %s (%d)",
-				    calendarFile, strerror(errno), errno);
+			fpin = cal_fopen(calendarFile);
 		}
 	}
-	if (pipe(pdes) < 0)
-		return (NULL);
-	switch (fork()) {
-	case -1:			/* error */
-		(void)close(pdes[0]);
-		(void)close(pdes[1]);
-		return (NULL);
-	case 0:
-		/* child -- stdin already setup, set stdout to pipe input */
-		if (pdes[1] != STDOUT_FILENO) {
-			(void)dup2(pdes[1], STDOUT_FILENO);
-			(void)close(pdes[1]);
-		}
-		(void)close(pdes[0]);
-		uid = geteuid();
-		if (setuid(getuid()) < 0) {
-			warnx("first setuid failed");
-			_exit(1);
-		};
-		if (setgid(getegid()) < 0) {
-			warnx("setgid failed");
-			_exit(1);
-		}
-		if (setuid(uid) < 0) {
-			warnx("setuid failed");
-			_exit(1);
-		}
-		execl(_PATH_CPP, "cpp", "-P",
-		    "-traditional", "-nostdinc",	/* GCC specific opts */
-		    "-I.", "-I", _PATH_INCLUDE, (char *)NULL);
-		warn(_PATH_CPP);
-		_exit(1);
-	}
-	/* parent -- set stdin to pipe output */
-	(void)dup2(pdes[0], STDIN_FILENO);
-	(void)close(pdes[0]);
-	(void)close(pdes[1]);
+	return (fpin);
+}
+
+FILE *
+opencalout(void)
+{
+	int fd;
 
 	/* not reading all calendar files, just set output to stdout */
 	if (!doall)
 		return (stdout);
 
 	/* set output to a temporary file, so if no output don't send mail */
-	(void)snprintf(path, sizeof(path), "%s/_calXXXXXX", _PATH_TMP);
+	snprintf(path, sizeof(path), "%s/_calXXXXXX", _PATH_TMP);
 	if ((fd = mkstemp(path)) < 0)
 		return (NULL);
 	return (fdopen(fd, "w+"));
@@ -296,7 +679,6 @@ opencal(void)
 void
 closecal(FILE *fp)
 {
-	uid_t uid;
 	struct stat sbuf;
 	int nread, pdes[2], status;
 	char buf[1024];
@@ -321,19 +703,6 @@ closecal(FILE *fp)
 			(void)close(pdes[0]);
 		}
 		(void)close(pdes[1]);
-		uid = geteuid();
-		if (setuid(getuid()) < 0) {
-			warnx("setuid failed");
-			_exit(1);
-		};
-		if (setgid(getegid()) < 0) {
-			warnx("setgid failed");
-			_exit(1);
-		}
-		if (setuid(uid) < 0) {
-			warnx("setuid failed");
-			_exit(1);
-		}
 		execl(_PATH_SENDMAIL, "sendmail", "-i", "-t", "-F",
 		    "\"Reminder Service\"", (char *)NULL);
 		warn(_PATH_SENDMAIL);

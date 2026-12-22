@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005 Nate Lawson
  * All rights reserved.
  *
@@ -36,9 +38,6 @@
  * for use with the cpufreq framework.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
@@ -55,7 +54,7 @@ __FBSDID("$FreeBSD$");
 
 #include <dev/acpica/acpivar.h>
 #include "acpi_if.h"
- 
+
 struct p4tcc_softc {
 	device_t	dev;
 	int		set_count;
@@ -95,7 +94,6 @@ static device_method_t p4tcc_methods[] = {
 
 	/* ACPI interface */
 	DEVMETHOD(acpi_get_features,	p4tcc_features),
-
 	{0, 0}
 };
 
@@ -105,8 +103,7 @@ static driver_t p4tcc_driver = {
 	sizeof(struct p4tcc_softc),
 };
 
-static devclass_t p4tcc_devclass;
-DRIVER_MODULE(p4tcc, cpu, p4tcc_driver, p4tcc_devclass, 0, 0);
+DRIVER_MODULE(p4tcc, cpu, p4tcc_driver, 0, 0);
 
 static int
 p4tcc_features(driver_t *driver, u_int *features)
@@ -125,7 +122,7 @@ p4tcc_identify(driver_t *driver, device_t parent)
 		return;
 
 	/* Make sure we're not being doubly invoked. */
-	if (device_find_child(parent, "p4tcc", -1) != NULL)
+	if (device_find_child(parent, "p4tcc", DEVICE_UNIT_ANY) != NULL)
 		return;
 
 	/*
@@ -134,7 +131,8 @@ p4tcc_identify(driver_t *driver, device_t parent)
 	 * of the IA32 Intel Architecture Software Developer's Manual,
 	 * Volume 3, for more info.
 	 */
-	if (BUS_ADD_CHILD(parent, 10, "p4tcc", -1) == NULL)
+	if (BUS_ADD_CHILD(parent, 10, "p4tcc", device_get_unit(parent))
+	    == NULL)
 		device_printf(parent, "add p4tcc child failed\n");
 }
 
@@ -296,9 +294,9 @@ p4tcc_set(device_t dev, const struct cf_setting *set)
 	 * what the current mode.
 	 */
 	if (msr & TCC_ENABLE_ONDEMAND)
-		sc->auto_mode = TRUE;
-	else
 		sc->auto_mode = FALSE;
+	else
+		sc->auto_mode = TRUE;
 
 	return (0);
 }

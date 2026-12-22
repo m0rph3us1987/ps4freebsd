@@ -31,9 +31,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd July 10, 2006
+.Dd May 20, 2021
 .Dt MAC 9
 .Os
 .Sh NAME
@@ -62,14 +60,6 @@ opportunity to modify security behavior at those MAC API entry points.
 Both consumers of the API (normal kernel services) and security modules
 must be aware of the semantics of the API calls, particularly with respect
 to synchronization primitives (such as locking).
-.Ss Note on Appropriateness for Production Use
-The
-.Tn TrustedBSD
-MAC Framework included in
-.Fx 5.0
-is considered experimental, and should not be deployed in production
-environments without careful consideration of the risks associated with
-the use of experimental operating system features.
 .Ss Kernel Objects Supported by the Framework
 The MAC framework manages labels on a variety of types of in-kernel
 objects, including process credentials, vnodes, devfs_dirents, mount
@@ -158,22 +148,15 @@ for information on the MAC Framework APIs.
 .Xr acl 3 ,
 .Xr mac 3 ,
 .Xr posix1e 3 ,
-.Xr mac_biba 4 ,
-.Xr mac_bsdextended 4 ,
-.Xr mac_ifoff 4 ,
-.Xr mac_lomac 4 ,
-.Xr mac_mls 4 ,
-.Xr mac_none 4 ,
-.Xr mac_partition 4 ,
-.Xr mac_seeotheruids 4 ,
-.Xr mac_test 4 ,
+.Xr mac 4 ,
 .Xr ucred 9 ,
 .Xr vaccess 9 ,
 .Xr vaccess_acl_posix1e 9 ,
-.Xr VFS 9
+.Xr VFS 9 ,
+.Xr VOP_SETLABEL 9
 .Rs
 .%T "The FreeBSD Architecture Handbook"
-.%U "http://www.FreeBSD.org/doc/en_US.ISO8859-1/books/arch-handbook/"
+.%U "https://docs.freebsd.org/en/books/arch-handbook/"
 .Re
 .Sh HISTORY
 The
@@ -232,13 +215,6 @@ Additional contributors include:
 and
 .An Tim Robbins .
 .Sh BUGS
-See the earlier section in this document concerning appropriateness
-for production use.
-The
-.Tn TrustedBSD
-MAC Framework is considered experimental in
-.Fx .
-.Pp
 While the MAC Framework design is intended to support the containment of
 the root user, not all attack channels are currently protected by entry
 point checks.

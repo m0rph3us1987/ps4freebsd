@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * This file is provided under a dual BSD/GPLv2 license.  When using or
  * redistributing this file, you may do so under either license.
  *
@@ -48,8 +50,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 #ifndef _SATI_DEVICE_H_
 #define _SATI_DEVICE_H_
@@ -151,7 +151,7 @@ typedef struct SATI_DEVICE
    U8 unit_attention_ascq;
 
    /**
-    * This field indicates the ATA standby timer value set throught the
+    * This field indicates the ATA standby timer value set through the
     * ATA IDLE and ATA Standby commands
     */
    U8 ata_standby_timer;

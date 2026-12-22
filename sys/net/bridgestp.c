@@ -1,6 +1,8 @@
 /*	$NetBSD: bridgestp.c,v 1.5 2003/11/28 08:56:48 keihan Exp $	*/
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Jason L. Wright (jason@thought.net)
  * Copyright (c) 2006 Andrew Thompson (thompsa@FreeBSD.org)
  * All rights reserved.
@@ -34,15 +36,13 @@
  * ISO/IEC 802.1D-2004, June 9, 2004.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/mbuf.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/kernel.h>
+#include <sys/malloc.h>
 #include <sys/callout.h>
 #include <sys/module.h>
 #include <sys/proc.h>
@@ -51,10 +51,13 @@ __FBSDID("$FreeBSD$");
 #include <sys/taskqueue.h>
 
 #include <net/if.h>
+#include <net/if_var.h>
+#include <net/if_private.h>
 #include <net/if_dl.h>
 #include <net/if_types.h>
 #include <net/if_llc.h>
 #include <net/if_media.h>
+#include <net/if_bridgevar.h>
 #include <net/vnet.h>
 
 #include <netinet/in.h>
@@ -84,7 +87,7 @@ __FBSDID("$FreeBSD$");
 
 const uint8_t bstp_etheraddr[] = { 0x01, 0x80, 0xc2, 0x00, 0x00, 0x00 };
 
-LIST_HEAD(, bstp_state) bstp_list;
+LIST_HEAD(, bstp_state) bstp_list = LIST_HEAD_INITIALIZER(bstp_list);
 static struct mtx	bstp_list_mtx;
 
 static void	bstp_transmit(struct bstp_state *, struct bstp_port *);
@@ -150,6 +153,8 @@ static void	bstp_reinit(struct bstp_state *);
 static void
 bstp_transmit(struct bstp_state *bs, struct bstp_port *bp)
 {
+	NET_EPOCH_ASSERT();
+
 	if (bs->bs_running == 0)
 		return;
 
@@ -234,7 +239,7 @@ bstp_transmit_tcn(struct bstp_state *bs, struct bstp_port *bp)
 	if ((ifp->if_drv_flags & IFF_DRV_RUNNING) == 0)
 		return;
 
-	MGETHDR(m, M_DONTWAIT, MT_DATA);
+	m = m_gethdr(M_NOWAIT, MT_DATA);
 	if (m == NULL)
 		return;
 
@@ -342,13 +347,14 @@ bstp_send_bpdu(struct bstp_state *bs, struct bstp_port *bp,
 	struct ether_header *eh;
 
 	BSTP_LOCK_ASSERT(bs);
+	NET_EPOCH_ASSERT();
 
 	ifp = bp->bp_ifp;
 
 	if ((ifp->if_drv_flags & IFF_DRV_RUNNING) == 0)
 		return;
 
-	MGETHDR(m, M_DONTWAIT, MT_DATA);
+	m = m_gethdr(M_NOWAIT, MT_DATA);
 	if (m == NULL)
 		return;
 
@@ -454,12 +460,9 @@ bstp_input(struct bstp_port *bp, struct ifnet *ifp, struct mbuf *m)
 	struct bstp_tbpdu tpdu;
 	uint16_t len;
 
-	if (bp->bp_active == 0) {
-		m_freem(m);
-		return;
-	}
-
 	BSTP_LOCK(bs);
+	if (bp->bp_active == 0)
+		goto out;
 
 	eh = mtod(m, struct ether_header *);
 
@@ -588,6 +591,23 @@ bstp_received_bpdu(struct bstp_state *bs, struct bstp_port *bp,
 		case BSTP_INFO_DISABLED:
 		case BSTP_INFO_AGED:
 			return;
+	}
+
+	/* range checks */
+	if (cu->cu_message_age >= cu->cu_max_age) {
+		return;
+	}
+	if (cu->cu_max_age < BSTP_MIN_MAX_AGE ||
+	    cu->cu_max_age > BSTP_MAX_MAX_AGE) {
+		return;
+	}
+	if (cu->cu_forward_delay < BSTP_MIN_FORWARD_DELAY ||
+	    cu->cu_forward_delay > BSTP_MAX_FORWARD_DELAY) {
+		return;
+	}
+	if (cu->cu_hello_time < BSTP_MIN_HELLO_TIME ||
+	    cu->cu_hello_time > BSTP_MAX_HELLO_TIME) {
+		return;
 	}
 
 	type = bstp_pdu_rcvtype(bp, cu);
@@ -787,7 +807,7 @@ bstp_assign_roles(struct bstp_state *bs)
 	bs->bs_root_htime = bs->bs_bridge_htime;
 	bs->bs_root_port = NULL;
 
-	/* check if any recieved info supersedes us */
+	/* check if any received info supersedes us */
 	LIST_FOREACH(bp, &bs->bs_bplist, bp_next) {
 		if (bp->bp_infois != BSTP_INFO_RECEIVED)
 			continue;
@@ -827,7 +847,6 @@ bstp_assign_roles(struct bstp_state *bs)
 		bp->bp_desg_max_age = bs->bs_root_max_age;
 		bp->bp_desg_fdelay = bs->bs_root_fdelay;
 		bp->bp_desg_htime = bs->bs_bridge_htime;
-
 
 		switch (bp->bp_infois) {
 		case BSTP_INFO_DISABLED:
@@ -920,6 +939,8 @@ bstp_update_state(struct bstp_state *bs, struct bstp_port *bp)
 static void
 bstp_update_roles(struct bstp_state *bs, struct bstp_port *bp)
 {
+	NET_EPOCH_ASSERT();
+
 	switch (bp->bp_role) {
 	case BSTP_ROLE_DISABLED:
 		/* Clear any flags if set */
@@ -1676,8 +1697,8 @@ bstp_set_autoptp(struct bstp_port *bp, int set)
 	BSTP_LOCK(bs);
 	if (set) {
 		bp->bp_flags |= BSTP_PORT_AUTOPTP;
-		if (bp->bp_role != BSTP_ROLE_DISABLED)
-			taskqueue_enqueue(taskqueue_swi, &bp->bp_mediatask);
+		if (bp->bp_active && bp->bp_role != BSTP_ROLE_DISABLED)
+			taskqueue_enqueue(taskqueue_thread, &bp->bp_mediatask);
 	} else
 		bp->bp_flags &= ~BSTP_PORT_AUTOPTP;
 	BSTP_UNLOCK(bs);
@@ -1766,36 +1787,76 @@ bstp_notify_rtage(void *arg, int pending)
 	BSTP_UNLOCK(bs);
 }
 
+static void
+bstp_link_down(struct bstp_port *bp)
+{
+	struct bstp_state *bs = bp->bp_bs;
+
+	BSTP_LOCK_ASSERT(bs);
+	if (bp->bp_role == BSTP_ROLE_DISABLED)
+		return;
+
+	bstp_disable_port(bs, bp);
+	if ((bp->bp_flags & BSTP_PORT_ADMEDGE) &&
+	    bp->bp_protover == BSTP_PROTO_RSTP)
+		bp->bp_operedge = 1;
+	bstp_assign_roles(bs);
+}
+
 void
 bstp_linkstate(struct bstp_port *bp)
 {
 	struct bstp_state *bs = bp->bp_bs;
 
-	if (!bp->bp_active)
-		return;
+	NET_EPOCH_ASSERT();
 
-	bstp_ifupdstatus(bp, 0);
 	BSTP_LOCK(bs);
-	bstp_update_state(bs, bp);
+	if (bp->bp_active) {
+		bp->bp_media_stale = true;
+		/* A later link-up must not hide this transition from STP. */
+		if (bp->bp_ifp->if_link_state == LINK_STATE_DOWN) {
+			bstp_link_down(bp);
+			if (bs->bs_running)
+				bstp_update_state(bs, bp);
+		} else {
+			/* The media ioctl may sleep. */
+			taskqueue_enqueue(taskqueue_thread, &bp->bp_mediatask);
+		}
+	}
 	BSTP_UNLOCK(bs);
 }
 
 static void
 bstp_ifupdstatus(void *arg, int pending)
 {
+	struct epoch_tracker et;
 	struct bstp_port *bp = (struct bstp_port *)arg;
 	struct bstp_state *bs = bp->bp_bs;
 	struct ifnet *ifp = bp->bp_ifp;
 	struct ifmediareq ifmr;
 	int error, changed;
 
-	if (!bp->bp_active)
+	BSTP_LOCK(bs);
+	if (!bp->bp_active) {
+		BSTP_UNLOCK(bs);
 		return;
+	}
+	/* Link events and port disable invalidate this sample under bs_mtx. */
+	bp->bp_media_stale = false;
+	BSTP_UNLOCK(bs);
 
+	CURVNET_SET(ifp->if_vnet);
 	bzero((char *)&ifmr, sizeof(ifmr));
 	error = (*ifp->if_ioctl)(ifp, SIOCGIFMEDIA, (caddr_t)&ifmr);
 
+	/* Updating the STP state may transmit BPDUs. */
 	BSTP_LOCK(bs);
+	NET_EPOCH_ENTER(et);
+	if (!bp->bp_active || bp->bp_media_stale)
+		goto out;
+	if ((ifp->if_capabilities & IFCAP_LINKSTATE) &&
+	    ifp->if_link_state == LINK_STATE_DOWN)
+		ifmr.ifm_status &= ~IFM_ACTIVE;
 	changed = 0;
 	if ((error == 0) && (ifp->if_flags & IFF_UP)) {
 		if (ifmr.ifm_status & IFM_ACTIVE) {
@@ -1826,22 +1887,20 @@ bstp_ifupdstatus(void *arg, int pending)
 				bstp_enable_port(bs, bp);
 				changed = 1;
 			}
-		} else {
-			if (bp->bp_role != BSTP_ROLE_DISABLED) {
-				bstp_disable_port(bs, bp);
-				changed = 1;
-				if ((bp->bp_flags & BSTP_PORT_ADMEDGE) &&
-				    bp->bp_protover == BSTP_PROTO_RSTP)
-					bp->bp_operedge = 1;
-			}
-		}
+		} else
+			bstp_link_down(bp);
 	} else if (bp->bp_infois != BSTP_INFO_DISABLED) {
 		bstp_disable_port(bs, bp);
 		changed = 1;
 	}
 	if (changed)
 		bstp_assign_roles(bs);
+	if (bs->bs_running)
+		bstp_update_state(bs, bp);
+out:
+	NET_EPOCH_EXIT(et);
 	BSTP_UNLOCK(bs);
+	CURVNET_RESTORE();
 }
 
 static void
@@ -1859,6 +1918,7 @@ bstp_disable_port(struct bstp_state *bs, struct bstp_port *bp)
 static void
 bstp_tick(void *arg)
 {
+	struct epoch_tracker et;
 	struct bstp_state *bs = arg;
 	struct bstp_port *bp;
 
@@ -1867,13 +1927,14 @@ bstp_tick(void *arg)
 	if (bs->bs_running == 0)
 		return;
 
+	NET_EPOCH_ENTER(et);
 	CURVNET_SET(bs->bs_vnet);
 
 	/* poll link events on interfaces that do not support linkstate */
 	if (bstp_timer_dectest(&bs->bs_link_timer)) {
 		LIST_FOREACH(bp, &bs->bs_bplist, bp_next) {
 			if (!(bp->bp_ifp->if_capabilities & IFCAP_LINKSTATE))
-				taskqueue_enqueue(taskqueue_swi, &bp->bp_mediatask);
+				taskqueue_enqueue(taskqueue_thread, &bp->bp_mediatask);
 		}
 		bstp_timer_start(&bs->bs_link_timer, BSTP_LINK_TIMER);
 	}
@@ -1905,6 +1966,7 @@ bstp_tick(void *arg)
 	}
 
 	CURVNET_RESTORE();
+	NET_EPOCH_EXIT(et);
 
 	callout_reset(&bs->bs_bstpcallout, hz, bstp_tick, bs);
 }
@@ -2018,6 +2080,7 @@ bstp_same_bridgeid(uint64_t id1, uint64_t id2)
 void
 bstp_reinit(struct bstp_state *bs)
 {
+	struct epoch_tracker et;
 	struct bstp_port *bp;
 	struct ifnet *ifp, *mif;
 	u_char *e_addr;
@@ -2032,18 +2095,19 @@ bstp_reinit(struct bstp_state *bs)
 	mif = NULL;
 	bridgeptr = LIST_FIRST(&bs->bs_bplist)->bp_ifp->if_bridge;
 	KASSERT(bridgeptr != NULL, ("Invalid bridge pointer"));
+	KASSERT(bridge_same_p != NULL, ("if_bridge not loaded"));
 	/*
 	 * Search through the Ethernet adapters and find the one with the
 	 * lowest value. Make sure the adapter which we take the MAC address
 	 * from is part of this bridge, so we can have more than one independent
 	 * bridges in the same STP domain.
 	 */
-	IFNET_RLOCK_NOSLEEP();
-	TAILQ_FOREACH(ifp, &V_ifnet, if_link) {
-		if (ifp->if_type != IFT_ETHER)
+	NET_EPOCH_ENTER(et);
+	CK_STAILQ_FOREACH(ifp, &V_ifnet, if_link) {
+		if (ifp->if_type != IFT_ETHER && ifp->if_type != IFT_L2VLAN)
 			continue;	/* Not Ethernet */
 
-		if (ifp->if_bridge != bridgeptr)
+		if (!bridge_same_p(ifp->if_bridge, bridgeptr))
 			continue;	/* Not part of our bridge */
 
 		if (bstp_addr_cmp(IF_LLADDR(ifp), llzero) == 0)
@@ -2058,7 +2122,7 @@ bstp_reinit(struct bstp_state *bs)
 			continue;
 		}
 	}
-	IFNET_RUNLOCK_NOSLEEP();
+	NET_EPOCH_EXIT(et);
 	if (mif == NULL)
 		goto disablestp;
 
@@ -2083,7 +2147,7 @@ bstp_reinit(struct bstp_state *bs)
 	LIST_FOREACH(bp, &bs->bs_bplist, bp_next) {
 		bp->bp_port_id = (bp->bp_priority << 8) |
 		    (bp->bp_ifp->if_index  & 0xfff);
-		taskqueue_enqueue(taskqueue_swi, &bp->bp_mediatask);
+		taskqueue_enqueue(taskqueue_thread, &bp->bp_mediatask);
 	}
 
 	bstp_assign_roles(bs);
@@ -2110,7 +2174,6 @@ bstp_modevent(module_t mod, int type, void *data)
 	switch (type) {
 	case MOD_LOAD:
 		mtx_init(&bstp_list_mtx, "bridgestp list", NULL, MTX_DEF);
-		LIST_INIT(&bstp_list);
 		break;
 	case MOD_UNLOAD:
 		mtx_destroy(&bstp_list_mtx);
@@ -2156,6 +2219,10 @@ bstp_attach(struct bstp_state *bs, struct bstp_cb_ops *cb)
 	mtx_unlock(&bstp_list_mtx);
 }
 
+/*
+ * The caller must destroy bs_mtx after a network epoch grace period.
+ * Input and link-state callbacks may still be checking inactive ports.
+ */
 void
 bstp_detach(struct bstp_state *bs)
 {
@@ -2165,7 +2232,6 @@ bstp_detach(struct bstp_state *bs)
 	LIST_REMOVE(bs, bs_list);
 	mtx_unlock(&bstp_list_mtx);
 	callout_drain(&bs->bs_bstpcallout);
-	BSTP_LOCK_DESTROY(bs);
 }
 
 void
@@ -2225,9 +2291,11 @@ bstp_enable(struct bstp_port *bp)
 	struct ifnet *ifp = bp->bp_ifp;
 
 	KASSERT(bp->bp_active == 0, ("already a bstp member"));
+	NET_EPOCH_ASSERT(); /* Because bstp_update_roles() causes traffic. */
 
 	switch (ifp->if_type) {
 		case IFT_ETHER:	/* These can do spanning tree. */
+		case IFT_L2VLAN:
 			break;
 		default:
 			/* Nothing else can. */
@@ -2255,8 +2323,20 @@ bstp_disable(struct bstp_port *bp)
 	bstp_disable_port(bs, bp);
 	LIST_REMOVE(bp, bp_next);
 	bp->bp_active = 0;
+	bp->bp_media_stale = true;
 	bstp_reinit(bs);
 	BSTP_UNLOCK(bs);
+}
+
+/*
+ * Detach can run on a shared taskqueue.  Cancel pending work so that we
+ * only wait for callbacks that are already running.
+ */
+static void
+bstp_cancel_task(struct taskqueue *tq, struct task *task)
+{
+	if (taskqueue_cancel(tq, task, NULL) == EBUSY)
+		taskqueue_drain(tq, task);
 }
 
 /*
@@ -2265,8 +2345,19 @@ bstp_disable(struct bstp_port *bp)
 void
 bstp_destroy(struct bstp_port *bp)
 {
+	struct epoch_tracker et;
+	struct bstp_state *bs = bp->bp_bs;
+
 	KASSERT(bp->bp_active == 0, ("port is still attached"));
-	taskqueue_drain(taskqueue_swi, &bp->bp_statetask);
-	taskqueue_drain(taskqueue_swi, &bp->bp_rtagetask);
-	taskqueue_drain(taskqueue_swi, &bp->bp_mediatask);
+	/* A running media task may have queued notifications. */
+	bstp_cancel_task(taskqueue_thread, &bp->bp_mediatask);
+	bstp_cancel_task(taskqueue_swi, &bp->bp_statetask);
+	bstp_cancel_task(taskqueue_swi, &bp->bp_rtagetask);
+
+	BSTP_LOCK(bs);
+	NET_EPOCH_ENTER(et);
+	if (bs->bs_root_port == bp)
+		bstp_assign_roles(bs);
+	NET_EPOCH_EXIT(et);
+	BSTP_UNLOCK(bs);
 }

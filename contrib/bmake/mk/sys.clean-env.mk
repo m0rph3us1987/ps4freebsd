@@ -1,14 +1,9 @@
-# $Id: sys.clean-env.mk,v 1.20 2012/11/12 06:56:04 sjg Exp $
+# $Id: sys.clean-env.mk,v 1.27 2025/08/09 22:42:24 sjg Exp $
 #
 #	@(#) Copyright (c) 2009, Simon J. Gerraty
 #
-#	This file is provided in the hope that it will
-#	be of use.  There is absolutely NO WARRANTY.
-#	Permission to copy, redistribute or otherwise
-#	use this file is hereby granted provided that 
-#	the above copyright notice and this notice are
-#	left intact. 
-#      
+#	SPDX-License-Identifier: BSD-2-Clause
+#
 #	Please send copies of changes and bug-fixes to:
 #	sjg@crufty.net
 #
@@ -52,10 +47,10 @@ MAKE_ENV_SAVE_PREFIX_LIST += \
 
 
 # This could be a list of vars or patterns to explicitly exclude.
-MAKE_ENV_SAVE_EXCLUDE_LIST ?= _
+MAKE_ENV_SAVE_EXCLUDE_LIST += _
 
 # This is the actual list that we will save
-# HOME is probably something worth clobbering eg. 
+# HOME is probably something worth clobbering eg.
 # HOME=/var/empty
 MAKE_ENV_SAVE_VAR_LIST += \
 	HOME \
@@ -68,7 +63,7 @@ MAKE_ENV_SAVE_VAR_LIST += \
 	USER \
 	${_env_vars:${MAKE_ENV_SAVE_EXCLUDE_LIST:${M_ListToSkip}}}
 
-_env_vars != env | egrep '^(${MAKE_ENV_SAVE_PREFIX_LIST:ts|})' | sed 's,=.*,,'; echo
+_env_vars != env | ${EGREP:Uegrep} '^(${MAKE_ENV_SAVE_PREFIX_LIST:ts|})' | sed 's,=.*,,'; echo
 
 _export_list =
 .for v in ${MAKE_ENV_SAVE_VAR_LIST:O:u}
@@ -94,9 +89,10 @@ _tricky_env_vars = MAKEOBJDIR OBJTOP
 # MAKEOBJDIR='${.CURDIR:S,${SRCTOP},${OBJTOP},}'
 _srctop := ${SRCTOP:U${SB_SRC:U${SB}/src}}
 _objroot := ${OBJROOT:U${SB_OBJROOT:U${SB}/${SB_OBJPREFIX}}}
+.if ${MAKE_VERSION} < 20160218
 _objtop := ${OBJTOP:U${_objroot}${MACHINE}}
 # Take care of ${MACHINE}
-.if ${MACHINE} == "host" || ${OBJTOP} == ${HOST_OBJTOP:Uno}
+.if ${MACHINE:Nhost*} == "" || ${OBJTOP} == ${HOST_OBJTOP:Uno}
 OBJTOP = ${_objtop:S,${HOST_TARGET}$,\${MACHINE},}
 .else
 OBJTOP = ${_objtop:S,${MACHINE}$,\${MACHINE},}
@@ -113,7 +109,17 @@ MAKEOBJDIR = $${.CURDIR:S,${_srctop},$${OBJTOP},}
 .for v in ${_tricky_env_vars}
 $v := ${$v}
 .endfor
+.else
+# we cannot rely on the '$$' trick (depending on .MAKE.SAVE_DOLLARS)
+# but we can export a literal (unexpanded) value
+SRCTOP := ${_srctop}
+OBJROOT := ${_objroot}
+OBJTOP = ${OBJROOT}${MACHINE}
+MAKEOBJDIR = ${.CURDIR:S,${SRCTOP},${OBJTOP},}
+.export-literal SRCTOP OBJROOT ${_tricky_env_vars}
+.endif
 #.info ${_tricky_env_vars:@v@${.newline}$v=${$v}@}
-
+#showenv:
+#	@env | ${EGREP:Uegrep} 'OBJ|SRC'
 .endif				# MAKEOBJDIR
 .endif				# level 0

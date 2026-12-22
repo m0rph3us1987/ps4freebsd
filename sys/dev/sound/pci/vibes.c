@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2001 Orion Hodson <O.Hodson@cs.ucl.ac.uk>
  * All rights reserved.
  *
@@ -42,8 +44,6 @@
 
 #include "mixer_if.h"
 
-SND_DECLARE_FILE("$FreeBSD$");
-
 /* ------------------------------------------------------------------------- */
 /* Constants */
 
@@ -65,7 +65,7 @@ struct sc_chinfo {
 	struct sc_info	*parent;
 	struct pcm_channel	*channel;
 	struct snd_dbuf	*buffer;
-	u_int32_t	fmt, spd;
+	uint32_t	fmt, spd;
 	int		dir;
 	int		dma_active, dma_was_active;
 };
@@ -99,10 +99,10 @@ struct sc_info {
 	unsigned int		bufsz;
 
 	struct sc_chinfo	rch, pch;
-	u_int8_t		rev;
+	uint8_t		rev;
 };
 
-static u_int32_t sc_fmt[] = {
+static uint32_t sc_fmt[] = {
 	SND_FORMAT(AFMT_U8, 1, 0),
 	SND_FORMAT(AFMT_U8, 2, 0),
 	SND_FORMAT(AFMT_S16_LE, 1, 0),
@@ -117,16 +117,16 @@ static struct pcmchan_caps sc_caps = {8000, 48000, sc_fmt, 0};
 
 #define sv_direct_set(x, y, z) _sv_direct_set(x, y, z, __LINE__)
 
-static u_int8_t
-sv_direct_get(struct sc_info *sc, u_int8_t reg)
+static uint8_t
+sv_direct_get(struct sc_info *sc, uint8_t reg)
 {
 	return bus_space_read_1(sc->enh_st, sc->enh_sh, reg);
 }
 
 static void
-_sv_direct_set(struct sc_info *sc, u_int8_t reg, u_int8_t val, int line)
+_sv_direct_set(struct sc_info *sc, uint8_t reg, uint8_t val, int line)
 {
-	u_int8_t n;
+	uint8_t n;
 	bus_space_write_1(sc->enh_st, sc->enh_sh, reg, val);
 
 	n = sv_direct_get(sc, reg);
@@ -135,8 +135,8 @@ _sv_direct_set(struct sc_info *sc, u_int8_t reg, u_int8_t val, int line)
 	}
 }
 
-static u_int8_t
-sv_indirect_get(struct sc_info *sc, u_int8_t reg)
+static uint8_t
+sv_indirect_get(struct sc_info *sc, uint8_t reg)
 {
 	if (reg == SV_REG_FORMAT || reg == SV_REG_ANALOG_PWR)
 		reg |= SV_CM_INDEX_MCE;
@@ -148,7 +148,7 @@ sv_indirect_get(struct sc_info *sc, u_int8_t reg)
 #define sv_indirect_set(x, y, z) _sv_indirect_set(x, y, z, __LINE__)
 
 static void
-_sv_indirect_set(struct sc_info *sc, u_int8_t reg, u_int8_t val, int line)
+_sv_indirect_set(struct sc_info *sc, uint8_t reg, uint8_t val, int line)
 {
 	if (reg == SV_REG_FORMAT || reg == SV_REG_ANALOG_PWR)
 		reg |= SV_CM_INDEX_MCE;
@@ -158,7 +158,7 @@ _sv_indirect_set(struct sc_info *sc, u_int8_t reg, u_int8_t val, int line)
 
 	reg &= ~SV_CM_INDEX_MCE;
 	if (reg != SV_REG_ADC_PLLM) {
-		u_int8_t n;
+		uint8_t n;
 		n = sv_indirect_get(sc, reg);
 		if (n != val) {
 			device_printf(sc->dev, "sv_indirect_set register 0x%02x %d != %d line %d\n", reg, n, val, line);
@@ -168,7 +168,7 @@ _sv_indirect_set(struct sc_info *sc, u_int8_t reg, u_int8_t val, int line)
 
 static void
 sv_dma_set_config(bus_space_tag_t st, bus_space_handle_t sh,
-		  u_int32_t base, u_int32_t count, u_int8_t mode)
+		  uint32_t base, uint32_t count, uint8_t mode)
 {
 	bus_space_write_4(st, sh, SV_DMA_ADDR, base);
 	bus_space_write_4(st, sh, SV_DMA_COUNT, count & 0xffffff);
@@ -178,7 +178,7 @@ sv_dma_set_config(bus_space_tag_t st, bus_space_handle_t sh,
 		   base, count, mode));
 }
 
-static u_int32_t
+static uint32_t
 sv_dma_get_count(bus_space_tag_t st, bus_space_handle_t sh)
 {
 	return bus_space_read_4(st, sh, SV_DMA_COUNT) & 0xffffff;
@@ -204,7 +204,7 @@ svchan_init(kobj_t obj, void *devinfo, struct snd_dbuf *b, struct pcm_channel *c
 	}
 	ch->buffer = b;
 	ch->fmt = SND_FORMAT(AFMT_U8, 1, 0);
-	ch->spd = DSP_DEFAULT_SPEED;
+	ch->spd = 8000;
 	ch->dma_active = ch->dma_was_active = 0;
 
 	return ch;
@@ -216,21 +216,22 @@ svchan_getcaps(kobj_t obj, void *data)
         return &sc_caps;
 }
 
-static u_int32_t
-svchan_setblocksize(kobj_t obj, void *data, u_int32_t blocksize)
+static uint32_t
+svchan_setblocksize(kobj_t obj, void *data, uint32_t blocksize)
 {
 	struct sc_chinfo *ch = data;
 	struct sc_info *sc = ch->parent;
 
         /* user has requested interrupts every blocksize bytes */
 	RANGE(blocksize, SV_MIN_BLKSZ, sc->bufsz / SV_INTR_PER_BUFFER);
-	sndbuf_resize(ch->buffer, SV_INTR_PER_BUFFER, blocksize);
+	if (sndbuf_resize(ch->buffer, SV_INTR_PER_BUFFER, blocksize) != 0)
+		return 0;
 	DEB(printf("svchan_setblocksize: %d\n", blocksize));
 	return blocksize;
 }
 
 static int
-svchan_setformat(kobj_t obj, void *data, u_int32_t format)
+svchan_setformat(kobj_t obj, void *data, uint32_t format)
 {
 	struct sc_chinfo *ch = data;
 	/* NB Just note format here as setting format register
@@ -240,8 +241,8 @@ svchan_setformat(kobj_t obj, void *data, u_int32_t format)
 	return 0;
 }
 
-static u_int32_t
-svchan_setspeed(kobj_t obj, void *data, u_int32_t speed)
+static uint32_t
+svchan_setspeed(kobj_t obj, void *data, uint32_t speed)
 {
 	struct sc_chinfo *ch = data;
 	RANGE(speed, 8000, 48000);
@@ -253,10 +254,10 @@ svchan_setspeed(kobj_t obj, void *data, u_int32_t speed)
 /* Recording interface */
 
 static int
-sv_set_recspeed(struct sc_info *sc, u_int32_t speed)
+sv_set_recspeed(struct sc_info *sc, uint32_t speed)
 {
-	u_int32_t	f_out, f_actual;
-	u_int32_t	rs, re, r, best_r = 0, r2, t, n, best_n = 0;
+	uint32_t	f_out, f_actual;
+	uint32_t	rs, re, r, best_r = 0, r2, t, n, best_n = 0;
 	int32_t		m, best_m = 0, ms, me, err, min_err;
 
 	/* This algorithm is a variant described in sonicvibes.pdf
@@ -314,8 +315,8 @@ svrchan_trigger(kobj_t obj, void *data, int go)
 {
 	struct sc_chinfo	*ch = data;
 	struct sc_info 		*sc = ch->parent;
-	u_int32_t		count, enable;
-	u_int8_t		v;
+	uint32_t		count, enable;
+	uint8_t		v;
 
 	switch(go) {
 	case PCMTRIG_START:
@@ -328,9 +329,9 @@ svrchan_trigger(kobj_t obj, void *data, int go)
 		sv_indirect_set(sc, SV_REG_FORMAT, v);
 
 		/* Program DMA */
-		count = sndbuf_getsize(ch->buffer) / 2; /* DMAC uses words */
+		count = ch->buffer->bufsize / 2; /* DMAC uses words */
 		sv_dma_set_config(sc->dmac_st, sc->dmac_sh,
-				  sndbuf_getbufaddr(ch->buffer),
+				  ch->buffer->buf_addr,
 				  count - 1,
 				  SV_DMA_MODE_AUTO | SV_DMA_MODE_RD);
 		count = count / SV_INTR_PER_BUFFER - 1;
@@ -353,14 +354,14 @@ svrchan_trigger(kobj_t obj, void *data, int go)
 	return 0;
 }
 
-static u_int32_t
+static uint32_t
 svrchan_getptr(kobj_t obj, void *data)
 {
 	struct sc_chinfo	*ch = data;
 	struct sc_info 		*sc = ch->parent;
-	u_int32_t sz, remain;
+	uint32_t sz, remain;
 
-	sz = sndbuf_getsize(ch->buffer);
+	sz = ch->buffer->bufsize;
 	/* DMAC uses words */
 	remain = (sv_dma_get_count(sc->dmac_st, sc->dmac_sh) + 1) * 2;
 	return sz - remain;
@@ -386,8 +387,8 @@ svpchan_trigger(kobj_t obj, void *data, int go)
 {
 	struct sc_chinfo	*ch = data;
 	struct sc_info		*sc = ch->parent;
-	u_int32_t		count, enable, speed;
-	u_int8_t		v;
+	uint32_t		count, enable, speed;
+	uint8_t		v;
 
 	switch(go) {
 	case PCMTRIG_START:
@@ -404,9 +405,9 @@ svpchan_trigger(kobj_t obj, void *data, int go)
 		sv_indirect_set(sc, SV_REG_FORMAT, v);
 
 		/* Program DMA */
-		count = sndbuf_getsize(ch->buffer);
+		count = ch->buffer->bufsize;
 		sv_dma_set_config(sc->dmaa_st, sc->dmaa_sh,
-				  sndbuf_getbufaddr(ch->buffer),
+				  ch->buffer->buf_addr,
 				  count - 1,
 				  SV_DMA_MODE_AUTO | SV_DMA_MODE_WR);
 		count = count / SV_INTR_PER_BUFFER - 1;
@@ -430,14 +431,14 @@ svpchan_trigger(kobj_t obj, void *data, int go)
 	return 0;
 }
 
-static u_int32_t
+static uint32_t
 svpchan_getptr(kobj_t obj, void *data)
 {
 	struct sc_chinfo	*ch = data;
 	struct sc_info 		*sc = ch->parent;
-	u_int32_t sz, remain;
+	uint32_t sz, remain;
 
-	sz = sndbuf_getsize(ch->buffer);
+	sz = ch->buffer->bufsize;
 	/* DMAA uses bytes */
 	remain = sv_dma_get_count(sc->dmaa_st, sc->dmaa_sh) + 1;
 	return (sz - remain);
@@ -459,12 +460,12 @@ CHANNEL_DECLARE(svpchan);
 /* Mixer support */
 
 struct sv_mix_props {
-	u_int8_t	reg;		/* Register */
-	u_int8_t	stereo:1;	/* Supports 2 channels */
-	u_int8_t	mute:1;		/* Supports muting */
-	u_int8_t	neg:1;		/* Negative gain */
-	u_int8_t	max;		/* Max gain */
-	u_int8_t	iselect;	/* Input selector */
+	uint8_t	reg;		/* Register */
+	uint8_t	stereo:1;	/* Supports 2 channels */
+	uint8_t	mute:1;		/* Supports muting */
+	uint8_t	neg:1;		/* Negative gain */
+	uint8_t	max;		/* Max gain */
+	uint8_t	iselect;	/* Input selector */
 } static const mt [SOUND_MIXER_NRDEVICES] = {
 	[SOUND_MIXER_LINE1]  = {SV_REG_AUX1,      1, 1, 1, SV_DEFAULT_MAX, SV_INPUT_AUX1},
 	[SOUND_MIXER_CD]     = {SV_REG_CD,        1, 1, 1, SV_DEFAULT_MAX, SV_INPUT_CD},
@@ -478,9 +479,9 @@ struct sv_mix_props {
 };
 
 static void
-sv_channel_gain(struct sc_info *sc, u_int32_t dev, u_int32_t gain, u_int32_t channel)
+sv_channel_gain(struct sc_info *sc, uint32_t dev, uint32_t gain, uint32_t channel)
 {
-	u_int8_t	v;
+	uint8_t	v;
 	int32_t		g;
 
 	g = mt[dev].max * gain / 100;
@@ -500,7 +501,7 @@ sv_channel_gain(struct sc_info *sc, u_int32_t dev, u_int32_t gain, u_int32_t cha
 }
 
 static int
-sv_gain(struct sc_info *sc, u_int32_t dev, u_int32_t left, u_int32_t right)
+sv_gain(struct sc_info *sc, uint32_t dev, uint32_t left, uint32_t right)
 {
 	sv_channel_gain(sc, dev, left, 0);
 	if (mt[dev].stereo)
@@ -520,7 +521,7 @@ sv_mix_mute_all(struct sc_info *sc)
 static int
 sv_mix_init(struct snd_mixer *m)
 {
-	u_int32_t 	i, v;
+	uint32_t 	i, v;
 
 	for(i = v = 0; i < SOUND_MIXER_NRDEVICES; i++) {
 		if (mt[i].max) v |= (1 << i);
@@ -536,17 +537,17 @@ sv_mix_init(struct snd_mixer *m)
 }
 
 static int
-sv_mix_set(struct snd_mixer *m, u_int32_t dev, u_int32_t left, u_int32_t right)
+sv_mix_set(struct snd_mixer *m, uint32_t dev, uint32_t left, uint32_t right)
 {
 	struct sc_info	*sc = mix_getdevinfo(m);
 	return sv_gain(sc, dev, left, right);
 }
 
-static u_int32_t
-sv_mix_setrecsrc(struct snd_mixer *m, u_int32_t mask)
+static uint32_t
+sv_mix_setrecsrc(struct snd_mixer *m, uint32_t mask)
 {
 	struct sc_info	*sc = mix_getdevinfo(m);
-	u_int32_t	i, v;
+	uint32_t	i, v;
 
 	v = sv_indirect_get(sc, SV_REG_ADC_INPUT) & SV_INPUT_GAIN_MASK;
 	for(i = 0; i < SOUND_MIXER_NRDEVICES; i++) {
@@ -573,7 +574,7 @@ MIXER_DECLARE(sv_mixer);
 static void
 sv_power(struct sc_info *sc, int state)
 {
-	u_int8_t v;
+	uint8_t v;
 
         switch (state) {
         case 0:
@@ -599,7 +600,7 @@ sv_power(struct sc_info *sc, int state)
 static int
 sv_init(struct sc_info *sc)
 {
-	u_int8_t	v;
+	uint8_t	v;
 
 	/* Effect reset */
 	v  = sv_direct_get(sc, SV_CM_CONTROL) & ~SV_CM_CONTROL_ENHANCED;
@@ -691,7 +692,7 @@ static void
 sv_intr(void *data)
 {
 	struct sc_info	*sc = data;
-	u_int8_t	status;
+	uint8_t	status;
 
 	status = sv_direct_get(sc, SV_CM_STATUS);
 	if (status & SV_CM_STATUS_AINT)
@@ -721,27 +722,25 @@ sv_probe(device_t dev)
 static int
 sv_attach(device_t dev) {
 	struct sc_info	*sc;
-	u_int32_t	data;
+	rman_res_t	count, midi_start, games_start;
+	uint32_t	data;
 	char		status[SND_STATUSLEN];
-	u_long		midi_start, games_start, count, sdmaa, sdmac, ml, mu;
+	unsigned long	sdmaa, sdmac, ml, mu;
 
 	sc = malloc(sizeof(*sc), M_DEVBUF, M_WAITOK | M_ZERO);
 	sc->dev = dev;
 
 	pci_enable_busmaster(dev);
 
-#if __FreeBSD_version > 500000
         if (pci_get_powerstate(dev) != PCI_POWERSTATE_D0) {
                 device_printf(dev, "chip is in D%d power mode "
                               "-- setting to D0\n", pci_get_powerstate(dev));
                 pci_set_powerstate(dev, PCI_POWERSTATE_D0);
         }
-#endif
 	sc->enh_rid  = SV_PCI_ENHANCED;
 	sc->enh_type = SYS_RES_IOPORT;
-	sc->enh_reg  = bus_alloc_resource(dev, sc->enh_type,
-					  &sc->enh_rid, 0, ~0,
-					  SV_PCI_ENHANCED_SIZE, RF_ACTIVE);
+	sc->enh_reg  = bus_alloc_resource_any(dev, sc->enh_type,
+					      &sc->enh_rid, RF_ACTIVE);
 	if (sc->enh_reg == NULL) {
 		device_printf(dev, "sv_attach: cannot allocate enh\n");
 		return ENXIO;
@@ -760,8 +759,8 @@ sv_attach(device_t dev) {
 
 	/* Register IRQ handler */
 	sc->irqid = 0;
-        sc->irq   = bus_alloc_resource(dev, SYS_RES_IRQ, &sc->irqid,
-				       0, ~0, 1, RF_ACTIVE | RF_SHAREABLE);
+        sc->irq   = bus_alloc_resource_any(dev, SYS_RES_IRQ, &sc->irqid,
+					   RF_ACTIVE | RF_SHAREABLE);
         if (!sc->irq ||
 	    snd_setup_intr(dev, sc->irq, 0, sv_intr, sc, &sc->ih)) {
                 device_printf(dev, "sv_attach: Unable to map interrupt\n");
@@ -776,8 +775,8 @@ sv_attach(device_t dev) {
                                /*filter*/NULL, /*filterarg*/NULL,
                                /*maxsize*/sc->bufsz, /*nsegments*/1,
                                /*maxsegz*/0x3ffff, /*flags*/0,
-			       /*lockfunc*/busdma_lock_mutex,
-			       /*lockarg*/&Giant, &sc->parent_dmat) != 0) {
+			       /*lockfunc*/NULL, /*lockarg*/NULL,
+			       &sc->parent_dmat) != 0) {
                 device_printf(dev, "sv_attach: Unable to create dma tag\n");
                 goto fail;
         }
@@ -786,6 +785,8 @@ sv_attach(device_t dev) {
 	sv_mix_mute_all(sc);
 	sv_power(sc, 0);
 	sv_init(sc);
+
+	pcm_init(dev, sc);
 
 	if (mixer_init(dev, &sv_mixer_class, sc) != 0) {
 		device_printf(dev, "sv_attach: Mixer failed to initialize\n");
@@ -817,7 +818,8 @@ sv_attach(device_t dev) {
 	    ((mu - ml) % 0x200)) {
 		device_printf(dev, "sv_attach: resource assumptions not met "
 			      "(midi 0x%08lx, games 0x%08lx)\n",
-			      midi_start, games_start);
+			      (unsigned long)midi_start,
+			      (unsigned long)games_start);
 		goto fail;
 	}
 
@@ -832,9 +834,8 @@ sv_attach(device_t dev) {
 	/* Cache resource short-cuts for dma_a */
 	sc->dmaa_rid = SV_PCI_DMAA;
 	sc->dmaa_type = SYS_RES_IOPORT;
-	sc->dmaa_reg  = bus_alloc_resource(dev, sc->dmaa_type,
-					   &sc->dmaa_rid, 0, ~0,
-					   SV_PCI_ENHANCED_SIZE, RF_ACTIVE);
+	sc->dmaa_reg  = bus_alloc_resource_any(dev, sc->dmaa_type,
+					       &sc->dmaa_rid, RF_ACTIVE);
 	if (sc->dmaa_reg == NULL) {
 		device_printf(dev, "sv_attach: cannot allocate dmaa\n");
 		goto fail;
@@ -844,16 +845,15 @@ sv_attach(device_t dev) {
 
 	/* Poke port into dma_a configuration, nb bit flags to enable dma */
 	data = pci_read_config(dev, SV_PCI_DMAA, 4) | SV_PCI_DMA_ENABLE | SV_PCI_DMA_EXTENDED;
-	data = ((u_int32_t)sdmaa & 0xfffffff0) | (data & 0x0f);
+	data = ((uint32_t)sdmaa & 0xfffffff0) | (data & 0x0f);
 	pci_write_config(dev, SV_PCI_DMAA, data, 4);
 	DEB(printf("dmaa: 0x%x 0x%x\n", data, pci_read_config(dev, SV_PCI_DMAA, 4)));
 
 	/* Cache resource short-cuts for dma_c */
 	sc->dmac_rid = SV_PCI_DMAC;
 	sc->dmac_type = SYS_RES_IOPORT;
-	sc->dmac_reg  = bus_alloc_resource(dev, sc->dmac_type,
-					   &sc->dmac_rid, 0, ~0,
-					   SV_PCI_ENHANCED_SIZE, RF_ACTIVE);
+	sc->dmac_reg  = bus_alloc_resource_any(dev, sc->dmac_type,
+					       &sc->dmac_rid, RF_ACTIVE);
 	if (sc->dmac_reg == NULL) {
 		device_printf(dev, "sv_attach: cannot allocate dmac\n");
 		goto fail;
@@ -863,24 +863,23 @@ sv_attach(device_t dev) {
 
 	/* Poke port into dma_c configuration, nb bit flags to enable dma */
 	data = pci_read_config(dev, SV_PCI_DMAC, 4) | SV_PCI_DMA_ENABLE | SV_PCI_DMA_EXTENDED;
-	data = ((u_int32_t)sdmac & 0xfffffff0) | (data & 0x0f);
+	data = ((uint32_t)sdmac & 0xfffffff0) | (data & 0x0f);
 	pci_write_config(dev, SV_PCI_DMAC, data, 4);
 	DEB(printf("dmac: 0x%x 0x%x\n", data, pci_read_config(dev, SV_PCI_DMAC, 4)));
 
 	if (bootverbose)
 		printf("Sonicvibes: revision %d.\n", sc->rev);
 
-        if (pcm_register(dev, sc, 1, 1)) {
-		device_printf(dev, "sv_attach: pcm_register fail\n");
-                goto fail;
-	}
-
         pcm_addchan(dev, PCMDIR_PLAY, &svpchan_class, sc);
         pcm_addchan(dev, PCMDIR_REC,  &svrchan_class, sc);
 
-        snprintf(status, SND_STATUSLEN, "at io 0x%lx irq %ld %s",
-                 rman_get_start(sc->enh_reg),  rman_get_start(sc->irq),PCM_KLDSTRING(snd_vibes));
-        pcm_setstatus(dev, status);
+        snprintf(status, SND_STATUSLEN, "port 0x%jx irq %jd on %s",
+                 rman_get_start(sc->enh_reg),  rman_get_start(sc->irq),
+		 device_get_nameunit(device_get_parent(dev)));
+	if (pcm_register(dev, status)) {
+		device_printf(dev, "sv_attach: pcm_register fail\n");
+                goto fail;
+	}
 
         DEB(printf("sv_attach: succeeded\n"));
 
@@ -927,12 +926,12 @@ sv_detach(device_t dev) {
 }
 
 static device_method_t sc_methods[] = {
-        DEVMETHOD(device_probe,         sv_probe),
-        DEVMETHOD(device_attach,        sv_attach),
-        DEVMETHOD(device_detach,        sv_detach),
-        DEVMETHOD(device_resume,        sv_resume),
-        DEVMETHOD(device_suspend,       sv_suspend),
-        { 0, 0 }
+	DEVMETHOD(device_probe,         sv_probe),
+	DEVMETHOD(device_attach,        sv_attach),
+	DEVMETHOD(device_detach,        sv_detach),
+	DEVMETHOD(device_resume,        sv_resume),
+	DEVMETHOD(device_suspend,       sv_suspend),
+	DEVMETHOD_END
 };
 
 static driver_t sonicvibes_driver = {
@@ -941,6 +940,6 @@ static driver_t sonicvibes_driver = {
         PCM_SOFTC_SIZE
 };
 
-DRIVER_MODULE(snd_vibes, pci, sonicvibes_driver, pcm_devclass, 0, 0);
+DRIVER_MODULE(snd_vibes, pci, sonicvibes_driver, 0, 0);
 MODULE_DEPEND(snd_vibes, sound, SOUND_MINVER, SOUND_PREFVER, SOUND_MAXVER);
 MODULE_VERSION(snd_vibes, 1);

@@ -1,4 +1,3 @@
-# $FreeBSD$
 #
 # Copyright (c) 2000 by Matthew Jacob
 # All rights reserved.
@@ -32,6 +31,8 @@
 # mjacob@feral.com
 #
 
+PACKAGE=examples
+FILESDIR=${SHAREDIR}/examples/ses
 UNUSED	= getobjmap getnobj getobjstat
 SUBDIR	= getencstat setencstat setobjstat sesd
 

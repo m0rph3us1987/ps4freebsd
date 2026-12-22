@@ -1,5 +1,3 @@
-# $FreeBSD$
-
 TEST_CASES?=	test0001 test0002 test0003 test0004	\
 		test0005 test0006 test0007 test0008	\
 		test0009 test0010 test0011 test0012	\
@@ -20,9 +18,11 @@ TEST_CASES?=	test0001 test0002 test0003 test0004	\
 		test0069 test0070 test0071 test0072	\
 		test0073 test0074 test0075 test0076	\
 		test0077 test0078 test0079 test0080	\
-		test0081 test0082 test0083 test0084
+		test0081 test0082 test0083 test0084	\
+		test0085 test0086 test0087 test0088	\
+		test0089 test0090 test0091
 
-SYSDIR?=	${.CURDIR}/../../../../sys
+SYSDIR?=	${SRCTOP}/sys
 
 SRCS=		${.CURDIR}/bpf_test.c
 
@@ -44,7 +44,6 @@ SRCS+=		${SYSDIR}/net/bpf_jitter.c	\
 		${SYSDIR}/${MACHINE_ARCH}/${MACHINE_ARCH}/bpf_jit_machdep.c
 CFLAGS+=	-DBPF_JIT_COMPILER
 LIBS+=		-lutil
-WARNS?=		6
 .else
 SRCS+=		${SYSDIR}/net/bpf_filter.c
 WARNS?=		2
@@ -64,7 +63,7 @@ all:		${TEST_CASES}
 .if defined(BPF_BENCHMARK)
 	@-time ${.CURDIR}/${TEST}
 .else
-	@-env MALLOC_OPTIONS=J ${.CURDIR}/${TEST}
+	@-env MALLOC_CONF=junk:true ${.CURDIR}/${TEST}
 .endif
 	@rm -f ${.CURDIR}/${TEST}
 .endfor

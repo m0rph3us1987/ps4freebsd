@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * BSD LICENSE
  *
  * Copyright(c) 2008 - 2011 Intel Corporation. All rights reserved.
@@ -29,8 +31,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/isci/isci.h>
 
 #include <sys/sysctl.h>
@@ -222,42 +222,70 @@ isci_sysctl_log_frozen_lun_masks(SYSCTL_HANDLER_ARGS)
 	return (0);
 }
 
+static int
+isci_sysctl_fail_on_task_timeout(SYSCTL_HANDLER_ARGS)
+{
+	struct isci_softc	*isci = (struct isci_softc *)arg1;
+	int32_t			fail_on_timeout;
+	int			error, i;
+
+	fail_on_timeout = isci->controllers[0].fail_on_task_timeout;
+	error = sysctl_handle_int(oidp, &fail_on_timeout, 0, req);
+
+	if (error || req->newptr == NULL)
+		return (error);
+
+	for (i = 0; i < isci->controller_count; i++)
+		isci->controllers[i].fail_on_task_timeout = fail_on_timeout;
+
+	return (0);
+}
+
 void isci_sysctl_initialize(struct isci_softc *isci)
 {
 	struct sysctl_ctx_list *sysctl_ctx = device_get_sysctl_ctx(isci->device);
 	struct sysctl_oid *sysctl_tree = device_get_sysctl_tree(isci->device);
 
 	SYSCTL_ADD_PROC(sysctl_ctx, SYSCTL_CHILDREN(sysctl_tree), OID_AUTO,
-	    "coalesce_timeout", CTLTYPE_UINT | CTLFLAG_RW, isci, 0,
-	    isci_sysctl_coalesce_timeout, "IU",
+	    "coalesce_timeout", CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_NEEDGIANT,
+	    isci, 0, isci_sysctl_coalesce_timeout, "IU",
 	    "Interrupt coalescing timeout (in microseconds)");
 
 	SYSCTL_ADD_PROC(sysctl_ctx, SYSCTL_CHILDREN(sysctl_tree), OID_AUTO,
-	    "coalesce_number", CTLTYPE_UINT | CTLFLAG_RW, isci, 0,
-	    isci_sysctl_coalesce_number, "IU",
+	    "coalesce_number", CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_NEEDGIANT,
+	    isci, 0, isci_sysctl_coalesce_number, "IU",
 	    "Interrupt coalescing number");
 
 	SYSCTL_ADD_PROC(sysctl_ctx, SYSCTL_CHILDREN(sysctl_tree), OID_AUTO,
-	    "reset_remote_device_on_controller0", CTLTYPE_UINT| CTLFLAG_RW,
-	    isci, 0, isci_sysctl_reset_remote_device_on_controller0, "IU",
+	    "reset_remote_device_on_controller0",
+	    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, isci, 0,
+	    isci_sysctl_reset_remote_device_on_controller0, "IU",
 	    "Reset remote device on controller 0");
 
 	SYSCTL_ADD_PROC(sysctl_ctx, SYSCTL_CHILDREN(sysctl_tree), OID_AUTO,
-	    "reset_remote_device_on_controller1", CTLTYPE_UINT| CTLFLAG_RW,
+	    "reset_remote_device_on_controller1",
+	    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_NEEDGIANT,
 	    isci, 0, isci_sysctl_reset_remote_device_on_controller1, "IU",
 	    "Reset remote device on controller 1");
 
 	SYSCTL_ADD_PROC(sysctl_ctx, SYSCTL_CHILDREN(sysctl_tree), OID_AUTO,
-	    "stop_phy", CTLTYPE_UINT| CTLFLAG_RW, isci, 0, isci_sysctl_stop_phy,
-	    "IU", "Stop PHY on a controller");
+	    "stop_phy", CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, isci,
+	    0, isci_sysctl_stop_phy, "IU", "Stop PHY on a controller");
 
 	SYSCTL_ADD_PROC(sysctl_ctx, SYSCTL_CHILDREN(sysctl_tree), OID_AUTO,
-	    "start_phy", CTLTYPE_UINT| CTLFLAG_RW, isci, 0,
-	    isci_sysctl_start_phy, "IU", "Start PHY on a controller");
+	    "start_phy", CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, isci,
+	    0, isci_sysctl_start_phy, "IU", "Start PHY on a controller");
 
 	SYSCTL_ADD_PROC(sysctl_ctx, SYSCTL_CHILDREN(sysctl_tree), OID_AUTO,
-	    "log_frozen_lun_masks", CTLTYPE_UINT| CTLFLAG_RW, isci, 0,
+	    "log_frozen_lun_masks",
+	    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, isci, 0,
 	    isci_sysctl_log_frozen_lun_masks, "IU",
 	    "Log frozen lun masks to kernel log");
+
+	SYSCTL_ADD_PROC(sysctl_ctx, SYSCTL_CHILDREN(sysctl_tree), OID_AUTO,
+	    "fail_on_task_timeout",
+	    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, isci, 0,
+	    isci_sysctl_fail_on_task_timeout, "IU",
+	    "Fail a command that has encountered a task management timeout");
 }
 

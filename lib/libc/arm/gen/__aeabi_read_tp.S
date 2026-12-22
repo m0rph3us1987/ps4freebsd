@@ -26,15 +26,11 @@
  */
 
 #include <machine/asm.h>
-__FBSDID("$FreeBSD$");
-
 #include <machine/sysarch.h>
 
 ENTRY(__aeabi_read_tp)
-	ldr	r0, .Larm_tp_address
-	ldr	r0, [r0]
+	mrc	p15, 0, r0, c13, c0, 3
 	RET
+END(__aeabi_read_tp)
 
-.Larm_tp_address:
-	.word ARM_TP_ADDRESS
-
+	.section .note.GNU-stack,"",%progbits

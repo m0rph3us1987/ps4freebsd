@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 IronPort Systems
  * All rights reserved.
  *
@@ -54,8 +56,6 @@
 #define _MFIREG_H
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * MegaRAID SAS MFI firmware definitions
  *
@@ -97,7 +97,7 @@ __FBSDID("$FreeBSD$");
 #define MFI_ODR0	0x9c 		/* outbound doorbell register0 */
 #define MFI_ODCR0	0xa0 		/* outbound doorbell clear register0  */
 #define MFI_OSP0	0xb0 		/* outbound scratch pad0  */
-#define MFI_1078_EIM	0x80000004 	/* 1078 enable intrrupt mask  */
+#define MFI_1078_EIM	0x80000004 	/* 1078 enable interrupt mask  */
 #define MFI_RMI		0x2 		/* reply message interrupt  */
 #define MFI_1078_RM	0x80000000 	/* reply 1078 message interrupt  */
 #define MFI_ODC		0x4 		/* outbound doorbell change interrupt */
@@ -192,6 +192,8 @@ typedef enum {
 	MFI_DCMD_CTRL_MFC_DEFAULTS_GET =0x010e0201,
 	MFI_DCMD_CTRL_MFC_DEFAULTS_SET =0x010e0202,
 	MFI_DCMD_CTRL_FLUSHCACHE =	0x01101000,
+	MFI_DCMD_CTRL_GET_PROPS =       0x01020100,
+	MFI_DCMD_CTRL_SET_PROPS =       0x01020200,
 	MFI_DCMD_CTRL_SHUTDOWN =	0x01050000,
 	MFI_DCMD_CTRL_EVENT_GETINFO =	0x01040100,
 	MFI_DCMD_CTRL_EVENT_GET =	0x01040300,
@@ -302,7 +304,6 @@ typedef enum {
 #define MR_INTERNAL_MFI_FRAMES_SMID             1
 #define MR_CTRL_EVENT_WAIT_SMID                 2
 #define MR_INTERNAL_DRIVER_RESET_SMID           3
-
 
 /* MFI Status codes */
 typedef enum {
@@ -1027,7 +1028,7 @@ struct mfi_evt_detail {
 		} pd_prog;
 
 		struct {
-			struct mfi_evt_pd	ld;
+			struct mfi_evt_pd	pd;
 			uint32_t		prev_state;
 			uint32_t		new_state;
 		} pd_state;
@@ -1541,7 +1542,6 @@ typedef struct _MPI2_SCSI_IO_VENDOR_UNIQUE {
 #define MPI2_HEADER_VERSION ((MPI2_HEADER_VERSION_UNIT << 8) |		\
 					MPI2_HEADER_VERSION_DEV)
 
-
 /* IOCInit Request message */
 struct MPI2_IOC_INIT_REQUEST {
 	uint8_t		WhoInit;                        /* 0x00 */
@@ -1681,7 +1681,6 @@ typedef struct {
 	uint32_t	TransferLength;             /* 0x1C */
 } MPI2_SCSI_IO_CDB_EEDP32;
 
-
 typedef union _MPI2_IEEE_SGE_CHAIN_UNION {
 	struct MPI2_IEEE_SGE_SIMPLE32	Chain32;
 	struct MPI2_IEEE_SGE_SIMPLE64	Chain64;
@@ -1705,7 +1704,6 @@ typedef union {
 	MPI2_SGE_SIMPLE_UNION	SGE;
 } MPI2_SCSI_IO_CDB_UNION;
 
-
 /* MPI 2.5 SGLs */
 
 #define MPI25_IEEE_SGE_FLAGS_END_OF_LIST        (0x40)
@@ -1719,7 +1717,6 @@ typedef struct _MPI25_IEEE_SGE_CHAIN64 {
 } MPI25_IEEE_SGE_CHAIN64, *pMpi25IeeeSgeChain64_t;
 
 /* use MPI2_IEEE_SGE_FLAGS_ defines for the Flags field */
-
 
 /********/
 
@@ -1810,7 +1807,6 @@ union mfi_mpi2_request_descriptor {
 	struct mfi_mpi2_request_scsi_target	scsi_target;
 	uint64_t				words;
 };
-
 
 struct mfi_mpi2_reply_header {
 	uint8_t		ReplyFlags;                 /* 0x00 */

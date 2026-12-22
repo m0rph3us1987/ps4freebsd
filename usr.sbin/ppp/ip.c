@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1996 - 2001 Brian Somers <brian@Awfulhak.org>
  *          based on work by Toshiharu OHNO <tony-o@iij.ad.jp>
  *                           Internet Initiative Japan, Inc (IIJ)
@@ -24,8 +26,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -224,7 +224,7 @@ FilterCheck(const unsigned char *packet,
   int match;			/* true if condition matched */
   int mindata;			/* minimum data size or zero */
   const struct filterent *fp = filter->rule;
-  char dbuff[100], dstip[16];
+  char dbuff[100], dstip[NCP_ASCIIBUFFERSIZE];
   struct ncpaddr srcaddr, dstaddr;
   const char *payload;		/* IP payload */
   int datalen;			/* IP datagram length */
@@ -371,14 +371,14 @@ FilterCheck(const unsigned char *packet,
             }
             sport = ntohs(th->th_sport);
             dport = ntohs(th->th_dport);
-            estab = (th->th_flags & TH_ACK);
-            syn = (th->th_flags & TH_SYN);
-            finrst = (th->th_flags & (TH_FIN|TH_RST));
+            estab = __tcp_get_flags(th) & TH_ACK;
+            syn = __tcp_get_flags(th) & TH_SYN;
+            finrst = __tcp_get_flags(th) & (TH_FIN|TH_RST);
             if (log_IsKept(LogDEBUG)) {
               if (!estab)
                 snprintf(dbuff, sizeof dbuff,
-                         "flags = %02x, sport = %d, dport = %d",
-                         th->th_flags, sport, dport);
+                         "flags = %03x, sport = %d, dport = %d",
+                         __tcp_get_flags(th), sport, dport);
               else
                 *dbuff = '\0';
             }
@@ -473,7 +473,7 @@ FilterCheck(const unsigned char *packet,
                        ncpaddr_ntoa(&srcaddr), sport, dstip, dport);
           }
           return 1;
-        }		/* Explict match.  Deny this packet */
+        }		/* Explicit match.  Deny this packet */
       }
     } else {
       n++;
@@ -561,7 +561,7 @@ PacketCheck(struct bundle *bundle, u_int32_t family,
 {
   char logbuf[200];
   static const char *const TcpFlags[] = {
-    "FIN", "SYN", "RST", "PSH", "ACK", "URG"
+    "FIN", "SYN", "RST", "PSH", "ACK", "URG", "ECE", "CWR", "AE"
   };
   const struct tcphdr *th;
   const struct udphdr *uh;
@@ -780,8 +780,8 @@ PacketCheck(struct bundle *bundle, u_int32_t family,
       snprintf(logbuf + loglen, sizeof logbuf - loglen,
                "ESP: %s ---> ", ncpaddr_ntoa(&srcaddr));
       loglen += strlen(logbuf + loglen);
-      snprintf(logbuf + loglen, sizeof logbuf - loglen, "%s, spi %p",
-               ncpaddr_ntoa(&dstaddr), payload);
+      snprintf(logbuf + loglen, sizeof logbuf - loglen, "%s",
+               ncpaddr_ntoa(&dstaddr));
       loglen += strlen(logbuf + loglen);
     }
     break;
@@ -791,8 +791,8 @@ PacketCheck(struct bundle *bundle, u_int32_t family,
       snprintf(logbuf + loglen, sizeof logbuf - loglen,
                "AH: %s ---> ", ncpaddr_ntoa(&srcaddr));
       loglen += strlen(logbuf + loglen);
-      snprintf(logbuf + loglen, sizeof logbuf - loglen, "%s, spi %p",
-               ncpaddr_ntoa(&dstaddr), payload + sizeof(u_int32_t));
+      snprintf(logbuf + loglen, sizeof logbuf - loglen, "%s",
+               ncpaddr_ntoa(&dstaddr));
       loglen += strlen(logbuf + loglen);
     }
     break;
@@ -818,6 +818,8 @@ PacketCheck(struct bundle *bundle, u_int32_t family,
     if (!frag && ncp_IsUrgentTcpPort(&bundle->ncp, ntohs(th->th_sport),
                                      ntohs(th->th_dport)))
       pri++;
+    else if (!frag && ncp_IsUrgentTcpLen(&bundle->ncp, datalen))
+      pri++;
 
     if (logit && loglen < sizeof logbuf) {
       len = datalen - (th->th_off << 2);
@@ -827,19 +829,17 @@ PacketCheck(struct bundle *bundle, u_int32_t family,
       snprintf(logbuf + loglen, sizeof logbuf - loglen,
                "%s:%d", ncpaddr_ntoa(&dstaddr), ntohs(th->th_dport));
       loglen += strlen(logbuf + loglen);
-      n = 0;
-      for (mask = TH_FIN; mask != 0x40; mask <<= 1) {
-        if (th->th_flags & mask) {
+      for (mask = TH_FIN, n = 0; mask <= TH_FLAGS; mask <<= 1, n++) {
+        if (__tcp_get_flags(th) & mask) {
           snprintf(logbuf + loglen, sizeof logbuf - loglen, " %s", TcpFlags[n]);
           loglen += strlen(logbuf + loglen);
         }
-        n++;
       }
       snprintf(logbuf + loglen, sizeof logbuf - loglen,
                "  seq:%lx  ack:%lx (%d/%d)",
                (u_long)ntohl(th->th_seq), (u_long)ntohl(th->th_ack), len, nb);
       loglen += strlen(logbuf + loglen);
-      if ((th->th_flags & TH_SYN) && nb > 40) {
+      if ((__tcp_get_flags(th) & TH_SYN) && nb > 40) {
         const u_short *sp;
 
         sp = (const u_short *)(payload + 20);
@@ -849,6 +849,8 @@ PacketCheck(struct bundle *bundle, u_int32_t family,
           loglen += strlen(logbuf + loglen);
         }
       }
+      snprintf(logbuf + loglen, sizeof logbuf - loglen, " pri:%d", pri);
+      loglen += strlen(logbuf + loglen);
     }
     break;
 

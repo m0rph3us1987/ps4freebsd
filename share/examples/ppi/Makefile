@@ -1,8 +1,9 @@
 # Makefile to build LCD control software for ppi(4) interface.
 #
-# $FreeBSD$
 
+PACKAGE=examples
+FILESDIR=${SHAREDIR}/examples/ppi
 PROG=	ppilcd
-NO_MAN=
+MAN=
 
 .include <bsd.prog.mk>

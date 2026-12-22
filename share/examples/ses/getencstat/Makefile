@@ -1,4 +1,3 @@
-# $FreeBSD$
 #
 # Copyright (c) 2000 by Matthew Jacob
 # All rights reserved.
@@ -34,6 +33,8 @@
 
 .PATH: ${.CURDIR}/../srcs
 
+PACKAGE=examples
+FILESDIR=${SHAREDIR}/examples/ses/${PROG}
 PROG=	getencstat
 SRCS=	getencstat.c eltsub.c
 MAN=	getencstat.8

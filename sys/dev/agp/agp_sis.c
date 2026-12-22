@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Doug Rabson
  * All rights reserved.
  *
@@ -23,11 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_bus.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -103,7 +100,7 @@ agp_sis_match(device_t dev)
 		return ("SiS 745 host to AGP bridge");
 	case 0x07461039:
 		return ("SiS 746 host to AGP bridge");
-	};
+	}
 
 	return NULL;
 }
@@ -155,7 +152,7 @@ agp_sis_attach(device_t dev)
 
 	/* Install the gatt. */
 	pci_write_config(dev, AGP_SIS_ATTBASE, gatt->ag_physical, 4);
-	
+
 	/* Enable the aperture. */
 	pci_write_config(dev, AGP_SIS_WINCTRL,
 			 pci_read_config(dev, AGP_SIS_WINCTRL, 1) | 3, 1);
@@ -218,7 +215,7 @@ agp_sis_set_aperture(device_t dev, u_int32_t aperture)
 		return EINVAL;
 
 	gws = ffs(aperture / 4*1024*1024) - 1;
-	
+
 	pci_write_config(dev, AGP_SIS_WINCTRL,
 			 ((pci_read_config(dev, AGP_SIS_WINCTRL, 1) & ~0x70)
 			  | gws << 4), 1);
@@ -276,8 +273,7 @@ static device_method_t agp_sis_methods[] = {
 	DEVMETHOD(agp_free_memory,	agp_generic_free_memory),
 	DEVMETHOD(agp_bind_memory,	agp_generic_bind_memory),
 	DEVMETHOD(agp_unbind_memory,	agp_generic_unbind_memory),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t agp_sis_driver = {
@@ -286,8 +282,6 @@ static driver_t agp_sis_driver = {
 	sizeof(struct agp_sis_softc),
 };
 
-static devclass_t agp_devclass;
-
-DRIVER_MODULE(agp_sis, hostb, agp_sis_driver, agp_devclass, 0, 0);
+DRIVER_MODULE(agp_sis, hostb, agp_sis_driver, 0, 0);
 MODULE_DEPEND(agp_sis, agp, 1, 1, 1);
 MODULE_DEPEND(agp_sis, pci, 1, 1, 1);

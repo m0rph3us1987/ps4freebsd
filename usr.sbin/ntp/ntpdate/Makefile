@@ -1,34 +1,27 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-NO_MAN=
+.PATH: ${SRCTOP}/contrib/ntp/ntpdate
 
-.include <bsd.own.mk>
-
-.PATH: ${.CURDIR}/../../../contrib/ntp/ntpdate
-
+PACKAGE=ntp
 PROG=	ntpdate
+MAN=
 SRCS=	ntpdate.c version.c
 
-CFLAGS+= -I${.CURDIR}/../../../contrib/ntp/include \
-	-I${.CURDIR}/../../../contrib/ntp/lib/isc/include/ \
-	-I${.CURDIR}/../../../contrib/ntp/lib/isc/unix/include/ \
-	-I${.CURDIR}/../../../contrib/ntp/lib/isc/pthreads/include \
-	-I${.CURDIR}/../
+CFLAGS+= -I${SRCTOP}/contrib/ntp/include \
+	-I${SRCTOP}/contrib/ntp/libntp/lib/isc/include/ \
+	-I${SRCTOP}/contrib/ntp/libntp/lib/isc/unix/include/ \
+	-I${SRCTOP}/contrib/ntp/libntp/lib/isc/pthreads/include \
+	-I${.CURDIR:H}
 
-DPADD=	${LIBNTP} ${LIBM} ${LIBRT}
-LDADD=	${LIBNTP} -lm -lrt
+LIBADD=	ntp m md pthread
 
 .if ${MK_OPENSSL} != "no"
-DPADD+=	${LIBCRYPTO}
-LDADD+=	-lcrypto
-.else
-DPADD+=	${LIBMD}
-LDADD+=	-lmd
+LIBADD+=	crypto
 .endif
 
 CLEANFILES+= .version version.c
 
-version.c: 
-	sh -e ${.CURDIR}/../scripts/mkver ntpdate
+version.c:
+	sh -e ${.CURDIR:H}/scripts/mkver ntpdate
 
 .include <bsd.prog.mk>

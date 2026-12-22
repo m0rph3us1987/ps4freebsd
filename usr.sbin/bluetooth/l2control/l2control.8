@@ -23,7 +23,6 @@
 .\" SUCH DAMAGE.
 .\"
 .\" $Id: l2control.8,v 1.5 2003/05/21 00:53:00 max Exp $
-.\" $FreeBSD$
 .\"
 .Dd April 9, 2011
 .Dt L2CONTROL 8
@@ -77,7 +76,7 @@ The currently supported node commands in
 .Nm
 are:
 .Pp
-.Bl -tag -offset indent -compact
+.Bl -tag -width "Write_Auto_Disconnect_Timeout" -offset indent -compact
 .It Cm Read_Node_Flags
 .It Cm Read_Debug_Level
 .It Cm Write_Debug_Level
@@ -94,4 +93,4 @@ are:
 .Xr ng_l2cap 4 ,
 .Xr l2ping 8
 .Sh AUTHORS
-.An Maksim Yevmenkin Aq emax@FreeBSD.org
+.An Maksim Yevmenkin Aq Mt emax@FreeBSD.org

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  *  Device driver optimized for the Symbios/LSI 53C896/53C895A/53C1010
  *  PCI-SCSI controllers.
  *
@@ -56,9 +58,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#define SYM_DRIVER_NAME	"sym-1.6.5-20000902"
 
 /* #define SYM_DEBUG_GENERIC_SUPPORT */
 
@@ -86,11 +85,7 @@ __FBSDID("$FreeBSD$");
 
 #include <machine/bus.h>
 #include <machine/resource.h>
-
-#ifdef __sparc64__
-#include <dev/ofw/openfirm.h>
-#include <machine/ofw_machdep.h>
-#endif
+#include <machine/atomic.h>
 
 #include <sys/rman.h>
 
@@ -118,23 +113,23 @@ typedef	u_int32_t u32;
 #include <dev/sym/sym_fw.h>
 
 /*
- *  IA32 architecture does not reorder STORES and prevents
- *  LOADS from passing STORES. It is called `program order'
- *  by Intel and allows device drivers to deal with memory
- *  ordering by only ensuring that the code is not reordered
- *  by the compiler when ordering is required.
- *  Other architectures implement a weaker ordering that
- *  requires memory barriers (and also IO barriers when they
- *  make sense) to be used.
+ * With uncacheable memory, x86 does not reorder STORES and prevents LOADS
+ * from passing STORES.  For ensuring this program order, we still need to
+ * employ compiler barriers, though, when the ordering of LOADS and STORES
+ * matters.
+ * Other architectures may implement weaker ordering guarantees and, thus,
+ * require memory barriers (and also IO barriers) to be used.
  */
 #if	defined	__i386__ || defined __amd64__
-#define MEMORY_BARRIER()	do { ; } while(0)
+#define	MEMORY_BARRIER()	__compiler_membar()
 #elif	defined	__powerpc__
 #define MEMORY_BARRIER()	__asm__ volatile("eieio; sync" : : : "memory")
-#elif	defined	__ia64__
-#define MEMORY_BARRIER()	__asm__ volatile("mf.a; mf" : : : "memory")
-#elif	defined	__sparc64__
-#define MEMORY_BARRIER()	__asm__ volatile("membar #Sync" : : : "memory")
+#elif	defined	__arm__
+#define MEMORY_BARRIER()	dmb()
+#elif	defined	__aarch64__
+#define MEMORY_BARRIER()	dmb(sy)
+#elif	defined __riscv
+#define MEMORY_BARRIER()	fence()
 #else
 #error	"Not supported platform"
 #endif
@@ -571,7 +566,7 @@ static void sym_mfree(void *ptr, int size, char *name)
  * BUS handle. A reverse table (hashed) is maintained for virtual
  * to BUS address translation.
  */
-static void getbaddrcb(void *arg, bus_dma_segment_t *segs, int nseg __unused,
+static void getbaddrcb(void *arg, bus_dma_segment_t *segs, int nseg __diagused,
     int error)
 {
 	bus_addr_t *baddr;
@@ -596,10 +591,10 @@ static m_addr_t ___dma_getp(m_pool_s *mp)
 		goto out_err;
 
 	if (bus_dmamem_alloc(mp->dmat, &vaddr,
-			BUS_DMA_COHERENT | BUS_DMA_WAITOK, &vbp->dmamap))
+	    BUS_DMA_COHERENT | BUS_DMA_NOCACHE | BUS_DMA_WAITOK, &vbp->dmamap))
 		goto out_err;
-	bus_dmamap_load(mp->dmat, vbp->dmamap, vaddr,
-			MEMO_CLUSTER_SIZE, getbaddrcb, &baddr, BUS_DMA_NOWAIT);
+	bus_dmamap_load(mp->dmat, vbp->dmamap, vaddr, MEMO_CLUSTER_SIZE,
+	    getbaddrcb, &baddr, BUS_DMA_NOWAIT);
 	if (baddr) {
 		int hc = VTOB_HASH_CODE(vaddr);
 		vbp->vaddr = (m_addr_t) vaddr;
@@ -610,15 +605,10 @@ static m_addr_t ___dma_getp(m_pool_s *mp)
 		return (m_addr_t) vaddr;
 	}
 out_err:
-	if (baddr)
-		bus_dmamap_unload(mp->dmat, vbp->dmamap);
 	if (vaddr)
 		bus_dmamem_free(mp->dmat, vaddr, vbp->dmamap);
-	if (vbp) {
-		if (vbp->dmamap)
-			bus_dmamap_destroy(mp->dmat, vbp->dmamap);
+	if (vbp)
 		__sym_mfree(&mp0, vbp, sizeof(*vbp), "VTOB");
-	}
 	return 0;
 }
 
@@ -636,7 +626,6 @@ static void ___dma_freep(m_pool_s *mp, m_addr_t m)
 		*vbpp = (*vbpp)->next;
 		bus_dmamap_unload(mp->dmat, vbp->dmamap);
 		bus_dmamem_free(mp->dmat, (void *) vbp->vaddr, vbp->dmamap);
-		bus_dmamap_destroy(mp->dmat, vbp->dmamap);
 		__sym_mfree(&mp0, vbp, sizeof(*vbp), "VTOB");
 		--mp->nump;
 	}
@@ -1492,7 +1481,7 @@ struct sym_hcb {
 	u32	scr_ram_seg;
 
 	/*
-	 *  Chip and controller indentification.
+	 *  Chip and controller identification.
 	 */
 	device_t device;
 
@@ -1542,7 +1531,6 @@ struct sym_hcb {
 	struct resource	*io_res;
 	struct resource	*mmio_res;
 	struct resource	*ram_res;
-	int		ram_id;
 	void *intr;
 
 	/*
@@ -1566,8 +1554,6 @@ struct sym_hcb {
 	 *  BUS addresses of the chip
 	 */
 	vm_offset_t	mmio_ba;	/* MMIO BUS address		*/
-	int		mmio_ws;	/* MMIO Window size		*/
-
 	vm_offset_t	ram_ba;		/* RAM BUS address		*/
 	int		ram_ws;		/* RAM window size		*/
 
@@ -2011,7 +1997,6 @@ static void sym_fw_bind_script (hcb_p np, u32 *start, int len)
 	end = start + len/4;
 
 	while (cur < end) {
-
 		opcode = *cur;
 
 		/*
@@ -2021,12 +2006,12 @@ static void sym_fw_bind_script (hcb_p np, u32 *start, int len)
 		 *  command.
 		 */
 		if (opcode == 0) {
-			printf ("%s: ERROR0 IN SCRIPT at %d.\n",
-				sym_name(np), (int) (cur-start));
+			device_printf(np->device, "ERROR0 IN SCRIPT at %d.\n",
+			    (int)(cur-start));
 			MDELAY (10000);
 			++cur;
 			continue;
-		};
+		}
 
 		/*
 		 *  We use the bogus value 0xf00ff00f ;-)
@@ -2065,8 +2050,9 @@ static void sym_fw_bind_script (hcb_p np, u32 *start, int len)
 			tmp1 = cur[1];
 			tmp2 = cur[2];
 			if ((tmp1 ^ tmp2) & 3) {
-				printf ("%s: ERROR1 IN SCRIPT at %d.\n",
-					sym_name(np), (int) (cur-start));
+				device_printf(np->device,
+				    "ERROR1 IN SCRIPT at %d.\n",
+				    (int)(cur-start));
 				MDELAY (10000);
 			}
 			/*
@@ -2115,7 +2101,7 @@ static void sym_fw_bind_script (hcb_p np, u32 *start, int len)
 		default:
 			relocs = 0;
 			break;
-		};
+		}
 
 		/*
 		 *  Scriptify:) the opcode.
@@ -2171,7 +2157,7 @@ static void sym_fw_bind_script (hcb_p np, u32 *start, int len)
 
 			*cur++ = cpu_to_scr(new);
 		}
-	};
+	}
 }
 
 /*---------------------------------------------------------------------------*/
@@ -2257,10 +2243,11 @@ static void sym_update_dflags(hcb_p np, u_char *flags,
 			      struct ccb_trans_settings *cts);
 
 static const struct sym_pci_chip *sym_find_pci_chip (device_t dev);
-static int  sym_pci_probe (device_t dev);
-static int  sym_pci_attach (device_t dev);
 
-static void sym_pci_free (hcb_p np);
+static device_probe_t sym_pci_probe;
+static device_attach_t sym_pci_attach;
+static device_detach_t sym_pci_detach;
+
 static int  sym_cam_attach (hcb_p np);
 static void sym_cam_free (hcb_p np);
 
@@ -2332,8 +2319,8 @@ static void sym_enqueue_cam_ccb(ccb_p cp)
 	assert(!(ccb->ccb_h.status & CAM_SIM_QUEUED));
 	ccb->ccb_h.status = CAM_REQ_INPROG;
 
-	callout_reset(&cp->ch, ccb->ccb_h.timeout * hz / 1000, sym_callout,
-			(caddr_t) ccb);
+	callout_reset_sbt(&cp->ch, SBT_1MS * ccb->ccb_h.timeout, 0, sym_callout,
+	    (caddr_t)ccb, 0);
 	ccb->ccb_h.status |= CAM_SIM_QUEUED;
 	ccb->ccb_h.sym_hcb_ptr = np;
 
@@ -2435,8 +2422,8 @@ static void sym_print_targets_flag(hcb_p np, int mask, char *msg)
 			continue;
 		if (np->target[i].usrflags & mask) {
 			if (!cnt++)
-				printf("%s: %s disabled for targets",
-					sym_name(np), msg);
+				device_printf(np->device,
+				    "%s disabled for targets", msg);
 			printf(" %d", i);
 		}
 	}
@@ -2527,11 +2514,11 @@ static int sym_prepare_setting(hcb_p np, struct sym_nvram *nvram)
 	 * Minimum synchronous period factor supported by the chip.
 	 * Btw, 'period' is in tenths of nanoseconds.
 	 */
-	period = (4 * div_10M[0] + np->clock_khz - 1) / np->clock_khz;
+	period = howmany(4 * div_10M[0], np->clock_khz);
 	if	(period <= 250)		np->minsync = 10;
 	else if	(period <= 303)		np->minsync = 11;
 	else if	(period <= 500)		np->minsync = 12;
-	else				np->minsync = (period + 40 - 1) / 40;
+	else				np->minsync = howmany(period, 40);
 
 	/*
 	 * Check against chip SCSI standard support (SCSI-2,ULTRA,ULTRA2).
@@ -2649,9 +2636,6 @@ static int sym_prepare_setting(hcb_p np, struct sym_nvram *nvram)
 	 */
 	np->myaddr = 255;
 	sym_nvram_setup_host (np, nvram);
-#ifdef __sparc64__
-	np->myaddr = OF_getscsinitid(np->device);
-#endif
 
 	/*
 	 *  Get SCSI addr of host adapter (set by bios?).
@@ -2762,41 +2746,42 @@ static int sym_prepare_setting(hcb_p np, struct sym_nvram *nvram)
 	 *  Let user know about the settings.
 	 */
 	i = nvram->type;
-	printf("%s: %s NVRAM, ID %d, Fast-%d, %s, %s\n", sym_name(np),
-		i  == SYM_SYMBIOS_NVRAM ? "Symbios" :
-		(i == SYM_TEKRAM_NVRAM  ? "Tekram" : "No"),
-		np->myaddr,
-		(np->features & FE_ULTRA3) ? 80 :
-		(np->features & FE_ULTRA2) ? 40 :
-		(np->features & FE_ULTRA)  ? 20 : 10,
-		sym_scsi_bus_mode(np->scsi_mode),
-		(np->rv_scntl0 & 0xa)	? "parity checking" : "NO parity");
+	device_printf(np->device, "%s NVRAM, ID %d, Fast-%d, %s, %s\n",
+	    i  == SYM_SYMBIOS_NVRAM ? "Symbios" :
+	    (i == SYM_TEKRAM_NVRAM  ? "Tekram" : "No"),
+	    np->myaddr,
+	    (np->features & FE_ULTRA3)	? 80 :
+	    (np->features & FE_ULTRA2)	? 40 :
+	    (np->features & FE_ULTRA)	? 20 : 10,
+	    sym_scsi_bus_mode(np->scsi_mode),
+	    (np->rv_scntl0 & 0xa)	? "parity checking" : "NO parity");
 	/*
 	 *  Tell him more on demand.
 	 */
 	if (sym_verbose) {
-		printf("%s: %s IRQ line driver%s\n",
-			sym_name(np),
-			np->rv_dcntl & IRQM ? "totem pole" : "open drain",
-			np->ram_ba ? ", using on-chip SRAM" : "");
-		printf("%s: using %s firmware.\n", sym_name(np), np->fw_name);
+		device_printf(np->device, "%s IRQ line driver%s\n",
+		    np->rv_dcntl & IRQM ? "totem pole" : "open drain",
+		    np->ram_ba ? ", using on-chip SRAM" : "");
+		device_printf(np->device, "using %s firmware.\n", np->fw_name);
 		if (np->features & FE_NOPM)
-			printf("%s: handling phase mismatch from SCRIPTS.\n",
-			       sym_name(np));
+			device_printf(np->device,
+			    "handling phase mismatch from SCRIPTS.\n");
 	}
 	/*
 	 *  And still more.
 	 */
 	if (sym_verbose > 1) {
-		printf ("%s: initial SCNTL3/DMODE/DCNTL/CTEST3/4/5 = "
-			"(hex) %02x/%02x/%02x/%02x/%02x/%02x\n",
-			sym_name(np), np->sv_scntl3, np->sv_dmode, np->sv_dcntl,
-			np->sv_ctest3, np->sv_ctest4, np->sv_ctest5);
+		device_printf(np->device,
+		    "initial SCNTL3/DMODE/DCNTL/CTEST3/4/5 = "
+		    "(hex) %02x/%02x/%02x/%02x/%02x/%02x\n",
+		    np->sv_scntl3, np->sv_dmode, np->sv_dcntl, np->sv_ctest3,
+		    np->sv_ctest4, np->sv_ctest5);
 
-		printf ("%s: final   SCNTL3/DMODE/DCNTL/CTEST3/4/5 = "
-			"(hex) %02x/%02x/%02x/%02x/%02x/%02x\n",
-			sym_name(np), np->rv_scntl3, np->rv_dmode, np->rv_dcntl,
-			np->rv_ctest3, np->rv_ctest4, np->rv_ctest5);
+		device_printf(np->device,
+		    "final   SCNTL3/DMODE/DCNTL/CTEST3/4/5 = "
+		    "(hex) %02x/%02x/%02x/%02x/%02x/%02x\n",
+		    np->rv_scntl3, np->rv_dmode, np->rv_dcntl,
+		    np->rv_ctest3, np->rv_ctest4, np->rv_ctest5);
 	}
 	/*
 	 *  Let user be aware of targets that have some disable flags set.
@@ -2868,7 +2853,7 @@ static int sym_prepare_nego(hcb_p np, ccb_p cp, int nego, u_char *msgptr)
 		msgptr[msglen++] = tp->tinfo.goal.width;
 		msgptr[msglen++] = tp->tinfo.goal.options & PPR_OPT_DT;
 		break;
-	};
+	}
 
 	cp->nego_status = nego;
 
@@ -2878,8 +2863,8 @@ static int sym_prepare_nego(hcb_p np, ccb_p cp, int nego, u_char *msgptr)
 			sym_print_msg(cp, nego == NS_SYNC ? "sync msgout" :
 					  nego == NS_WIDE ? "wide msgout" :
 					  "ppr msgout", msgptr);
-		};
-	};
+		}
+	}
 
 	return msglen;
 }
@@ -2923,7 +2908,7 @@ static void sym_put_start_queue(hcb_p np, ccb_p cp)
 	np->squeueput = qidx;
 
 	if (DEBUG_FLAGS & DEBUG_QUEUE)
-		printf ("%s: queuepos=%d.\n", sym_name (np), np->squeueput);
+		device_printf(np->device, "queuepos=%d.\n", np->squeueput);
 
 	/*
 	 *  Script processor may be waiting for reselect.
@@ -2977,8 +2962,8 @@ static void sym_soft_reset (hcb_p np)
 		}
 	}
 	if (!i)
-		printf("%s: unable to abort current chip operation.\n",
-			sym_name(np));
+		device_printf(np->device,
+		    "unable to abort current chip operation.\n");
 	sym_chip_reset (np);
 }
 
@@ -3028,13 +3013,12 @@ static int sym_reset_scsi_bus(hcb_p np, int enab_int)
 		term &= 0x3ffff;
 
 	if (term != (2<<7)) {
-		printf("%s: suspicious SCSI data while resetting the BUS.\n",
-			sym_name(np));
-		printf("%s: %sdp0,d7-0,rst,req,ack,bsy,sel,atn,msg,c/d,i/o = "
-			"0x%lx, expecting 0x%lx\n",
-			sym_name(np),
-			(np->features & FE_WIDE) ? "dp1,d15-8," : "",
-			(u_long)term, (u_long)(2<<7));
+		device_printf(np->device,
+		    "suspicious SCSI data while resetting the BUS.\n");
+		device_printf(np->device,
+		    "%sdp0,d7-0,rst,req,ack,bsy,sel,atn,msg,c/d,i/o = "
+		    "0x%lx, expecting 0x%lx\n", (np->features & FE_WIDE) ?
+		    "dp1,d15-8," : "", (u_long)term, (u_long)(2 << 7));
 		if (SYM_SETUP_SCSI_BUS_CHECK == 1)
 			retv = 1;
 	}
@@ -3074,10 +3058,9 @@ static int sym_wakeup_done (hcb_p np)
 			MEMORY_BARRIER();
 			sym_complete_ok (np, cp);
 			++n;
-		}
-		else
-			printf ("%s: bad DSA (%x) in done queue.\n",
-				sym_name(np), (u_int) dsa);
+		} else
+			device_printf(np->device,
+			    "bad DSA (%x) in done queue.\n", (u_int)dsa);
 	}
 	np->dqueueget = i;
 
@@ -3278,7 +3261,7 @@ static void sym_init (hcb_p np, int reason)
 	 *  Reinitialize usrwide.
 	 *  Prepare sync negotiation according to actual SCSI bus mode.
 	 */
-	for (i=0;i<SYM_CONF_MAX_TARGET;i++) {
+	for (i = 0; i < SYM_CONF_MAX_TARGET; i++) {
 		tcb_p tp = &np->target[i];
 
 		tp->to_reset  = 0;
@@ -3298,8 +3281,8 @@ static void sym_init (hcb_p np, int reason)
 	 */
 	if (np->ram_ba) {
 		if (sym_verbose > 1)
-			printf ("%s: Downloading SCSI SCRIPTS.\n",
-				sym_name(np));
+			device_printf(np->device,
+			    "Downloading SCSI SCRIPTS.\n");
 		if (np->ram_ws == 8192) {
 			OUTRAM_OFF(4096, np->scriptb0, np->scriptb_sz);
 			OUTL (nc_mmws, np->scr_ram_seg);
@@ -3709,7 +3692,7 @@ static void sym_log_hard_error(hcb_p np, u_short sist, u_char dstat)
 	} else {
 		script_ofs	= dsp;
 		script_size	= 0;
-		script_base	= 0;
+		script_base	= NULL;
 		script_name	= "mem";
 	}
 
@@ -3722,12 +3705,12 @@ static void sym_log_hard_error(hcb_p np, u_short sist, u_char dstat)
 
 	if (((script_ofs & 3) == 0) &&
 	    (unsigned)script_ofs < script_size) {
-		printf ("%s: script cmd = %08x\n", sym_name(np),
-			scr_to_cpu((int) *(u32 *)(script_base + script_ofs)));
+		device_printf(np->device, "script cmd = %08x\n",
+		    scr_to_cpu((int) *(u32 *)(script_base + script_ofs)));
 	}
 
-        printf ("%s: regdump:", sym_name(np));
-        for (i=0; i<24;i++)
+	device_printf(np->device, "regdump:");
+        for (i = 0; i < 24; i++)
             printf (" %02x", (unsigned)INB_OFF(i));
         printf (".\n");
 
@@ -3739,8 +3722,8 @@ static void sym_log_hard_error(hcb_p np, u_short sist, u_char dstat)
 		pci_sts = pci_read_config(np->device, PCIR_STATUS, 2);
 		if (pci_sts & 0xf900) {
 			pci_write_config(np->device, PCIR_STATUS, pci_sts, 2);
-			printf("%s: PCI STATUS = 0x%04x\n",
-				sym_name(np), pci_sts & 0xf900);
+			device_printf(np->device, "PCI STATUS = 0x%04x\n",
+			    pci_sts & 0xf900);
 		}
 	}
 }
@@ -3828,7 +3811,7 @@ static void sym_intr1 (hcb_p np)
 		istat = INB (nc_istat);		/* DUMMY READ */
 		if (DEBUG_FLAGS & DEBUG_TINY) printf ("F ");
 		(void)sym_wakeup_done (np);
-	};
+	}
 
 	if (!(istat & (SIP|DIP)))
 		return;
@@ -3893,7 +3876,7 @@ static void sym_intr1 (hcb_p np)
 		else if (dstat & SSI)	OUTONB_STD ();
 		else			goto unknown_int;
 		return;
-	};
+	}
 
 	/*
 	 *  Now, interrupts that donnot happen in normal
@@ -3911,7 +3894,7 @@ static void sym_intr1 (hcb_p np)
 		printf("SCSI BUS reset detected.\n");
 		sym_init (np, 1);
 		return;
-	};
+	}
 
 	OUTB (nc_ctest3, np->rv_ctest3 | CLF);	/* clear dma fifo  */
 	OUTB (nc_stest3, TE|CSF);		/* clear scsi fifo */
@@ -3923,7 +3906,7 @@ static void sym_intr1 (hcb_p np)
 		else if (sist & UDC)	sym_int_udc (np);
 		else			goto unknown_int;
 		return;
-	};
+	}
 
 	/*
 	 *  Now, interrupts we are not able to recover cleanly.
@@ -3938,16 +3921,16 @@ static void sym_intr1 (hcb_p np)
 		(dstat & (MDPE|BF|ABRT|IID))) {
 		sym_start_reset(np);
 		return;
-	};
+	}
 
 unknown_int:
 	/*
 	 *  We just miss the cause of the interrupt. :(
 	 *  Print a message. The timeout will do the real work.
 	 */
-	printf(	"%s: unknown interrupt(s) ignored, "
-		"ISTAT=0x%x DSTAT=0x%x SIST=0x%x\n",
-		sym_name(np), istat, dstat, sist);
+	device_printf(np->device,
+	    "unknown interrupt(s) ignored, ISTAT=0x%x DSTAT=0x%x SIST=0x%x\n",
+	    istat, dstat, sist);
 }
 
 static void sym_intr(void *arg)
@@ -4002,7 +3985,7 @@ static void sym_recover_scsi_int (hcb_p np, u_char hsts)
 
 	/*
 	 *  If we haven't been interrupted inside the SCRIPTS
-	 *  critical pathes, we can safely restart the SCRIPTS
+	 *  critical paths, we can safely restart the SCRIPTS
 	 *  and trust the DSA value if it matches a CCB.
 	 */
 	if ((!(dsp > SCRIPTA_BA (np, getjob_begin) &&
@@ -4062,7 +4045,7 @@ static void sym_int_sto (hcb_p np)
  */
 static void sym_int_udc (hcb_p np)
 {
-	printf ("%s: unexpected disconnect\n", sym_name(np));
+	device_printf(np->device, "unexpected disconnect\n");
 	sym_recover_scsi_int(np, HS_UNEXPECTED);
 }
 
@@ -4129,8 +4112,9 @@ static void sym_int_par (hcb_p np, u_short sist)
 	int phase	= cmd & 7;
 	ccb_p	cp	= sym_ccb_from_dsa(np, dsa);
 
-	printf("%s: SCSI parity error detected: SCR1=%d DBC=%x SBCL=%x\n",
-		sym_name(np), hsts, dbc, sbcl);
+	device_printf(np->device,
+	    "SCSI parity error detected: SCR1=%d DBC=%x SBCL=%x\n", hsts, dbc,
+	    sbcl);
 
 	/*
 	 *  Check that the chip is connected to the SCSI BUS.
@@ -4275,7 +4259,7 @@ static void sym_int_ma (hcb_p np)
 			if (ss2 & OLF1) rest++;
 			if (!(np->features & FE_C10))
 				if (ss2 & ORF1) rest++;
-		};
+		}
 
 		/*
 		 *  Clear fifos.
@@ -4295,7 +4279,7 @@ static void sym_int_ma (hcb_p np)
 	 *  try to find the interrupted script command,
 	 *  and the address at which to continue.
 	 */
-	vdsp	= 0;
+	vdsp	= NULL;
 	nxtdsp	= 0;
 	if	(dsp >  np->scripta_ba &&
 		 dsp <= np->scripta_ba + np->scripta_sz) {
@@ -4314,17 +4298,17 @@ static void sym_int_ma (hcb_p np)
 	if (DEBUG_FLAGS & DEBUG_PHASE) {
 		printf ("\nCP=%p DSP=%x NXT=%x VDSP=%p CMD=%x ",
 			cp, (unsigned)dsp, (unsigned)nxtdsp, vdsp, cmd);
-	};
+	}
 
 	if (!vdsp) {
-		printf ("%s: interrupted SCRIPT address not found.\n",
-			sym_name (np));
+		device_printf(np->device,
+		    "interrupted SCRIPT address not found.\n");
 		goto reset_all;
 	}
 
 	if (!cp) {
-		printf ("%s: SCSI phase error fixup: CCB already dequeued.\n",
-			sym_name (np));
+		device_printf(np->device,
+		    "SCSI phase error fixup: CCB already dequeued.\n");
 		goto reset_all;
 	}
 
@@ -4340,7 +4324,7 @@ static void sym_int_ma (hcb_p np)
 	} else {
 		tblp = (u32 *) 0;
 		olen = scr_to_cpu(vdsp[0]) & 0xffffff;
-	};
+	}
 
 	if (DEBUG_FLAGS & DEBUG_PHASE) {
 		printf ("OCMD=%x\nTBLP=%p OLEN=%x OADR=%x\n",
@@ -4348,7 +4332,7 @@ static void sym_int_ma (hcb_p np)
 			tblp,
 			(unsigned) olen,
 			(unsigned) oadr);
-	};
+	}
 
 	/*
 	 *  check cmd against assumed interrupted script command.
@@ -4361,7 +4345,7 @@ static void sym_int_ma (hcb_p np)
 			(unsigned)cmd, (unsigned)scr_to_cpu(vdsp[0]) >> 24);
 
 		goto reset_all;
-	};
+	}
 
 	/*
 	 *  if old phase not dataphase, leave here.
@@ -4372,7 +4356,7 @@ static void sym_int_ma (hcb_p np)
 			cmd&7, INB(nc_sbcl)&7, (unsigned)olen,
 			(unsigned)oadr, (unsigned)rest);
 		goto unexpected_phase;
-	};
+	}
 
 	/*
 	 *  Choose the correct PM save area.
@@ -4688,6 +4672,7 @@ static void sym_sir_bad_scsi_status(hcb_p np, ccb_p cp)
 			PRINT_ADDR(cp);
 			printf (s_status == S_BUSY ? "BUSY" : "QUEUE FULL\n");
 		}
+		/* FALLTHROUGH */
 	default:	/* S_INT, S_INT_COND_MET, S_CONFLICT */
 		sym_complete_error (np, cp);
 		break;
@@ -5186,7 +5171,7 @@ static void sym_sir_task_recovery(hcb_p np, int num)
 
 		/*
 		 *  Otherwise, check for the LUN and TASK(s)
-		 *  concerned by the cancelation.
+		 *  concerned by the cancellation.
 		 *  If it is not ABORT_TAG then it is CLEAR_QUEUE
 		 *  or an ABORT message :-)
 		 */
@@ -5471,7 +5456,7 @@ out_reject:
  */
 static int sym_compute_residual(hcb_p np, ccb_p cp)
 {
-	int dp_sg, dp_sgmin, resid = 0;
+	int dp_sg, resid = 0;
 	int dp_ofs = 0;
 
 	/*
@@ -5518,7 +5503,6 @@ static int sym_compute_residual(hcb_p np, ccb_p cp)
 	 *  We are now full comfortable in the computation
 	 *  of the data residual (2's complement).
 	 */
-	dp_sgmin = SYM_CONF_MAX_SG - cp->segments;
 	resid = -cp->ext_ofs;
 	for (dp_sg = cp->ext_sg; dp_sg < SYM_CONF_MAX_SG; ++dp_sg) {
 		u_int tmp = scr_to_cpu(cp->phys.data[dp_sg].size);
@@ -5539,15 +5523,15 @@ static int sym_show_msg (u_char * msg)
 	u_char i;
 	printf ("%x",*msg);
 	if (*msg==M_EXTENDED) {
-		for (i=1;i<8;i++) {
-			if (i-1>msg[1]) break;
+		for (i = 1; i < 8; i++) {
+			if (i - 1 > msg[1]) break;
 			printf ("-%x",msg[i]);
-		};
+		}
 		return (i+1);
 	} else if ((*msg & 0xf0) == 0x20) {
 		printf ("-%x",msg[1]);
 		return (2);
-	};
+	}
 	return (1);
 }
 
@@ -5608,7 +5592,7 @@ static void sym_sync_nego(hcb_p np, tcb_p tp, ccb_p cp)
 	 */
 	if (DEBUG_FLAGS & DEBUG_NEGO) {
 		sym_print_msg(cp, "sync msgin", np->msgin);
-	};
+	}
 
 	/*
 	 * request or answer ?
@@ -5709,7 +5693,7 @@ static void sym_ppr_nego(hcb_p np, tcb_p tp, ccb_p cp)
 	 */
 	if (DEBUG_FLAGS & DEBUG_NEGO) {
 		sym_print_msg(cp, "ppr msgin", np->msgin);
-	};
+	}
 
 	/*
 	 *  get requested values.
@@ -5848,7 +5832,7 @@ static void sym_wide_nego(hcb_p np, tcb_p tp, ccb_p cp)
 	 */
 	if (DEBUG_FLAGS & DEBUG_NEGO) {
 		sym_print_msg(cp, "wide msgin", np->msgin);
-	};
+	}
 
 	/*
 	 * Is it a request from the device?
@@ -5913,7 +5897,7 @@ static void sym_wide_nego(hcb_p np, tcb_p tp, ccb_p cp)
 
 		OUTL_DSP (SCRIPTA_BA (np, clrack));
 		return;
-	};
+	}
 
 	/*
 	 *  It was a request, set value and
@@ -5973,7 +5957,7 @@ static void sym_nego_default(hcb_p np, tcb_p tp, ccb_p cp)
 	case NS_WIDE:
 		sym_setwide (np, cp, 0);
 		break;
-	};
+	}
 	np->msgin [0] = M_NOOP;
 	np->msgout[0] = M_NOOP;
 	cp->nego_status = 0;
@@ -6011,6 +5995,8 @@ static void sym_int_sir (hcb_p np)
 	 *  or has been auto-sensed.
 	 */
 	case SIR_COMPLETE_ERROR:
+		if (!cp)
+			goto out;
 		sym_complete_error(np, cp);
 		return;
 	/*
@@ -6135,7 +6121,7 @@ static void sym_int_sir (hcb_p np)
 		}
 		goto out;
 	/*
-	 *  The device wants us to tranfer more data than
+	 *  The device wants us to transfer more data than
 	 *  expected or in the wrong direction.
 	 *  The number of extra bytes is in scratcha.
 	 *  It is a data overrun condition.
@@ -6236,9 +6222,11 @@ static void sym_int_sir (hcb_p np)
 	 *  Target does not want answer message.
 	 */
 	case SIR_NEGO_PROTO:
+		if (!cp)
+			goto out;
 		sym_nego_default(np, tp, cp);
 		goto out;
-	};
+	}
 
 out:
 	OUTONB_STD ();
@@ -6297,13 +6285,12 @@ static	ccb_p sym_get_ccb (hcb_p np, u_char tn, u_char ln, u_char tag_order)
 			goto out_free;
 	} else {
 		/*
-		 *  If we have been asked for a tagged command.
+		 *  If we have been asked for a tagged command, refuse
+		 *  to overlap with an existing untagged one.
 		 */
 		if (tag_order) {
-			/*
-			 *  Debugging purpose.
-			 */
-			assert(lp->busy_itl == 0);
+			if (lp->busy_itl != 0)
+				goto out_free;
 			/*
 			 *  Allocate resources for tags if not yet.
 			 */
@@ -6336,22 +6323,17 @@ static	ccb_p sym_get_ccb (hcb_p np, u_char tn, u_char ln, u_char tag_order)
 		 *  one, refuse to overlap this untagged one.
 		 */
 		else {
-			/*
-			 *  Debugging purpose.
-			 */
-			assert(lp->busy_itl == 0 && lp->busy_itlq == 0);
+			if (lp->busy_itlq != 0 || lp->busy_itl != 0)
+				goto out_free;
 			/*
 			 *  Count this nexus for this LUN.
 			 *  Set up the CCB bus address for reselection.
 			 *  Toggle reselect path to untagged.
 			 */
-			if (++lp->busy_itl == 1) {
-				lp->head.itl_task_sa = cpu_to_scr(cp->ccb_ba);
-				lp->head.resel_sa =
-				      cpu_to_scr(SCRIPTA_BA (np, resel_no_tag));
-			}
-			else
-				goto out_free;
+			lp->busy_itl = 1;
+			lp->head.itl_task_sa = cpu_to_scr(cp->ccb_ba);
+			lp->head.resel_sa =
+			      cpu_to_scr(SCRIPTA_BA (np, resel_no_tag));
 		}
 	}
 	/*
@@ -6397,7 +6379,7 @@ static void sym_free_ccb(hcb_p np, ccb_p cp)
 	 */
 	if (lp) {
 		/*
-		 *  If tagged, release the tag, set the relect path
+		 *  If tagged, release the tag, set the reselect path.
 		 */
 		if (cp->tag != NO_TAG) {
 			/*
@@ -6418,7 +6400,7 @@ static void sym_free_ccb(hcb_p np, ccb_p cp)
 			 *  and uncount this CCB.
 			 */
 			lp->head.itl_task_sa = cpu_to_scr(np->bad_itl_ba);
-			--lp->busy_itl;
+			lp->busy_itl = 0;
 		}
 		/*
 		 *  If no JOB active, make the LUN reselect path invalid.
@@ -6672,7 +6654,7 @@ static void sym_alloc_lcb_tags (hcb_p np, u_char tn, u_char ln)
 	lp->cb_tags = sym_calloc(SYM_CONF_MAX_TASK, "CB_TAGS");
 	if (!lp->cb_tags) {
 		sym_mfree_dma(lp->itlq_tbl, SYM_CONF_MAX_TASK*4, "ITLQ_TBL");
-		lp->itlq_tbl = 0;
+		lp->itlq_tbl = NULL;
 		return;
 	}
 
@@ -6720,7 +6702,7 @@ static int sym_regtest (hcb_p np)
 		printf ("CACHE TEST FAILED: reg dstat-sstat2 readback %x.\n",
 			(unsigned) data);
 		return (0x10);
-	};
+	}
 	return (0);
 }
 #endif
@@ -6758,28 +6740,28 @@ restart_test:
 	/*
 	 *  Wait 'til done (with timeout)
 	 */
-	for (i=0; i<SYM_SNOOP_TIMEOUT; i++)
+	for (i = 0; i < SYM_SNOOP_TIMEOUT; i++)
 		if (INB(nc_istat) & (INTF|SIP|DIP))
 			break;
-	if (i>=SYM_SNOOP_TIMEOUT) {
+	if (i >= SYM_SNOOP_TIMEOUT) {
 		printf ("CACHE TEST FAILED: timeout.\n");
 		return (0x20);
-	};
+	}
 	/*
 	 *  Check for fatal DMA errors.
 	 */
 	dstat = INB (nc_dstat);
 #if 1	/* Band aiding for broken hardwares that fail PCI parity */
 	if ((dstat & MDPE) && (np->rv_ctest4 & MPEE)) {
-		printf ("%s: PCI DATA PARITY ERROR DETECTED - "
-			"DISABLING MASTER DATA PARITY CHECKING.\n",
-			sym_name(np));
+		device_printf(np->device, "PCI DATA PARITY ERROR DETECTED - "
+		    "DISABLING MASTER DATA PARITY CHECKING.\n");
 		np->rv_ctest4 &= ~MPEE;
 		goto restart_test;
 	}
 #endif
 	if (dstat & (MDPE|BF|IID)) {
-		printf ("CACHE TEST FAILED: DMA error (dstat=0x%02x).", dstat);
+		device_printf(np->device,
+		    "CACHE TEST FAILED: DMA error (dstat=0x%02x).\n", dstat);
 		return (0x80);
 	}
 	/*
@@ -6797,30 +6779,34 @@ restart_test:
 	 *  Check termination position.
 	 */
 	if (pc != SCRIPTB0_BA (np, snoopend)+8) {
-		printf ("CACHE TEST FAILED: script execution failed.\n");
-		printf ("start=%08lx, pc=%08lx, end=%08lx\n",
-			(u_long) SCRIPTB0_BA (np, snooptest), (u_long) pc,
-			(u_long) SCRIPTB0_BA (np, snoopend) +8);
+		device_printf(np->device,
+		    "CACHE TEST FAILED: script execution failed.\n");
+		device_printf(np->device, "start=%08lx, pc=%08lx, end=%08lx\n",
+		    (u_long)SCRIPTB0_BA(np, snooptest), (u_long)pc,
+		    (u_long)SCRIPTB0_BA(np, snoopend) + 8);
 		return (0x40);
-	};
+	}
 	/*
 	 *  Show results.
 	 */
 	if (host_wr != sym_rd) {
-		printf ("CACHE TEST FAILED: host wrote %d, chip read %d.\n",
-			(int) host_wr, (int) sym_rd);
+		device_printf(np->device,
+		    "CACHE TEST FAILED: host wrote %d, chip read %d.\n",
+		    (int)host_wr, (int)sym_rd);
 		err |= 1;
-	};
+	}
 	if (host_rd != sym_wr) {
-		printf ("CACHE TEST FAILED: chip wrote %d, host read %d.\n",
-			(int) sym_wr, (int) host_rd);
+		device_printf(np->device,
+		    "CACHE TEST FAILED: chip wrote %d, host read %d.\n",
+		    (int)sym_wr, (int)host_rd);
 		err |= 2;
-	};
+	}
 	if (sym_bk != sym_wr) {
-		printf ("CACHE TEST FAILED: chip wrote %d, read back %d.\n",
-			(int) sym_wr, (int) sym_bk);
+		device_printf(np->device,
+		    "CACHE TEST FAILED: chip wrote %d, read back %d.\n",
+		    (int)sym_wr, (int)sym_bk);
 		err |= 4;
-	};
+	}
 
 	return (err);
 }
@@ -6857,7 +6843,7 @@ static void sym_selectclock(hcb_p np, u_char scntl3)
 	}
 
 	if (sym_verbose >= 2)
-		printf ("%s: enabling clock multiplier\n", sym_name(np));
+		device_printf(np->device, "enabling clock multiplier\n");
 
 	OUTB(nc_stest1, DBLEN);	   /* Enable clock multiplier		  */
 	/*
@@ -6869,8 +6855,8 @@ static void sym_selectclock(hcb_p np, u_char scntl3)
 		while (!(INB(nc_stest4) & LCKFRQ) && --i > 0)
 			UDELAY (20);
 		if (!i)
-			printf("%s: the chip cannot lock the frequency\n",
-				sym_name(np));
+			device_printf(np->device,
+			    "the chip cannot lock the frequency\n");
 	} else
 		UDELAY (20);
 	OUTB(nc_stest3, HSC);		/* Halt the scsi clock		*/
@@ -6925,8 +6911,8 @@ static unsigned getfreq (hcb_p np, int gen)
 	f = ms ? ((1 << gen) * 4340) / ms : 0;
 
 	if (sym_verbose >= 2)
-		printf ("%s: Delay (GEN=%d): %u msec, %u KHz\n",
-			sym_name(np), gen, ms, f);
+		device_printf(np->device, "Delay (GEN=%d): %u msec, %u KHz\n",
+		    gen, ms, f);
 
 	return f;
 }
@@ -6968,7 +6954,7 @@ static void sym_getclock (hcb_p np, int mult)
 	 */
 	if (mult > 1 && (stest1 & (DBLEN+DBLSEL)) == DBLEN+DBLSEL) {
 		if (sym_verbose >= 2)
-			printf ("%s: clock multiplier found\n", sym_name(np));
+			device_printf(np->device, "clock multiplier found\n");
 		np->multiplier = mult;
 	}
 
@@ -6982,7 +6968,7 @@ static void sym_getclock (hcb_p np, int mult)
 		f1 = sym_getfreq (np);
 
 		if (sym_verbose)
-			printf ("%s: chip clock is %uKHz\n", sym_name(np), f1);
+			device_printf(np->device, "chip clock is %uKHz\n", f1);
 
 		if	(f1 <	45000)		f1 =  40000;
 		else if (f1 <	55000)		f1 =  50000;
@@ -6990,8 +6976,8 @@ static void sym_getclock (hcb_p np, int mult)
 
 		if (f1 < 80000 && mult > 1) {
 			if (sym_verbose >= 2)
-				printf ("%s: clock multiplier assumed\n",
-					sym_name(np));
+				device_printf(np->device,
+				    "clock multiplier assumed\n");
 			np->multiplier	= mult;
 		}
 	} else {
@@ -7160,7 +7146,7 @@ static void sym_complete_error (hcb_p np, ccb_p cp)
 				    sense_returned;
 			else
 				csio->sense_resid = 0;
-			bcopy(cp->sns_bbuf, &csio->sense_data,
+			memcpy(&csio->sense_data, cp->sns_bbuf,
 			    MIN(csio->sense_len, sense_returned));
 #if 0
 			/*
@@ -7645,7 +7631,7 @@ static int sym_setup_cdb(hcb_p np, struct ccb_scsiio *csio, ccb_p cp)
 		/* CDB is a pointer */
 		if (!(ccb_h->flags & CAM_CDB_PHYS)) {
 			/* CDB pointer is virtual */
-			bcopy(csio->cdb_io.cdb_ptr, cp->cdb_buf, cmd_len);
+			memcpy(cp->cdb_buf, csio->cdb_io.cdb_ptr, cmd_len);
 			cmd_ba = CCB_BA (cp, cdb_buf[0]);
 		} else {
 			/* CDB pointer is physical */
@@ -7658,7 +7644,7 @@ static int sym_setup_cdb(hcb_p np, struct ccb_scsiio *csio, ccb_p cp)
 		}
 	} else {
 		/* CDB is in the CAM ccb (buffer) */
-		bcopy(csio->cdb_io.cdb_bytes, cp->cdb_buf, cmd_len);
+		memcpy(cp->cdb_buf, csio->cdb_io.cdb_bytes, cmd_len);
 		cmd_ba = CCB_BA (cp, cdb_buf[0]);
 	}
 
@@ -7872,9 +7858,9 @@ sym_fast_scatter_sg_physical(hcb_p np, ccb_p cp,
 		data->addr = cpu_to_scr(psegs2->ds_addr);
 		data->size = cpu_to_scr(psegs2->ds_len);
 		if (DEBUG_FLAGS & DEBUG_SCATTER) {
-			printf ("%s scatter: paddr=%lx len=%ld\n",
-				sym_name(np), (long) psegs2->ds_addr,
-				(long) psegs2->ds_len);
+			device_printf(np->device,
+			    "scatter: paddr=%lx len=%ld\n",
+			    (long)psegs2->ds_addr, (long)psegs2->ds_len);
 		}
 		if (psegs2 != psegs) {
 			--data;
@@ -7904,13 +7890,13 @@ sym_scatter_sg_physical(hcb_p np, ccb_p cp, bus_dma_segment_t *psegs, int nsegs)
 	pe = ps + psegs[t].ds_len;
 
 	while (s >= 0) {
-		pn = (pe - 1) & ~(SYM_CONF_DMA_BOUNDARY - 1);
+		pn = rounddown2(pe - 1, SYM_CONF_DMA_BOUNDARY);
 		if (pn <= ps)
 			pn = ps;
 		k = pe - pn;
 		if (DEBUG_FLAGS & DEBUG_SCATTER) {
-			printf ("%s scatter: paddr=%lx len=%ld\n",
-				sym_name(np), pn, k);
+			device_printf(np->device,
+			    "scatter: paddr=%lx len=%ld\n", pn, k);
 		}
 		cp->phys.data[s].addr = cpu_to_scr(pn);
 		cp->phys.data[s].size = cpu_to_scr(k);
@@ -8046,9 +8032,9 @@ static void sym_action2(struct cam_sim *sim, union ccb *ccb)
 		cpi->bus_id = cam_sim_bus(sim);
 		cpi->initiator_id = np->myaddr;
 		cpi->base_transfer_speed = 3300;
-		strncpy(cpi->sim_vid, "FreeBSD", SIM_IDLEN);
-		strncpy(cpi->hba_vid, "Symbios", HBA_IDLEN);
-		strncpy(cpi->dev_name, cam_sim_name(sim), DEV_IDLEN);
+		strlcpy(cpi->sim_vid, "FreeBSD", SIM_IDLEN);
+		strlcpy(cpi->hba_vid, "Symbios", HBA_IDLEN);
+		strlcpy(cpi->dev_name, cam_sim_name(sim), DEV_IDLEN);
 		cpi->unit_number = cam_sim_unit(sim);
 
 		cpi->protocol = PROTO_SCSI;
@@ -8089,11 +8075,6 @@ static void sym_action2(struct cam_sim *sim, union ccb *ccb)
 		sym_init (np, 1);
 		sym_xpt_done2(np, ccb, CAM_REQ_CMP);
 		break;
-	case XPT_ACCEPT_TARGET_IO:
-	case XPT_CONT_TARGET_IO:
-	case XPT_EN_LUN:
-	case XPT_NOTIFY_ACK:
-	case XPT_IMMED_NOTIFY:
 	case XPT_TERM_IO:
 	default:
 		sym_xpt_done2(np, ccb, CAM_REQ_INVALID);
@@ -8251,6 +8232,7 @@ sym_update_dflags(hcb_p np, u_char *flags, struct ccb_trans_settings *cts)
 static device_method_t sym_pci_methods[] = {
 	DEVMETHOD(device_probe,	 sym_pci_probe),
 	DEVMETHOD(device_attach, sym_pci_attach),
+	DEVMETHOD(device_detach, sym_pci_detach),
 	DEVMETHOD_END
 };
 
@@ -8260,9 +8242,7 @@ static driver_t sym_pci_driver = {
 	1	/* no softc */
 };
 
-static devclass_t sym_devclass;
-
-DRIVER_MODULE(sym, pci, sym_pci_driver, sym_devclass, NULL, NULL);
+DRIVER_MODULE(sym, pci, sym_pci_driver, NULL, NULL);
 MODULE_DEPEND(sym, cam, 1, 1, 1);
 MODULE_DEPEND(sym, pci, 1, 1, 1);
 
@@ -8389,8 +8369,7 @@ sym_pci_probe(device_t dev)
 	chip = sym_find_pci_chip(dev);
 	if (chip && sym_find_firmware(chip)) {
 		device_set_desc(dev, chip->name);
-		return (chip->lp_probe_bit & SYM_SETUP_LP_PROBE_MAP)?
-		  BUS_PROBE_LOW_PRIORITY : BUS_PROBE_DEFAULT;
+		return BUS_PROBE_DEFAULT;
 	}
 	return ENXIO;
 }
@@ -8543,16 +8522,15 @@ sym_pci_attach(device_t dev)
 	 *  Alloc/get/map/retrieve the corresponding resources.
 	 */
 	if (np->features & (FE_RAM|FE_RAM8K)) {
-		int regs_id = SYM_PCI_RAM;
+		i = SYM_PCI_RAM;
 		if (np->features & FE_64BIT)
-			regs_id = SYM_PCI_RAM64;
-		np->ram_res = bus_alloc_resource_any(dev, SYS_RES_MEMORY,
-						     &regs_id, RF_ACTIVE);
+			i = SYM_PCI_RAM64;
+		np->ram_res = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &i,
+		    RF_ACTIVE);
 		if (!np->ram_res) {
 			device_printf(dev,"failed to allocate RAM resources\n");
 			goto attach_failed;
 		}
-		np->ram_id  = regs_id;
 		np->ram_ba = rman_get_start(np->ram_res);
 	}
 
@@ -8653,8 +8631,8 @@ sym_pci_attach(device_t dev)
 	/*
 	 *  Copy scripts to controller instance.
 	 */
-	bcopy(fw->a_base, np->scripta0, np->scripta_sz);
-	bcopy(fw->b_base, np->scriptb0, np->scriptb_sz);
+	memcpy(np->scripta0, fw->a_base, np->scripta_sz);
+	memcpy(np->scriptb0, fw->b_base, np->scriptb_sz);
 
 	/*
 	 *  Setup variable parts in scripts and compute
@@ -8735,7 +8713,7 @@ sym_pci_attach(device_t dev)
 	if (sym_snooptest (np)) {
 		device_printf(dev, "CACHE INCORRECTLY CONFIGURED.\n");
 		goto attach_failed;
-	};
+	}
 
 	/*
 	 *  Now deal with CAM.
@@ -8757,20 +8735,24 @@ sym_pci_attach(device_t dev)
 	 */
 attach_failed:
 	if (np)
-		sym_pci_free(np);
+		sym_pci_detach(dev);
 	return ENXIO;
 }
 
 /*
- *  Free everything that have been allocated for this device.
+ *  Detach a device by freeing everything that has been allocated for it.
  */
-static void sym_pci_free(hcb_p np)
+static int
+sym_pci_detach(device_t dev)
 {
+	hcb_p np;
 	SYM_QUEHEAD *qp;
 	ccb_p cp;
 	tcb_p tp;
 	lcb_p lp;
 	int target, lun;
+
+	np = device_get_softc(dev);
 
 	/*
 	 *  First free CAM resources.
@@ -8783,16 +8765,15 @@ static void sym_pci_free(hcb_p np)
 	 */
 	if (np->ram_res)
 		bus_release_resource(np->device, SYS_RES_MEMORY,
-				     np->ram_id, np->ram_res);
+		    rman_get_rid(np->ram_res), np->ram_res);
 	if (np->mmio_res)
 		bus_release_resource(np->device, SYS_RES_MEMORY,
-				     SYM_PCI_MMIO, np->mmio_res);
+		    rman_get_rid(np->mmio_res), np->mmio_res);
 	if (np->io_res)
 		bus_release_resource(np->device, SYS_RES_IOPORT,
-				     SYM_PCI_IO, np->io_res);
+		    rman_get_rid(np->io_res), np->io_res);
 	if (np->irq_res)
-		bus_release_resource(np->device, SYS_RES_IRQ,
-				     0, np->irq_res);
+		bus_release_resource(np->device, SYS_RES_IRQ, 0, np->irq_res);
 
 	if (np->scriptb0)
 		sym_mfree_dma(np->scriptb0, np->scriptb_sz, "SCRIPTB0");
@@ -8846,6 +8827,8 @@ static void sym_pci_free(hcb_p np)
 		SYM_LOCK_DESTROY();
 	device_set_softc(np->device, NULL);
 	sym_mfree_dma(np, sizeof(*np), "HCB");
+
+	return (0);
 }
 
 /*
@@ -8919,11 +8902,6 @@ static int sym_cam_attach(hcb_p np)
 
 	return 1;
 fail:
-	if (sim)
-		cam_sim_free(sim, FALSE);
-	if (devq)
-		cam_simq_free(devq);
-
 	SYM_UNLOCK();
 
 	sym_cam_free(np);
@@ -8946,14 +8924,15 @@ static void sym_cam_free(hcb_p np)
 
 	SYM_LOCK();
 
+	if (np->path) {
+		xpt_async(AC_LOST_DEVICE, np->path, NULL);
+		xpt_free_path(np->path);
+		np->path = NULL;
+	}
 	if (np->sim) {
 		xpt_bus_deregister(cam_sim_path(np->sim));
 		cam_sim_free(np->sim, /*free_devq*/ TRUE);
 		np->sim = NULL;
-	}
-	if (np->path) {
-		xpt_free_path(np->path);
-		np->path = NULL;
 	}
 
 	SYM_UNLOCK();
@@ -9079,14 +9058,14 @@ static void sym_display_Symbios_nvram(hcb_p np, Symbios_nvram *nvram)
 	int i;
 
 	/* display Symbios nvram host data */
-	printf("%s: HOST ID=%d%s%s%s%s%s%s\n",
-		sym_name(np), nvram->host_id & 0x0f,
-		(nvram->flags  & SYMBIOS_SCAM_ENABLE)	? " SCAM"	:"",
-		(nvram->flags  & SYMBIOS_PARITY_ENABLE)	? " PARITY"	:"",
-		(nvram->flags  & SYMBIOS_VERBOSE_MSGS)	? " VERBOSE"	:"",
-		(nvram->flags  & SYMBIOS_CHS_MAPPING)	? " CHS_ALT"	:"",
-		(nvram->flags2 & SYMBIOS_AVOID_BUS_RESET)?" NO_RESET"	:"",
-		(nvram->flags1 & SYMBIOS_SCAN_HI_LO)	? " HI_LO"	:"");
+	device_printf(np->device, "HOST ID=%d%s%s%s%s%s%s\n",
+	   nvram->host_id & 0x0f,
+	   (nvram->flags  & SYMBIOS_SCAM_ENABLE)	? " SCAM"	: "",
+	   (nvram->flags  & SYMBIOS_PARITY_ENABLE)	? " PARITY"	: "",
+	   (nvram->flags  & SYMBIOS_VERBOSE_MSGS)	? " VERBOSE"	: "",
+	   (nvram->flags  & SYMBIOS_CHS_MAPPING)	? " CHS_ALT"	: "",
+	   (nvram->flags2 & SYMBIOS_AVOID_BUS_RESET)	? " NO_RESET"	: "",
+	   (nvram->flags1 & SYMBIOS_SCAN_HI_LO)		? " HI_LO"	: "");
 
 	/* display Symbios nvram drive data */
 	for (i = 0 ; i < 15 ; i++) {
@@ -9124,17 +9103,18 @@ static void sym_display_Tekram_nvram(hcb_p np, Tekram_nvram *nvram)
 	case 2: rem = " REMOVABLE=all";		break;
 	}
 
-	printf("%s: HOST ID=%d%s%s%s%s%s%s%s%s%s BOOT DELAY=%d tags=%d\n",
-		sym_name(np), nvram->host_id & 0x0f,
-		(nvram->flags1 & SYMBIOS_SCAM_ENABLE)	? " SCAM"	:"",
-		(nvram->flags & TEKRAM_MORE_THAN_2_DRIVES) ? " >2DRIVES"	:"",
-		(nvram->flags & TEKRAM_DRIVES_SUP_1GB)	? " >1GB"	:"",
-		(nvram->flags & TEKRAM_RESET_ON_POWER_ON) ? " RESET"	:"",
-		(nvram->flags & TEKRAM_ACTIVE_NEGATION)	? " ACT_NEG"	:"",
-		(nvram->flags & TEKRAM_IMMEDIATE_SEEK)	? " IMM_SEEK"	:"",
-		(nvram->flags & TEKRAM_SCAN_LUNS)	? " SCAN_LUNS"	:"",
-		(nvram->flags1 & TEKRAM_F2_F6_ENABLED)	? " F2_F6"	:"",
-		rem, boot_delay, tags);
+	device_printf(np->device,
+	    "HOST ID=%d%s%s%s%s%s%s%s%s%s BOOT DELAY=%d tags=%d\n",
+	    nvram->host_id & 0x0f,
+	    (nvram->flags1 & SYMBIOS_SCAM_ENABLE)	? " SCAM"	: "",
+	    (nvram->flags & TEKRAM_MORE_THAN_2_DRIVES)	? " >2DRIVES"	: "",
+	    (nvram->flags & TEKRAM_DRIVES_SUP_1GB)	? " >1GB"	: "",
+	    (nvram->flags & TEKRAM_RESET_ON_POWER_ON)	? " RESET"	: "",
+	    (nvram->flags & TEKRAM_ACTIVE_NEGATION)	? " ACT_NEG"	: "",
+	    (nvram->flags & TEKRAM_IMMEDIATE_SEEK)	? " IMM_SEEK"	: "",
+	    (nvram->flags & TEKRAM_SCAN_LUNS)		? " SCAN_LUNS"	: "",
+	    (nvram->flags1 & TEKRAM_F2_F6_ENABLED)	? " F2_F6"	: "",
+	    rem, boot_delay, tags);
 
 	/* display Tekram nvram drive data */
 	for (i = 0; i <= 15; i++) {
@@ -9227,7 +9207,6 @@ static void S24C16_set_bit(hcb_p np, u_char write_bit, u_char *gpreg,
 	case CLR_CLK:
 		*gpreg &= 0xfd;
 		break;
-
 	}
 	OUTB (nc_gpreg, *gpreg);
 	UDELAY (5);
@@ -9539,7 +9518,6 @@ static int T93C46_Read_Data(hcb_p np, u_short *data,int len,u_char *gpreg)
 	int	x;
 
 	for (x = 0; x < len; x++)  {
-
 		/* output read command and address */
 		T93C46_Send_Command(np, 0x180 | x, &read_bit, gpreg);
 		if (read_bit & 0x01)

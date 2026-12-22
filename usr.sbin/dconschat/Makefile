@@ -1,13 +1,10 @@
-# $FreeBSD$
-
 PROG=	dconschat
 MAN=	dconschat.8
 
-CFLAGS+= -I${.CURDIR}/../../sys
+CFLAGS+= -I${SRCTOP}/sys
 
-DPADD=  ${LIBKVM}
-LDADD=  -lkvm
+LIBADD=	kvm
 
-WARNS?=	1
+WARNS?=	2
 
 .include <bsd.prog.mk>

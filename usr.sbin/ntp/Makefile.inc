@@ -1,6 +1,4 @@
-# $FreeBSD$
-
-.include <bsd.own.mk>
+.include <src.opts.mk>
 
 DEFS_LOCAL= -DPARSE -DHAVE_CONFIG_H
 NTPDEFS=   -DSYS_FREEBSD
@@ -10,15 +8,12 @@ NTPDEFS=   -DSYS_FREEBSD
 #	-DMX4200 -DNMEA -DBOEDER
 CFLAGS+= ${NTPDEFS} ${DEFS_LOCAL} ${CLOCKDEFS}
 
-.if ${MK_OPENSSL} != "no" && !defined(RELEASE_CRUNCH)
-CFLAGS+= -DOPENSSL -DUSE_OPENSSL_CRYPTO_RAND -DAUTOKEY
+.if ${MK_OPENSSL} != "no"
+CFLAGS+= -DOPENSSL -DAUTOKEY -DUSE_OPENSSL_CRYPTO_RAND
 .endif
 
-LIBOPTS=	${.OBJDIR}/../libopts/libopts.a
-LIBPARSE=	${.OBJDIR}/../libparse/libparse.a
-LIBNTP=		${.OBJDIR}/../libntp/libntp.a
-LIBNTPEVENT=	${.OBJDIR}/../libntpevent/libntpevent.a
-
 WARNS?=	0
+
+.export ECHO
 
 .include "../Makefile.inc"

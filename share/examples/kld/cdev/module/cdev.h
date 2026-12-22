@@ -1,9 +1,11 @@
 /* 08 Nov 1998*/
-/*
+/*-
  * cdev.h - header for sample kld module implementing a character device
  *          driver.
  *
  * 08 Nov 1998  Rajesh Vaidheeswarran
+ *
+ * SPDX-License-Identifier: BSD-4-Clause
  *
  * Copyright (c) 1998 Rajesh Vaidheeswarran
  * All rights reserved.
@@ -65,8 +67,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- *
- * $FreeBSD$
  */
 
 #ifndef __CDEV_H_

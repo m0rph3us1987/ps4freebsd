@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2010 Nathan Whitehorn
  * All rights reserved.
  *
@@ -21,17 +23,17 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
  * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/sockio.h>
 #include <sys/endian.h>
+#include <sys/lock.h>
 #include <sys/mbuf.h>
 #include <sys/module.h>
 #include <sys/malloc.h>
+#include <sys/mutex.h>
 #include <sys/kernel.h>
 #include <sys/socket.h>
 
@@ -40,17 +42,15 @@
 
 #include <net/bpf.h>
 #include <net/if.h>
-#include <net/if_arp.h>
+#include <net/if_var.h>
 #include <net/ethernet.h>
-#include <net/if_dl.h>
 #include <net/if_media.h>
 #include <net/if_types.h>
-#include <net/if_vlan_var.h>
+#include <net/if_dl.h>
 
 #include <machine/pio.h>
 #include <machine/bus.h>
 #include <machine/platform.h>
-#include <machine/pmap.h>
 #include <machine/resource.h>
 #include <sys/bus.h>
 #include <sys/rman.h>
@@ -62,8 +62,8 @@
 static int	glc_probe(device_t);
 static int	glc_attach(device_t);
 static void	glc_init(void *xsc);
-static void	glc_start(struct ifnet *ifp);
-static int	glc_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data);
+static void	glc_start(if_t ifp);
+static int	glc_ioctl(if_t ifp, u_long cmd, caddr_t data);
 static void	glc_set_multicast(struct glc_softc *sc);
 static int	glc_add_rxbuf(struct glc_softc *sc, int idx);
 static int	glc_add_rxbuf_dma(struct glc_softc *sc, int idx);
@@ -72,8 +72,8 @@ static int	glc_encap(struct glc_softc *sc, struct mbuf **m_head,
 static int	glc_intr_filter(void *xsc);
 static void	glc_intr(void *xsc);
 static void	glc_tick(void *xsc);
-static void	glc_media_status(struct ifnet *ifp, struct ifmediareq *ifmr);
-static int	glc_media_change(struct ifnet *ifp);
+static void	glc_media_status(if_t ifp, struct ifmediareq *ifmr);
+static int	glc_media_change(if_t ifp);
 
 static MALLOC_DEFINE(M_GLC, "gelic", "PS3 GELIC ethernet");
 
@@ -81,7 +81,6 @@ static device_method_t glc_methods[] = {
 	/* Device interface */
 	DEVMETHOD(device_probe,		glc_probe),
 	DEVMETHOD(device_attach,	glc_attach),
-
 	{ 0, 0 }
 };
 
@@ -91,9 +90,7 @@ static driver_t glc_driver = {
 	sizeof(struct glc_softc)
 };
 
-static devclass_t glc_devclass;
-
-DRIVER_MODULE(glc, ps3bus, glc_driver, glc_devclass, 0, 0);
+DRIVER_MODULE(glc, ps3bus, glc_driver, 0, 0);
 
 static int 
 glc_probe(device_t dev) 
@@ -146,7 +143,7 @@ glc_attach(device_t dev)
 	lv1_net_stop_rx_dma(sc->sc_bus, sc->sc_dev, 0);
 
 	sc->sc_ifp = if_alloc(IFT_ETHER);
-	sc->sc_ifp->if_softc = sc;
+	if_setsoftc(sc->sc_ifp, sc);
 
 	/*
 	 * Get MAC address and VLAN id
@@ -254,14 +251,14 @@ glc_attach(device_t dev)
 	 */
 
 	if_initname(sc->sc_ifp, device_get_name(dev), device_get_unit(dev));
-	sc->sc_ifp->if_mtu = ETHERMTU;
-	sc->sc_ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
-	sc->sc_ifp->if_hwassist = CSUM_TCP | CSUM_UDP;
-	sc->sc_ifp->if_capabilities = IFCAP_HWCSUM | IFCAP_RXCSUM;
-	sc->sc_ifp->if_capenable = IFCAP_HWCSUM | IFCAP_RXCSUM;
-	sc->sc_ifp->if_start = glc_start;
-	sc->sc_ifp->if_ioctl = glc_ioctl;
-	sc->sc_ifp->if_init = glc_init;
+	if_setmtu(sc->sc_ifp, ETHERMTU);
+	if_setflags(sc->sc_ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
+	if_sethwassist(sc->sc_ifp, CSUM_TCP | CSUM_UDP);
+	if_setcapabilities(sc->sc_ifp, IFCAP_HWCSUM | IFCAP_RXCSUM);
+	if_setcapenable(sc->sc_ifp, IFCAP_HWCSUM | IFCAP_RXCSUM);
+	if_setstartfn(sc->sc_ifp, glc_start);
+	if_setioctlfn(sc->sc_ifp, glc_ioctl);
+	if_setinitfn(sc->sc_ifp, glc_init);
 
 	ifmedia_init(&sc->sc_media, IFM_IMASK, glc_media_change,
 	    glc_media_status);
@@ -273,12 +270,11 @@ glc_attach(device_t dev)
 	ifmedia_add(&sc->sc_media, IFM_ETHER | IFM_AUTO, 0, NULL);
 	ifmedia_set(&sc->sc_media, IFM_ETHER | IFM_AUTO);
 
-	IFQ_SET_MAXLEN(&sc->sc_ifp->if_snd, GLC_MAX_TX_PACKETS);
-	sc->sc_ifp->if_snd.ifq_drv_maxlen = GLC_MAX_TX_PACKETS;
-	IFQ_SET_READY(&sc->sc_ifp->if_snd);
+	if_setsendqlen(sc->sc_ifp, GLC_MAX_TX_PACKETS);
+	if_setsendqready(sc->sc_ifp);
 
 	ether_ifattach(sc->sc_ifp, sc->sc_enaddr);
-	sc->sc_ifp->if_hwassist = 0;
+	if_sethwassist(sc->sc_ifp, 0);
 
 	return (0);
 
@@ -340,9 +336,9 @@ glc_init_locked(struct glc_softc *sc)
 		device_printf(sc->sc_self,
 		    "lv1_net_start_rx_dma error: %d\n", error);
 
-	sc->sc_ifp->if_drv_flags |= IFF_DRV_RUNNING;
-	sc->sc_ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
-	sc->sc_ifpflags = sc->sc_ifp->if_flags;
+	if_setdrvflagbits(sc->sc_ifp, IFF_DRV_RUNNING, 0);
+	if_setdrvflagbits(sc->sc_ifp, 0, IFF_DRV_OACTIVE);
+	sc->sc_ifpflags = if_getflags(sc->sc_ifp);
 
 	sc->sc_wdog_timer = 0;
 	callout_reset(&sc->sc_tick_ch, hz, glc_tick, sc);
@@ -396,9 +392,9 @@ glc_tick(void *xsc)
 }
 
 static void
-glc_start_locked(struct ifnet *ifp)
+glc_start_locked(if_t ifp)
 {
-	struct glc_softc *sc = ifp->if_softc;
+	struct glc_softc *sc = if_getsoftc(ifp);
 	bus_addr_t first, pktdesc;
 	int kickstart = 0;
 	int error;
@@ -407,15 +403,15 @@ glc_start_locked(struct ifnet *ifp)
 	mtx_assert(&sc->sc_mtx, MA_OWNED);
 	first = 0;
 
-	if ((ifp->if_drv_flags & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) !=
+	if ((if_getdrvflags(ifp) & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) !=
 	    IFF_DRV_RUNNING)
 		return;
 
 	if (STAILQ_EMPTY(&sc->sc_txdirtyq))
 		kickstart = 1;
 
-	while (!IFQ_DRV_IS_EMPTY(&ifp->if_snd)) {
-		IFQ_DRV_DEQUEUE(&ifp->if_snd, mb_head);
+	while (!if_sendq_empty(ifp)) {
+		mb_head = if_dequeue(ifp);
 
 		if (mb_head == NULL)
 			break;
@@ -423,8 +419,8 @@ glc_start_locked(struct ifnet *ifp)
 		/* Check if the ring buffer is full */
 		if (sc->bsy_txdma_slots > 125) {
 			/* Put the packet back and stop */
-			ifp->if_drv_flags |= IFF_DRV_OACTIVE;
-			IFQ_DRV_PREPEND(&ifp->if_snd, mb_head);
+			if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
+			if_sendq_prepend(ifp, mb_head);
 			break;
 		}
 
@@ -434,7 +430,7 @@ glc_start_locked(struct ifnet *ifp)
 			mb_head = ether_vlanencap(mb_head, sc->sc_tx_vlan);
 
 		if (glc_encap(sc, &mb_head, &pktdesc)) {
-			ifp->if_drv_flags |= IFF_DRV_OACTIVE;
+			if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
 			break;
 		}
 
@@ -452,9 +448,9 @@ glc_start_locked(struct ifnet *ifp)
 }
 
 static void
-glc_start(struct ifnet *ifp)
+glc_start(if_t ifp)
 {
-	struct glc_softc *sc = ifp->if_softc;
+	struct glc_softc *sc = if_getsoftc(ifp);
 
 	mtx_lock(&sc->sc_mtx);
 	glc_start_locked(ifp);
@@ -462,26 +458,26 @@ glc_start(struct ifnet *ifp)
 }
 
 static int
-glc_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
+glc_ioctl(if_t ifp, u_long cmd, caddr_t data)
 {
-	struct glc_softc *sc = ifp->if_softc;
+	struct glc_softc *sc = if_getsoftc(ifp);
 	struct ifreq *ifr = (struct ifreq *)data;
 	int err = 0;
 
 	switch (cmd) {
 	case SIOCSIFFLAGS:
                 mtx_lock(&sc->sc_mtx);
-		if ((ifp->if_flags & IFF_UP) != 0) {
-			if ((ifp->if_drv_flags & IFF_DRV_RUNNING) != 0 &&
-			   ((ifp->if_flags ^ sc->sc_ifpflags) &
+		if ((if_getflags(ifp) & IFF_UP) != 0) {
+			if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0 &&
+			   ((if_getflags(ifp) ^ sc->sc_ifpflags) &
 			    (IFF_ALLMULTI | IFF_PROMISC)) != 0)
 				glc_set_multicast(sc);
 			else
 				glc_init_locked(sc);
 		}
-		else if ((ifp->if_drv_flags & IFF_DRV_RUNNING) != 0)
+		else if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) != 0)
 			glc_stop(sc);
-		sc->sc_ifpflags = ifp->if_flags;
+		sc->sc_ifpflags = if_getflags(ifp);
 		mtx_unlock(&sc->sc_mtx);
 		break;
 	case SIOCADDMULTI:
@@ -502,12 +498,31 @@ glc_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 	return (err);
 }
 
+static u_int
+glc_add_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
+{
+	struct glc_softc *sc = arg;
+	uint64_t addr;
+
+	/*
+	 * Filter can only hold 32 addresses, so fall back to
+	 * the IFF_ALLMULTI case if we have too many. +1 is for
+	 * broadcast.
+	 */
+	if (cnt + 1 == 32)
+		return (0);
+
+	addr = 0;
+	memcpy(&((uint8_t *)(&addr))[2], LLADDR(sdl), ETHER_ADDR_LEN);
+	lv1_net_add_multicast_address(sc->sc_bus, sc->sc_dev, addr, 0);
+
+	return (1);
+}
+
 static void
 glc_set_multicast(struct glc_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
-	struct ifmultiaddr *inm;
-	uint64_t addr;
+	if_t ifp = sc->sc_ifp;
 	int naddrs;
 
 	/* Clear multicast filter */
@@ -517,33 +532,13 @@ glc_set_multicast(struct glc_softc *sc)
 	lv1_net_add_multicast_address(sc->sc_bus, sc->sc_dev,
 	    0xffffffffffffL, 0);
 
-	if ((ifp->if_flags & IFF_ALLMULTI) != 0) {
+	if ((if_getflags(ifp) & IFF_ALLMULTI) != 0) {
 		lv1_net_add_multicast_address(sc->sc_bus, sc->sc_dev, 0, 1);
 	} else {
-		if_maddr_rlock(ifp);
-		naddrs = 1; /* Include broadcast */
-		TAILQ_FOREACH(inm, &ifp->if_multiaddrs, ifma_link) {
-			if (inm->ifma_addr->sa_family != AF_LINK)
-				continue;
-			addr = 0;
-			memcpy(&((uint8_t *)(&addr))[2],
-			    LLADDR((struct sockaddr_dl *)inm->ifma_addr),
-			    ETHER_ADDR_LEN);
-
-			lv1_net_add_multicast_address(sc->sc_bus, sc->sc_dev,
-			    addr, 0);
-
-			/*
-			 * Filter can only hold 32 addresses, so fall back to
-			 * the IFF_ALLMULTI case if we have too many.
-			 */
-			if (++naddrs >= 32) {
-				lv1_net_add_multicast_address(sc->sc_bus,
-				    sc->sc_dev, 0, 1);
-				break;
-			}
-		}
-		if_maddr_runlock(ifp);
+		naddrs = if_foreach_llmaddr(ifp, glc_add_maddr, sc);
+		if (naddrs + 1 == 32)
+			lv1_net_add_multicast_address(sc->sc_bus,
+			    sc->sc_dev, 0, 1);
 	}
 }
 
@@ -555,7 +550,7 @@ glc_add_rxbuf(struct glc_softc *sc, int idx)
 	bus_dma_segment_t segs[1];
 	int error, nsegs;
 			
-	m = m_getcl(M_DONTWAIT, MT_DATA, M_PKTHDR);
+	m = m_getcl(M_NOWAIT, MT_DATA, M_PKTHDR);
 	if (m == NULL)
 		return (ENOBUFS);
 	m->m_len = m->m_pkthdr.len = m->m_ext.ext_size;
@@ -589,7 +584,7 @@ static int
 glc_add_rxbuf_dma(struct glc_softc *sc, int idx)
 {
 	struct glc_rxsoft *rxs = &sc->sc_rxsoft[idx];
-	
+
 	bzero(&sc->sc_rxdmadesc[idx], sizeof(sc->sc_rxdmadesc[idx]));
 	sc->sc_rxdmadesc[idx].paddr = rxs->segment.ds_addr;
 	sc->sc_rxdmadesc[idx].len = rxs->segment.ds_len;
@@ -630,7 +625,7 @@ glc_encap(struct glc_softc *sc, struct mbuf **m_head, bus_addr_t *pktdesc)
 		nsegs++;
 
 	if (nsegs > nsegs_max) {
-		m = m_collapse(*m_head, M_DONTWAIT, nsegs_max);
+		m = m_collapse(*m_head, M_NOWAIT, nsegs_max);
 		if (m == NULL) {
 			m_freem(*m_head);
 			*m_head = NULL;
@@ -638,7 +633,7 @@ glc_encap(struct glc_softc *sc, struct mbuf **m_head, bus_addr_t *pktdesc)
 		}
 		*m_head = m;
 	}
-	
+
 	err = bus_dmamap_load_mbuf_sg(sc->sc_txdma_tag, txs->txs_dmamap,
 	    *m_head, segs, &nsegs, BUS_DMA_NOWAIT);
 	if (err != 0) {
@@ -713,7 +708,7 @@ glc_rxintr(struct glc_softc *sc)
 {
 	int i, restart_rxdma, error;
 	struct mbuf *m;
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	bus_dmamap_sync(sc->sc_dmadesc_tag, sc->sc_rxdmadesc_map,
 	    BUS_DMASYNC_POSTREAD);
@@ -730,7 +725,7 @@ glc_rxintr(struct glc_softc *sc)
 			restart_rxdma = 1;
 
 		if (sc->sc_rxdmadesc[i].rxerror & GELIC_RXERRORS) {
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 			goto requeue;
 		}
 
@@ -746,11 +741,11 @@ glc_rxintr(struct glc_softc *sc)
 		}
 
 		if (glc_add_rxbuf(sc, i)) {
-			ifp->if_ierrors++;
+			if_inc_counter(ifp, IFCOUNTER_IERRORS, 1);
 			goto requeue;
 		}
 
-		ifp->if_ipackets++;
+		if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
 		m->m_pkthdr.rcvif = ifp;
 		m->m_len = sc->sc_rxdmadesc[i].valid_size;
 		m->m_pkthdr.len = m->m_len;
@@ -762,7 +757,7 @@ glc_rxintr(struct glc_softc *sc)
 		m_adj(m, 2);
 
 		mtx_unlock(&sc->sc_mtx);
-		(*ifp->if_input)(ifp, m);
+		if_input(ifp, m);
 		mtx_lock(&sc->sc_mtx);
 
 	    requeue:
@@ -784,7 +779,7 @@ glc_rxintr(struct glc_softc *sc)
 static void
 glc_txintr(struct glc_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct glc_txsoft *txs;
 	int progress = 0, kickstart = 0, error;
 
@@ -809,7 +804,7 @@ glc_txintr(struct glc_softc *sc)
 		    != 0) {
 			lv1_net_stop_tx_dma(sc->sc_bus, sc->sc_dev, 0);
 			kickstart = 1;
-			ifp->if_oerrors++;
+			if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 		}
 
 		if (sc->sc_txdmadesc[txs->txs_lastdesc].cmd_stat &
@@ -817,7 +812,7 @@ glc_txintr(struct glc_softc *sc)
 			kickstart = 1;
 
 		STAILQ_INSERT_TAIL(&sc->sc_txfreeq, txs, txs_q);
-		ifp->if_opackets++;
+		if_inc_counter(ifp, IFCOUNTER_OPACKETS, 1);
 		progress = 1;
 	}
 
@@ -830,7 +825,8 @@ glc_txintr(struct glc_softc *sc)
 		/* Speculatively (or necessarily) start the TX queue again */
 		error = lv1_net_start_tx_dma(sc->sc_bus, sc->sc_dev,
 		    sc->sc_txdmadesc_phys +
-		    txs->txs_firstdesc*sizeof(struct glc_dmadesc), 0);
+		    ((txs == NULL) ? 0 : txs->txs_firstdesc)*
+		     sizeof(struct glc_dmadesc), 0);
 		if (error != 0)
 			device_printf(sc->sc_self,
 			    "lv1_net_start_tx_dma error: %d\n", error);
@@ -841,11 +837,11 @@ glc_txintr(struct glc_softc *sc)
 		 * We freed some descriptors, so reset IFF_DRV_OACTIVE
 		 * and restart.
 		 */
-		ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+		if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 		sc->sc_wdog_timer = STAILQ_EMPTY(&sc->sc_txdirtyq) ? 0 : 5;
 
-		if ((ifp->if_drv_flags & IFF_DRV_RUNNING) &&
-		    !IFQ_DRV_IS_EMPTY(&ifp->if_snd))
+		if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) &&
+		    !if_sendq_empty(ifp))
 			glc_start_locked(ifp);
 	}
 }
@@ -853,7 +849,7 @@ glc_txintr(struct glc_softc *sc)
 static int
 glc_intr_filter(void *xsc)
 {
-	struct glc_softc *sc = xsc; 
+	struct glc_softc *sc = xsc;
 
 	powerpc_sync();
 	atomic_set_64(&sc->sc_interrupt_status, *sc->sc_hwirq_status);
@@ -863,7 +859,7 @@ glc_intr_filter(void *xsc)
 static void
 glc_intr(void *xsc)
 {
-	struct glc_softc *sc = xsc; 
+	struct glc_softc *sc = xsc;
 	uint64_t status, linkstat, junk;
 
 	mtx_lock(&sc->sc_mtx);
@@ -887,17 +883,16 @@ glc_intr(void *xsc)
 
 		linkstat = (linkstat & GELIC_LINK_UP) ?
 		    LINK_STATE_UP : LINK_STATE_DOWN;
-		if (linkstat != sc->sc_ifp->if_link_state)
-			if_link_state_change(sc->sc_ifp, linkstat);
+		if_link_state_change(sc->sc_ifp, linkstat);
 	}
 
 	mtx_unlock(&sc->sc_mtx);
 }
 
 static void
-glc_media_status(struct ifnet *ifp, struct ifmediareq *ifmr)
+glc_media_status(if_t ifp, struct ifmediareq *ifmr)
 {
-	struct glc_softc *sc = ifp->if_softc; 
+	struct glc_softc *sc = if_getsoftc(ifp);
 	uint64_t status, junk;
 
 	ifmr->ifm_status = IFM_AVALID;
@@ -923,9 +918,9 @@ glc_media_status(struct ifnet *ifp, struct ifmediareq *ifmr)
 }
 
 static int
-glc_media_change(struct ifnet *ifp)
+glc_media_change(if_t ifp)
 {
-	struct glc_softc *sc = ifp->if_softc; 
+	struct glc_softc *sc = if_getsoftc(ifp);
 	uint64_t mode, junk;
 	int result;
 
@@ -957,4 +952,3 @@ glc_media_change(struct ifnet *ifp)
 
 	return (result ? EIO : 0);
 }
-

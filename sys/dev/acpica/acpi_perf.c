@@ -25,8 +25,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_acpi.h"
 #include <sys/param.h>
 #include <sys/kernel.h>
@@ -122,7 +120,8 @@ static device_method_t acpi_perf_methods[] = {
 	DEVMETHOD(cpufreq_drv_get,	acpi_px_get),
 	DEVMETHOD(cpufreq_drv_type,	acpi_px_type),
 	DEVMETHOD(cpufreq_drv_settings,	acpi_px_settings),
-	{0, 0}
+
+	DEVMETHOD_END
 };
 
 static driver_t acpi_perf_driver = {
@@ -131,8 +130,7 @@ static driver_t acpi_perf_driver = {
 	sizeof(struct acpi_perf_softc),
 };
 
-static devclass_t acpi_perf_devclass;
-DRIVER_MODULE(acpi_perf, cpu, acpi_perf_driver, acpi_perf_devclass, 0, 0);
+DRIVER_MODULE(acpi_perf, cpu, acpi_perf_driver, 0, 0);
 MODULE_DEPEND(acpi_perf, acpi, 1, 1, 1);
 
 static MALLOC_DEFINE(M_ACPIPERF, "acpi_perf", "ACPI Performance states");
@@ -144,7 +142,7 @@ acpi_perf_identify(driver_t *driver, device_t parent)
 	device_t dev;
 
 	/* Make sure we're not being doubly invoked. */
-	if (device_find_child(parent, "acpi_perf", -1) != NULL)
+	if (device_find_child(parent, "acpi_perf", DEVICE_UNIT_ANY) != NULL)
 		return;
 
 	/* Get the handle for the Processor object and check for perf states. */
@@ -160,7 +158,8 @@ acpi_perf_identify(driver_t *driver, device_t parent)
 	 * We probe this child now so that other devices that depend
 	 * on it (i.e., for info about supported states) will see it.
 	 */
-	if ((dev = BUS_ADD_CHILD(parent, 0, "acpi_perf", -1)) != NULL)
+	if ((dev = BUS_ADD_CHILD(parent, 0, "acpi_perf",
+	    device_get_unit(parent))) != NULL)
 		device_probe_and_attach(dev);
 	else
 		device_printf(parent, "add acpi_perf child failed\n");
@@ -266,8 +265,6 @@ acpi_perf_evaluate(device_t dev)
 
 	sc->px_states = malloc(sc->px_count * sizeof(struct acpi_px),
 	    M_ACPIPERF, M_WAITOK | M_ZERO);
-	if (sc->px_states == NULL)
-		goto out;
 
 	/*
 	 * Each state is a package of {CoreFreq, Power, TransitionLatency,

@@ -30,15 +30,13 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * @(#) $Header: /tcpdump/master/tcpdump/ipproto.h,v 1.6 2005-09-20 06:01:22 guy Exp $ (LBL)
- *
  * From:
  *	@(#)in.h	8.3 (Berkeley) 1/3/94
- * $FreeBSD$
- * FreeBSD: src/sys/netinet/in.h,v 1.38.2.3 1999/08/29 16:29:34 peter Exp
+ * $FreeBSD: src/sys/netinet/in.h,v 1.38.2.3 1999/08/29 16:29:34 peter Exp $
  */
 
 extern const struct tok ipproto_values[];
+extern const char *netdb_protoname (const uint8_t);
 
 #ifndef IPPROTO_IP
 #define	IPPROTO_IP		0		/* dummy for IP */
@@ -80,7 +78,7 @@ extern const struct tok ipproto_values[];
 #define IPPROTO_FRAGMENT	44		/* IPv6 fragmentation header */
 #endif
 #ifndef IPPROTO_RSVP
-#define IPPROTO_RSVP		46 		/* resource reservation */
+#define IPPROTO_RSVP		46		/* resource reservation */
 #endif
 #ifndef IPPROTO_GRE
 #define	IPPROTO_GRE		47		/* General Routing Encap. */
@@ -106,13 +104,12 @@ extern const struct tok ipproto_values[];
 #ifndef IPPROTO_MOBILITY_OLD
 /*
  * The current Protocol Numbers list says that the IP protocol number for
- * mobility headers is 135; it cites draft-ietf-mobileip-ipv6-24, but
- * that draft doesn't actually give a number.
+ * mobility headers is 135; it cites RFC 6275 (obsoletes RFC 3775).
  *
  * It appears that 62 used to be used, even though that's assigned to
  * a protocol called CFTP; however, the only reference for CFTP is a
  * Network Message from BBN back in 1982, so, for now, we support 62,
- * aas well as 135, as a protocol number for mobility headers.
+ * as well as 135, as a protocol number for mobility headers.
  */
 #define IPPROTO_MOBILITY_OLD	62
 #endif
@@ -132,10 +129,7 @@ extern const struct tok ipproto_values[];
 #define IPPROTO_IPCOMP		108
 #endif
 #ifndef IPPROTO_VRRP
-#define IPPROTO_VRRP		112
-#endif
-#ifndef IPPROTO_CARP
-#define IPPROTO_CARP		112
+#define IPPROTO_VRRP		112 /* See also CARP. */
 #endif
 #ifndef IPPROTO_PGM
 #define IPPROTO_PGM             113
@@ -145,4 +139,7 @@ extern const struct tok ipproto_values[];
 #endif
 #ifndef IPPROTO_MOBILITY
 #define IPPROTO_MOBILITY	135
+#endif
+#ifndef IPPROTO_ETHERNET
+#define IPPROTO_ETHERNET	143 /* TEMPORARY - registered 2020-01-31, expires 2021-01-31 */
 #endif

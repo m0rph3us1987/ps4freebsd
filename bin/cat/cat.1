@@ -13,7 +13,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -29,10 +29,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)cat.1	8.3 (Berkeley) 5/2/95
-.\" $FreeBSD$
-.\"
-.Dd January 29, 2013
+.Dd August 21, 2026
 .Dt CAT 1
 .Os
 .Sh NAME
@@ -40,7 +37,7 @@
 .Nd concatenate and print files
 .Sh SYNOPSIS
 .Nm
-.Op Fl belnstuv
+.Op Fl AbeElnstTuv
 .Op Ar
 .Sh DESCRIPTION
 The
@@ -71,12 +68,24 @@ domain binding capability available in
 .Pp
 The options are as follows:
 .Bl -tag -width indent
+.It Fl A
+Equivalent to specifying the
+.Fl v
+,
+.Fl E
+and
+.Fl T
+options.
 .It Fl b
 Number the non-blank output lines, starting at 1.
 .It Fl e
-Display non-printing characters (see the
+Equivalent to specifying the
+.Fl E
+and
 .Fl v
-option), and display a dollar sign
+options.
+.It Fl E
+Display a dollar sign
 .Pq Ql \&$
 at the end of each line.
 .It Fl l
@@ -94,11 +103,15 @@ Number the output lines, starting at 1.
 .It Fl s
 Squeeze multiple adjacent empty lines, causing the output to be
 single spaced.
-.It Fl t
-Display non-printing characters (see the
-.Fl v
-option), and display tab characters as
+.It Fl T
+Display tab characters as
 .Ql ^I .
+.It Fl t
+Equivalent to specifying the
+.Fl T
+and
+.Fl v
+options.
 .It Fl u
 Disable output buffering.
 .It Fl v
@@ -155,7 +168,7 @@ character, print the contents of
 read and output contents of the standard input again, then finally output
 the contents of
 .Pa file3 .
-Note that if the standard input referred to a file, the second dash
+Note that if the standard input refers to a file, the second dash
 on the command-line would have no effect, since the entire contents of the file
 would have already been read and printed by
 .Nm
@@ -186,7 +199,7 @@ utility is compliant with the
 specification.
 .Pp
 The flags
-.Op Fl belnstv
+.Op Fl AbeElnstTv
 are extensions to the specification.
 .Sh HISTORY
 A
@@ -195,8 +208,8 @@ utility appeared in
 .At v1 .
 .An Dennis Ritchie
 designed and wrote the first man page.
-It appears to have been
-.Xr cat 1 .
+It appears to have been for
+.Nm .
 .Sh BUGS
 Because of the shell language mechanism used to perform output
 redirection, the command

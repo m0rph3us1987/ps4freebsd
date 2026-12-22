@@ -1,6 +1,5 @@
-/* $FreeBSD$ */
 /*
- * Copyright (C) 1984-2015  Mark Nudelman
+ * Copyright (C) 1984-2026  Mark Nudelman
  *
  * You may distribute under the terms of either the GNU General Public
  * License or the Less License, as specified in the README file.
@@ -17,26 +16,35 @@
 #include "less.h"
 #include "position.h"
 
-public int screen_trashed;
-public int squished;
-public int no_back_scroll = 0;
-public int forw_prompt;
-public int same_pos_bell = 1;
+extern lbool less_is_more;
+
+public lbool squished;
+public lbool no_back_scroll = FALSE;
+public lbool forw_prompt;
+public lbool first_time = TRUE; /* We're printing the first screen of output */
+public int shell_lines = 1;
+/* soft_eof is set as end-of-file when a read attempt returns EOF. This can
+ * differ from actual EOF (ch_length()) if & filtering is in effect. */
+public POSITION soft_eof = NULL_POSITION;
 
 extern int sigs;
 extern int top_scroll;
 extern int quiet;
 extern int sc_width, sc_height;
-extern int less_is_more;
-extern int plusoption;
+extern int hshift;
+extern int auto_wrap;
+extern lbool plusoption;
 extern int forw_scroll;
 extern int back_scroll;
-extern int ignore_eoi;
-extern int clear_bg;
-extern int final_attr;
-extern int oldbot;
+extern lbool ignore_eoi;
+extern int header_lines;
+extern int header_cols;
+extern lbool full_screen;
+extern int stop_on_form_feed;
+extern int past_eof;
+extern POSITION header_start_pos;
+extern lbool getting_one_screen;
 #if HILITE_SEARCH
-extern int size_linebuf;
 extern int hilite_search;
 extern int status_col;
 #endif
@@ -47,11 +55,19 @@ extern char *tagoption;
 /*
  * Sound the bell to indicate user is trying to move past end of file.
  */
-	static void
-eof_bell()
+public void eof_bell(void)
 {
+#if HAVE_TIME
+	{
+		static time_type last_eof_bell = 0;
+		time_type now = get_time();
+		if (now == last_eof_bell) /* max once per second */
+			return;
+		last_eof_bell = now;
+	}
+#endif
 	if (quiet == NOT_QUIET)
-		bell();
+		lbell();
 	else
 		vbell();
 }
@@ -59,44 +75,42 @@ eof_bell()
 /*
  * Check to see if the end of file is currently displayed.
  */
-	public int
-eof_displayed()
+public lbool eof_displayed(lbool offset)
 {
 	POSITION pos;
 
 	if (ignore_eoi)
-		return (0);
+		return (FALSE);
 
 	if (ch_length() == NULL_POSITION)
 		/*
 		 * If the file length is not known,
 		 * we can't possibly be displaying EOF.
 		 */
-		return (0);
+		return (FALSE);
 
 	/*
 	 * If the bottom line is empty, we are at EOF.
 	 * If the bottom line ends at the file length,
 	 * we must be just at EOF.
 	 */
-	pos = position(BOTTOM_PLUS_ONE);
-	return (pos == NULL_POSITION || pos == ch_length());
+	pos = position(offset ? BOTTOM_OFFSET : BOTTOM_PLUS_ONE);
+	return (pos == NULL_POSITION || pos == ch_length() || pos == soft_eof);
 }
 
 /*
  * Check to see if the entire file is currently displayed.
  */
-	public int
-entire_file_displayed()
+public lbool entire_file_displayed(void)
 {
 	POSITION pos;
 
 	/* Make sure last line of file is displayed. */
-	if (!eof_displayed())
-		return (0);
+	if (!eof_displayed(TRUE))
+		return (FALSE);
 
 	/* Make sure first line of file is displayed. */
-	pos = position(0);
+	pos = position(TOP);
 	return (pos == NULL_POSITION || pos == 0);
 }
 
@@ -106,13 +120,93 @@ entire_file_displayed()
  * of the screen; this can happen when we display a short file
  * for the first time.
  */
-	public void
-squish_check()
+public void squish_check(void)
 {
 	if (!squished)
 		return;
-	squished = 0;
+	squished = FALSE;
 	repaint();
+}
+
+/*
+ * Read the first pfx columns of the next line.
+ * If skipeol==0 stop there, otherwise read and discard chars to end of line.
+ */
+static POSITION forw_line_pfx(POSITION pos, int pfx, int skipeol)
+{
+	int save_sc_width = sc_width;
+	int save_auto_wrap = auto_wrap;
+	int save_hshift = hshift;
+	/* Set fake sc_width to force only pfx chars to be read. */
+	sc_width = pfx + line_pfx_width();
+	auto_wrap = 0;
+	hshift = 0;
+	pos = forw_line_seg(pos, skipeol, FALSE, FALSE, FALSE, TRUE, NULL, NULL);
+	sc_width = save_sc_width;
+	auto_wrap = save_auto_wrap;
+	hshift = save_hshift;
+	return pos;
+}
+
+/*
+ * Set header text color.
+ * Underline last line of headers, but not at header_start_pos
+ * (where there is no gap between the last header line and the next line).
+ */
+static void set_attr_header(int ln)
+{
+	set_attr_line(AT_COLOR_HEADER);
+	if (ln+1 == header_lines && position(TOP) != header_start_pos)
+		set_attr_line(AT_UNDERLINE);
+}
+
+/*
+ * Display file headers, overlaying text already drawn
+ * at top and left of screen.
+ */
+public int overlay_header(void)
+{
+	int ln;
+	lbool moved = FALSE;
+
+	if (header_lines > 0)
+	{
+		/* Draw header_lines lines from start of file at top of screen. */
+		POSITION pos = header_start_pos;
+		home();
+		for (ln = 0; ln < header_lines; ++ln)
+		{
+			pos = forw_line(pos, NULL, NULL);
+			set_attr_header(ln);
+			clear_eol();
+			put_line(FALSE);
+		}
+		moved = TRUE;
+	}
+	if (header_cols > 0)
+	{
+		/* Draw header_cols columns at left of each line. */
+		POSITION pos = header_start_pos;
+		home();
+		for (ln = 0; ln < sc_height-1; ++ln)
+		{
+			if (ln >= header_lines) /* switch from header lines to normal lines */
+				pos = position(ln);
+			if (pos == NULL_POSITION)
+				putchr('\n');
+			else 
+			{
+				/* Need skipeol for all header lines except the last one. */
+				pos = forw_line_pfx(pos, header_cols, ln+1 < header_lines);
+				set_attr_header(ln);
+				put_line(FALSE);
+			}
+		}
+		moved = TRUE;
+	}
+	if (moved)
+		lower_left();
+	return moved;
 }
 
 /*
@@ -123,19 +217,20 @@ squish_check()
  * "nblank" is the number of blank lines to draw before the first
  *   real line.  If nblank > 0, the pos must be NULL_POSITION.
  *   The first real line after the blanks will start at ch_zero().
+ * "to_newline" means count file lines rather than screen lines.
  */
-	public void
-forw(n, pos, force, only_last, nblank)
-	register int n;
-	POSITION pos;
-	int force;
-	int only_last;
-	int nblank;
+public void forw(int n, POSITION pos, lbool force, lbool only_last, lbool to_newline, lbool do_stop_on_form_feed, int nblank)
 {
 	int nlines = 0;
-	int do_repaint;
-	static int first_time = 1;
+	lbool do_repaint;
+	lbool newline;
+	lbool first_line = TRUE;
+	lbool need_home = FALSE;
 
+	if (pos != NULL_POSITION)
+		pos = after_header_pos(pos);
+	if (past_eof)
+		force = TRUE;
 	squish_check();
 
 	/*
@@ -149,17 +244,9 @@ forw(n, pos, force, only_last, nblank)
 	 */
 	do_repaint = (only_last && n > sc_height-1) || 
 		(forw_scroll >= 0 && n > forw_scroll && n != sc_height-1);
-
-#if HILITE_SEARCH
-	if (hilite_search == OPT_ONPLUS || is_filtering() || status_col) {
-		prep_hilite(pos, pos + 4*size_linebuf, ignore_eoi ? 1 : -1);
-		pos = next_unfiltered(pos);
-	}
-#endif
-
 	if (!do_repaint)
 	{
-		if (top_scroll && n >= sc_height - 1 && pos != ch_length())
+		if (top_scroll && n >= sc_height - 1 && pos != NULL_POSITION && pos != ch_length())
 		{
 			/*
 			 * Start a new screen.
@@ -168,12 +255,8 @@ forw(n, pos, force, only_last, nblank)
 			 *    but we don't yet know if that will happen. }}
 			 */
 			pos_clear();
-			add_forw_pos(pos);
-			force = 1;
-			if (less_is_more == 0) {
-				clear();
-				home();
-			}
+			force = TRUE;
+			need_home = (less_is_more == 0) ? TRUE : FALSE;
 		}
 
 		if (pos != position(BOTTOM_PLUS_ONE) || empty_screen())
@@ -184,21 +267,21 @@ forw(n, pos, force, only_last, nblank)
 			 * (position table) and start a new screen.
 			 */
 			pos_clear();
-			add_forw_pos(pos);
-			force = 1;
+			force = TRUE;
 			if (top_scroll)
 			{
-				clear();
-				home();
-			} else if (!first_time)
+				need_home = TRUE;
+			} else if (!first_time && !is_filtering() && full_screen)
 			{
-				putstr("...skipping...\n");
+				putstr(LM(skipping));
+				putstr("\n");
 			}
 		}
 	}
 
 	while (--n >= 0)
 	{
+		POSITION linepos = NULL_POSITION;
 		/*
 		 * Read the next line of input.
 		 */
@@ -217,23 +300,33 @@ forw(n, pos, force, only_last, nblank)
 			/* 
 			 * Get the next line from the file.
 			 */
-			pos = forw_line(pos);
-#if HILITE_SEARCH
-			pos = next_unfiltered(pos);
-#endif
+			POSITION opos = pos;
+			pos = forw_line(pos, &linepos, &newline);
+			if (to_newline && !newline)
+				++n;
 			if (pos == NULL_POSITION)
 			{
 				/*
 				 * End of file: stop here unless the top line 
 				 * is still empty, or "force" is true.
+				 */
+				soft_eof = opos;
+				linepos = (opos == ch_zero()) ? NULL_POSITION : opos;
+				if (ABORT_SIGS() || !force)
+				{
+					pos = opos;
+					break;
+				}
+				/*
 				 * Even if force is true, stop when the last
 				 * line in the file reaches the top of screen.
+				 * Check for 3 non-empty lines at top of screen.
+				 * The first will be shifted away by the add_forw_pos()
+				 * after this loop; the other two are the start and end of
+				 * the single line that we want to retain at top of screen.
 				 */
-				if (!force && position(TOP) != NULL_POSITION)
-					break;
-				if (!empty_lines(0, 0) && 
-				    !empty_lines(1, 1) &&
-				     empty_lines(2, sc_height-1))
+				if (!first_line && sc_height >= 3 && empty_lines(3, sc_height-1) &&
+				    !empty_lines(0, 0) && !empty_lines(1, 1) && !empty_lines(2, 2))
 					break;
 			}
 		}
@@ -241,10 +334,17 @@ forw(n, pos, force, only_last, nblank)
 		 * Add the position of the next line to the position table.
 		 * Display the current line on the screen.
 		 */
-		add_forw_pos(pos);
+		add_forw_pos(linepos, first_line);
+		first_line = FALSE;
 		nlines++;
 		if (do_repaint)
 			continue;
+		if (need_home)
+		{
+			lclear();
+			home();
+			need_home = FALSE;
+		}
 		/*
 		 * If this is the first screen displayed and
 		 * we hit an early EOF (i.e. before the requested
@@ -257,84 +357,82 @@ forw(n, pos, force, only_last, nblank)
 		 */
 		if ((first_time || less_is_more) &&
 		    pos == NULL_POSITION && !top_scroll && 
+		    header_lines == 0 && header_cols == 0 &&
 #if TAGS
 		    tagoption == NULL &&
 #endif
 		    !plusoption)
 		{
-			squished = 1;
+			squished = TRUE;
 			continue;
 		}
-		put_line();
-#if 0
-		/* {{ 
-		 * Can't call clear_eol here.  The cursor might be at end of line
-		 * on an ignaw terminal, so clear_eol would clear the last char
-		 * of the current line instead of all of the next line.
-		 * If we really need to do this on clear_bg terminals, we need
-		 * to find a better way.
-		 * }}
-		 */
-		if (clear_bg && apply_at_specials(final_attr) != AT_NORMAL)
-		{
-			/*
-			 * Writing the last character on the last line
-			 * of the display may have scrolled the screen.
-			 * If we were in standout mode, clear_bg terminals 
-			 * will fill the new line with the standout color.
-			 * Now we're in normal mode again, so clear the line.
-			 */
-			clear_eol();
-		}
-#endif
-		forw_prompt = 1;
+		put_line(TRUE);
+		if (do_stop_on_form_feed && !do_repaint && line_is_ff() && position(TOP) != NULL_POSITION)
+			break;
+		forw_prompt = TRUE;
 	}
-
-	if (nlines == 0 && same_pos_bell)
+	if (!first_line)
+		add_forw_pos(pos, FALSE);
+	if (nlines == 0 && !ignore_eoi)
 		eof_bell();
 	else if (do_repaint)
 		repaint();
-	first_time = 0;
+	else
+	{
+		overlay_header();
+		/* lower_left(); {{ considered harmful? }} */
+	}
+	first_time = FALSE;
 	(void) currline(BOTTOM);
 }
 
 /*
  * Display n lines, scrolling backward.
  */
-	public void
-back(n, pos, force, only_last)
-	register int n;
-	POSITION pos;
-	int force;
-	int only_last;
+public void back(int n, POSITION pos, lbool force, lbool only_last, lbool to_newline, lbool do_stop_on_form_feed)
 {
 	int nlines = 0;
-	int do_repaint;
+	lbool do_repaint;
+	lbool newline;
 
 	squish_check();
-	do_repaint = (n > get_back_scroll() || (only_last && n > sc_height-1));
-#if HILITE_SEARCH
-	if (hilite_search == OPT_ONPLUS || is_filtering() || status_col) {
-		prep_hilite((pos < 3*size_linebuf) ?  0 : pos - 3*size_linebuf, pos, -1);
-	}
-#endif
+	if (past_eof)
+		force = TRUE;
+	do_repaint = (n > get_back_scroll() || (only_last && n > sc_height-1) || header_lines > 0);
+
 	while (--n >= 0)
 	{
 		/*
 		 * Get the previous line of input.
 		 */
-#if HILITE_SEARCH
-		pos = prev_unfiltered(pos);
-#endif
-
-		pos = back_line(pos);
+		pos = back_line(pos, NULL, &newline);
+		if (to_newline && !newline)
+			++n;
 		if (pos == NULL_POSITION)
 		{
 			/*
 			 * Beginning of file: stop here unless "force" is true.
 			 */
-			if (!force)
+			if (ABORT_SIGS() || !force)
 				break;
+			/*
+			 * Even if force is true, stop when the first
+			 * line in the file reaches the bottom of the screen.
+			 * Check for 2 non-empty lines at bottom of screen.
+			 * These are the start and end of the single line that
+			 * we want to retain at bottom of screen.
+			 */
+			if (sc_height >= 3 && empty_lines(0, sc_height-3) &&
+			    !empty_lines(sc_height-1, sc_height-1) &&
+			    !empty_lines(sc_height-2, sc_height-2))
+				break;
+		}
+		if (pos != after_header_pos(pos))
+		{
+			/* 
+			 * Don't allow scrolling back to before the current header line.
+			 */
+			break;
 		}
 		/*
 		 * Add the position of the previous line to the position table.
@@ -346,16 +444,20 @@ back(n, pos, force, only_last)
 		{
 			home();
 			add_line();
-			put_line();
+			put_line(FALSE);
+			if (do_stop_on_form_feed && line_is_ff())
+				break;
 		}
 	}
-
-	if (nlines == 0 && same_pos_bell)
+	if (nlines == 0)
 		eof_bell();
 	else if (do_repaint)
 		repaint();
-	else if (!oldbot)
+	else
+	{
+		overlay_header();
 		lower_left();
+	}
 	(void) currline(BOTTOM);
 }
 
@@ -363,15 +465,11 @@ back(n, pos, force, only_last)
  * Display n more lines, forward.
  * Start just after the line currently displayed at the bottom of the screen.
  */
-	public void
-forward(n, force, only_last)
-	int n;
-	int force;
-	int only_last;
+public void forward(int n, lbool force, lbool only_last, lbool to_newline)
 {
 	POSITION pos;
 
-	if (get_quit_at_eof() && eof_displayed() && !(ch_getflags() & CH_HELPFILE))
+	if (get_quit_at_eof() && eof_displayed(FALSE) && !(ch_getflags() & CH_HELPFILE))
 	{
 		/*
 		 * If the -e flag is set and we're trying to go
@@ -382,6 +480,8 @@ forward(n, force, only_last)
 		return;
 	}
 
+	if (past_eof)
+		force = TRUE;
 	pos = position(BOTTOM_PLUS_ONE);
 	if (pos == NULL_POSITION && (!force || empty_lines(2, sc_height-1)))
 	{
@@ -398,9 +498,9 @@ forward(n, force, only_last)
 			{
 				do
 				{
-					back(1, position(TOP), 1, 0);
+					back(1, position(TOP), TRUE, FALSE, FALSE, stop_on_form_feed);
 					pos = position(BOTTOM_PLUS_ONE);
-				} while (pos == NULL_POSITION);
+				} while (pos == NULL_POSITION && !ABORT_SIGS());
 			}
 		} else
 		{
@@ -408,28 +508,26 @@ forward(n, force, only_last)
 			return;
 		}
 	}
-	forw(n, pos, force, only_last, 0);
+	forw(n, pos, force, only_last, to_newline, stop_on_form_feed, 0);
 }
 
 /*
  * Display n more lines, backward.
  * Start just before the line currently displayed at the top of the screen.
  */
-	public void
-backward(n, force, only_last)
-	int n;
-	int force;
-	int only_last;
+public void backward(int n, lbool force, lbool only_last, lbool to_newline)
 {
 	POSITION pos;
 
+	if (past_eof)
+		force = TRUE;
 	pos = position(TOP);
 	if (pos == NULL_POSITION && (!force || position(BOTTOM) == 0))
 	{
 		eof_bell();
-		return;   
+		return;
 	}
-	back(n, pos, force, only_last);
+	back(n, pos, force, only_last, to_newline, stop_on_form_feed);
 }
 
 /*
@@ -438,8 +536,7 @@ backward(n, force, only_last)
  * back_scroll, because the default case depends on sc_height and
  * top_scroll, as well as back_scroll.
  */
-	public int
-get_back_scroll()
+public int get_back_scroll(void)
 {
 	if (no_back_scroll)
 		return (0);
@@ -448,4 +545,30 @@ get_back_scroll()
 	if (top_scroll)
 		return (sc_height - 2);
 	return (10000); /* infinity */
+}
+
+/*
+ * Will the entire file fit on one screen?
+ */
+public lbool get_one_screen(void)
+{
+	int nlines;
+	POSITION pos = ch_zero();
+	lbool ret = FALSE;
+
+	/* Disable polling until we know whether we will exit early due to -F. */
+	getting_one_screen = TRUE;
+	for (nlines = 0;  nlines + shell_lines <= sc_height;  nlines++)
+	{
+		pos = forw_line(pos, NULL, NULL);
+		if (ABORT_SIGS())
+			break;
+		if (pos == NULL_POSITION)
+		{
+			ret = TRUE;
+			break;
+		}
+	}
+	getting_one_screen = FALSE;
+	return ret;
 }

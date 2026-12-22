@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Marcel Moolenaar
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -34,6 +33,8 @@ __FBSDID("$FreeBSD$");
 #include <sys/conf.h>
 #include <sys/malloc.h>
 #include <sys/mutex.h>
+#include <sys/sbuf.h>
+#include <sys/sysctl.h>
 
 #include <machine/bus.h>
 #include <machine/resource.h>
@@ -57,7 +58,7 @@ struct puc_port {
 	int		p_type;
 	int		p_rclk;
 
-	int		p_hasintr:1;
+	bool		p_hasintr:1;
 
 	serdev_intr_t	*p_ihsrc[PUC_ISRCCNT];
 	void		*p_iharg;
@@ -65,17 +66,19 @@ struct puc_port {
 	int		p_ipend;
 };
 
-devclass_t puc_devclass;
 const char puc_driver_name[] = "puc";
 
 static MALLOC_DEFINE(M_PUC, "PUC", "PUC driver");
+
+SYSCTL_NODE(_hw, OID_AUTO, puc, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "puc(4) driver configuration");
 
 struct puc_bar *
 puc_get_bar(struct puc_softc *sc, int rid)
 {
 	struct puc_bar *bar;
 	struct rman *rm;
-	u_long end, start;
+	rman_res_t end, start;
 	int error, i;
 
 	/* Find the BAR entry with the given RID. */
@@ -312,7 +315,7 @@ puc_bfe_attach(device_t dev)
 			goto fail;
 		port->p_rclk = res;
 
-		port->p_dev = device_add_child(dev, NULL, -1);
+		port->p_dev = device_add_child(dev, NULL, DEVICE_UNIT_ANY);
 		if (port->p_dev != NULL)
 			device_set_ivars(port->p_dev, (void *)port);
 	}
@@ -324,7 +327,6 @@ puc_bfe_attach(device_t dev)
 	if (bootverbose && sc->sc_ilr != 0)
 		device_printf(dev, "using interrupt latch register\n");
 
-	sc->sc_irid = 0;
 	sc->sc_ires = bus_alloc_resource_any(dev, SYS_RES_IRQ, &sc->sc_irid,
 	    RF_ACTIVE|RF_SHAREABLE);
 	if (sc->sc_ires != NULL) {
@@ -371,10 +373,9 @@ puc_bfe_attach(device_t dev)
 	return (0);
 
 fail:
+	device_delete_children(dev);
 	for (idx = 0; idx < sc->sc_nports; idx++) {
 		port = &sc->sc_port[idx];
-		if (port->p_dev != NULL)
-			device_delete_child(dev, port->p_dev);
 		if (port->p_rres != NULL)
 			rman_release_resource(port->p_rres);
 		if (port->p_ires != NULL)
@@ -407,21 +408,19 @@ puc_bfe_detach(device_t dev)
 	sc = device_get_softc(dev);
 
 	/* Detach our children. */
-	error = 0;
+	error = bus_generic_detach(dev);
+	if (error != 0)
+		return (error);
+
 	for (idx = 0; idx < sc->sc_nports; idx++) {
 		port = &sc->sc_port[idx];
 		if (port->p_dev == NULL)
 			continue;
-		if (device_delete_child(dev, port->p_dev) == 0) {
-			if (port->p_rres != NULL)
-				rman_release_resource(port->p_rres);
-			if (port->p_ires != NULL)
-				rman_release_resource(port->p_ires);
-		} else
-			error = ENXIO;
+		if (port->p_rres != NULL)
+			rman_release_resource(port->p_rres);
+		if (port->p_ires != NULL)
+			rman_release_resource(port->p_ires);
 	}
-	if (error)
-		return (error);
 
 	if (sc->sc_serdevs != 0UL)
 		bus_teardown_intr(dev, sc->sc_ires, sc->sc_icookie);
@@ -471,7 +470,7 @@ puc_bfe_probe(device_t dev, const struct puc_cfg *cfg)
 
 struct resource *
 puc_bus_alloc_resource(device_t dev, device_t child, int type, int *rid,
-    u_long start, u_long end, u_long count, u_int flags)
+    rman_res_t start, rman_res_t end, rman_res_t count, u_int flags)
 {
 	struct puc_port *port;
 	struct resource *res;
@@ -492,7 +491,7 @@ puc_bus_alloc_resource(device_t dev, device_t child, int type, int *rid,
 		return (NULL);
 
 	/* We only support default allocations. */
-	if (start != 0UL || end != ~0UL)
+	if (!RMAN_IS_DEFAULT_RANGE(start, end))
 		return (NULL);
 
 	if (type == port->p_bar->b_type)
@@ -524,8 +523,7 @@ puc_bus_alloc_resource(device_t dev, device_t child, int type, int *rid,
 }
 
 int
-puc_bus_release_resource(device_t dev, device_t child, int type, int rid,
-    struct resource *res)
+puc_bus_release_resource(device_t dev, device_t child, struct resource *res)
 {
 	struct puc_port *port;
 	device_t originator;
@@ -540,18 +538,13 @@ puc_bus_release_resource(device_t dev, device_t child, int type, int rid,
 	port = device_get_ivars(child);
 	KASSERT(port != NULL, ("%s %d", __func__, __LINE__));
 
-	if (rid != 0 || res == NULL)
+	if (res == NULL)
 		return (EINVAL);
 
-	if (type == port->p_bar->b_type) {
-		if (res != port->p_rres)
-			return (EINVAL);
-	} else if (type == SYS_RES_IRQ) {
-		if (res != port->p_ires)
-			return (EINVAL);
+	if (res == port->p_ires) {
 		if (port->p_hasintr)
 			return (EBUSY);
-	} else
+	} else if (res != port->p_rres)
 		return (EINVAL);
 
 	if (rman_get_device(res) != originator)
@@ -564,11 +557,11 @@ puc_bus_release_resource(device_t dev, device_t child, int type, int rid,
 
 int
 puc_bus_get_resource(device_t dev, device_t child, int type, int rid,
-    u_long *startp, u_long *countp)
+    rman_res_t *startp, rman_res_t *countp)
 {
 	struct puc_port *port;
 	struct resource *res;
-	u_long start;
+	rman_res_t start;
 
 	/* Get our immediate child. */
 	while (child != NULL && device_get_parent(child) != dev)
@@ -743,23 +736,21 @@ puc_bus_print_child(device_t dev, device_t child)
 }
 
 int
-puc_bus_child_location_str(device_t dev, device_t child, char *buf,
-    size_t buflen)
+puc_bus_child_location(device_t dev, device_t child, struct sbuf *sb)
 {
 	struct puc_port *port;
 
 	port = device_get_ivars(child);
-	snprintf(buf, buflen, "port=%d", port->p_nr);
+	sbuf_printf(sb, "port=%d", port->p_nr);
 	return (0);
 }
 
 int
-puc_bus_child_pnpinfo_str(device_t dev, device_t child, char *buf,
-    size_t buflen)
+puc_bus_child_pnpinfo(device_t dev, device_t child, struct sbuf *sb)
 {
 	struct puc_port *port;
 
 	port = device_get_ivars(child);
-	snprintf(buf, buflen, "type=%d", port->p_type);
+	sbuf_printf(sb, "type=%d", port->p_type);
 	return (0);
 }

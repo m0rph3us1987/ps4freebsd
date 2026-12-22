@@ -3,6 +3,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
  *
@@ -28,7 +30,6 @@
  * SUCH DAMAGE.
  *
  * $Id: ng_hci_cmds.h,v 1.1 2002/11/24 19:46:58 max Exp $
- * $FreeBSD$
  */
 
 #ifndef _NETGRAPH_HCI_CMDS_H_
@@ -44,4 +45,3 @@ int  ng_hci_process_command_status   (ng_hci_unit_p, struct mbuf *);
 void ng_hci_process_command_timeout  (node_p, hook_p, void *, int);
 
 #endif /* ndef _NETGRAPH_HCI_CMDS_H_ */
-

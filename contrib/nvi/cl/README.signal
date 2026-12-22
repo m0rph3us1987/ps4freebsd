@@ -1,5 +1,3 @@
-#	@(#)README.signal	10.1 (Berkeley) 6/23/95
-
 There are six (normally) asynchronous actions about which vi cares:
 SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP and SIGWINCH.
 

@@ -1,1 +1,1 @@
-# $FreeBSD$
+CFLAGS+=	-mfpu=none

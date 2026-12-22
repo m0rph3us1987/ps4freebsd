@@ -29,10 +29,9 @@
 # * Author : David C Somayajulu, Qlogic Corporation, Aliso Viejo, CA 92656.
 # */
 #
-# $FreeBSD$
 #
 
-.PATH: ${.CURDIR}/../../dev/qlxgbe
+.PATH: ${SRCTOP}/sys/dev/qlxgbe
 #.PATH: ${.CURDIR}
 
 KMOD=if_qlxgbe
@@ -42,9 +41,7 @@ SRCS+= ql_fw.c
 SRCS+= ql_boot.c
 SRCS+= ql_minidump.c
 
-SRCS+= device_if.h bus_if.h pci_if.h
-
-CFLAGS +=-fms-extensions
+SRCS+= device_if.h bus_if.h pci_if.h opt_inet.h
 
 CFLAGS += -DQLA_LOCK_NO_SLEEP=1
 #CFLAGS += -DQL_DBG -g
@@ -54,5 +51,5 @@ CFLAGS += -DQLA_LOCK_NO_SLEEP=1
 #CFLAGS += -DQL_ENABLE_ISCSI_TLV
 #CFLAGS += -DQL_LDFLASH_FW
 
-.include <bsd.kmod.mk>
 
+.include <bsd.kmod.mk>

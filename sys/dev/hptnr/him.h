@@ -1,5 +1,7 @@
 /* $Id: him.h,v 1.57 2011/02/21 06:03:21 zsf Exp $ */
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2004-2005 HighPoint Technologies, Inc.
  * All rights reserved.
  *
@@ -23,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 #include <dev/hptnr/hptnr_config.h>
 #ifndef _HPT_HIM_H_
@@ -197,6 +197,9 @@ IDENTIFY_DATA, *PIDENTIFY_DATA;
 typedef struct _HIM_DEVICE_CONFIG
 {
 	HPT_U64 capacity;
+	HPT_U32 logical_sector_size;
+	HPT_U8 logicalsectors_per_physicalsector;
+	HPT_U16 lowest_aligned;
 
 	DEVICE_FLAGS flags;
 

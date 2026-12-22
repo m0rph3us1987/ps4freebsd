@@ -1,9 +1,5 @@
-# $FreeBSD$
-
-.include <bsd.own.mk>
-
-.PATH: ${.CURDIR}/../../../netinet/khelp
+.PATH: ${SRCTOP}/sys/netinet/khelp
 KMOD=	h_ertt
-SRCS=	h_ertt.c
+SRCS=	h_ertt.c opt_kern_tls.h
 
 .include <bsd.kmod.mk>

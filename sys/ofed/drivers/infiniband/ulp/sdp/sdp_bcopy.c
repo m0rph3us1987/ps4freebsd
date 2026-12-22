@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * Copyright (c) 2006 Mellanox Technologies Ltd.  All rights reserved.
  *
  * This software is available to you under a choice of one of two
@@ -151,7 +153,7 @@ sdp_nagle_timeout(void *data)
 	if (ssk->state == TCPS_CLOSED)
 		return;
 	ssk->nagle_last_unacked = 0;
-	sdp_post_sends(ssk, M_DONTWAIT);
+	sdp_post_sends(ssk, M_NOWAIT);
 
 	sowwakeup(ssk->socket);
 out:

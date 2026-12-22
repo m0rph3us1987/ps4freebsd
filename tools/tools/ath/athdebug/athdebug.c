@@ -25,32 +25,30 @@
  * IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGES.
- *
- * $FreeBSD$
  */
 
 /*
  * athdebug [-i interface] flags
- * (default interface is ath0).
+ * (default interface is wlan0).
  */
-#include <sys/types.h>
+
+#include <sys/param.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 
-#include <stdio.h>
 #include <ctype.h>
+#include <err.h>
 #include <getopt.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <err.h>
-
-#define	N(a)	(sizeof(a)/sizeof(a[0]))
 
 const char *progname;
 
+/* XXX TODO: include if_ath_debug.h */
 enum {
 	ATH_DEBUG_XMIT		= 0x00000001,	/* basic xmit operation */
 	ATH_DEBUG_XMIT_DESC	= 0x00000002,	/* xmit descriptors */
@@ -81,7 +79,7 @@ enum {
 
 static struct {
 	const char	*name;
-	u_int		bit;
+	uint64_t	bit;
 } flags[] = {
 	{ "xmit",	ATH_DEBUG_XMIT },
 	{ "xmit_desc",	ATH_DEBUG_XMIT_DESC },
@@ -109,36 +107,38 @@ static struct {
 	{ "fatal",	ATH_DEBUG_FATAL },
 };
 
-static u_int
+static uint64_t
 getflag(const char *name, int len)
 {
-	int i;
+	unsigned int i;
 
-	for (i = 0; i < N(flags); i++)
+	for (i = 0; i < nitems(flags); i++)
 		if (strncasecmp(flags[i].name, name, len) == 0)
 			return flags[i].bit;
 	return 0;
 }
 
+#if 0
 static const char *
 getflagname(u_int flag)
 {
 	int i;
 
-	for (i = 0; i < N(flags); i++)
+	for (i = 0; i < nitems(flags); i++)
 		if (flags[i].bit == flag)
 			return flags[i].name;
 	return "???";
 }
+#endif
 
 static void
 usage(void)
 {
-	int i;
+	unsigned int i;
 
 	fprintf(stderr, "usage: %s [-i device] [flags]\n", progname);
 	fprintf(stderr, "where flags are:\n");
-	for (i = 0; i < N(flags); i++)
+	for (i = 0; i < nitems(flags); i++)
 		printf("%s\n", flags[i].name);
 	exit(-1);
 }
@@ -149,14 +149,15 @@ main(int argc, char *argv[])
 	const char *ifname;
 	const char *cp, *tp;
 	const char *sep;
-	int c, op, i;
-	u_int32_t debug, ndebug;
+	int op;
+	unsigned int i;
+	uint64_t debug, ndebug;
 	size_t debuglen;
 	char oid[256];
 
 	ifname = getenv("ATH");
 	if (ifname == NULL)
-		ifname = "ath0";
+		ifname = ATH_DEFAULT;
 	progname = argv[0];
 	if (argc > 1) {
 		if (strcmp(argv[1], "-i") == 0) {
@@ -205,22 +206,22 @@ main(int argc, char *argv[])
 						bit = strtoul(cp, NULL, 0);
 					else
 						errx(1, "unknown flag %.*s",
-							tp-cp, cp);
+							(int) (tp-cp), cp);
 				}
 				ndebug = bit;
 			}
 		} while (*(cp = tp) != '\0');
 	}
 	if (debug != ndebug) {
-		printf("%s: 0x%x => ", oid, debug);
+		printf("%s: 0x%llx => ", oid, (long long) debug);
 		if (sysctlbyname(oid, NULL, NULL, &ndebug, sizeof(ndebug)) < 0)
 			err(1, "sysctl-set(%s)", oid);
-		printf("0x%x", ndebug);
+		printf("0x%llx", (long long) ndebug);
 		debug = ndebug;
 	} else
-		printf("%s: 0x%x", oid, debug);
+		printf("%s: 0x%llx", oid, (long long) debug);
 	sep = "<";
-	for (i = 0; i < N(flags); i++)
+	for (i = 0; i < nitems(flags); i++)
 		if (debug & flags[i].bit) {
 			printf("%s%s", sep, flags[i].name);
 			sep = ",";

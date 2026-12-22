@@ -1,5 +1,4 @@
-.\" $FreeBSD$
-Set to not build programs that support a legacy PC console; e.g.
-.Xr kbdcontrol 8
+Do not build programs that support a legacy PC console; e.g.,
+.Xr kbdcontrol 1
 and
-.Xr vidcontrol 8 .
+.Xr vidcontrol 1 .

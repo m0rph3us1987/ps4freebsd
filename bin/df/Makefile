@@ -1,15 +1,8 @@
-#	@(#)Makefile	8.3 (Berkeley) 5/8/95
-# $FreeBSD$
-
-MOUNT=	${.CURDIR}/../../sbin/mount
-.PATH: ${MOUNT}
+PACKAGE=runtime
 
 PROG=	df
-SRCS=	df.c vfslist.c
+SRCS=	df.c
 
-CFLAGS+= -I${MOUNT}
-
-DPADD=	${LIBUTIL}
-LDADD=	-lutil
+LIBADD=	xo util
 
 .include <bsd.prog.mk>

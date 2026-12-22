@@ -1,6 +1,8 @@
 #!/bin/sh
 #
 #
+# SPDX-License-Identifier: BSD-4-Clause
+#
 # Copyright (c) 1995 Joerg Wunsch
 #
 # All rights reserved.
@@ -36,7 +38,6 @@
 #
 # Posix 1003.2 compliant print spooler interface.
 #
-# $FreeBSD$
 #
 
 ncopies=""

@@ -3,6 +3,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
  *
@@ -28,7 +30,6 @@
  * SUCH DAMAGE.
  *
  * $Id: ng_hci_evnt.h,v 1.1 2002/11/24 19:46:58 max Exp $
- * $FreeBSD$
  */
 
 #ifndef _NETGRAPH_HCI_EVNT_H_
@@ -42,4 +43,3 @@ int	ng_hci_process_event	(ng_hci_unit_p, struct mbuf *);
 void	ng_hci_send_data	(ng_hci_unit_p);
 
 #endif /* ndef _NETGRAPH_HCI_EVNT_H_ */
-

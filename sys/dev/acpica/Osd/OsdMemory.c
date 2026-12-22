@@ -31,8 +31,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <contrib/dev/acpica/include/acpi.h>
 
 #include <sys/kernel.h>
@@ -63,7 +61,7 @@ AcpiOsMapMemory(ACPI_PHYSICAL_ADDRESS PhysicalAddress, ACPI_SIZE Length)
 void
 AcpiOsUnmapMemory(void *LogicalAddress, ACPI_SIZE Length)
 {
-    pmap_unmapbios((vm_offset_t)LogicalAddress, Length);
+    pmap_unmapbios(LogicalAddress, Length);
 }
 
 ACPI_STATUS
@@ -87,7 +85,7 @@ AcpiOsWritable (void *Pointer, ACPI_SIZE Length)
 }
 
 ACPI_STATUS
-AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS Address, UINT32 *Value, UINT32 Width)
+AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 *Value, UINT32 Width)
 {
     void	*LogicalAddress;
 
@@ -105,15 +103,18 @@ AcpiOsReadMemory(ACPI_PHYSICAL_ADDRESS Address, UINT32 *Value, UINT32 Width)
     case 32:
 	*Value = *(volatile uint32_t *)LogicalAddress;
 	break;
+    case 64:
+	*Value = *(volatile uint64_t *)LogicalAddress;
+	break;
     }
 
-    pmap_unmapdev((vm_offset_t)LogicalAddress, Width / 8);
+    pmap_unmapdev(LogicalAddress, Width / 8);
 
     return (AE_OK);
 }
 
 ACPI_STATUS
-AcpiOsWriteMemory(ACPI_PHYSICAL_ADDRESS Address, UINT32 Value, UINT32 Width)
+AcpiOsWriteMemory(ACPI_PHYSICAL_ADDRESS Address, UINT64 Value, UINT32 Width)
 {
     void	*LogicalAddress;
 
@@ -131,9 +132,12 @@ AcpiOsWriteMemory(ACPI_PHYSICAL_ADDRESS Address, UINT32 Value, UINT32 Width)
     case 32:
 	*(volatile uint32_t *)LogicalAddress = Value;
 	break;
+    case 64:
+	*(volatile uint64_t *)LogicalAddress = Value;
+	break;
     }
 
-    pmap_unmapdev((vm_offset_t)LogicalAddress, Width / 8);
+    pmap_unmapdev(LogicalAddress, Width / 8);
 
     return (AE_OK);
 }

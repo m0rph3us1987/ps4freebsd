@@ -27,15 +27,6 @@
  * Mountain View, California  94043
  */
 
-#ifndef lint
-#if 0
-static char sccsid[] = "from: @(#)rpc.rstatd.c 1.1 86/09/25 Copyr 1984 Sun Micro";
-static char sccsid[] = "from: @(#)rstat_proc.c	2.2 88/08/01 4.0 RPCSRC";
-#endif
-static const char rcsid[] =
-  "$FreeBSD$";
-#endif
-
 /*
  * rstat service:  built with rstat.x and derived from rpc.rstatd.c
  *
@@ -47,7 +38,6 @@ static const char rcsid[] =
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/resource.h>
-#include <sys/vmmeter.h>
 #include <sys/param.h>
 
 #include <err.h>
@@ -166,12 +156,12 @@ updatestat(void)
 {
 	int i, hz;
 	struct clockinfo clockrate;
-	struct vmmeter cnt;
 	struct ifmibdata ifmd;
 	double avrun[3];
 	struct timeval tm, btm;
 	int mib[6];
 	size_t len;
+	uint64_t val;
 	int ifcount;
 
 #ifdef DEBUG
@@ -231,11 +221,12 @@ updatestat(void)
 #endif
 
 #define	FETCH_CNT(stat, cnt) do {					\
-	len = sizeof((stat));						\
-	if (sysctlbyname("vm.stats." #cnt , &(stat), &len, 0, 0) < 0) { \
-		syslog(LOG_ERR, "sysctl(vm.stats." #cnt "): %m"); \
+	len = sizeof(uint64_t);						\
+	if (sysctlbyname("vm.stats." #cnt , &val, &len, NULL, 0) < 0) {	\
+		syslog(LOG_ERR, "sysctl(vm.stats." #cnt "): %m");	\
 		exit(1);						\
 	}								\
+	stat = val;							\
 } while (0)
 
 	FETCH_CNT(stats_all.s1.v_pgpgin, vm.v_vnodepgsin);
@@ -244,7 +235,7 @@ updatestat(void)
 	FETCH_CNT(stats_all.s1.v_pswpout, vm.v_swappgsout);
 	FETCH_CNT(stats_all.s1.v_intr, sys.v_intr);
 	FETCH_CNT(stats_all.s2.v_swtch, sys.v_swtch);
-	gettimeofday(&tm, (struct timezone *) 0);
+	(void)gettimeofday(&tm, NULL);
 	stats_all.s1.v_intr -= hz*(tm.tv_sec - btm.tv_sec) +
 	    hz*(tm.tv_usec - btm.tv_usec)/1000000;
 
@@ -287,8 +278,9 @@ updatestat(void)
 		stats_all.s1.if_oerrors += ifmd.ifmd_data.ifi_oerrors;
 		stats_all.s1.if_collisions += ifmd.ifmd_data.ifi_collisions;
 	}
-	gettimeofday((struct timeval *)&stats_all.s3.curtime,
-		(struct timezone *) 0);
+	(void)gettimeofday(&tm, NULL);
+	stats_all.s3.curtime.tv_sec = tm.tv_sec;
+	stats_all.s3.curtime.tv_usec = tm.tv_usec;
 	alarm(1);
 }
 
@@ -405,9 +397,10 @@ rstat_service(struct svc_req *rqstp, SVCXPRT *transp)
 	union {
 		int fill;
 	} argument;
-	char *result;
-	bool_t (*xdr_argument)(), (*xdr_result)();
-	char *(*local)();
+	void *result;
+	xdrproc_t xdr_argument, xdr_result;
+	typedef void *(svc_cb)(void *arg, struct svc_req *rqstp);
+	svc_cb *local;
 
 	switch (rqstp->rq_proc) {
 	case NULLPROC:
@@ -415,17 +408,17 @@ rstat_service(struct svc_req *rqstp, SVCXPRT *transp)
 		goto leave;
 
 	case RSTATPROC_STATS:
-		xdr_argument = xdr_void;
-		xdr_result = xdr_statstime;
+		xdr_argument = (xdrproc_t)xdr_void;
+		xdr_result = (xdrproc_t)xdr_statstime;
                 switch (rqstp->rq_vers) {
                 case RSTATVERS_ORIG:
-                        local = (char *(*)()) rstatproc_stats_1_svc;
+                        local = (svc_cb *)rstatproc_stats_1_svc;
                         break;
                 case RSTATVERS_SWTCH:
-                        local = (char *(*)()) rstatproc_stats_2_svc;
+                        local = (svc_cb *)rstatproc_stats_2_svc;
                         break;
                 case RSTATVERS_TIME:
-                        local = (char *(*)()) rstatproc_stats_3_svc;
+                        local = (svc_cb *)rstatproc_stats_3_svc;
                         break;
                 default:
                         svcerr_progvers(transp, RSTATVERS_ORIG, RSTATVERS_TIME);
@@ -435,17 +428,17 @@ rstat_service(struct svc_req *rqstp, SVCXPRT *transp)
 		break;
 
 	case RSTATPROC_HAVEDISK:
-		xdr_argument = xdr_void;
-		xdr_result = xdr_u_int;
+		xdr_argument = (xdrproc_t)xdr_void;
+		xdr_result = (xdrproc_t)xdr_u_int;
                 switch (rqstp->rq_vers) {
                 case RSTATVERS_ORIG:
-                        local = (char *(*)()) rstatproc_havedisk_1_svc;
+                        local = (svc_cb *)rstatproc_havedisk_1_svc;
                         break;
                 case RSTATVERS_SWTCH:
-                        local = (char *(*)()) rstatproc_havedisk_2_svc;
+                        local = (svc_cb *)rstatproc_havedisk_2_svc;
                         break;
                 case RSTATVERS_TIME:
-                        local = (char *(*)()) rstatproc_havedisk_3_svc;
+                        local = (svc_cb *)rstatproc_havedisk_3_svc;
                         break;
                 default:
                         svcerr_progvers(transp, RSTATVERS_ORIG, RSTATVERS_TIME);
@@ -459,16 +452,16 @@ rstat_service(struct svc_req *rqstp, SVCXPRT *transp)
 		goto leave;
 	}
 	bzero((char *)&argument, sizeof(argument));
-	if (!svc_getargs(transp, (xdrproc_t)xdr_argument, &argument)) {
+	if (!svc_getargs(transp, xdr_argument, &argument)) {
 		svcerr_decode(transp);
 		goto leave;
 	}
 	result = (*local)(&argument, rqstp);
 	if (result != NULL &&
-	    !svc_sendreply(transp, (xdrproc_t)xdr_result, result)) {
+	    !svc_sendreply(transp, xdr_result, result)) {
 		svcerr_systemerr(transp);
 	}
-	if (!svc_freeargs(transp, (xdrproc_t)xdr_argument, &argument))
+	if (!svc_freeargs(transp, xdr_argument, &argument))
 		errx(1, "unable to free arguments");
 leave:
         if (from_inetd)

@@ -3,6 +3,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2004 Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
  *
@@ -28,14 +30,13 @@
  * SUCH DAMAGE.
  *
  * $Id: vkbd.c,v 1.20 2004/11/15 23:53:30 max Exp $
- * $FreeBSD$
  */
 
-#include "opt_compat.h"
 #include "opt_kbd.h"
 
 #include <sys/param.h>
 #include <sys/conf.h>
+#include <sys/eventhandler.h>
 #include <sys/fcntl.h>
 #include <sys/kbio.h>
 #include <sys/kernel.h>
@@ -81,7 +82,7 @@ MALLOC_DEFINE(M_VKBD, KEYBOARD_NAME, "Virtual AT keyboard");
 #define VKBD_UNLOCK(s)		mtx_unlock(&(s)->ks_lock)
 #define VKBD_LOCK_ASSERT(s, w)	mtx_assert(&(s)->ks_lock, w)
 #define VKBD_SLEEP(s, f, d, t) \
-	msleep(&(s)->f, &(s)->ks_lock, PCATCH | (PZERO + 1), d, t)
+	msleep(&(s)->f, &(s)->ks_lock, PCATCH | PZERO, d, t)
 #else
 #define VKBD_LOCK_DECL
 #define VKBD_LOCK_INIT(s)
@@ -89,7 +90,7 @@ MALLOC_DEFINE(M_VKBD, KEYBOARD_NAME, "Virtual AT keyboard");
 #define VKBD_LOCK(s)
 #define VKBD_UNLOCK(s)
 #define VKBD_LOCK_ASSERT(s, w)
-#define VKBD_SLEEP(s, f, d, t)	tsleep(&(s)->f, PCATCH | (PZERO + 1), d, t)
+#define VKBD_SLEEP(s, f, d, t)	tsleep(&(s)->f, PCATCH | PZERO, d, t)
 #endif
 
 #define VKBD_KEYBOARD(d) \
@@ -158,7 +159,7 @@ static int		vkbd_data_read(vkbd_state_t *, int);
 
 static struct cdevsw	vkbd_dev_cdevsw = {
 	.d_version =	D_VERSION,
-	.d_flags =	D_PSEUDO | D_NEEDGIANT | D_NEEDMINOR,
+	.d_flags =	D_NEEDGIANT | D_NEEDMINOR,
 	.d_open =	vkbd_dev_open,
 	.d_close =	vkbd_dev_close,
 	.d_read =	vkbd_dev_read,
@@ -186,14 +187,12 @@ vkbd_dev_clone(void *arg, struct ucred *cred, char *name, int namelen,
 		return; /* don't recognize the name */
 
 	/* find any existing device, or allocate new unit number */
-	if (clone_create(&vkbd_dev_clones, &vkbd_dev_cdevsw, &unit, dev, 0)) {
-		*dev = make_dev(&vkbd_dev_cdevsw, unit,
-			UID_ROOT, GID_WHEEL, 0600, DEVICE_NAME "%d", unit);
-		if (*dev != NULL) {
-			dev_ref(*dev);
-			(*dev)->si_flags |= SI_CHEAPCLONE;
-		}
-	}
+	if (clone_create(&vkbd_dev_clones, &vkbd_dev_cdevsw, &unit, dev, 0))
+		*dev = make_dev_credf(MAKEDEV_REF, &vkbd_dev_cdevsw, unit,
+			cred, UID_ROOT, GID_WHEEL, 0600, DEVICE_NAME "%d",
+			unit);
+	else
+		dev_ref(*dev);
 }
 
 /* Open device */
@@ -269,8 +268,8 @@ vkbd_dev_close(struct cdev *dev, int foo, int bar, struct thread *td)
 		VKBD_SLEEP(state, ks_task, "vkbdc", 0);
 
 	/* wakeup poll()ers */
-	selwakeuppri(&state->ks_rsel, PZERO + 1);
-	selwakeuppri(&state->ks_wsel, PZERO + 1);
+	selwakeuppri(&state->ks_rsel, PZERO);
+	selwakeuppri(&state->ks_wsel, PZERO);
 
 	state->ks_flags &= ~OPEN;
 	state->ks_dev = NULL;
@@ -346,7 +345,7 @@ done:
 	state->ks_flags &= ~READ;
 
 	VKBD_UNLOCK(state);
-	
+
 	return (error);
 }
 
@@ -384,11 +383,11 @@ vkbd_dev_write(struct cdev *dev, struct uio *uio, int flag)
 	while (uio->uio_resid >= sizeof(q->q[0])) {
 		if (q->head == q->tail) {
 			if (q->cc == 0)
-				avail = sizeof(q->q)/sizeof(q->q[0]) - q->head;
+				avail = nitems(q->q) - q->head;
 			else
 				avail = 0; /* queue must be full */
 		} else if (q->head < q->tail)
-			avail = sizeof(q->q)/sizeof(q->q[0]) - q->tail;
+			avail = nitems(q->q) - q->tail;
 		else
 			avail = q->head - q->tail;
 
@@ -414,7 +413,7 @@ vkbd_dev_write(struct cdev *dev, struct uio *uio, int flag)
 
 			q->cc += avail;
 			q->tail += avail;
-			if (q->tail == sizeof(q->q)/sizeof(q->q[0]))
+			if (q->tail == nitems(q->q))
 				q->tail = 0;
 
 			/* queue interrupt task if needed */
@@ -463,7 +462,7 @@ vkbd_dev_poll(struct cdev *dev, int events, struct thread *td)
 	}
 
 	if (events & (POLLOUT | POLLWRNORM)) {
-		if (q->cc < sizeof(q->q)/sizeof(q->q[0]))
+		if (q->cc < nitems(q->q))
 			revents |= events & (POLLOUT | POLLWRNORM);
 		else
 			selrecord(td, &state->ks_wsel);
@@ -499,7 +498,7 @@ vkbd_status_changed(vkbd_state_t *state)
 
 	if (!(state->ks_flags & STATUS)) {
 		state->ks_flags |= STATUS;
-		selwakeuppri(&state->ks_rsel, PZERO + 1);
+		selwakeuppri(&state->ks_rsel, PZERO);
 		wakeup(&state->ks_flags);
 	}
 }
@@ -528,11 +527,11 @@ vkbd_data_read(vkbd_state_t *state, int wait)
 	/* get first code from the queue */
 	q->cc --;
 	c = q->q[q->head ++];
-	if (q->head == sizeof(q->q)/sizeof(q->q[0]))
+	if (q->head == nitems(q->q))
 		q->head = 0;
 
 	/* wakeup ks_inq writers/poll()ers */
-	selwakeuppri(&state->ks_wsel, PZERO + 1);
+	selwakeuppri(&state->ks_wsel, PZERO);
 	wakeup(q);
 
 	return (c);
@@ -581,9 +580,7 @@ static keyboard_switch_t vkbdsw = {
 	.clear_state =	vkbd_clear_state,
 	.get_state =	vkbd_get_state,
 	.set_state =	vkbd_set_state,
-	.get_fkeystr =	genkbd_get_fkeystr,
 	.poll =		vkbd_poll,
-	.diag =		genkbd_diag,
 };
 
 static int	typematic(int delay, int rate);
@@ -653,7 +650,7 @@ vkbd_init(int unit, keyboard_t **kbdp, void *arg, int flags)
 			imin(fkeymap_size*sizeof(fkeymap[0]), sizeof(fkey_tab)));
 		kbd_set_maps(kbd, keymap, accmap, fkeymap, fkeymap_size);
 		kbd->kb_data = (void *)state;
-	
+
 		KBD_FOUND_DEVICE(kbd);
 		KBD_PROBE_DONE(kbd);
 
@@ -1075,7 +1072,7 @@ vkbd_check_char(keyboard_t *kbd)
 		return (FALSE);
 
 	state = (vkbd_state_t *) kbd->kb_data;
-	
+
 	VKBD_LOCK(state);
 	if (!(state->ks_flags & COMPOSE) && (state->ks_composed_char > 0))
 		ready = TRUE;
@@ -1208,9 +1205,12 @@ vkbd_ioctl(keyboard_t *kbd, u_long cmd, caddr_t arg)
 		break;
 
 	case PIO_KEYMAP:	/* set keyboard translation table */
-	case OPIO_KEYMAP:	/* set keyboard translation table (compat) */
 	case PIO_KEYMAPENT:	/* set keyboard translation table entry */
 	case PIO_DEADKEYMAP:	/* set accent key translation table */
+#ifdef COMPAT_FREEBSD13
+	case OPIO_KEYMAP:	/* set keyboard translation table (compat) */
+	case OPIO_DEADKEYMAP:	/* set accent key translation table (compat) */
+#endif /* COMPAT_FREEBSD13 */
 		state->ks_accents = 0;
 		/* FALLTHROUGH */
 
@@ -1246,7 +1246,7 @@ vkbd_clear_state_locked(vkbd_state_t *state)
 
 	/* flush ks_inq and wakeup writers/poll()ers */
 	state->ks_inq.head = state->ks_inq.tail = state->ks_inq.cc = 0;
-	selwakeuppri(&state->ks_wsel, PZERO + 1);
+	selwakeuppri(&state->ks_wsel, PZERO);
 	wakeup(&state->ks_inq);
 }
 
@@ -1306,22 +1306,16 @@ vkbd_poll(keyboard_t *kbd, int on)
  * Local functions
  */
 
-static int delays[] = { 250, 500, 750, 1000 };
-static int rates[] = {	34,  38,  42,  46,  50,  55,  59,  63,
-			68,  76,  84,  92, 100, 110, 118, 126,
-			136, 152, 168, 184, 200, 220, 236, 252,
-			272, 304, 336, 368, 400, 440, 472, 504 };
-
 static int
 typematic_delay(int i)
 {
-	return (delays[(i >> 5) & 3]);
+	return (kbdelays[(i >> 5) & 3]);
 }
 
 static int
 typematic_rate(int i)
 {
-	return (rates[i & 0x1f]);
+	return (kbrates[i & 0x1f]);
 }
 
 static int
@@ -1330,13 +1324,13 @@ typematic(int delay, int rate)
 	int value;
 	int i;
 
-	for (i = sizeof(delays)/sizeof(delays[0]) - 1; i > 0; i --) {
-		if (delay >= delays[i])
+	for (i = nitems(kbdelays) - 1; i > 0; i--) {
+		if (delay >= kbdelays[i])
 			break;
 	}
 	value = i << 5;
-	for (i = sizeof(rates)/sizeof(rates[0]) - 1; i > 0; i --) {
-		if (rate >= rates[i])
+	for (i = nitems(kbrates) - 1; i > 0; i--) {
+		if (rate >= kbrates[i])
 			break;
 	}
 	value |= i;
@@ -1381,4 +1375,3 @@ vkbd_modevent(module_t mod, int type, void *data)
 }
 
 DEV_MODULE(vkbd, vkbd_modevent, NULL);
-

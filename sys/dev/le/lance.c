@@ -1,6 +1,8 @@
 /*	$NetBSD: lance.c,v 1.34 2005/12/24 20:27:30 perry Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1997, 1998 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
@@ -60,18 +62,14 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- *	@(#)if_le.c	8.2 (Berkeley) 11/16/93
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/bus.h>
 #include <sys/endian.h>
 #include <sys/lock.h>
 #include <sys/kernel.h>
+#include <sys/malloc.h>
 #include <sys/mbuf.h>
 #include <sys/mutex.h>
 #include <sys/socket.h>
@@ -79,6 +77,7 @@ __FBSDID("$FreeBSD$");
 
 #include <net/ethernet.h>
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_arp.h>
 #include <net/if_dl.h>
 #include <net/if_media.h>
@@ -90,45 +89,40 @@ __FBSDID("$FreeBSD$");
 #include <dev/le/lancereg.h>
 #include <dev/le/lancevar.h>
 
-devclass_t le_devclass;
-
-static void lance_start(struct ifnet *);
+static void lance_start(if_t);
 static void lance_stop(struct lance_softc *);
 static void lance_init(void *);
 static void lance_watchdog(void *s);
-static int lance_mediachange(struct ifnet *);
-static void lance_mediastatus(struct ifnet *, struct ifmediareq *);
-static int lance_ioctl(struct ifnet *, u_long, caddr_t);
+static int lance_mediachange(if_t);
+static void lance_mediastatus(if_t, struct ifmediareq *);
+static int lance_ioctl(if_t, u_long, caddr_t);
 
 int
 lance_config(struct lance_softc *sc, const char* name, int unit)
 {
-	struct ifnet *ifp;
+	if_t ifp;
 	int i, nbuf;
 
 	if (LE_LOCK_INITIALIZED(sc) == 0)
 		return (ENXIO);
 
 	ifp = sc->sc_ifp = if_alloc(IFT_ETHER);
-	if (ifp == NULL)
-		return (ENOSPC);
 
 	callout_init_mtx(&sc->sc_wdog_ch, &sc->sc_mtx, 0);
 
 	/* Initialize ifnet structure. */
-	ifp->if_softc = sc;
+	if_setsoftc(ifp, sc);
 	if_initname(ifp, name, unit);
-	ifp->if_start = lance_start;
-	ifp->if_ioctl = lance_ioctl;
-	ifp->if_init = lance_init;
-	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
+	if_setstartfn(ifp, lance_start);
+	if_setioctlfn(ifp, lance_ioctl);
+	if_setinitfn(ifp, lance_init);
+	if_setflags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
 #ifdef LANCE_REVC_BUG
-	ifp->if_flags &= ~IFF_MULTICAST;
+	if_setflagsbit(ifp, 0, IFF_MULTICAST);
 #endif
-	ifp->if_baudrate = IF_Mbps(10);
-	IFQ_SET_MAXLEN(&ifp->if_snd, ifqmaxlen);
-	ifp->if_snd.ifq_drv_maxlen = ifqmaxlen;
-	IFQ_SET_READY(&ifp->if_snd);
+	if_setbaudrate(ifp, IF_Mbps(10));
+	if_setsendqlen(ifp, ifqmaxlen);
+	if_setsendqready(ifp);
 
 	/* Initialize ifmedia structures. */
 	ifmedia_init(&sc->sc_media, 0, lance_mediachange, lance_mediastatus);
@@ -189,21 +183,24 @@ lance_config(struct lance_softc *sc, const char* name, int unit)
 void
 lance_attach(struct lance_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	/* Attach the interface. */
 	ether_ifattach(ifp, sc->sc_enaddr);
 
 	/* Claim 802.1q capability. */
-	ifp->if_data.ifi_hdrlen = sizeof(struct ether_vlan_header);
-	ifp->if_capabilities |= IFCAP_VLAN_MTU;
-	ifp->if_capenable |= IFCAP_VLAN_MTU;
+	if_setifheaderlen(ifp, sizeof(struct ether_vlan_header));
+	if_setcapabilitiesbit(ifp, IFCAP_VLAN_MTU, 0);
+	if_setcapenablebit(ifp, IFCAP_VLAN_MTU, 0);
+
+	gone_in(16, "Warning! le(4) to be removed: no longer needed for "
+	    "Qemu/MIPS\n");
 }
 
 void
 lance_detach(struct lance_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	LE_LOCK(sc);
 	lance_stop(sc);
@@ -227,15 +224,15 @@ lance_resume(struct lance_softc *sc)
 {
 
 	LE_LOCK(sc);
-	if (sc->sc_ifp->if_flags & IFF_UP)
+	if (if_getflags(sc->sc_ifp) & IFF_UP)
 		lance_init_locked(sc);
 	LE_UNLOCK(sc);
 }
 
 static void
-lance_start(struct ifnet *ifp)
+lance_start(if_t ifp)
 {
-	struct lance_softc *sc = ifp->if_softc;
+	struct lance_softc *sc = if_getsoftc(ifp);
 
 	LE_LOCK(sc);
 	(*sc->sc_start_locked)(sc);
@@ -245,14 +242,14 @@ lance_start(struct ifnet *ifp)
 static void
 lance_stop(struct lance_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	LE_LOCK_ASSERT(sc, MA_OWNED);
 
 	/*
 	 * Mark the interface down and cancel the watchdog timer.
 	 */
-	ifp->if_drv_flags &= ~(IFF_DRV_RUNNING | IFF_DRV_OACTIVE);
+	if_setdrvflagbits(ifp, 0, (IFF_DRV_RUNNING | IFF_DRV_OACTIVE));
 	callout_stop(&sc->sc_wdog_ch);
 	sc->sc_wdog_timer = 0;
 
@@ -276,7 +273,7 @@ lance_init(void *xsc)
 void
 lance_init_locked(struct lance_softc *sc)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	u_long a;
 	int timo;
 
@@ -300,7 +297,7 @@ lance_init_locked(struct lance_softc *sc)
 	 * Update our private copy of the Ethernet address.
 	 * We NEED the copy so we can ensure its alignment!
 	 */
-	memcpy(sc->sc_enaddr, IF_LLADDR(ifp), ETHER_ADDR_LEN);
+	memcpy(sc->sc_enaddr, if_getlladdr(ifp), ETHER_ADDR_LEN);
 
 	/* Set up LANCE init block. */
 	(*sc->sc_meminit)(sc);
@@ -322,8 +319,8 @@ lance_init_locked(struct lance_softc *sc)
 	if ((*sc->sc_rdcsr)(sc, LE_CSR0) & LE_C0_IDON) {
 		/* Start the LANCE. */
 		(*sc->sc_wrcsr)(sc, LE_CSR0, LE_C0_INEA | LE_C0_STRT);
-		ifp->if_drv_flags |= IFF_DRV_RUNNING;
-		ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+		if_setdrvflagbits(ifp, IFF_DRV_RUNNING, 0);
+		if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 		sc->sc_wdog_timer = 0;
 		callout_reset(&sc->sc_wdog_ch, hz, lance_watchdog, sc);
 		(*sc->sc_start_locked)(sc);
@@ -375,7 +372,7 @@ lance_put(struct lance_softc *sc, int boff, struct mbuf *m)
 struct mbuf *
 lance_get(struct lance_softc *sc, int boff, int totlen)
 {
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 	struct mbuf *m, *m0, *newm;
 	caddr_t newdata;
 	int len;
@@ -397,8 +394,7 @@ lance_get(struct lance_softc *sc, int boff, int totlen)
 
 	while (totlen > 0) {
 		if (totlen >= MINCLSIZE) {
-			MCLGET(m, M_NOWAIT);
-			if ((m->m_flags & M_EXT) == 0)
+			if (!(MCLGET(m, M_NOWAIT)))
 				goto bad;
 			len = MCLBYTES;
 		}
@@ -417,7 +413,7 @@ lance_get(struct lance_softc *sc, int boff, int totlen)
 		totlen -= len;
 		if (totlen > 0) {
 			MGET(newm, M_NOWAIT, MT_DATA);
-			if (newm == 0)
+			if (newm == NULL)
 				goto bad;
 			len = MLEN;
 			m = m->m_next = newm;
@@ -435,7 +431,7 @@ static void
 lance_watchdog(void *xsc)
 {
 	struct lance_softc *sc = (struct lance_softc *)xsc;
-	struct ifnet *ifp = sc->sc_ifp;
+	if_t ifp = sc->sc_ifp;
 
 	LE_LOCK_ASSERT(sc, MA_OWNED);
 
@@ -445,14 +441,14 @@ lance_watchdog(void *xsc)
 	}
 
 	if_printf(ifp, "device timeout\n");
-	++ifp->if_oerrors;
+	if_inc_counter(ifp, IFCOUNTER_OERRORS, 1);
 	lance_init_locked(sc);
 }
 
 static int
-lance_mediachange(struct ifnet *ifp)
+lance_mediachange(if_t ifp)
 {
-	struct lance_softc *sc = ifp->if_softc;
+	struct lance_softc *sc = if_getsoftc(ifp);
 
 	if (sc->sc_mediachange) {
 		/*
@@ -465,7 +461,7 @@ lance_mediachange(struct ifnet *ifp)
 		LE_LOCK(sc);
 		lance_stop(sc);
 		lance_init_locked(sc);
-		if (!IFQ_DRV_IS_EMPTY(&ifp->if_snd))
+		if (!if_sendq_empty(ifp))
 			(*sc->sc_start_locked)(sc);
 		LE_UNLOCK(sc);
 	}
@@ -473,12 +469,12 @@ lance_mediachange(struct ifnet *ifp)
 }
 
 static void
-lance_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr)
+lance_mediastatus(if_t ifp, struct ifmediareq *ifmr)
 {
-	struct lance_softc *sc = ifp->if_softc;
+	struct lance_softc *sc = if_getsoftc(ifp);
 
 	LE_LOCK(sc);
-	if (!(ifp->if_flags & IFF_UP)) {
+	if (!(if_getflags(ifp) & IFF_UP)) {
 		LE_UNLOCK(sc);
 		return;
 	}
@@ -496,16 +492,16 @@ lance_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr)
  * Process an ioctl request.
  */
 static int
-lance_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
+lance_ioctl(if_t ifp, u_long cmd, caddr_t data)
 {
-	struct lance_softc *sc = ifp->if_softc;
+	struct lance_softc *sc = if_getsoftc(ifp);
 	struct ifreq *ifr = (struct ifreq *)data;
 	int error = 0;
 
 	switch (cmd) {
 	case SIOCSIFFLAGS:
 		LE_LOCK(sc);
-		if (ifp->if_flags & IFF_PROMISC) {
+		if (if_getflags(ifp) & IFF_PROMISC) {
 			if (!(sc->sc_flags & LE_PROMISC)) {
 				sc->sc_flags |= LE_PROMISC;
 				lance_init_locked(sc);
@@ -515,25 +511,25 @@ lance_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 			lance_init_locked(sc);
 		}
 
-		if ((ifp->if_flags & IFF_ALLMULTI) &&
+		if ((if_getflags(ifp) & IFF_ALLMULTI) &&
 		    !(sc->sc_flags & LE_ALLMULTI)) {
 			sc->sc_flags |= LE_ALLMULTI;
 			lance_init_locked(sc);
-		} else if (!(ifp->if_flags & IFF_ALLMULTI) &&
+		} else if (!(if_getflags(ifp) & IFF_ALLMULTI) &&
 		    (sc->sc_flags & LE_ALLMULTI)) {
 			sc->sc_flags &= ~LE_ALLMULTI;
 			lance_init_locked(sc);
 		}
 
-		if (!(ifp->if_flags & IFF_UP) &&
-		    ifp->if_drv_flags & IFF_DRV_RUNNING) {
+		if (!(if_getflags(ifp) & IFF_UP) &&
+		    if_getdrvflags(ifp) & IFF_DRV_RUNNING) {
 			/*
 			 * If interface is marked down and it is running, then
 			 * stop it.
 			 */
 			lance_stop(sc);
-		} else if (ifp->if_flags & IFF_UP &&
-		    !(ifp->if_drv_flags & IFF_DRV_RUNNING)) {
+		} else if (if_getflags(ifp) & IFF_UP &&
+		    !(if_getdrvflags(ifp) & IFF_DRV_RUNNING)) {
 			/*
 			 * If interface is marked up and it is stopped, then
 			 * start it.
@@ -541,7 +537,7 @@ lance_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 			lance_init_locked(sc);
 		}
 #ifdef LEDEBUG
-		if (ifp->if_flags & IFF_DEBUG)
+		if (if_getflags(ifp) & IFF_DEBUG)
 			sc->sc_flags |= LE_DEBUG;
 		else
 			sc->sc_flags &= ~LE_DEBUG;
@@ -556,7 +552,7 @@ lance_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 		 * accordingly.
 		 */
 		LE_LOCK(sc);
-		if (ifp->if_drv_flags & IFF_DRV_RUNNING)
+		if (if_getdrvflags(ifp) & IFF_DRV_RUNNING)
 			lance_init_locked(sc);
 		LE_UNLOCK(sc);
 		break;
@@ -574,15 +570,35 @@ lance_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 	return (error);
 }
 
+struct lance_hash_maddr_ctx {
+	struct lance_softc *sc;
+	uint16_t *af;
+};
+
+static u_int
+lance_hash_maddr(void *arg, struct sockaddr_dl *sdl, u_int cnt)
+{
+	struct lance_hash_maddr_ctx *ctx = arg;
+	struct lance_softc *sc = ctx->sc;
+	uint32_t crc;
+
+	crc = ether_crc32_le(LLADDR(sdl), ETHER_ADDR_LEN);
+	/* Just want the 6 most significant bits. */
+	crc >>= 26;
+	/* Set the corresponding bit in the filter. */
+	ctx->af[crc >> 4] |= LE_HTOLE16(1 << (crc & 0xf));
+
+	return (1);
+}
+
 /*
  * Set up the logical address filter.
  */
 void
 lance_setladrf(struct lance_softc *sc, uint16_t *af)
 {
-	struct ifnet *ifp = sc->sc_ifp;
-	struct ifmultiaddr *ifma;
-	uint32_t crc;
+	if_t ifp = sc->sc_ifp;
+	struct lance_hash_maddr_ctx ctx = { sc, af };
 
 	/*
 	 * Set up multicast address filter by passing all multicast addresses
@@ -592,27 +608,13 @@ lance_setladrf(struct lance_softc *sc, uint16_t *af)
 	 * the word.
 	 */
 
-	if (ifp->if_flags & IFF_PROMISC || sc->sc_flags & LE_ALLMULTI) {
+	if (if_getflags(ifp) & IFF_PROMISC || sc->sc_flags & LE_ALLMULTI) {
 		af[0] = af[1] = af[2] = af[3] = 0xffff;
 		return;
 	}
 
 	af[0] = af[1] = af[2] = af[3] = 0x0000;
-	if_maddr_rlock(ifp);
-	TAILQ_FOREACH(ifma, &ifp->if_multiaddrs, ifma_link) {
-		if (ifma->ifma_addr->sa_family != AF_LINK)
-			continue;
-
-		crc = ether_crc32_le(LLADDR((struct sockaddr_dl *)
-		    ifma->ifma_addr), ETHER_ADDR_LEN);
-
-		/* Just want the 6 most significant bits. */
-		crc >>= 26;
-
-		/* Set the corresponding bit in the filter. */
-		af[crc >> 4] |= LE_HTOLE16(1 << (crc & 0xf));
-	}
-	if_maddr_runlock(ifp);
+	if_foreach_llmaddr(ifp, lance_hash_maddr, &ctx);
 }
 
 /*

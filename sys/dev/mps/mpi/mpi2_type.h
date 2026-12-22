@@ -1,5 +1,8 @@
 /*-
- * Copyright (c) 2011, 2012 LSI Corp.
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2006-2015 LSI Corp.
+ * Copyright (c) 2013-2015 Avago Technologies
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -23,13 +26,12 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * LSI MPT-Fusion Host Adapter FreeBSD
- *
- * $FreeBSD$
+ * Avago Technologies (LSI) MPT-Fusion Host Adapter FreeBSD
  */
 
 /*
- *  Copyright (c) 2000-2012 LSI Corporation.
+ *  Copyright (c) 2006-2015 LSI Corporation.
+ *  Copyright (c) 2013-2015 Avago Technologies
  *
  *
  *           Name:  mpi2_type.h
@@ -49,7 +51,6 @@
 
 #ifndef MPI2_TYPE_H
 #define MPI2_TYPE_H
-
 
 /*******************************************************************************
  * Define MPI2_POINTER if it hasn't already been defined. By default
@@ -106,7 +107,6 @@ typedef struct _U64
     U32          High;
 } U64;
 
-
 /*****************************************************************************
 *
 *               Pointer Types
@@ -125,4 +125,3 @@ typedef U64     *PU64;
 #endif
 
 #endif
-

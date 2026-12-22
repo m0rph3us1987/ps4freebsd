@@ -24,9 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
 .\" DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd June 5, 2007
+.Dd February 19, 2013
 .Dt CONDVAR 9
 .Os
 .Sh NAME
@@ -36,8 +34,11 @@
 .Nm cv_wait ,
 .Nm cv_wait_sig ,
 .Nm cv_wait_unlock ,
+.Nm cv_wait_sig_unlock ,
 .Nm cv_timedwait ,
+.Nm cv_timedwait_sbt ,
 .Nm cv_timedwait_sig ,
+.Nm cv_timedwait_sig_sbt ,
 .Nm cv_signal ,
 .Nm cv_broadcast ,
 .Nm cv_broadcastpri ,
@@ -58,9 +59,17 @@
 .Ft void
 .Fn cv_wait_unlock "struct cv *cvp" "lock"
 .Ft int
+.Fn cv_wait_sig_unlock "struct cv *cvp" "lock"
+.Ft int
 .Fn cv_timedwait "struct cv *cvp" "lock" "int timo"
 .Ft int
+.Fn cv_timedwait_sbt "struct cv *cvp" "lock" "sbintime_t sbt" \
+"sbintime_t pr" "int flags"
+.Ft int
 .Fn cv_timedwait_sig "struct cv *cvp" "lock" "int timo"
+.Ft int
+.Fn cv_timedwait_sig_sbt "struct cv *cvp" "lock" "sbintime_t sbt" \
+"sbintime_t pr" "int flags"
 .Ft void
 .Fn cv_signal "struct cv *cvp"
 .Ft void
@@ -88,6 +97,7 @@ Threads wait on condition variables by calling
 .Fn cv_wait ,
 .Fn cv_wait_sig ,
 .Fn cv_wait_unlock ,
+.Fn cv_wait_sig_unlock ,
 .Fn cv_timedwait ,
 or
 .Fn cv_timedwait_sig .
@@ -129,6 +139,7 @@ before calling
 .Fn cv_wait ,
 .Fn cv_wait_sig ,
 .Fn cv_wait_unlock ,
+.Fn cv_wait_sig_unlock ,
 .Fn cv_timedwait ,
 or
 .Fn cv_timedwait_sig .
@@ -145,7 +156,9 @@ while the it is suspended and will reacquire the
 mutex before the function returns.
 The
 .Fn cv_wait_unlock
-function does not reacquire the lock before returning.
+and
+.Fn cv_wait_sig_unlock
+functions do not reacquire the lock before returning.
 Note that the
 .Va Giant
 mutex may be specified as
@@ -166,6 +179,7 @@ When
 .Fn cv_wait ,
 .Fn cv_wait_sig ,
 .Fn cv_wait_unlock ,
+.Fn cv_wait_sig_unlock ,
 .Fn cv_timedwait ,
 and
 .Fn cv_timedwait_sig
@@ -191,9 +205,29 @@ if a signal is caught, or 0 if signaled via
 .Fn cv_signal
 or
 .Fn cv_broadcast .
+.Pp
+.Fn cv_timedwait_sbt
+and
+.Fn cv_timedwait_sig_sbt
+functions take
+.Fa sbt
+argument instead of
+.Fa timo .
+It allows to specify relative or absolute unblock time with higher resolution
+in form of
+.Vt sbintime_t .
+The parameter
+.Fa pr
+allows to specify wanted absolute event precision.
+The parameter
+.Fa flags
+allows to pass additional
+.Fn callout_reset_sbt
+flags.
 .Sh RETURN VALUES
 If successful,
 .Fn cv_wait_sig ,
+.Fn cv_wait_sig_unlock ,
 .Fn cv_timedwait ,
 and
 .Fn cv_timedwait_sig
@@ -224,6 +258,7 @@ will fail if:
 Timeout expired.
 .El
 .Sh SEE ALSO
+.Xr callout 9 ,
 .Xr locking 9 ,
 .Xr mtx_pool 9 ,
 .Xr mutex 9 ,

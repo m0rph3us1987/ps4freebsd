@@ -1,7 +1,8 @@
 /*	$NetBSD: instr.h,v 1.4 2005/12/11 12:18:43 christos Exp $ */
-/* $FreeBSD$ */
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1992, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -37,8 +38,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- *	@(#)instr.h	8.1 (Berkeley) 6/11/93
  */
 
 /*
@@ -46,7 +45,7 @@
  */
 union instr {
 	int	i_int;			/* as a whole */
- 
+
 	/*
 	 * Any instruction type.
 	 */
@@ -153,7 +152,6 @@ union instr {
 		u_int	i_xo:4;
 		u_int	i_rc:1;
 	} i_mds;
-
 
 	/*
 	 * Format S
@@ -383,4 +381,3 @@ union instr {
 #define	FTYPE_INT	0	/* data = 32-bit signed integer */
 #define	FTYPE_SNG	1	/* data = 32-bit float */
 #define	FTYPE_DBL	2	/* data = 64-bit double */
-

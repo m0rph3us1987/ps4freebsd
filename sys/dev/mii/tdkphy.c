@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000,2001 Jonathan Chen.
  * All rights reserved.
  *
@@ -27,8 +29,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Driver for the TDK 78Q2120 MII
  *
@@ -74,15 +74,13 @@ static device_method_t tdkphy_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t tdkphy_devclass;
-
 static driver_t tdkphy_driver = {
 	"tdkphy",
 	tdkphy_methods,
 	sizeof(struct mii_softc)
 };
 
-DRIVER_MODULE(tdkphy, miibus, tdkphy_driver, tdkphy_devclass, 0, 0);
+DRIVER_MODULE(tdkphy, miibus, tdkphy_driver, 0, 0);
 
 static int tdkphy_service(struct mii_softc *, struct mii_data *, int);
 static void tdkphy_status(struct mii_softc *);
@@ -122,12 +120,6 @@ tdkphy_service(struct mii_softc *sc, struct mii_data *mii, int cmd)
 		break;
 
 	case MII_MEDIACHG:
-		/*
-		 * If the interface is not up, don't do anything.
-		 */
-		if ((mii->mii_ifp->if_flags & IFF_UP) == 0)
-			break;
-
 		mii_phy_setmedia(sc);
 		break;
 

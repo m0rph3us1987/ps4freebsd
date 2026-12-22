@@ -1,6 +1,3 @@
-#	From: @(#)Makefile	8.1 (Berkeley) 6/8/93
-# $FreeBSD$
-
 # The following modules do not build/install:
 # 10.gdb
 
@@ -20,7 +17,6 @@ SUBDIR=	title \
 	05.sysman \
 	06.Clang \
 	12.make \
-	13.rcs \
 	15.yacc \
 	16.lex \
 	17.m4 \
@@ -35,7 +31,8 @@ SUBDIR+=22.rpcgen \
 	24.xdr \
 	25.xdrrfc \
 	26.rpcrfc \
-	27.nfsrpc \
-	28.cvs
+	27.nfsrpc
+
+SUBDIR_PARALLEL=
 
 .include <bsd.subdir.mk>

@@ -21,8 +21,6 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 	.text
@@ -30,9 +28,15 @@
 	.globl	.rtld_start
 	.type	.rtld_start,@function
 .rtld_start:
+	.cfi_startproc
+	.cfi_undefined %eip
 	xorl	%ebp,%ebp		# Clear frame pointer for good form
-	movl	%esp,%eax		# Save initial stack pointer
 	movl	%esp,%esi		# Save initial stack pointer
+	pushl	%ebp
+	.cfi_def_cfa_offset 4
+	movl	%esp,%ebp
+	.cfi_offset %ebp,-4
+	.cfi_def_cfa_register %ebp
 	andl	$0xfffffff0,%esp	# Align stack pointer
 	subl	$16,%esp		# A place to store exit procedure addr
 	movl	%esp,%ebx		# save address of exit proc
@@ -41,8 +45,8 @@
 	subl	$4,%esp			# Keep stack aligned
 	pushl	%ecx			# Pass address of obj_main
 	pushl	%ebx			# Pass address of exit proc
-	pushl	%eax			# Pass initial stack pointer to rtld
-	call	_rtld@PLT		# Call rtld(sp); returns entry point
+	pushl	%esi			# Pass initial stack pointer to rtld
+	call	_rtld			# Call rtld(sp); returns entry point
 	addl	$16,%esp		# Remove arguments from stack
 	popl	%edx			# Get exit procedure address
 	movl	%esi,%esp		# Ignore obj_main
@@ -54,6 +58,7 @@
 .globl .rtld_goto_main
 .rtld_goto_main:	# This symbol exists just to make debugging easier.
 	jmp	*%eax			# Enter main program
+	.cfi_endproc
 
 
 /*
@@ -78,7 +83,7 @@ _rtld_bind_start:
 	pushl	20(%esp)		# Copy reloff argument
 	pushl	20(%esp)		# Copy obj argument
 
-	call	_rtld_bind@PLT		# Transfer control to the binder
+	call	_rtld_bind		# Transfer control to the binder
 	/* Now %eax contains the entry point of the function being called. */
 
 	addl	$8,%esp			# Discard binder arguments
@@ -89,5 +94,41 @@ _rtld_bind_start:
 	popf				# Restore eflags
 	leal	4(%esp),%esp		# Discard reloff, do not change eflags
 	ret				# "Return" to target address
+
+rtld_tlsdesc_static:
+	.globl	rtld_tlsdesc_static
+	.type	rtld_tlsdesc_static,@function
+	.cfi_startproc
+	movl	4(%eax), %eax
+	ret
+	.cfi_endproc
+	.size	rtld_tlsdesc_static, . - rtld_tlsdesc_static
+
+rtld_tlsdesc_undef:
+	.globl	rtld_tlsdesc_undef
+	.type	rtld_tlsdesc_undef,@function
+	.cfi_startproc
+	movl	4(%eax), %eax
+	subl	%gs:0, %eax
+	ret
+	.cfi_endproc
+	.size	rtld_tlsdesc_undef, . - rtld_tlsdesc_undef
+
+rtld_tlsdesc_dynamic:
+	.globl	rtld_tlsdesc_dynamic
+	.type	rtld_tlsdesc_dynamic,@function
+	.cfi_startproc
+	pushl	%ebp
+	/* XXXKIB cfi */
+	movl	%esp, %ebp
+	pushl	%edx
+	pushl	%ecx
+	call	rtld_tlsdesc_dynamic_impl
+	popl	%ecx
+	popl	%edx
+	popl	%ebp
+	ret
+	.cfi_endproc
+	.size	rtld_tlsdesc_dynamic, . - rtld_tlsdesc_dynamic
 
 	.section .note.GNU-stack,"",%progbits

@@ -1,4 +1,4 @@
-/*	from OpenBSD: getcwd.c,v 1.14 2005/08/08 08:05:34 espie Exp */
+/*	$OpenBSD: getcwd.c,v 1.14 2005/08/08 08:05:34 espie Exp */
 /*
  * Copyright (c) 1989, 1991, 1993
  *	The Regents of the University of California.  All rights reserved.
@@ -34,7 +34,6 @@
 
 #if !defined(HAVE_GETCWD)
 
-#include <sys/param.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <dirent.h>
@@ -71,8 +70,11 @@ getcwd(char *pt, size_t size)
 	 */
 	if (pt) {
 		ptsize = 0;
-		if (!size) {
+		if (size == 0) {
 			errno = EINVAL;
+			return (NULL);
+		} else if (size == 1) {
+			errno = ERANGE;
 			return (NULL);
 		}
 		ept = pt + size;

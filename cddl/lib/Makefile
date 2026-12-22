@@ -1,33 +1,45 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+.if ${MK_DTRACE} == yes || ${MK_ZFS} == yes
+SUBDIR=	libspl
+.endif
 
-SUBDIR=	${_drti} \
-	libavl \
+SUBDIR.${MK_DTRACE}+= \
+	drti \
 	libctf \
-	${_libdtrace} \
+	libdtrace
+
+SUBDIR.${MK_TESTS}+= tests
+
+SUBDIR.${MK_ZFS}+= \
+	libavl \
+	libicp \
+	libicp_rescue \
 	libnvpair \
+	libtpool \
 	libumem \
 	libuutil \
-	${_libzfs_core} \
-	${_libzfs} \
-	${_libzpool}
+	libzdb \
+	libzfs \
+	libzfs_core \
+	libzfsbootenv \
+	libzpool \
+	libzutil
 
-.if ${MK_ZFS} != "no"
-_libzfs_core=	libzfs_core
-_libzfs=	libzfs
-.if ${MK_LIBTHR} != "no"
-_libzpool=	libzpool
-.endif
-.endif
+SUBDIR.${MK_ZFS}.${MK_OPENSSL} = pam_zfs_key
 
-.if ${MACHINE_ARCH} == "amd64" || ${MACHINE_ARCH} == "i386"
-_drti=		drti
-_libdtrace=	libdtrace
-.endif
-
+SUBDIR_DEPEND_libavl=		libspl
+SUBDIR_DEPEND_libctf=		libspl
 SUBDIR_DEPEND_libdtrace=	libctf
-SUBDIR_DEPEND_libzfs=	libavl libnvpair libumem libuutil libzfs_core
+SUBDIR_DEPEND_libnvpair=	libspl
+SUBDIR_DEPEND_libtpool=		libspl
+SUBDIR_DEPEND_libuutil=		libavl libspl
+SUBDIR_DEPEND_libzfs_core=	libnvpair libspl libzutil
+SUBDIR_DEPEND_libzfs=	libavl libnvpair libumem libuutil libzfs_core libzutil
+SUBDIR_DEPEND_libzpool=	libavl libnvpair libumem libicp
+SUBDIR_DEPEND_libzutil=	libavl libtpool
+SUBDIR_DEPEND_libzfsbootenv= libzfs libnvpair
+SUBDIR_DEPEND_pam_zfs_key= libnvpair libuutil libzfs libzfs_core
 
 SUBDIR_PARALLEL=
 

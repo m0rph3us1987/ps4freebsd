@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2005 Poul-Henning Kamp
  * Copyright (c) 1990, 1993
  *	The Regents of the University of California.  All rights reserved.
@@ -29,8 +31,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include "namespace.h"
@@ -60,10 +60,8 @@ union arg {
 	int			intarg;
 	long			longarg;
 	intmax_t 		intmaxarg;
-#ifndef NO_FLOATING_POINT
 	double			doublearg;
 	long double 		longdoublearg;
-#endif
 	wint_t			wintarg;
 	char			*pchararg;
 	wchar_t			*pwchararg;
@@ -497,14 +495,10 @@ __v2printf(FILE *fp, const char *fmt0, unsigned pct, va_list ap)
 			args[ch].pwchararg = va_arg (ap, wchar_t *);
 			break;
 		case PA_DOUBLE:
-#ifndef NO_FLOATING_POINT
 			args[ch].doublearg = va_arg (ap, double);
-#endif
 			break;
 		case PA_DOUBLE | PA_FLAG_LONG_DOUBLE:
-#ifndef NO_FLOATING_POINT
 			args[ch].longdoublearg = va_arg (ap, long double);
-#endif
 			break;
 		default:
 			errx(1, "argtype = %x (fmt = \"%s\")\n",
@@ -651,7 +645,7 @@ register_printf_render(int spec, printf_render *render, printf_arginfo_function 
 }
 
 int
-register_printf_render_std(const unsigned char *specs)
+register_printf_render_std(const char *specs)
 {
 
 	for (; *specs != '\0'; specs++) {

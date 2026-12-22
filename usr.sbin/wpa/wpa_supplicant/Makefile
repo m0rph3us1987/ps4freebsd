@@ -1,46 +1,42 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include "${.CURDIR}/../Makefile.inc"
+.include "../Makefile.inc"
+
+.include "../Makefile.crypto"
 
 .PATH.c:${WPA_SUPPLICANT_DISTDIR} \
 	${WPA_DISTDIR}/src/drivers
 
+PACKAGE=	wpa
 PROG=	wpa_supplicant
-SRCS=	aes-unwrap.c \
-	base64.c \
-	blacklist.c \
-	bss.c \
-	common.c \
+
+SRCS=	bss.c \
+	bssid_ignore.c \
 	config.c \
 	config_file.c \
 	ctrl_iface.c \
 	ctrl_iface_unix.c \
-	driver_ndis.c \
-	driver_wired.c \
-	drivers.c \
+	driver_bsd.c \
 	eap_register.c \
-	eloop.c \
 	events.c \
+	gas_query.c \
 	main.c \
-	md5.c \
+	mbo.c \
 	notify.c \
-	os_unix.c \
-	peerkey.c \
-	pmksa_cache.c \
-	preauth.c \
+	op_classes.c \
+	offchannel.c \
+	robust_av.c \
+	rrm.c \
 	scan.c \
-	sha1-pbkdf2.c \
-	sha1.c \
-	wpa.c \
-	wpa_common.c \
-	wpa_debug.c \
-	wpa_ie.c \
+	twt.c \
+	wmm_ac.c \
+	wnm_sta.c \
 	wpa_supplicant.c \
-	wpabuf.c \
 	wpas_glue.c
-SRCS+=	driver_freebsd.c \
-	l2_packet_freebsd.c \
-	Packet32.c
+
+.if ${MK_OPENSSL} != "no"
+SRCS+=	pasn_supplicant.c
+.endif
 
 MAN=	wpa_supplicant.8 wpa_supplicant.conf.5
 
@@ -50,18 +46,12 @@ FILESDIR= ${SHAREDIR}/examples/etc
 FILES=	wpa_supplicant.conf
 .endif
 
-CFLAGS+=-DCONFIG_BACKEND_FILE \
-	-DCONFIG_DEBUG_SYSLOG \
-	-DCONFIG_DRIVER_BSD \
-	-DCONFIG_DRIVER_NDIS \
-	-DCONFIG_DRIVER_WIRED \
-	-DCONFIG_PEERKEY \
-	-DCONFIG_SMARTCARD \
-	-DCONFIG_TERMINATE_ONLASTIF \
-	-DPKCS12_FUNCS
+CFLAGS+=-DCONFIG_BACKEND_FILE
 #CFLAGS+= -g
-DPADD+=	${LIBPCAP}
-LDADD+=	-lpcap
+LIBADD+=pcap util wpadrivers wpaeapol_supp \
+	wpaeap_server \
+	wpaeap_peer wpaeap_common wpal2_packet wparsn_supp wpatls wpawps \
+	wpapasn wpacommon wpacrypto wpautils
 
 # User customizations to the wpa_supplicant build environment
 CFLAGS+=${WPA_SUPPLICANT_CFLAGS}
@@ -79,31 +69,14 @@ CFLAGS+=-DEAP_GTC \
 	-DEAP_PSK \
 	-DEAP_TLS \
 	-DEAP_TTLS \
+	-DEAP_WSC \
 	-DIEEE8021X_EAPOL
-SRCS+=	chap.c \
-	eap.c \
-	eap_common.c \
-	eap_gtc.c \
-	eap_leap.c \
-	eap_md5.c \
-	eap_methods.c \
-	eap_mschapv2.c \
-	eap_otp.c \
-	eap_peap.c \
-	eap_peap_common.c \
-	eap_psk.c \
-	eap_psk_common.c \
-	eap_tls.c \
-	eap_tls_common.c \
-	eap_ttls.c \
-	eapol_supp_sm.c \
-	ms_funcs.c \
-	mschapv2.c
-TLS_FUNCS=y
+SRCS+=	hs20_supplicant.c \
+	interworking.c \
+	wps_supplicant.c
 NEED_AES_EAX=y
 NEED_AES_ENCBLOCK=y
 NEED_AES_OMAC1=y
-NEED_SHA256=y
 .endif
 
 .if !empty(CFLAGS:M*-DEAP_AKA)
@@ -132,8 +105,7 @@ NEED_FIPS186_2_PRF=y
 #
 .if !empty(CFLAGS:M*-DPCSC_FUNCS)
 SRCS+=	pcsc_funcs.c
-DPADD+=${LIBPTHREAD}
-LDADD+=-lpcsclite -lpthread
+LIBADD+=	pcslite pthread
 .endif
 
 .if !empty(CFLAGS:M*-DEAP_GPSK)
@@ -152,7 +124,5 @@ SRCS+=	eap_pax.c \
 SRCS+=	eap_sake.c \
 	eap_sake_common.c
 .endif
-
-.include "${.CURDIR}/../Makefile.crypto"
 
 .include <bsd.prog.mk>

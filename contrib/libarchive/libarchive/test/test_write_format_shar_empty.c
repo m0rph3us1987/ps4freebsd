@@ -23,7 +23,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 #include "test.h"
-__FBSDID("$FreeBSD$");
 
 /*
  * Check that an "empty" shar archive is correctly created as an empty file.
@@ -38,7 +37,7 @@ DEFINE_TEST(test_write_format_shar_empty)
 	/* Create a new archive in memory. */
 	assert((a = archive_write_new()) != NULL);
 	assertA(0 == archive_write_set_format_shar(a));
-	assertA(0 == archive_write_set_compression_none(a));
+	assertA(0 == archive_write_add_filter_none(a));
 	/* 1-byte block size ensures we see only the required bytes. */
 	/* We're not testing the padding here. */
 	assertA(0 == archive_write_set_bytes_per_block(a, 1));
@@ -46,13 +45,46 @@ DEFINE_TEST(test_write_format_shar_empty)
 	assertA(0 == archive_write_open_memory(a, buff, sizeof(buff), &used));
 
 	/* Close out the archive. */
-	assertA(0 == archive_write_close(a));
-#if ARCHIVE_VERSION_NUMBER < 2000000
-	archive_write_finish(a);
-#else
-	assertA(0 == archive_write_finish(a));
-#endif
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 
-	failure("Empty shar archive should be exactly 0 bytes, was %d.", used);
+	failure("Empty shar archive should be exactly 0 bytes, was %zu.", used);
 	assert(used == 0);
+}
+
+DEFINE_TEST(test_write_format_shar_invalid_pathname)
+{
+	struct archive *a;
+	struct archive_entry *ae;
+	char buff[2048];
+	size_t used;
+	int dump, empty;
+
+	for (dump = 0; dump <= 1; dump++) {
+		for (empty = 0; empty <= 1; empty++) {
+			assert((a = archive_write_new()) != NULL);
+			if (dump)
+				assertEqualInt(ARCHIVE_OK,
+				    archive_write_set_format_shar_dump(a));
+			else
+				assertEqualInt(ARCHIVE_OK,
+				    archive_write_set_format_shar(a));
+			assertEqualInt(ARCHIVE_OK, archive_write_open_memory(a,
+			    buff, sizeof(buff), &used));
+
+			assert((ae = archive_entry_new()) != NULL);
+			if (empty)
+				archive_entry_set_pathname(ae, "");
+			archive_entry_set_filetype(ae, AE_IFREG);
+			archive_entry_set_perm(ae, 0644);
+			archive_entry_set_size(ae, 0);
+			assertEqualIntA(a, ARCHIVE_FAILED,
+			    archive_write_header(a, ae));
+			archive_entry_free(ae);
+
+			assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+			assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+			assertEqualInt(0, used);
+		}
+	}
 }

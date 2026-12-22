@@ -46,6 +46,8 @@
  ******************************************************************************/
 
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause AND BSD-3-Clause
+ *
  * Copyright (c) 1997, 1998, 1999, 2000
  *	Bill Paul <wpaul@ctr.columbia.edu>.  All rights reserved.
  *
@@ -93,7 +95,6 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-/*$FreeBSD$*/
 
 /*
  * SysKonnect PCI vendor ID
@@ -156,7 +157,7 @@
 #define DEVICEID_DLINK_DGE560SX	0x4002
 #define DEVICEID_DLINK_DGE560T	0x4b00
 
-#define BIT_31		(1 << 31)
+#define BIT_31		(1U << 31)
 #define BIT_30		(1 << 30)
 #define BIT_29		(1 << 29)
 #define BIT_28		(1 << 28)
@@ -906,8 +907,6 @@
 #define CHIP_ID_YUKON_UL_2	0xba /* Chip ID for YUKON-2 Ultra 2 */
 #define CHIP_ID_YUKON_UNKNOWN	0xbb
 #define CHIP_ID_YUKON_OPT	0xbc /* Chip ID for YUKON-2 Optima */
-#define CHIP_ID_YUKON_PRM	0xbd /* Chip ID for YUKON-2 Optima Prime */
-#define CHIP_ID_YUKON_OP_2	0xbe /* Chip ID for YUKON-2 Optima 2 */
 
 #define	CHIP_REV_YU_XL_A0	0 /* Chip Rev. for Yukon-2 A0 */
 #define	CHIP_REV_YU_XL_A1	1 /* Chip Rev. for Yukon-2 A1 */
@@ -1311,7 +1310,7 @@
 #define PHY_ST_EXT_ST	(1<<8)	/* Bit  8:	Extended Status Present */
 #define PHY_ST_PRE_SUP	(1<<6)	/* Bit  6:	Preamble Suppression */
 #define PHY_ST_AN_OVER	(1<<5)	/* Bit  5:	Auto-Negotiation Over */
-#define PHY_ST_REM_FLT	(1<<4)	/* Bit  4:	Remote Fault Condition Occured */
+#define	PHY_ST_REM_FLT	(1<<4)	/* Bit  4:	Remote Fault Condition Occurred */
 #define PHY_ST_AN_CAP	(1<<3)	/* Bit  3:	Auto-Negotiation Capability */
 #define PHY_ST_LSYNC	(1<<2)	/* Bit  2:	Link Synchronized */
 #define PHY_ST_JAB_DET	(1<<1)	/* Bit  1:	Jabber Detected */
@@ -1815,8 +1814,8 @@
 #define GM_GPSR_LINK_UP		BIT_12	/* Link Up Status */
 #define GM_GPSR_PAUSE		BIT_11	/* Pause State */
 #define GM_GPSR_TX_ACTIVE	BIT_10	/* Tx in Progress */
-#define GM_GPSR_EXC_COL		BIT_9	/* Excessive Collisions Occured */
-#define GM_GPSR_LAT_COL		BIT_8	/* Late Collisions Occured */
+#define	GM_GPSR_EXC_COL		BIT_9	/* Excessive Collisions Occurred */
+#define	GM_GPSR_LAT_COL		BIT_8	/* Late Collisions Occurred */
 #define GM_GPSR_PHY_ST_CH	BIT_5	/* PHY Status Change */
 #define GM_GPSR_GIG_SPEED	BIT_4	/* Gigabit Speed (1 = 1000 Mbps) */
 #define GM_GPSR_PART_MODE	BIT_3	/* Partition mode */
@@ -2552,7 +2551,7 @@ struct msk_softc {
 
 /* Softc for each logical interface. */
 struct msk_if_softc {
-	struct ifnet		*msk_ifp;	/* interface info */
+	if_t			msk_ifp;	/* interface info */
 	device_t		msk_miibus;
 	device_t		msk_if_dev;
 	int32_t			msk_port;	/* port # on controller */

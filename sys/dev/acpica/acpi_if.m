@@ -23,7 +23,6 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-# $FreeBSD$
 #
 
 #include <sys/bus.h>
@@ -53,6 +52,7 @@ HEADER {
 	typedef ACPI_STATUS (*acpi_scan_cb_t)(ACPI_HANDLE h, device_t *dev,
 	    int level, void *arg);
 
+	struct acpi_bix;
 	struct acpi_bif;
 	struct acpi_bst;
 };
@@ -61,10 +61,11 @@ HEADER {
 # Default implementation for acpi_id_probe().
 #
 CODE {
-	static char *
-	acpi_generic_id_probe(device_t bus, device_t dev, char **ids)
+	static int
+	acpi_generic_id_probe(device_t bus, device_t dev, char **ids,
+	    char **match)
 	{
-		return (NULL);
+		return (ENXIO);
 	}
 };
 
@@ -78,12 +79,19 @@ CODE {
 #
 # char **ids:  array of ID strings to consider
 #
-# Returns:  ID string matched or NULL if no match
+# char **match:  Pointer to store ID string matched or NULL if no match
+#                pass NULL if not needed.
 #
-METHOD char * id_probe {
+# Returns: BUS_PROBE_DEFAULT if _HID match
+#          BUS_PROBE_LOW_PRIORITY  if _CID match and not _HID match
+#          ENXIO if no match.
+#
+
+METHOD int id_probe {
 	device_t	bus;
 	device_t	dev;
 	char		**ids;
+	char 		**match;
 } DEFAULT acpi_generic_id_probe;
 
 #
@@ -94,7 +102,7 @@ METHOD char * id_probe {
 # device_t dev:  evaluate the object relative to this device's handle.
 #   Specify NULL to begin the search at the ACPI root.
 #
-# ACPI_STRING pathname:  absolute or relative path to this object
+# const char *pathname:  absolute or relative path to this object
 #
 # ACPI_OBJECT_LIST *parameters:  array of arguments to pass to the object.
 #   Specify NULL if there are none.
@@ -107,9 +115,30 @@ METHOD char * id_probe {
 METHOD ACPI_STATUS evaluate_object {
 	device_t	bus;
 	device_t	dev;
-	ACPI_STRING 	pathname;
+	const char	*pathname;
 	ACPI_OBJECT_LIST *parameters;
 	ACPI_BUFFER	*ret;
+};
+
+#
+# Get property value from Device Specific Data
+#
+# device_t bus:  parent bus for the device
+#
+# device_t dev:  find property for this device's handle.
+#
+# const char *propname: name of the property
+#
+# const ACPI_OBJECT **value: property value output
+#   Specify NULL if ignored
+#
+# Returns:  AE_OK or an error value
+#
+METHOD ACPI_STATUS get_property {
+	device_t	bus;
+	device_t	dev;
+	const char	*propname;
+	const ACPI_OBJECT	**value;
 };
 
 #
@@ -202,14 +231,16 @@ METHOD int ec_write {
 };
 
 #
-# Get battery information (_BIF format)
+# Get battery information (_BIF or _BIX format)
 #
 # device_t dev:  Battery device
-# struct acpi_bif *bif:  Pointer to storage for _BIF results
+# void *bix:  Pointer to storage for _BIF or _BIX results
+# size_t len: length of acpi_bif or acpi_bix.
 #
 METHOD int batt_get_info {
 	device_t	dev;
-	struct acpi_bif	*bif;
+	void		*bix;
+	size_t		len;
 };
 
 #

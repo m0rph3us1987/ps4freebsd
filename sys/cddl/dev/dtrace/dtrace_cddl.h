@@ -18,8 +18,6 @@
  *
  * CDDL HEADER END
  *
- * $FreeBSD$
- *
  */
 
 #ifndef _DTRACE_CDDL_H_
@@ -27,41 +25,40 @@
 
 #include <sys/proc.h>
 
-#define LOCK_LEVEL	10
-
 /*
  * Kernel DTrace extension to 'struct proc' for FreeBSD.
  */
 typedef struct kdtrace_proc {
 	int		p_dtrace_probes;	/* Are there probes for this proc? */
-	u_int64_t	p_dtrace_count;		/* Number of DTrace tracepoints */
+	uint64_t	p_dtrace_count;		/* Number of DTrace tracepoints */
 	void		*p_dtrace_helpers;	/* DTrace helpers, if any */
 	int		p_dtrace_model;
-
+	uint64_t	p_fasttrap_tp_gen;	/* Tracepoint hash table gen */
 } kdtrace_proc_t;
 
 /*
  * Kernel DTrace extension to 'struct thread' for FreeBSD.
  */
 typedef struct kdtrace_thread {
-	u_int8_t	td_dtrace_stop;	/* Indicates a DTrace-desired stop */
-	u_int8_t	td_dtrace_sig;	/* Signal sent via DTrace's raise() */
+	uint8_t		td_dtrace_stop;	/* Indicates a DTrace-desired stop */
+	uint8_t		td_dtrace_sig;	/* Signal sent via DTrace's raise() */
+	uint8_t		td_dtrace_inprobe; /* Are we in a probe? */
 	u_int		td_predcache;	/* DTrace predicate cache */
-	u_int64_t	td_dtrace_vtime; /* DTrace virtual time */
-	u_int64_t	td_dtrace_start; /* DTrace slice start time */
+	uint64_t	td_dtrace_vtime; /* DTrace virtual time */
+	uint64_t	td_dtrace_start; /* DTrace slice start time */
 
 	union __tdu {
 		struct __tds {
-			u_int8_t	_td_dtrace_on;
+			uint8_t		_td_dtrace_on;
 					/* Hit a fasttrap tracepoint. */
-			u_int8_t	_td_dtrace_step;
+			uint8_t		_td_dtrace_step;
 					/* About to return to kernel. */
-			u_int8_t	_td_dtrace_ret;
+			uint8_t		_td_dtrace_ret;
 					/* Handling a return probe. */
-			u_int8_t	_td_dtrace_ast;
+			uint8_t		_td_dtrace_ast;
 					/* Saved ast flag. */
 #ifdef __amd64__
-			u_int8_t	_td_dtrace_reg;
+			uint8_t		_td_dtrace_reg;
 #endif
 		} _tds;
 		u_long	_td_dtrace_ft;	/* Bitwise or of these flags. */
@@ -82,9 +79,12 @@ typedef struct kdtrace_thread {
 #ifdef __amd64__
 	uintptr_t	td_dtrace_regv;
 #endif
-	u_int64_t	td_hrtime;	/* Last time on cpu. */
-	int		td_errno;	/* Syscall return value. */
+	uintptr_t	td_dtrace_sdt_arg[1];	/* Space for extra SDT args */
 	void		*td_dtrace_sscr; /* Saved scratch space location. */
+	void		*td_systrace_args; /* syscall probe arguments. */
+	uint64_t	td_fasttrap_tp_gen; /* Tracepoint hash table gen. */
+	struct trapframe *td_dtrace_trapframe; /* Trap frame from invop. */
+	void		*td_kinst_tramp;
 } kdtrace_thread_t;
 
 /*
@@ -97,6 +97,7 @@ typedef struct kdtrace_thread {
 #define	t_dtrace_start	td_dtrace->td_dtrace_start
 #define	t_dtrace_stop	td_dtrace->td_dtrace_stop
 #define	t_dtrace_sig	td_dtrace->td_dtrace_sig
+#define	t_dtrace_inprobe	td_dtrace->td_dtrace_inprobe
 #define	t_predcache	td_dtrace->td_predcache
 #define	t_dtrace_ft	td_dtrace->td_dtrace_ft
 #define	t_dtrace_on	td_dtrace->td_dtrace_on
@@ -109,11 +110,17 @@ typedef struct kdtrace_thread {
 #define	t_dtrace_scrpc	td_dtrace->td_dtrace_scrpc
 #define	t_dtrace_astpc	td_dtrace->td_dtrace_astpc
 #define	t_dtrace_regv	td_dtrace->td_dtrace_regv
+#define	t_dtrace_sdt_arg	td_dtrace->td_dtrace_sdt_arg
 #define	t_dtrace_sscr	td_dtrace->td_dtrace_sscr
+#define	t_dtrace_systrace_args	td_dtrace->td_systrace_args
+#define	t_fasttrap_tp_gen	td_dtrace->td_fasttrap_tp_gen
+#define	t_dtrace_trapframe	td_dtrace->td_dtrace_trapframe
+#define	t_kinst_tramp		td_dtrace->td_kinst_tramp
 #define	p_dtrace_helpers	p_dtrace->p_dtrace_helpers
 #define	p_dtrace_count	p_dtrace->p_dtrace_count
 #define	p_dtrace_probes	p_dtrace->p_dtrace_probes
 #define	p_model		p_dtrace->p_dtrace_model
+#define	p_fasttrap_tp_gen	p_dtrace->p_fasttrap_tp_gen
 
 #define	DATAMODEL_NATIVE	0
 #ifdef __amd64__
@@ -136,6 +143,7 @@ typedef struct kdtrace_thread {
 #define	t_procp		td_proc
 #define	t_tid		td_tid
 #define	t_did		td_tid
+#define	t_cred		td_ucred
 
 
 int priv_policy(const cred_t *, int, boolean_t, int, const char *);

@@ -1,6 +1,8 @@
 /*	$NetBSD: walk.c,v 1.24 2008/12/28 21:51:46 christos Exp $	*/
 
 /*
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 2001 Wasabi Systems, Inc.
  * All rights reserved.
  *
@@ -35,11 +37,9 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 
 #include <assert.h>
 #include <errno.h>
@@ -49,7 +49,6 @@ __FBSDID("$FreeBSD$");
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/stat.h>
 
 #include "makefs.h"
 #include "mtree.h"
@@ -60,6 +59,50 @@ static	void	 apply_specentry(const char *, NODE *, fsnode *);
 static	fsnode	*create_fsnode(const char *, const char *, const char *,
 			       struct stat *);
 
+static int
+cmp(const void *_a, const void *_b)
+{
+	const fsnode * const *a = _a;
+	const fsnode * const *b = _b;
+
+	assert(strcmp((*a)->name, (*b)->name) != 0);
+	if (strcmp((*a)->name, ".") == 0)
+		return (-1);
+	if (strcmp((*b)->name, ".") == 0)
+		return (1);
+	return (strcoll((*a)->name, (*b)->name));
+}
+
+/*
+ * Sort the entries rather than relying on the order given by readdir(3),
+ * which might not be reproducible.
+ */
+static fsnode *
+sort_dir(fsnode *list)
+{
+	fsnode		**array;
+	fsnode		*cur;
+	size_t		nitems, i;
+
+	nitems = 0;
+	for (cur = list; cur != NULL; cur = cur->next)
+		nitems++;
+	assert(nitems > 0);
+
+	array = malloc(nitems * sizeof(fsnode *));
+	if (array == NULL)
+		err(1, "malloc");
+	for (i = 0, cur = list; cur != NULL; i++, cur = cur->next)
+		array[i] = cur;
+	qsort(array, nitems, sizeof(fsnode *), cmp);
+	for (i = 0; i < nitems; i++) {
+		array[i]->first = array[0];
+		array[i]->next = i == nitems - 1 ? NULL : array[i + 1];
+	}
+	cur = array[0];
+	free(array);
+	return (cur);
+}
 
 /*
  * walk_dir --
@@ -72,19 +115,20 @@ static	fsnode	*create_fsnode(const char *, const char *, const char *,
 fsnode *
 walk_dir(const char *root, const char *dir, fsnode *parent, fsnode *join)
 {
-	fsnode		*first, *cur, *prev, *last;
+	fsnode		*first, *cur;
 	DIR		*dirp;
 	struct dirent	*dent;
 	char		path[MAXPATHLEN + 1];
 	struct stat	stbuf;
 	char		*name, *rp;
-	int		dot, len;
+	size_t		len;
+	int		dot;
 
 	assert(root != NULL);
 	assert(dir != NULL);
 
 	len = snprintf(path, sizeof(path), "%s/%s", root, dir);
-	if (len >= (int)sizeof(path))
+	if (len >= sizeof(path))
 		errx(1, "Pathname too long.");
 	if (debug & DEBUG_WALK_DIR)
 		printf("walk_dir: %s %p\n", path, parent);
@@ -95,10 +139,8 @@ walk_dir(const char *root, const char *dir, fsnode *parent, fsnode *join)
 		first = cur = join;
 		while (cur->next != NULL)
 			cur = cur->next;
-		prev = cur;
 	} else
-		first = prev = NULL;
-	last = prev;
+		first = NULL;
 	while ((dent = readdir(dirp)) != NULL) {
 		name = dent->d_name;
 		dot = 0;
@@ -118,8 +160,8 @@ walk_dir(const char *root, const char *dir, fsnode *parent, fsnode *join)
 			}
 		if (debug & DEBUG_WALK_DIR_NODE)
 			printf("scanning %s/%s/%s\n", root, dir, name);
-		if (snprintf(path + len, sizeof(path) - len, "/%s", name) >=
-		    (int)sizeof(path) - len)
+		if ((size_t)snprintf(path + len, sizeof(path) - len, "/%s",
+		    name) >= sizeof(path) - len)
 			errx(1, "Pathname too long.");
 		if (lstat(path, &stbuf) == -1)
 			err(1, "Can't lstat `%s'", path);
@@ -136,10 +178,6 @@ walk_dir(const char *root, const char *dir, fsnode *parent, fsnode *join)
 			for (;;) {
 				if (cur == NULL || strcmp(cur->name, name) == 0)
 					break;
-				if (cur == last) {
-					cur = NULL;
-					break;
-				}
 				cur = cur->next;
 			}
 			if (cur != NULL) {
@@ -160,24 +198,11 @@ walk_dir(const char *root, const char *dir, fsnode *parent, fsnode *join)
 
 		cur = create_fsnode(root, dir, name, &stbuf);
 		cur->parent = parent;
-		if (dot) {
-				/* ensure "." is at the start of the list */
-			cur->next = first;
-			first = cur;
-			if (! prev)
-				prev = cur;
-			cur->first = first;
-		} else {			/* not "." */
-			if (prev)
-				prev->next = cur;
-			prev = cur;
-			if (!first)
-				first = cur;
-			cur->first = first;
-			if (S_ISDIR(cur->type)) {
-				cur->child = walk_dir(root, rp, cur, NULL);
-				continue;
-			}
+		cur->next = first;
+		first = cur;
+		if (!dot && S_ISDIR(cur->type)) {
+			cur->child = walk_dir(root, rp, cur, NULL);
+			continue;
 		}
 		if (stbuf.st_nlink > 1) {
 			fsinode	*curino;
@@ -201,17 +226,12 @@ walk_dir(const char *root, const char *dir, fsnode *parent, fsnode *join)
 			if (llen == -1)
 				err(1, "Readlink `%s'", path);
 			slink[llen] = '\0';
-			if ((cur->symlink = strdup(slink)) == NULL)
-				err(1, "Memory allocation error");
+			cur->symlink = estrdup(slink);
 		}
 	}
-	assert(first != NULL);
-	if (join == NULL)
-		for (cur = first->next; cur != NULL; cur = cur->next)
-			cur->first = first;
 	if (closedir(dirp) == -1)
 		err(1, "Can't closedir `%s/%s'", root, dir);
-	return (first);
+	return (sort_dir(first));
 }
 
 static fsnode *
@@ -220,15 +240,16 @@ create_fsnode(const char *root, const char *path, const char *name,
 {
 	fsnode *cur;
 
-	if ((cur = calloc(1, sizeof(fsnode))) == NULL ||
-	    (cur->path = strdup(path)) == NULL ||
-	    (cur->name = strdup(name)) == NULL ||
-	    (cur->inode = calloc(1, sizeof(fsinode))) == NULL)
-		err(1, "Memory allocation error");
+	cur = ecalloc(1, sizeof(*cur));
+	cur->path = estrdup(path);
+	cur->name = estrdup(name);
+	cur->inode = ecalloc(1, sizeof(*cur->inode));
 	cur->root = root;
 	cur->type = stbuf->st_mode & S_IFMT;
 	cur->inode->nlink = 1;
 	cur->inode->st = *stbuf;
+	if (stampst.st_ino != 0)
+		set_tstamp(cur);
 	return (cur);
 }
 
@@ -318,6 +339,7 @@ apply_specfile(const char *specfile, const char *dir, fsnode *parent, int specon
 				/* merge in the changes */
 	apply_specdir(dir, root, parent, speconly);
 
+	free_nodes(root);
 }
 
 static void
@@ -382,8 +404,8 @@ apply_specdir(const char *dir, NODE *specnode, fsnode *dirnode, int speconly)
 			if (strcmp(curnode->name, curfsnode->name) == 0)
 				break;
 		}
-		if (snprintf(path, sizeof(path), "%s/%s",
-		    dir, curnode->name) >= sizeof(path))
+		if ((size_t)snprintf(path, sizeof(path), "%s/%s", dir,
+		    curnode->name) >= sizeof(path))
 			errx(1, "Pathname too long.");
 		if (curfsnode == NULL) {	/* need new entry */
 			struct stat	stbuf;
@@ -441,9 +463,7 @@ apply_specdir(const char *dir, NODE *specnode, fsnode *dirnode, int speconly)
 			if (curfsnode->type == S_IFLNK) {
 				assert(curnode->slink != NULL);
 					/* for symlinks, copy the target */
-				if ((curfsnode->symlink =
-				    strdup(curnode->slink)) == NULL)
-					err(1, "Memory allocation error");
+				curfsnode->symlink = estrdup(curnode->slink);
 			}
 		}
 		apply_specentry(dir, curnode, curfsnode);
@@ -499,8 +519,7 @@ apply_specentry(const char *dir, NODE *specnode, fsnode *dirnode)
 		assert(specnode->slink != NULL);
 		ASEPRINT("symlink", "%s", dirnode->symlink, specnode->slink);
 		free(dirnode->symlink);
-		if ((dirnode->symlink = strdup(specnode->slink)) == NULL)
-			err(1, "Memory allocation error");
+		dirnode->symlink = estrdup(specnode->slink);
 	}
 	if (specnode->flags & F_TIME) {
 		ASEPRINT("time", "%ld",
@@ -520,14 +539,12 @@ apply_specentry(const char *dir, NODE *specnode, fsnode *dirnode)
 		    dirnode->inode->st.st_uid, specnode->st_uid);
 		dirnode->inode->st.st_uid = specnode->st_uid;
 	}
-#if HAVE_STRUCT_STAT_ST_FLAGS
 	if (specnode->flags & F_FLAGS) {
 		ASEPRINT("flags", "%#lX",
-		    (unsigned long)dirnode->inode->st.st_flags,
+		    (unsigned long)FSINODE_ST_FLAGS(*dirnode->inode),
 		    (unsigned long)specnode->st_flags);
-		dirnode->inode->st.st_flags = specnode->st_flags;
+		FSINODE_ST_FLAGS(*dirnode->inode) = specnode->st_flags;
 	}
-#endif
 /*	if (specnode->flags & F_DEV) {
 		ASEPRINT("rdev", "%#llx",
 		    (unsigned long long)dirnode->inode->st.st_rdev,
@@ -593,8 +610,6 @@ inode_type(mode_t mode)
 		return ("symlink");
 	if (S_ISDIR(mode))
 		return ("dir");
-	if (S_ISLNK(mode))
-		return ("link");
 	if (S_ISFIFO(mode))
 		return ("fifo");
 	if (S_ISSOCK(mode))
@@ -649,10 +664,7 @@ link_check(fsinode *entry)
 		htused = 0;
 
 		ohtable = htable;
-		htable = calloc(htmask+1, sizeof(*htable));
-		if (!htable)
-			err(1, "Memory allocation error");
-
+		htable = ecalloc(htmask+1, sizeof(*htable));
 		/* populate newly allocated hashtable */
 		if (ohtable) {
 			int i;

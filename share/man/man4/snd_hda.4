@@ -1,3 +1,6 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
 .\" Copyright (c) 2006-2008 Joel Dahl <joel@FreeBSD.org>
 .\" Copyright (c) 2008 Alexander Motin <mav@FreeBSD.org>
 .\" All rights reserved.
@@ -23,9 +26,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd January 25, 2012
+.Dd January 20, 2025
 .Dt SND_HDA 4
 .Os
 .Sh NAME
@@ -153,6 +154,12 @@ The
 and
 .Dq Li ovref Ns Ar X
 options control the voltage used to power external microphones.
+.It Va dev.hdaa.%d.init_clear
+Zero out the pin widget config setup by the system.
+Some systems seem to have unusable audio devices if the pin widget
+configuration is cleared.
+Set this value to 0 to accept the default configuration values setup by the
+BIOS.
 .It Va hint.hdaa.%d.gpio_config
 Overrides audio function GPIO pins configuration set by BIOS.
 May be specified as a set of space-separated
@@ -184,7 +191,7 @@ or as a set of space-separated
 pairs.
 .It Va hint.pcm.%d.rec.autosrc
 Controls automatic recording source feature:
-.Bl -tag -compact
+.Bl -tag -width 2n -compact
 .It 0
 disabled,
 .It 1
@@ -322,8 +329,8 @@ driver.
 .It Va misc
 Misc bits.
 Can be specified as a number from 0 to 15.
-Bit 0 has a special meaning.  When set it means that jack detection is
-not implemented in hardware.
+Bit 0 has a special meaning.
+When set it means that jack detection is not implemented in hardware.
 .El
 .Ss Runtime Configuration
 The following
@@ -380,6 +387,15 @@ Run-time equivalent of the
 .Va hint.pcm.%d.rec.autosrc
 tunable.
 .El
+.Sh HARDWARE
+The
+.Nm
+driver supports PCI class 04h
+.Pq multimedia ,
+subclass 03h
+.Pq HDA
+audio controllers and codecs compatible with the
+Intel High Definition Audio 1.0 specification.
 .Sh EXAMPLES
 Taking HP Compaq DX2300 with Realtek ALC888 HDA codec for example.
 This system has two audio connectors on a front side, three audio connectors
@@ -411,8 +427,8 @@ Here we can see, that the nodes with ID (nid) 25 and 27 are front panel
 connectors (Jack, Front), nids 20, 24 and 26 are rear panel connectors
 (Jack, Rear) and nid 21 is a built-in speaker (Fixed, Onboard).
 Pins with nids 22, 23, 28, 30 and 31 will be disabled by driver due to "None"
-connectivity. So the pin count and description matches to connectors that
-we have.
+connectivity.
+So the pin count and description matches to connectors that we have.
 .Pp
 Using association (as) and sequence (seq) fields values pins are grouped into
 3 associations:
@@ -473,8 +489,8 @@ hint.hdac.0.cad0.nid21.config="as=2"
 will swap line-out and speaker functions.
 So the
 .Li pcm0
-device will play to the line-out and headphones jacks. Line-out will
-be muted on the headphones jack connection.
+device will play to the line-out and headphones jacks.
+Line-out will be muted on the headphones jack connection.
 Recording on
 .Li pcm0
 will go from two external microphones and line-in jacks.
@@ -564,7 +580,7 @@ input mix
 first external or second internal microphone input
 .It Va monitor
 first internal or second external microphone input
-.It Va line , Va line1 , Va line2, Va line3
+.It Va line , Va line1 , Va line2 , Va line3
 analog (line) inputs
 .It Va dig1 , Va dig2 , Va dig3
 digital (S/PDIF, HDMI or DisplayPort) inputs
@@ -572,26 +588,16 @@ digital (S/PDIF, HDMI or DisplayPort) inputs
 CD input
 .It Va speaker
 PC speaker input
-.It Va phin , Va phout , Va radio . Va video
+.It Va phin , Va phout , Va radio , Va video
 other random inputs
 .El
 .Pp
-Controls have different precision. Some could be just an on/off triggers.
+Controls have different precision.
+Some could be just an on/off triggers.
 Most of controls use logarithmic scale.
-.Sh HARDWARE
-The
-.Nm
-driver supports controllers having PCI class 4 (multimedia) and
-subclass 3 (HDA), compatible with Intel HDA specification.
-.Pp
-The
-.Nm
-driver supports more than two hundred different controllers and CODECs.
-There is no sense to list all of them here, as in most cases specific CODEC
-configuration and wiring are more important then type of the CODEC itself.
 .Sh SEE ALSO
-.Xr sound 4 ,
 .Xr snd_ich 4 ,
+.Xr sound 4 ,
 .Xr device.hints 5 ,
 .Xr loader.conf 5 ,
 .Xr sysctl 8
@@ -605,15 +611,15 @@ device driver first appeared in
 The
 .Nm
 driver was written by
-.An Stephane E. Potvin Aq sepotvin@videotron.ca ,
-.An Ariff Abdullah Aq ariff@FreeBSD.org
+.An Stephane E. Potvin Aq Mt sepotvin@videotron.ca ,
+.An Ariff Abdullah Aq Mt ariff@FreeBSD.org
 and
-.An Alexander Motin Aq mav@FreeBSD.org .
+.An Alexander Motin Aq Mt mav@FreeBSD.org .
 This manual page was written by
-.An Joel Dahl Aq joel@FreeBSD.org ,
-.An Alexander Motin Aq mav@FreeBSD.org
+.An Joel Dahl Aq Mt joel@FreeBSD.org ,
+.An Alexander Motin Aq Mt mav@FreeBSD.org
 and
-.An Giorgos Keramidas Aq keramida@FreeBSD.org .
+.An Giorgos Keramidas Aq Mt keramida@FreeBSD.org .
 .Sh BUGS
 Some Hardware/OEM vendors tend to screw up BIOS settings or use custom
 unusual CODEC wiring that create problems to the driver.

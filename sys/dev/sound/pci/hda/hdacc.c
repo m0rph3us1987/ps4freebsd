@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2006 Stephane E. Potvin <sepotvin@videotron.ca>
  * Copyright (c) 2006 Ariff Abdullah <ariff@FreeBSD.org>
  * Copyright (c) 2008-2012 Alexander Motin <mav@FreeBSD.org>
@@ -41,8 +43,6 @@
 #include <dev/sound/pci/hda/hda_reg.h>
 #include <dev/sound/pci/hda/hdac.h>
 
-SND_DECLARE_FILE("$FreeBSD$");
-
 struct hdacc_fg {
 	device_t	dev;
 	nid_t		nid;
@@ -60,10 +60,9 @@ struct hdacc_softc {
 	struct hdacc_fg	*fgs;
 };
 
-#define hdacc_lock(codec)	snd_mtxlock((codec)->lock)
-#define hdacc_unlock(codec)	snd_mtxunlock((codec)->lock)
-#define hdacc_lockassert(codec)	snd_mtxassert((codec)->lock)
-#define hdacc_lockowned(codec)	mtx_owned((codec)->lock)
+#define hdacc_lock(codec)	mtx_lock((codec)->lock)
+#define hdacc_unlock(codec)	mtx_unlock((codec)->lock)
+#define hdacc_lockassert(codec)	mtx_assert((codec)->lock, MA_OWNED)
 
 MALLOC_DEFINE(M_HDACC, "hdacc", "HDA CODEC");
 
@@ -75,8 +74,22 @@ static const struct {
 } hdacc_codecs[] = {
 	{ HDA_CODEC_CS4206, 0,		"Cirrus Logic CS4206" },
 	{ HDA_CODEC_CS4207, 0,		"Cirrus Logic CS4207" },
+	{ HDA_CODEC_CS4208, 0,		"Cirrus Logic CS4208" },
 	{ HDA_CODEC_CS4210, 0,		"Cirrus Logic CS4210" },
+	{ HDA_CODEC_ALC215, 0,		"Realtek ALC215" },
 	{ HDA_CODEC_ALC221, 0,		"Realtek ALC221" },
+	{ HDA_CODEC_ALC222, 0,		"Realtek ALC222" },
+	{ HDA_CODEC_ALC225, 0,		"Realtek ALC225" },
+	{ HDA_CODEC_ALC230, 0,		"Realtek ALC230" },
+	{ HDA_CODEC_ALC231, 0,		"Realtek ALC231" },
+	{ HDA_CODEC_ALC233, 0,		"Realtek ALC233" },
+	{ HDA_CODEC_ALC234, 0,		"Realtek ALC234" },
+	{ HDA_CODEC_ALC235, 0,		"Realtek ALC235" },
+	{ HDA_CODEC_ALC236, 0,		"Realtek ALC236" },
+	{ HDA_CODEC_ALC245, 0,		"Realtek ALC245" },
+	{ HDA_CODEC_ALC255, 0,		"Realtek ALC255" },
+	{ HDA_CODEC_ALC256, 0,		"Realtek ALC256" },
+	{ HDA_CODEC_ALC257, 0,		"Realtek ALC257" },
 	{ HDA_CODEC_ALC260, 0,		"Realtek ALC260" },
 	{ HDA_CODEC_ALC262, 0,		"Realtek ALC262" },
 	{ HDA_CODEC_ALC267, 0,		"Realtek ALC267" },
@@ -85,15 +98,41 @@ static const struct {
 	{ HDA_CODEC_ALC270, 0,		"Realtek ALC270" },
 	{ HDA_CODEC_ALC272, 0,		"Realtek ALC272" },
 	{ HDA_CODEC_ALC273, 0,		"Realtek ALC273" },
+	{ HDA_CODEC_ALC274, 0,		"Realtek ALC274" },
 	{ HDA_CODEC_ALC275, 0,		"Realtek ALC275" },
 	{ HDA_CODEC_ALC276, 0,		"Realtek ALC276" },
+	{ HDA_CODEC_ALC292, 0,		"Realtek ALC292" },
+	{ HDA_CODEC_ALC295, 0,		"Realtek ALC295" },
+	{ HDA_CODEC_ALC280, 0,		"Realtek ALC280" },
+	{ HDA_CODEC_ALC282, 0,		"Realtek ALC282" },
+	{ HDA_CODEC_ALC283, 0,		"Realtek ALC283" },
+	{ HDA_CODEC_ALC284, 0,		"Realtek ALC284" },
+	{ HDA_CODEC_ALC285, 0,		"Realtek ALC285" },
+	{ HDA_CODEC_ALC286, 0,		"Realtek ALC286" },
+	{ HDA_CODEC_ALC288, 0,		"Realtek ALC288" },
+	{ HDA_CODEC_ALC289, 0,		"Realtek ALC289" },
+	{ HDA_CODEC_ALC290, 0,		"Realtek ALC290" },
+	{ HDA_CODEC_ALC292, 0,		"Realtek ALC292" },
+	{ HDA_CODEC_ALC293, 0,		"Realtek ALC293" },
+	{ HDA_CODEC_ALC294, 0,		"Realtek ALC294" },
+	{ HDA_CODEC_ALC295, 0,		"Realtek ALC295" },
+	{ HDA_CODEC_ALC298, 0,		"Realtek ALC298" },
+	{ HDA_CODEC_ALC299, 0,		"Realtek ALC299" },
+	{ HDA_CODEC_ALC300, 0,		"Realtek ALC300" },
+	{ HDA_CODEC_ALC623, 0,		"Realtek ALC623" },
 	{ HDA_CODEC_ALC660, 0,		"Realtek ALC660-VD" },
 	{ HDA_CODEC_ALC662, 0x0002,	"Realtek ALC662 rev2" },
+	{ HDA_CODEC_ALC662, 0x0101,	"Realtek ALC662 rev1" },
+	{ HDA_CODEC_ALC662, 0x0300,	"Realtek ALC662 rev3" },
 	{ HDA_CODEC_ALC662, 0,		"Realtek ALC662" },
 	{ HDA_CODEC_ALC663, 0,		"Realtek ALC663" },
 	{ HDA_CODEC_ALC665, 0,		"Realtek ALC665" },
 	{ HDA_CODEC_ALC670, 0,		"Realtek ALC670" },
+	{ HDA_CODEC_ALC671, 0,		"Realtek ALC671" },
 	{ HDA_CODEC_ALC680, 0,		"Realtek ALC680" },
+	{ HDA_CODEC_ALC700, 0,		"Realtek ALC700" },
+	{ HDA_CODEC_ALC701, 0,		"Realtek ALC701" },
+	{ HDA_CODEC_ALC703, 0,		"Realtek ALC703" },
 	{ HDA_CODEC_ALC861, 0x0340,	"Realtek ALC660" },
 	{ HDA_CODEC_ALC861, 0,		"Realtek ALC861" },
 	{ HDA_CODEC_ALC861VD, 0,	"Realtek ALC861-VD" },
@@ -108,7 +147,13 @@ static const struct {
 	{ HDA_CODEC_ALC888, 0,		"Realtek ALC888" },
 	{ HDA_CODEC_ALC889, 0,		"Realtek ALC889" },
 	{ HDA_CODEC_ALC892, 0,		"Realtek ALC892" },
+	{ HDA_CODEC_ALC897, 0,		"Realtek ALC897" },
+	{ HDA_CODEC_ALC898, 0,		"Realtek ALC898" },
 	{ HDA_CODEC_ALC899, 0,		"Realtek ALC899" },
+	{ HDA_CODEC_ALC1150, 0,		"Realtek ALC1150" },
+	{ HDA_CODEC_ALCS1200A, 0,	"Realtek ALCS1200A" },
+	{ HDA_CODEC_ALC1220_1, 0,	"Realtek ALC1220" },
+	{ HDA_CODEC_ALC1220, 0,		"Realtek ALC1220" },
 	{ HDA_CODEC_AD1882, 0,		"Analog Devices AD1882" },
 	{ HDA_CODEC_AD1882A, 0,		"Analog Devices AD1882A" },
 	{ HDA_CODEC_AD1883, 0,		"Analog Devices AD1883" },
@@ -153,19 +198,19 @@ static const struct {
 	{ HDA_CODEC_STAC9229D, 0,	"Sigmatel STAC9229D" },
 	{ HDA_CODEC_STAC9230X, 0,	"Sigmatel STAC9230X" },
 	{ HDA_CODEC_STAC9230D, 0,	"Sigmatel STAC9230D" },
-	{ HDA_CODEC_STAC9250, 0, 	"Sigmatel STAC9250" },
-	{ HDA_CODEC_STAC9251, 0, 	"Sigmatel STAC9251" },
-	{ HDA_CODEC_STAC9255, 0, 	"Sigmatel STAC9255" },
-	{ HDA_CODEC_STAC9255D, 0, 	"Sigmatel STAC9255D" },
-	{ HDA_CODEC_STAC9254, 0, 	"Sigmatel STAC9254" },
-	{ HDA_CODEC_STAC9254D, 0, 	"Sigmatel STAC9254D" },
+	{ HDA_CODEC_STAC9250, 0,	"Sigmatel STAC9250" },
+	{ HDA_CODEC_STAC9251, 0,	"Sigmatel STAC9251" },
+	{ HDA_CODEC_STAC9255, 0,	"Sigmatel STAC9255" },
+	{ HDA_CODEC_STAC9255D, 0,	"Sigmatel STAC9255D" },
+	{ HDA_CODEC_STAC9254, 0,	"Sigmatel STAC9254" },
+	{ HDA_CODEC_STAC9254D, 0,	"Sigmatel STAC9254D" },
 	{ HDA_CODEC_STAC9271X, 0,	"Sigmatel STAC9271X" },
 	{ HDA_CODEC_STAC9271D, 0,	"Sigmatel STAC9271D" },
 	{ HDA_CODEC_STAC9272X, 0,	"Sigmatel STAC9272X" },
 	{ HDA_CODEC_STAC9272D, 0,	"Sigmatel STAC9272D" },
 	{ HDA_CODEC_STAC9273X, 0,	"Sigmatel STAC9273X" },
 	{ HDA_CODEC_STAC9273D, 0,	"Sigmatel STAC9273D" },
-	{ HDA_CODEC_STAC9274, 0, 	"Sigmatel STAC9274" },
+	{ HDA_CODEC_STAC9274, 0,	"Sigmatel STAC9274" },
 	{ HDA_CODEC_STAC9274D, 0,	"Sigmatel STAC9274D" },
 	{ HDA_CODEC_STAC9274X5NH, 0,	"Sigmatel STAC9274X5NH" },
 	{ HDA_CODEC_STAC9274D5NH, 0,	"Sigmatel STAC9274D5NH" },
@@ -225,6 +270,7 @@ static const struct {
 	{ HDA_CODEC_IDT92HD90BXX, 0,	"IDT 92HD90BXX" },
 	{ HDA_CODEC_IDT92HD91BXX, 0,	"IDT 92HD91BXX" },
 	{ HDA_CODEC_IDT92HD93BXX, 0,	"IDT 92HD93BXX" },
+	{ HDA_CODEC_IDT92HD95B, 0,	"Tempo 92HD95B" },
 	{ HDA_CODEC_IDT92HD98BXX, 0,	"IDT 92HD98BXX" },
 	{ HDA_CODEC_IDT92HD99BXX, 0,	"IDT 92HD99BXX" },
 	{ HDA_CODEC_CX20549, 0,		"Conexant CX20549 (Venice)" },
@@ -244,6 +290,17 @@ static const struct {
 	{ HDA_CODEC_CX20652, 0,		"Conexant CX20652" },
 	{ HDA_CODEC_CX20664, 0,		"Conexant CX20664" },
 	{ HDA_CODEC_CX20665, 0,		"Conexant CX20665" },
+	{ HDA_CODEC_CX21722, 0,		"Conexant CX21722" },
+	{ HDA_CODEC_CX20722, 0,		"Conexant CX20722" },
+	{ HDA_CODEC_CX21724, 0,		"Conexant CX21724" },
+	{ HDA_CODEC_CX20724, 0,		"Conexant CX20724" },
+	{ HDA_CODEC_CX20751, 0,		"Conexant CX20751/2" },
+	{ HDA_CODEC_CX20751_2, 0,		"Conexant CX20751/2" },
+	{ HDA_CODEC_CX20753, 0,		"Conexant CX20753/4" },
+	{ HDA_CODEC_CX20755, 0,		"Conexant CX20755" },
+	{ HDA_CODEC_CX20756, 0,		"Conexant CX20756" },
+	{ HDA_CODEC_CX20757, 0,		"Conexant CX20757" },
+	{ HDA_CODEC_CX20952, 0,		"Conexant CX20952" },
 	{ HDA_CODEC_VT1708_8, 0,	"VIA VT1708_8" },
 	{ HDA_CODEC_VT1708_9, 0,	"VIA VT1708_9" },
 	{ HDA_CODEC_VT1708_A, 0,	"VIA VT1708_A" },
@@ -303,6 +360,7 @@ static const struct {
 	{ HDA_CODEC_NVIDIAMCP78_3, 0,	"NVIDIA MCP78" },
 	{ HDA_CODEC_NVIDIAMCP78_4, 0,	"NVIDIA MCP78" },
 	{ HDA_CODEC_NVIDIAMCP7A, 0,	"NVIDIA MCP7A" },
+	{ HDA_CODEC_NVIDIAGM204, 0,	"NVIDIA GM204" },
 	{ HDA_CODEC_NVIDIAGT220, 0,	"NVIDIA GT220" },
 	{ HDA_CODEC_NVIDIAGT21X, 0,	"NVIDIA GT21x" },
 	{ HDA_CODEC_NVIDIAMCP89, 0,	"NVIDIA MCP89" },
@@ -311,6 +369,10 @@ static const struct {
 	{ HDA_CODEC_NVIDIAGT440, 0,	"NVIDIA GT440" },
 	{ HDA_CODEC_NVIDIAGTX550, 0,	"NVIDIA GTX550" },
 	{ HDA_CODEC_NVIDIAGTX570, 0,	"NVIDIA GTX570" },
+	{ HDA_CODEC_NVIDIATEGRA30, 0,	"NVIDIA Tegra30" },
+	{ HDA_CODEC_NVIDIATEGRA114, 0,	"NVIDIA Tegra114" },
+	{ HDA_CODEC_NVIDIATEGRA124, 0,	"NVIDIA Tegra124" },
+	{ HDA_CODEC_NVIDIATEGRA210, 0,	"NVIDIA Tegra210" },
 	{ HDA_CODEC_INTELIP, 0,		"Intel Ibex Peak" },
 	{ HDA_CODEC_INTELBL, 0,		"Intel Bearlake" },
 	{ HDA_CODEC_INTELCA, 0,		"Intel Cantiga" },
@@ -319,9 +381,26 @@ static const struct {
 	{ HDA_CODEC_INTELCPT, 0,	"Intel Cougar Point" },
 	{ HDA_CODEC_INTELPPT, 0,	"Intel Panther Point" },
 	{ HDA_CODEC_INTELHSW, 0,	"Intel Haswell" },
+	{ HDA_CODEC_INTELBDW, 0,	"Intel Broadwell" },
+	{ HDA_CODEC_INTELSKLK, 0,	"Intel Skylake" },
+	{ HDA_CODEC_INTELKBLK, 0,	"Intel Kaby Lake" },
+	{ HDA_CODEC_INTELJLK, 0,	"Intel Jasper Lake" },
+	{ HDA_CODEC_INTELELLK, 0,	"Intel Elkhart Lake" },
+	{ HDA_CODEC_INTELCT, 0,		"Intel Cedar Trail" },
+	{ HDA_CODEC_INTELVV2, 0,	"Intel Valleyview2" },
+	{ HDA_CODEC_INTELBR, 0,		"Intel Braswell" },
 	{ HDA_CODEC_INTELCL, 0,		"Intel Crestline" },
+	{ HDA_CODEC_INTELBXTN, 0,	"Intel Broxton" },
+	{ HDA_CODEC_INTELCNLK, 0,	"Intel Cannon Lake" },
+	{ HDA_CODEC_INTELGMLK, 0,	"Intel Gemini Lake" },
+	{ HDA_CODEC_INTELGMLK1, 0,	"Intel Gemini Lake" },
+	{ HDA_CODEC_INTELICLK, 0,	"Intel Ice Lake" },
+	{ HDA_CODEC_INTELTGLK, 0,	"Intel Tiger Lake" },
+	{ HDA_CODEC_INTELTGLKH, 0,	"Intel Tiger Lake-H" },
+	{ HDA_CODEC_INTELALLK, 0,	"Intel Alder Lake" },
 	{ HDA_CODEC_SII1390, 0,		"Silicon Image SiI1390" },
 	{ HDA_CODEC_SII1392, 0,		"Silicon Image SiI1392" },
+	{ HDA_CODEC_VMWARE, 0,		"VMware" },
 	/* Unknown CODECs */
 	{ HDA_CODEC_ADXXXX, 0,		"Analog Devices" },
 	{ HDA_CODEC_AGEREXXXX, 0,	"Lucent/Agere Systems" },
@@ -339,6 +418,7 @@ static const struct {
 	{ HDA_CODEC_NVIDIAXXXX, 0,	"NVIDIA" },
 	{ HDA_CODEC_SIIXXXX, 0,		"Silicon Image" },
 	{ HDA_CODEC_STACXXXX, 0,	"Sigmatel" },
+	{ HDA_CODEC_VMWAREXXXX, 0,	"VMware" },
 	{ HDA_CODEC_VTXXXX, 0,		"VIA" },
 };
 
@@ -378,7 +458,8 @@ hdacc_probe(device_t dev)
 	int i;
 
 	id = ((uint32_t)hda_get_vendor_id(dev) << 16) + hda_get_device_id(dev);
-	revid = ((uint32_t)hda_get_revision_id(dev) << 8) + hda_get_stepping_id(dev);
+	revid = ((uint32_t)hda_get_revision_id(dev) << 8) +
+	    hda_get_stepping_id(dev);
 
 	for (i = 0; i < nitems(hdacc_codecs); i++) {
 		if (!HDA_DEV_MATCH(hdacc_codecs[i].id, id))
@@ -396,8 +477,7 @@ hdacc_probe(device_t dev)
 			    hdacc_codecs[i].name, hda_get_device_id(dev));
 	} else
 		snprintf(buf, sizeof(buf), "Generic (0x%04x)", id);
-	strlcat(buf, " HDA CODEC", sizeof(buf));
-	device_set_desc_copy(dev, buf);
+	device_set_descf(dev, "%s HDA CODEC", buf);
 	return (BUS_PROBE_DEFAULT);
 }
 
@@ -444,7 +524,7 @@ hdacc_attach(device_t dev)
 		codec->fgs[n].subsystem_id = hda_command(dev,
 		    HDA_CMD_GET_SUBSYSTEM_ID(0, i));
 		hdacc_unlock(codec);
-		codec->fgs[n].dev = child = device_add_child(dev, NULL, -1);
+		codec->fgs[n].dev = child = device_add_child(dev, NULL, DEVICE_UNIT_ANY);
 		if (child == NULL) {
 			device_printf(dev, "Failed to add function device\n");
 			continue;
@@ -452,7 +532,7 @@ hdacc_attach(device_t dev)
 		device_set_ivars(child, &codec->fgs[n]);
 	}
 
-	bus_generic_attach(dev);
+	bus_attach_children(dev);
 
 	return (0);
 }
@@ -463,28 +543,27 @@ hdacc_detach(device_t dev)
 	struct hdacc_softc *codec = device_get_softc(dev);
 	int error;
 
-	error = device_delete_children(dev);
+	if ((error = bus_generic_detach(dev)) != 0)
+		return (error);
 	free(codec->fgs, M_HDACC);
-	return (error);
-}
-
-static int
-hdacc_child_location_str(device_t dev, device_t child, char *buf,
-    size_t buflen)
-{
-	struct hdacc_fg *fg = device_get_ivars(child);
-
-	snprintf(buf, buflen, "nid=%d", fg->nid);
 	return (0);
 }
 
 static int
-hdacc_child_pnpinfo_str_method(device_t dev, device_t child, char *buf,
-    size_t buflen)
+hdacc_child_location(device_t dev, device_t child, struct sbuf *sb)
 {
 	struct hdacc_fg *fg = device_get_ivars(child);
 
-	snprintf(buf, buflen, "type=0x%02x subsystem=0x%08x",
+	sbuf_printf(sb, "nid=%d", fg->nid);
+	return (0);
+}
+
+static int
+hdacc_child_pnpinfo_method(device_t dev, device_t child, struct sbuf *sb)
+{
+	struct hdacc_fg *fg = device_get_ivars(child);
+
+	sbuf_printf(sb, "type=0x%02x subsystem=0x%08x",
 	    fg->type, fg->subsystem_id);
 	return (0);
 }
@@ -589,8 +668,8 @@ hdacc_stream_free(device_t dev, device_t child, int dir, int stream)
 }
 
 static int
-hdacc_stream_start(device_t dev, device_t child,
-    int dir, int stream, bus_addr_t buf, int blksz, int blkcnt)
+hdacc_stream_start(device_t dev, device_t child, int dir, int stream,
+    bus_addr_t buf, int blksz, int blkcnt)
 {
 
 	return (HDAC_STREAM_START(device_get_parent(dev), dev,
@@ -694,8 +773,8 @@ static device_method_t hdacc_methods[] = {
 	DEVMETHOD(device_suspend,	hdacc_suspend),
 	DEVMETHOD(device_resume,	hdacc_resume),
 	/* Bus interface */
-	DEVMETHOD(bus_child_location_str, hdacc_child_location_str),
-	DEVMETHOD(bus_child_pnpinfo_str, hdacc_child_pnpinfo_str_method),
+	DEVMETHOD(bus_child_location,	hdacc_child_location),
+	DEVMETHOD(bus_child_pnpinfo,	hdacc_child_pnpinfo_method),
 	DEVMETHOD(bus_print_child,	hdacc_print_child),
 	DEVMETHOD(bus_probe_nomatch,	hdacc_probe_nomatch),
 	DEVMETHOD(bus_read_ivar,	hdacc_read_ivar),
@@ -721,6 +800,4 @@ static driver_t hdacc_driver = {
 	sizeof(struct hdacc_softc),
 };
 
-static devclass_t hdacc_devclass;
-
-DRIVER_MODULE(snd_hda, hdac, hdacc_driver, hdacc_devclass, NULL, NULL);
+DRIVER_MODULE(snd_hda, hdac, hdacc_driver, NULL, NULL);

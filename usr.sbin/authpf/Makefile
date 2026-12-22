@@ -1,8 +1,6 @@
-# $FreeBSD$
+.PATH:	${SRCTOP}/contrib/pf/authpf
 
-.PATH:	${.CURDIR}/../../contrib/pf/authpf
-.PATH:	${.CURDIR}/../../contrib/pf/pfctl
-
+PACKAGE=pf
 PROG=	authpf
 MAN=	authpf.8
 BINOWN=	root
@@ -11,13 +9,11 @@ BINMODE= 6555
 
 SRCS=   authpf.c
 
-CFLAGS+= -I${.CURDIR}/../../contrib/pf/pfctl
-
 # XXX ALTQ:
 CFLAGS+= -DENABLE_ALTQ
+CFLAGS+= -I${SRCTOP}/lib/libpfctl -I${OBJTOP}/lib/libpfctl
 
-LDADD+= -lm -lmd -lutil
-DPADD+= ${LIBM} ${LIBMD} ${LIBUTIL}
+LIBADD=	m util pfctl
 
 WARNS?=	3
 

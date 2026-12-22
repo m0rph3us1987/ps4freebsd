@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * BSD LICENSE
  *
  * Copyright(c) 2008 - 2011 Intel Corporation. All rights reserved.
@@ -29,15 +31,13 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <dev/isci/isci.h>
 
 #include <dev/isci/scil/scif_user_callback.h>
 #include <dev/isci/scil/scic_user_callback.h>
 #include <dev/isci/scil/sci_logger.h>
 
-#include <machine/stdarg.h>
+#include <sys/stdarg.h>
 #include <sys/time.h>
 
 #define ERROR_LEVEL	0

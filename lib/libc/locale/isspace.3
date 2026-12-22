@@ -13,7 +13,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -29,14 +29,12 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)isspace.3	8.1 (Berkeley) 6/4/93
-.\" $FreeBSD$
-.\"
-.Dd July 30, 2012
+.Dd December 19, 2022
 .Dt ISSPACE 3
 .Os
 .Sh NAME
-.Nm isspace
+.Nm isspace ,
+.Nm isspace_l
 .Nd white-space character test
 .Sh LIBRARY
 .Lb libc
@@ -49,16 +47,19 @@
 .Sh DESCRIPTION
 The
 .Fn isspace
-function tests for white-space characters.
+and
+.Fn isspace_l
+functions test for white-space characters.
 For any locale, this includes the following standard characters:
-.Pp
 .Bl -column \&`\et''___ \&``\et''___ \&``\et''___ \&``\et''___ \&``\et''___ \&``\et''___
 .It "\&``\et''" Ta "``\en''" Ta "``\ev''" Ta "``\ef''" Ta "``\er''" Ta "`` ''"
 .El
 .Pp
 In the "C" locale,
 .Fn isspace
-returns non-zero for these characters only.
+and
+.Fn isspace_l
+return non-zero for these characters only.
 The value of the argument must be representable as an
 .Vt "unsigned char"
 or the value of
@@ -85,11 +86,16 @@ type in locales with large character sets is considered obsolete
 and may not be supported in future releases.
 The
 .Fn iswspace
+or
+.Fn iswspace_l
 function should be used instead.
 .Sh SEE ALSO
 .Xr ctype 3 ,
+.Xr ctype_l 3 ,
 .Xr iswspace 3 ,
+.Xr iswspace_l 3 ,
 .Xr multibyte 3 ,
+.Xr xlocale 3 ,
 .Xr ascii 7
 .Sh STANDARDS
 The
@@ -100,3 +106,8 @@ The
 .Fn isspace_l
 function conforms to
 .St -p1003.1-2008 .
+.Sh HISTORY
+The
+.Fn isspace
+function first appeared in
+.At v7 .

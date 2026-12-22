@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2004-2006 Marcel Moolenaar
  * All rights reserved.
  *
@@ -24,15 +26,14 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
 #include <sys/conf.h>
+#include <sys/lock.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
+#include <sys/mutex.h>
 #include <sys/queue.h>
 #include <sys/serial.h>
 
@@ -45,7 +46,6 @@ __FBSDID("$FreeBSD$");
 
 #include "scc_if.h"
 
-devclass_t scc_devclass;
 const char scc_driver_name[] = "scc";
 
 static MALLOC_DEFINE(M_SCC, "SCC", "SCC driver");
@@ -103,7 +103,7 @@ scc_bfe_attach(device_t dev, u_int ipc)
 	struct scc_softc *sc, *sc0;
 	const char *sep;
 	bus_space_handle_t bh;
-	u_long base, size, start, sz;
+	rman_res_t base, size, start, sz;
 	int c, error, mode, sysdev;
 
 	/*
@@ -129,8 +129,8 @@ scc_bfe_attach(device_t dev, u_int ipc)
 	 * Re-allocate. We expect that the softc contains the information
 	 * collected by scc_bfe_probe() intact.
 	 */
-	sc->sc_rres = bus_alloc_resource(dev, sc->sc_rtype, &sc->sc_rrid,
-	    0, ~0, cl->cl_channels * size, RF_ACTIVE);
+	sc->sc_rres = bus_alloc_resource_anywhere(dev, sc->sc_rtype,
+	    &sc->sc_rrid, cl->cl_channels * size, RF_ACTIVE);
 	if (sc->sc_rres == NULL)
 		return (ENXIO);
 	sc->sc_bas.bsh = rman_get_bushandle(sc->sc_rres);
@@ -195,7 +195,7 @@ scc_bfe_attach(device_t dev, u_int ipc)
 			m->m_mode = 1U << mode;
 			if ((cl->cl_modes & m->m_mode) == 0 || ch->ch_sysdev)
 				continue;
-			m->m_dev = device_add_child(dev, NULL, -1);
+			m->m_dev = device_add_child(dev, NULL, DEVICE_UNIT_ANY);
 			device_set_ivars(m->m_dev, (void *)m);
 			error = device_probe_child(dev, m->m_dev);
 			if (!error) {
@@ -378,13 +378,13 @@ scc_bfe_probe(device_t dev, u_int regshft, u_int rclk, u_int rid)
 	 */
 	sc->sc_rrid = rid;
 	sc->sc_rtype = SYS_RES_MEMORY;
-	sc->sc_rres = bus_alloc_resource(dev, sc->sc_rtype, &sc->sc_rrid,
-	    0, ~0, cl->cl_channels * size, RF_ACTIVE);
+	sc->sc_rres = bus_alloc_resource_anywhere(dev, sc->sc_rtype,
+	    &sc->sc_rrid, cl->cl_channels * size, RF_ACTIVE);
 	if (sc->sc_rres == NULL) {
 		sc->sc_rrid = rid;
 		sc->sc_rtype = SYS_RES_IOPORT;
-		sc->sc_rres = bus_alloc_resource(dev, sc->sc_rtype,
-		    &sc->sc_rrid, 0, ~0, cl->cl_channels * size, RF_ACTIVE);
+		sc->sc_rres = bus_alloc_resource_anywhere(dev, sc->sc_rtype,
+		    &sc->sc_rrid, cl->cl_channels * size, RF_ACTIVE);
 		if (sc->sc_rres == NULL)
 			return (ENXIO);
 	}
@@ -407,7 +407,7 @@ scc_bfe_probe(device_t dev, u_int regshft, u_int rclk, u_int rid)
 
 struct resource *
 scc_bus_alloc_resource(device_t dev, device_t child, int type, int *rid,
-    u_long start, u_long end, u_long count, u_int flags)
+    rman_res_t start, rman_res_t end, rman_res_t count, u_int flags)
 {
 	struct resource_list_entry *rle;
 	struct scc_chan *ch;
@@ -417,7 +417,7 @@ scc_bus_alloc_resource(device_t dev, device_t child, int type, int *rid,
 		return (NULL);
 
 	/* We only support default allocations. */
-	if (start != 0UL || end != ~0UL)
+	if (!RMAN_IS_DEFAULT_RANGE(start, end))
 		return (NULL);
 
 	m = device_get_ivars(child);
@@ -431,7 +431,7 @@ scc_bus_alloc_resource(device_t dev, device_t child, int type, int *rid,
 
 int
 scc_bus_get_resource(device_t dev, device_t child, int type, int rid,
-    u_long *startp, u_long *countp)
+    rman_res_t *startp, rman_res_t *countp)
 {
 	struct resource_list_entry *rle;
 	struct scc_chan *ch;
@@ -495,8 +495,7 @@ scc_bus_read_ivar(device_t dev, device_t child, int index, uintptr_t *result)
 }
 
 int
-scc_bus_release_resource(device_t dev, device_t child, int type, int rid,
-    struct resource *res)
+scc_bus_release_resource(device_t dev, device_t child, struct resource *res)
 {
 	struct resource_list_entry *rle;
 	struct scc_chan *ch;
@@ -507,7 +506,8 @@ scc_bus_release_resource(device_t dev, device_t child, int type, int rid,
 
 	m = device_get_ivars(child);
 	ch = m->m_chan;
-	rle = resource_list_find(&ch->ch_rlist, type, rid);
+	rle = resource_list_find(&ch->ch_rlist, rman_get_type(res),
+	    rman_get_rid(res));
 	return ((rle == NULL) ? EINVAL : 0);
 }
 

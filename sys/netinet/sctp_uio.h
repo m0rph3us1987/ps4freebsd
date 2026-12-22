@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2001-2007, by Cisco Systems, Inc. All rights reserved.
  * Copyright (c) 2008-2012, by Randall Stewart. All rights reserved.
  * Copyright (c) 2008-2012, by Michael Tuexen. All rights reserved.
@@ -30,14 +32,10 @@
  * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #ifndef _NETINET_SCTP_UIO_H_
 #define _NETINET_SCTP_UIO_H_
 
-
-#if ! defined(_KERNEL)
+#if !defined(_KERNEL)
 #include <stdint.h>
 #endif
 #include <sys/types.h>
@@ -109,7 +107,6 @@ struct sctp_initmsg {
  * all sendrcvinfo's need a verfid for SENDING only.
  */
 
-
 #define SCTP_ALIGN_RESV_PAD 92
 #define SCTP_ALIGN_RESV_PAD_SHORT 76
 
@@ -134,19 +131,25 @@ struct sctp_extrcvinfo {
 	uint16_t sinfo_flags;
 	uint32_t sinfo_ppid;
 	uint32_t sinfo_context;
-	uint32_t sinfo_timetolive;
+	uint32_t sinfo_timetolive;	/* should have been sinfo_pr_value */
 	uint32_t sinfo_tsn;
 	uint32_t sinfo_cumtsn;
 	sctp_assoc_t sinfo_assoc_id;
-	uint16_t sreinfo_next_flags;
-	uint16_t sreinfo_next_stream;
-	uint32_t sreinfo_next_aid;
-	uint32_t sreinfo_next_length;
-	uint32_t sreinfo_next_ppid;
+	uint16_t serinfo_next_flags;
+	uint16_t serinfo_next_stream;
+	uint32_t serinfo_next_aid;
+	uint32_t serinfo_next_length;
+	uint32_t serinfo_next_ppid;
 	uint16_t sinfo_keynumber;
 	uint16_t sinfo_keynumber_valid;
 	uint8_t __reserve_pad[SCTP_ALIGN_RESV_PAD_SHORT];
 };
+#define sinfo_pr_value sinfo_timetolive
+#define sreinfo_next_flags serinfo_next_flags
+#define sreinfo_next_stream serinfo_next_stream
+#define sreinfo_next_aid serinfo_next_aid
+#define sreinfo_next_length serinfo_next_length
+#define sreinfo_next_ppid serinfo_next_ppid
 
 struct sctp_sndinfo {
 	uint16_t snd_sid;
@@ -249,18 +252,25 @@ struct sctp_snd_all_completes {
 					SCTP_SACK_IMMEDIATELY)) != 0)
 /* for the endpoint */
 
-/* The lower byte is an enumeration of PR-SCTP policies */
-#define SCTP_PR_SCTP_NONE 0x0000/* Reliable transfer */
-#define SCTP_PR_SCTP_TTL  0x0001/* Time based PR-SCTP */
-#define SCTP_PR_SCTP_BUF  0x0002/* Buffer based PR-SCTP */
-#define SCTP_PR_SCTP_RTX  0x0003/* Number of retransmissions based PR-SCTP */
+/* The lower four bits is an enumeration of PR-SCTP policies */
+#define SCTP_PR_SCTP_NONE 0x0000	/* Reliable transfer */
+#define SCTP_PR_SCTP_TTL  0x0001	/* Time based PR-SCTP */
+#define SCTP_PR_SCTP_PRIO 0x0002	/* Buffer based PR-SCTP */
+#define SCTP_PR_SCTP_BUF  SCTP_PR_SCTP_PRIO	/* For backwards compatibility */
+#define SCTP_PR_SCTP_RTX  0x0003	/* Number of retransmissions based
+					 * PR-SCTP */
+#define SCTP_PR_SCTP_MAX  SCTP_PR_SCTP_RTX
+#define SCTP_PR_SCTP_ALL  0x000f	/* Used for aggregated stats */
 
 #define PR_SCTP_POLICY(x)         ((x) & 0x0f)
-#define PR_SCTP_ENABLED(x)        (PR_SCTP_POLICY(x) != SCTP_PR_SCTP_NONE)
+#define PR_SCTP_ENABLED(x)        ((PR_SCTP_POLICY(x) != SCTP_PR_SCTP_NONE) && \
+                                   (PR_SCTP_POLICY(x) != SCTP_PR_SCTP_ALL))
 #define PR_SCTP_TTL_ENABLED(x)    (PR_SCTP_POLICY(x) == SCTP_PR_SCTP_TTL)
 #define PR_SCTP_BUF_ENABLED(x)    (PR_SCTP_POLICY(x) == SCTP_PR_SCTP_BUF)
 #define PR_SCTP_RTX_ENABLED(x)    (PR_SCTP_POLICY(x) == SCTP_PR_SCTP_RTX)
-#define PR_SCTP_INVALID_POLICY(x) (PR_SCTP_POLICY(x) > SCTP_PR_SCTP_RTX)
+#define PR_SCTP_INVALID_POLICY(x) (PR_SCTP_POLICY(x) > SCTP_PR_SCTP_MAX)
+#define PR_SCTP_VALID_POLICY(x)   (PR_SCTP_POLICY(x) <= SCTP_PR_SCTP_MAX)
+
 /* Stat's */
 struct sctp_pcbinfo {
 	uint32_t ep_count;
@@ -306,12 +316,13 @@ struct sctp_assoc_change {
 #define SCTP_CANT_STR_ASSOC     0x0005
 
 /* sac_info values */
-#define SCTP_ASSOC_SUPPORTS_PR        0x01
-#define SCTP_ASSOC_SUPPORTS_AUTH      0x02
-#define SCTP_ASSOC_SUPPORTS_ASCONF    0x03
-#define SCTP_ASSOC_SUPPORTS_MULTIBUF  0x04
-#define SCTP_ASSOC_SUPPORTS_RE_CONFIG 0x05
-#define SCTP_ASSOC_SUPPORTS_MAX       0x05
+#define SCTP_ASSOC_SUPPORTS_PR			0x01
+#define SCTP_ASSOC_SUPPORTS_AUTH		0x02
+#define SCTP_ASSOC_SUPPORTS_ASCONF		0x03
+#define SCTP_ASSOC_SUPPORTS_MULTIBUF		0x04
+#define SCTP_ASSOC_SUPPORTS_RE_CONFIG		0x05
+#define SCTP_ASSOC_SUPPORTS_INTERLEAVING	0x06
+#define SCTP_ASSOC_SUPPORTS_MAX			0x06
 /*
  * Address event
  */
@@ -323,7 +334,6 @@ struct sctp_paddr_change {
 	uint32_t spc_state;
 	uint32_t spc_error;
 	sctp_assoc_t spc_assoc_id;
-	uint8_t spc_padding[4];
 };
 
 /* paddr state values */
@@ -346,7 +356,7 @@ struct sctp_remote_error {
 	uint32_t sre_length;
 	uint16_t sre_error;
 	sctp_assoc_t sre_assoc_id;
-	uint8_t sre_data[4];
+	uint8_t sre_data[];
 };
 
 /* data send failure event (deprecated) */
@@ -409,7 +419,6 @@ struct sctp_setadaption {
 	uint32_t ssb_adaption_ind;
 };
 
-
 /*
  * Partial Delivery API event
  */
@@ -425,7 +434,6 @@ struct sctp_pdapi_event {
 
 /* indication values */
 #define SCTP_PARTIAL_DELIVERY_ABORTED	0x0001
-
 
 /*
  * authentication key event
@@ -446,14 +454,12 @@ struct sctp_authkey_event {
 #define SCTP_AUTH_NO_AUTH	0x0002
 #define SCTP_AUTH_FREE_KEY	0x0003
 
-
 struct sctp_sender_dry_event {
 	uint16_t sender_dry_type;
 	uint16_t sender_dry_flags;
 	uint32_t sender_dry_length;
 	sctp_assoc_t sender_dry_assoc_id;
 };
-
 
 /*
  * Stream reset event - subscribe to SCTP_STREAM_RESET_EVENT
@@ -501,7 +507,6 @@ struct sctp_stream_change_event {
 
 #define SCTP_STREAM_CHANGE_DENIED	0x0004
 #define SCTP_STREAM_CHANGE_FAILED	0x0008
-
 
 /* SCTP notification event */
 struct sctp_tlv {
@@ -560,7 +565,6 @@ struct sctp_paddrparams {
 	uint16_t spp_pathmaxrxt;
 	uint8_t spp_dscp;
 };
-
 #define spp_ipv4_tos spp_dscp
 
 #define SPP_HB_ENABLE		0x00000001
@@ -578,6 +582,7 @@ struct sctp_paddrthlds {
 	sctp_assoc_t spt_assoc_id;
 	uint16_t spt_pathmaxrxt;
 	uint16_t spt_pathpfthld;
+	uint16_t spt_pathcpthld;
 };
 
 struct sctp_paddrinfo {
@@ -618,10 +623,15 @@ struct sctp_setpeerprim {
 	uint8_t sspp_padding[4];
 };
 
+union sctp_sockstore {
+	struct sockaddr_in sin;
+	struct sockaddr_in6 sin6;
+	struct sockaddr sa;
+};
+
 struct sctp_getaddresses {
 	sctp_assoc_t sget_assoc_id;
-	/* addr is filled in for N * sockaddr_storage */
-	struct sockaddr addr[1];
+	union sctp_sockstore addr[];
 };
 
 struct sctp_status {
@@ -720,9 +730,17 @@ struct sctp_udpencaps {
 	uint16_t sue_port;
 };
 
+struct sctp_prstatus {
+	sctp_assoc_t sprstat_assoc_id;
+	uint16_t sprstat_sid;
+	uint16_t sprstat_policy;
+	uint64_t sprstat_abandoned_unsent;
+	uint64_t sprstat_abandoned_sent;
+};
+
 struct sctp_cwnd_args {
 	struct sctp_nets *net;	/* network to *//* FIXME: LP64 issue */
-	uint32_t cwnd_new_value;/* cwnd in k */
+	uint32_t cwnd_new_value;	/* cwnd in k */
 	uint32_t pseudo_cumack;
 	uint16_t inflight;	/* flightsize in k */
 	uint16_t cwnd_augment;	/* increment to it */
@@ -736,9 +754,9 @@ struct sctp_blk_args {
 	uint32_t onsb;		/* in 1k bytes */
 	uint32_t sndlen;	/* len of send being attempted */
 	uint32_t peer_rwnd;	/* rwnd of peer */
-	uint16_t send_sent_qcnt;/* chnk cnt */
+	uint16_t send_sent_qcnt;	/* chnk cnt */
 	uint16_t stream_qcnt;	/* chnk cnt */
-	uint16_t chunks_on_oque;/* chunks out */
+	uint16_t chunks_on_oque;	/* chunks out */
 	uint16_t flight_size;	/* flight size in k */
 };
 
@@ -768,6 +786,10 @@ struct sctp_get_nonce_values {
 	uint32_t gn_peers_tag;
 	uint32_t gn_local_tag;
 };
+
+/* Values for SCTP_ACCEPT_ZERO_CHECKSUM */
+#define SCTP_EDMID_NONE             0
+#define SCTP_EDMID_LOWER_LAYER_DTLS 1
 
 /* Debugging logs */
 struct sctp_str_log {
@@ -930,7 +952,7 @@ struct sctpstat {
 	uint32_t sctps_collisionestab;
 	uint32_t sctps_passiveestab;	/* sctpStats  3 (Counter32) */
 	uint32_t sctps_aborted;	/* sctpStats  4 (Counter32) */
-	uint32_t sctps_shutdown;/* sctpStats  5 (Counter32) */
+	uint32_t sctps_shutdown;	/* sctpStats  5 (Counter32) */
 	uint32_t sctps_outoftheblue;	/* sctpStats  6 (Counter32) */
 	uint32_t sctps_checksumerrors;	/* sctpStats  7 (Counter32) */
 	uint32_t sctps_outcontrolchunks;	/* sctpStats  8 (Counter64) */
@@ -949,12 +971,12 @@ struct sctpstat {
 	uint32_t sctps_recvdatagrams;	/* total input datagrams      */
 	uint32_t sctps_recvpktwithdata;	/* total packets that had data */
 	uint32_t sctps_recvsacks;	/* total input SACK chunks    */
-	uint32_t sctps_recvdata;/* total input DATA chunks    */
+	uint32_t sctps_recvdata;	/* total input DATA chunks    */
 	uint32_t sctps_recvdupdata;	/* total input duplicate DATA chunks */
 	uint32_t sctps_recvheartbeat;	/* total input HB chunks      */
 	uint32_t sctps_recvheartbeatack;	/* total input HB-ACK chunks  */
-	uint32_t sctps_recvecne;/* total input ECNE chunks    */
-	uint32_t sctps_recvauth;/* total input AUTH chunks    */
+	uint32_t sctps_recvecne;	/* total input ECNE chunks    */
+	uint32_t sctps_recvauth;	/* total input AUTH chunks    */
 	uint32_t sctps_recvauthmissing;	/* total input chunks missing AUTH */
 	uint32_t sctps_recvivalhmacid;	/* total number of invalid HMAC ids
 					 * received */
@@ -964,14 +986,14 @@ struct sctpstat {
 	uint32_t sctps_recvexpress;	/* total fast path receives all one
 					 * chunk */
 	uint32_t sctps_recvexpressm;	/* total fast path multi-part data */
-	uint32_t sctps_recvnocrc;
+	uint32_t sctps_recv_spare;	/* formerly sctps_recvnocrc */
 	uint32_t sctps_recvswcrc;
 	uint32_t sctps_recvhwcrc;
 
 	/* output statistics: */
 	uint32_t sctps_sendpackets;	/* total output packets       */
 	uint32_t sctps_sendsacks;	/* total output SACKs         */
-	uint32_t sctps_senddata;/* total output DATA chunks   */
+	uint32_t sctps_senddata;	/* total output DATA chunks   */
 	uint32_t sctps_sendretransdata;	/* total output retransmitted DATA
 					 * chunks */
 	uint32_t sctps_sendfastretrans;	/* total output fast retransmitted
@@ -981,17 +1003,17 @@ struct sctpstat {
 						 * chunk (u-del multi-fr
 						 * algo). */
 	uint32_t sctps_sendheartbeat;	/* total output HB chunks     */
-	uint32_t sctps_sendecne;/* total output ECNE chunks    */
-	uint32_t sctps_sendauth;/* total output AUTH chunks FIXME   */
+	uint32_t sctps_sendecne;	/* total output ECNE chunks    */
+	uint32_t sctps_sendauth;	/* total output AUTH chunks FIXME   */
 	uint32_t sctps_senderrors;	/* ip_output error counter */
-	uint32_t sctps_sendnocrc;
+	uint32_t sctps_send_spare;	/* formerly sctps_sendnocrc */
 	uint32_t sctps_sendswcrc;
 	uint32_t sctps_sendhwcrc;
 	/* PCKDROPREP statistics: */
 	uint32_t sctps_pdrpfmbox;	/* Packet drop from middle box */
 	uint32_t sctps_pdrpfehos;	/* P-drop from end host */
-	uint32_t sctps_pdrpmbda;/* P-drops with data */
-	uint32_t sctps_pdrpmbct;/* P-drops, non-data, non-endhost */
+	uint32_t sctps_pdrpmbda;	/* P-drops with data */
+	uint32_t sctps_pdrpmbct;	/* P-drops, non-data, non-endhost */
 	uint32_t sctps_pdrpbwrpt;	/* P-drop, non-endhost, bandwidth rep
 					 * only */
 	uint32_t sctps_pdrpcrupt;	/* P-drop, not enough for chunk header */
@@ -1002,16 +1024,17 @@ struct sctpstat {
 	uint32_t sctps_pdrpdnfnd;	/* P-drop, attempt reverse TSN lookup */
 	uint32_t sctps_pdrpdiwnp;	/* P-drop, e-host confirms zero-rwnd */
 	uint32_t sctps_pdrpdizrw;	/* P-drop, midbox confirms no space */
-	uint32_t sctps_pdrpbadd;/* P-drop, data did not match TSN */
-	uint32_t sctps_pdrpmark;/* P-drop, TSN's marked for Fast Retran */
+	uint32_t sctps_pdrpbadd;	/* P-drop, data did not match TSN */
+	uint32_t sctps_pdrpmark;	/* P-drop, TSN's marked for Fast
+					 * Retran */
 	/* timeouts */
 	uint32_t sctps_timoiterator;	/* Number of iterator timers that
 					 * fired */
-	uint32_t sctps_timodata;/* Number of T3 data time outs */
+	uint32_t sctps_timodata;	/* Number of T3 data time outs */
 	uint32_t sctps_timowindowprobe;	/* Number of window probe (T3) timers
 					 * that fired */
-	uint32_t sctps_timoinit;/* Number of INIT timers that fired */
-	uint32_t sctps_timosack;/* Number of sack timers that fired */
+	uint32_t sctps_timoinit;	/* Number of INIT timers that fired */
+	uint32_t sctps_timosack;	/* Number of sack timers that fired */
 	uint32_t sctps_timoshutdown;	/* Number of shutdown timers that
 					 * fired */
 	uint32_t sctps_timoheartbeat;	/* Number of heartbeat timers that
@@ -1098,13 +1121,17 @@ struct sctpstat {
 					 * fwd-tsn's */
 	uint32_t sctps_queue_upd_ecne;	/* Number of times we queued or
 					 * updated an ECN chunk on send queue */
-	uint32_t sctps_reserved[31];	/* Future ABI compat - remove int's
+	uint32_t sctps_recvzerocrc;	/* Number of accepted packets with
+					 * zero CRC */
+	uint32_t sctps_sendzerocrc;	/* Number of packets sent with zero
+					 * CRC */
+	uint32_t sctps_reserved[29];	/* Future ABI compat - remove int's
 					 * from here when adding new */
 };
 
 #define SCTP_STAT_INCR(_x) SCTP_STAT_INCR_BY(_x,1)
 #define SCTP_STAT_DECR(_x) SCTP_STAT_DECR_BY(_x,1)
-#if defined(__FreeBSD__) && defined(SMP) && defined(SCTP_USE_PERCPU_STAT)
+#if defined(SMP) && defined(SCTP_USE_PERCPU_STAT)
 #define SCTP_STAT_INCR_BY(_x,_d) (SCTP_BASE_STATS[PCPU_GET(cpuid)]._x += _d)
 #define SCTP_STAT_DECR_BY(_x,_d) (SCTP_BASE_STATS[PCPU_GET(cpuid)]._x -= _d)
 #else
@@ -1118,13 +1145,6 @@ struct sctpstat {
 #define SCTP_STAT_DECR_COUNTER32(_x) SCTP_STAT_DECR(_x)
 #define SCTP_STAT_DECR_COUNTER64(_x) SCTP_STAT_DECR(_x)
 #define SCTP_STAT_DECR_GAUGE32(_x) SCTP_STAT_DECR(_x)
-
-union sctp_sockstore {
-	struct sockaddr_in sin;
-	struct sockaddr_in6 sin6;
-	struct sockaddr sa;
-};
-
 
 /***********************************/
 /* And something for us old timers */
@@ -1141,19 +1161,22 @@ union sctp_sockstore {
 #endif
 /***********************************/
 
-
 struct xsctp_inpcb {
 	uint32_t last;
 	uint32_t flags;
-	uint32_t features;
+	uint64_t features;
 	uint32_t total_sends;
 	uint32_t total_recvs;
 	uint32_t total_nospaces;
 	uint32_t fragmentation_point;
 	uint16_t local_port;
-	uint16_t qlen;
-	uint16_t maxqlen;
-	uint32_t extra_padding[32];	/* future */
+	uint16_t qlen_old;
+	uint16_t maxqlen_old;
+	uint16_t __spare16;
+	kvaddr_t socket;
+	uint32_t qlen;
+	uint32_t maxqlen;
+	uint32_t extra_padding[26];	/* future */
 };
 
 struct xsctp_tcb {
@@ -1163,7 +1186,7 @@ struct xsctp_tcb {
 	uint32_t state;		/* sctpAssocEntry 8   */
 	uint32_t in_streams;	/* sctpAssocEntry 9   */
 	uint32_t out_streams;	/* sctpAssocEntry 10  */
-	uint32_t max_nr_retrans;/* sctpAssocEntry 11  */
+	uint32_t max_nr_retrans;	/* sctpAssocEntry 11  */
 	uint32_t primary_process;	/* sctpAssocEntry 12  */
 	uint32_t T1_expireries;	/* sctpAssocEntry 13  */
 	uint32_t T2_expireries;	/* sctpAssocEntry 14  */
@@ -1211,7 +1234,10 @@ struct xsctp_raddr {
 	struct sctp_timeval start_time;	/* sctpAssocLocalRemEntry 8   */
 	uint32_t rtt;
 	uint32_t heartbeat_interval;
-	uint32_t extra_padding[31];	/* future */
+	uint32_t ssthresh;
+	uint16_t encaps_port;
+	uint16_t state;
+	uint32_t extra_padding[29];	/* future */
 };
 
 #define SCTP_MAX_LOGGING_SIZE 30000
@@ -1238,7 +1264,7 @@ int
 sctp_lower_sosend(struct socket *so,
     struct sockaddr *addr,
     struct uio *uio,
-    struct mbuf *i_pak,
+    struct mbuf *top,
     struct mbuf *control,
     int flags,
     struct sctp_sndrcvinfo *srcv
@@ -1254,7 +1280,6 @@ sctp_sorecvmsg(struct socket *so,
     int *msg_flags,
     struct sctp_sndrcvinfo *sinfo,
     int filling_sinfo);
-
 #endif
 
 /*
@@ -1274,37 +1299,37 @@ void sctp_freeladdrs(struct sockaddr *);
 int sctp_opt_info(int, sctp_assoc_t, int, void *, socklen_t *);
 
 /* deprecated */
-ssize_t 
+ssize_t
 sctp_sendmsg(int, const void *, size_t, const struct sockaddr *,
     socklen_t, uint32_t, uint32_t, uint16_t, uint32_t, uint32_t);
 
 /* deprecated */
-ssize_t 
+ssize_t
 sctp_send(int, const void *, size_t,
     const struct sctp_sndrcvinfo *, int);
 
 /* deprecated */
-ssize_t 
+ssize_t
 sctp_sendx(int, const void *, size_t, struct sockaddr *,
     int, struct sctp_sndrcvinfo *, int);
 
 /* deprecated */
-ssize_t 
+ssize_t
 sctp_sendmsgx(int sd, const void *, size_t, struct sockaddr *,
     int, uint32_t, uint32_t, uint16_t, uint32_t, uint32_t);
 
 sctp_assoc_t sctp_getassocid(int, struct sockaddr *);
 
 /* deprecated */
-ssize_t 
+ssize_t
 sctp_recvmsg(int, void *, size_t, struct sockaddr *, socklen_t *,
     struct sctp_sndrcvinfo *, int *);
 
-ssize_t 
+ssize_t
 sctp_sendv(int, const struct iovec *, int, struct sockaddr *,
     int, void *, socklen_t, unsigned int, int);
 
-ssize_t 
+ssize_t
 sctp_recvv(int, const struct iovec *, int, struct sockaddr *,
     socklen_t *, void *, socklen_t *, unsigned int *, int *);
 

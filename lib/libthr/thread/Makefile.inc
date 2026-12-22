@@ -1,5 +1,3 @@
-# $FreeBSD$
-
 # thr sources
 .PATH: ${.CURDIR}/thread
 
@@ -14,6 +12,7 @@ SRCS+= \
 	thr_cond.c \
 	thr_condattr.c \
 	thr_create.c \
+	thr_ctrdtr.c \
 	thr_detach.c \
 	thr_equal.c \
 	thr_event.c \
@@ -30,12 +29,15 @@ SRCS+= \
 	thr_kern.c \
 	thr_kill.c \
 	thr_main_np.c \
+	thr_malloc.c \
 	thr_multi_np.c \
 	thr_mutex.c \
 	thr_mutexattr.c \
 	thr_once.c \
 	thr_printf.c \
+	thr_pshared.c \
 	thr_pspinlock.c \
+	thr_query.c \
 	thr_resume_np.c \
 	thr_rtld.c \
 	thr_rwlock.c \
@@ -45,6 +47,7 @@ SRCS+= \
 	thr_setprio.c \
 	thr_setschedparam.c \
 	thr_sig.c \
+	thr_sigqueue.c \
 	thr_single_np.c \
 	thr_sleepq.c \
 	thr_spec.c \

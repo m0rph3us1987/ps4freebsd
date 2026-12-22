@@ -1,9 +1,11 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000, 2001 Alexey Zelkin <phantom@FreeBSD.org>
  * All rights reserved.
  *
  * Copyright (c) 2011 The FreeBSD Foundation
- * All rights reserved.
+ *
  * Portions of this software were developed by David Chisnall
  * under sponsorship from the FreeBSD Foundation.
  *
@@ -28,9 +30,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <limits.h>
 #include <stddef.h>
@@ -96,17 +95,15 @@ destruct_monetary(void *v)
 
 static int
 monetary_load_locale_l(struct xlocale_monetary *loc, int *using_locale,
-		int *changed, const char *name)
+    int *changed, const char *name)
 {
 	int ret;
 	struct lc_monetary_T *l = &loc->locale;
 
 	ret = __part_load_locale(name, using_locale,
-		&loc->buffer, "LC_MONETARY",
-		LCMONETARY_SIZE_FULL, LCMONETARY_SIZE_MIN,
-		(const char **)l);
-	if (ret != _LDP_ERROR)
-		*changed = 1;
+	    &loc->buffer, "LC_MONETARY",
+	    LCMONETARY_SIZE_FULL, LCMONETARY_SIZE_MIN,
+	    (const char **)l);
 	if (ret == _LDP_LOADED) {
 		l->mon_grouping =
 		     __fix_locale_grouping_str(l->mon_grouping);
@@ -144,40 +141,46 @@ monetary_load_locale_l(struct xlocale_monetary *loc, int *using_locale,
 		M_ASSIGN_ICHAR(p_sign_posn);
 		M_ASSIGN_ICHAR(n_sign_posn);
 	}
+	if (ret != _LDP_ERROR)
+		atomic_store_rel_int(changed, 1);
 	return (ret);
 }
+
 int
 __monetary_load_locale(const char *name)
 {
-	return monetary_load_locale_l(&__xlocale_global_monetary,
-			&__xlocale_global_locale.using_monetary_locale,
-			&__xlocale_global_locale.monetary_locale_changed, name);
-}
-void* __monetary_load(const char *name, locale_t l)
-{
-	struct xlocale_monetary *new = calloc(sizeof(struct xlocale_monetary), 1);
-	new->header.header.destructor = destruct_monetary;
-	if (monetary_load_locale_l(new, &l->using_monetary_locale,
-				&l->monetary_locale_changed, name) == _LDP_ERROR)
-	{
-		xlocale_release(new);
-		return NULL;
-	}
-	return new;
+	return (monetary_load_locale_l(&__xlocale_global_monetary,
+	    &__xlocale_global_locale.using_monetary_locale,
+	    &__xlocale_global_locale.monetary_locale_changed, name));
 }
 
+void *
+__monetary_load(const char *name, locale_t l)
+{
+	struct xlocale_monetary *new = calloc(sizeof(struct xlocale_monetary),
+	    1);
+	if (new == NULL)
+		return (NULL);
+	new->header.header.destructor = destruct_monetary;
+	if (monetary_load_locale_l(new, &l->using_monetary_locale,
+	    &l->monetary_locale_changed, name) == _LDP_ERROR) {
+		xlocale_release(new);
+		return (NULL);
+	}
+	return (new);
+}
 
 struct lc_monetary_T *
 __get_current_monetary_locale(locale_t loc)
 {
-	return (loc->using_monetary_locale
-		? &((struct xlocale_monetary*)loc->components[XLC_MONETARY])->locale
-		: (struct lc_monetary_T *)&_C_monetary_locale);
+	return (loc->using_monetary_locale ?
+	    &((struct xlocale_monetary*)loc->components[XLC_MONETARY])->locale :
+	    (struct lc_monetary_T *)&_C_monetary_locale);
 }
 
 #ifdef LOCALE_DEBUG
 void
-monetdebug() {
+monetdebug(void) {
 printf(	"int_curr_symbol = %s\n"
 	"currency_symbol = %s\n"
 	"mon_decimal_point = %s\n"
@@ -192,7 +195,7 @@ printf(	"int_curr_symbol = %s\n"
 	"n_cs_precedes = %d\n"
 	"n_sep_by_space = %d\n"
 	"p_sign_posn = %d\n"
-	"n_sign_posn = %d\n",
+	"n_sign_posn = %d\n"
 	"int_p_cs_precedes = %d\n"
 	"int_p_sep_by_space = %d\n"
 	"int_n_cs_precedes = %d\n"

@@ -1,6 +1,8 @@
 /*
   rpcsec_gss_prot.c
   
+  SPDX-License-Identifier: BSD-3-Clause
+
   Copyright (c) 2000 The Regents of the University of Michigan.
   All rights reserved.
   
@@ -34,9 +36,6 @@
 
   $Id: authgss_prot.c,v 1.18 2000/09/01 04:14:03 dugsong Exp $
 */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -107,7 +106,7 @@ put_uint32(struct mbuf **mp, uint32_t v)
 	struct mbuf *m = *mp;
 	uint32_t n;
 
-	M_PREPEND(m, sizeof(uint32_t), M_WAIT);
+	M_PREPEND(m, sizeof(uint32_t), M_WAITOK);
 	n = htonl(v);
 	bcopy(&n, mtod(m, uint32_t *), sizeof(uint32_t));
 	*mp = m;
@@ -243,7 +242,7 @@ xdr_rpc_gss_unwrap_data(struct mbuf **resultsp,
 		 */
 		len = get_uint32(&results);
 		message = results;
-		results = m_split(results, len, M_WAIT);
+		results = m_split(results, len, M_WAITOK);
 		if (!results) {
 			m_freem(message);
 			return (FALSE);
@@ -322,7 +321,7 @@ xdr_rpc_gss_unwrap_data(struct mbuf **resultsp,
 }
 
 #ifdef DEBUG
-#include <machine/stdarg.h>
+#include <sys/stdarg.h>
 
 void
 rpc_gss_log_debug(const char *fmt, ...)

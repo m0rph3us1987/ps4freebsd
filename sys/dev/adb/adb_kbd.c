@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2008 Nathan Whitehorn
  * All rights reserved.
  *
@@ -21,14 +23,13 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
  * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
-#include <sys/cdefs.h>
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/lock.h>
 #include <sys/module.h>
+#include <sys/mutex.h>
 #include <sys/bus.h>
 #include <sys/conf.h>
 #include <sys/kbio.h>
@@ -98,8 +99,7 @@ static device_method_t adb_kbd_methods[] = {
 
 	/* ADB interface */
 	DEVMETHOD(adb_receive_packet,	adb_kbd_receive_packet),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t adb_kbd_driver = {
@@ -108,9 +108,7 @@ static driver_t adb_kbd_driver = {
 	sizeof(struct adb_kbd_softc),
 };
 
-static devclass_t adb_kbd_devclass;
-
-DRIVER_MODULE(akbd, adb, adb_kbd_driver, adb_kbd_devclass, 0, 0);
+DRIVER_MODULE(akbd, adb, adb_kbd_driver, 0, 0);
 
 #ifdef AKBD_EMULATE_ATKBD
 
@@ -162,7 +160,7 @@ keycode2scancode(int keycode, int shift, int up)
 	int scancode;
 
 	scancode = keycode;
-	if ((keycode >= 89) && (keycode < 89 + sizeof(scan) / sizeof(scan[0])))
+	if ((keycode >= 89) && (keycode < 89 + nitems(scan)))
 	scancode = scan[keycode - 89] | SCAN_PREFIX_E0;
 	/* pause/break */
 	if ((keycode == 104) && !(shift & CTLS))
@@ -194,25 +192,23 @@ static kbd_set_state_t  akbd_set_state;
 static kbd_poll_mode_t  akbd_poll;
 
 keyboard_switch_t akbdsw = {
-        akbd_probe,
-        akbd_init,
-        akbd_term,
-        akbd_interrupt,
-        akbd_test_if,
-        akbd_enable,
-        akbd_disable,
-        akbd_read,
-        akbd_check,
-        akbd_read_char,
-        akbd_check_char,
-        akbd_ioctl,
-        akbd_lock,
-        akbd_clear_state,
-        akbd_get_state,
-        akbd_set_state,
-        genkbd_get_fkeystr,
-        akbd_poll,
-        genkbd_diag,
+        .probe =	akbd_probe,
+        .init =		akbd_init,
+        .term =		akbd_term,
+        .intr =		akbd_interrupt,
+        .test_if =	akbd_test_if,
+        .enable =	akbd_enable,
+        .disable =	akbd_disable,
+        .read =		akbd_read,
+        .check =	akbd_check,
+        .read_char =	akbd_read_char,
+        .check_char =	akbd_check_char,
+        .ioctl =	akbd_ioctl,
+        .lock =		akbd_lock,
+        .clear_state =	akbd_clear_state,
+        .get_state =	akbd_get_state,
+        .set_state =	akbd_set_state,
+        .poll =		akbd_poll,
 };
 
 KEYBOARD_DRIVER(akbd, akbdsw, akbd_configure);
@@ -280,7 +276,7 @@ ms_to_ticks(int ms)
 
 	return ms/(1000/hz);
 }
-	
+
 static int 
 adb_kbd_attach(device_t dev) 
 {
@@ -368,7 +364,8 @@ adb_kbd_attach(device_t dev)
 		tree = device_get_sysctl_tree(dev);
 
 		SYSCTL_ADD_PROC(ctx, SYSCTL_CHILDREN(tree), OID_AUTO,
-		    "fn_keys_function_as_primary", CTLTYPE_INT | CTLFLAG_RW, sc,
+		    "fn_keys_function_as_primary",
+		    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_NEEDGIANT, sc,
 		    0, adb_fn_keys, "I",
 		    "Set the Fn keys to be their F-key type as default");
 	}
@@ -424,7 +421,7 @@ adb_kbd_receive_packet(device_t dev, u_char status,
 
 	mtx_lock(&sc->sc_mutex);
 		/* 0x7f is always the power button */
-		if (data[0] == 0x7f && devctl_process_running()) {
+		if (data[0] == 0x7f) {
 			devctl_notify("PMU", "Button", "pressed", NULL);
 			mtx_unlock(&sc->sc_mutex);
 			return (0);
@@ -499,7 +496,7 @@ akbd_repeat(void *xsc) {
 	callout_reset(&sc->sc_repeater, ms_to_ticks(sc->sc_kbd.kb_delay2),
 	    akbd_repeat, sc);
 }
-	
+
 static int 
 akbd_configure(int flags) 
 {
@@ -621,7 +618,7 @@ akbd_read_char(keyboard_t *kbd, int wait)
 
 	if (!sc->buffers) {
 		mtx_unlock(&sc->sc_mutex);
-		return (0);
+		return (NOKEY);
 	}
 
 	adb_code = sc->buffer[0];
@@ -663,7 +660,7 @@ akbd_read_char(keyboard_t *kbd, int wait)
 					    key & ~SCAN_PREFIX;
 					sc->at_buffered_char[1] = 0;
 				}
-	
+
 				key = (key & SCAN_PREFIX_E0) ? 0xe0 : 0xe1;
 			}
 		}
@@ -688,18 +685,10 @@ akbd_check_char(keyboard_t *kbd)
 static int
 set_typematic(keyboard_t *kbd, int code)
 {
-	/* These numbers are in microseconds, so convert to ticks */
-
-	static int delays[] = { 250, 500, 750, 1000 };
-	static int rates[] = {  34,  38,  42,  46,  50,  55,  59,  63,
-				68,  76,  84,  92, 100, 110, 118, 126,
-				136, 152, 168, 184, 200, 220, 236, 252,
-				272, 304, 336, 368, 400, 440, 472, 504 };
-		
 	if (code & ~0x7f)
 		return EINVAL;
-	kbd->kb_delay1 = delays[(code >> 5) & 3];
-	kbd->kb_delay2 = rates[code & 0x1f];
+	kbd->kb_delay1 = kbdelays[(code >> 5) & 3];
+	kbd->kb_delay2 = kbrates[code & 0x1f];
 	return 0;
 }
 
@@ -753,7 +742,7 @@ static int akbd_ioctl(keyboard_t *kbd, u_long cmd, caddr_t data)
 
 	case KDSETLED:
 		KBD_LED_VAL(kbd) = *(int *)data;
-	
+
 		if (!sc->have_led_control)
 			break;
 
@@ -795,9 +784,12 @@ static int akbd_ioctl(keyboard_t *kbd, u_long cmd, caddr_t data)
 		break;
 
 	case PIO_KEYMAP:
-	case OPIO_KEYMAP:
 	case PIO_KEYMAPENT:
 	case PIO_DEADKEYMAP:
+#ifdef COMPAT_FREEBSD13
+	case OPIO_KEYMAP:
+	case OPIO_DEADKEYMAP:
+#endif /* COMPAT_FREEBSD13 */
 	default:
 		return (genkbd_commonioctl(kbd, cmd, data));
 	}
@@ -887,4 +879,3 @@ adb_fn_keys(SYSCTL_HANDLER_ARGS)
 }
 
 DEV_MODULE(akbd, akbd_modevent, NULL);
-

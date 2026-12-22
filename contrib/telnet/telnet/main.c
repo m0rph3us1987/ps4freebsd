@@ -10,11 +10,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 3. All advertising materials mentioning features or use of this software
- *    must display the following acknowledgement:
- *	This product includes software developed by the University of
- *	California, Berkeley and its contributors.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -36,8 +32,6 @@
 static const char sccsid[] = "@(#)main.c	8.3 (Berkeley) 5/30/95";
 #endif
 #endif
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/socket.h>
@@ -67,6 +61,7 @@ char *ipsec_policy_out = NULL;
 #endif
 
 extern int tos;
+extern int quiet_mode;
 
 int family = AF_UNSPEC;
 
@@ -125,6 +120,8 @@ main(int argc, char *argv[])
 	extern int forward_flags;
 #endif	/* FORWARD */
 
+	setbuf(stdout, NULL);
+	setbuf(stderr, NULL);
 	tninit();		/* Clear out things */
 
 	TerminalSaveState();
@@ -154,7 +151,7 @@ main(int argc, char *argv[])
 #define IPSECOPT
 #endif
 	while ((ch = getopt(argc, argv,
-			    "468B:EKLNS:X:acde:fFk:l:n:rs:uxy" IPSECOPT)) != -1)
+			    "468B:EKLNQS:X:acde:fFk:l:n:rs:uxy" IPSECOPT)) != -1)
 #undef IPSECOPT
 	{
 		switch(ch) {
@@ -185,6 +182,9 @@ main(int argc, char *argv[])
 			break;
 		case 'N':
 			doaddrlookup = 0;
+			break;
+		case 'Q':
+			quiet_mode = 1;
 			break;
 		case 'S':
 #ifdef	HAS_GETTOS

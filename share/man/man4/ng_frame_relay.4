@@ -31,16 +31,14 @@
 .\" OF SUCH DAMAGE.
 .\"
 .\" Author: Archie Cobbs <archie@FreeBSD.org>
-.\"
-.\" $FreeBSD$
 .\" $Whistle: ng_frame_relay.8,v 1.4 1999/01/25 23:46:26 archie Exp $
 .\"
-.Dd January 19, 1999
+.Dd September 13, 2026
 .Dt NG_FRAME_RELAY 4
 .Os
 .Sh NAME
 .Nm ng_frame_relay
-.Nd frame relay netgraph node type
+.Nd frame relay netgraph node
 .Sh SYNOPSIS
 .In netgraph/ng_frame_relay.h
 .Sh DESCRIPTION
@@ -63,10 +61,10 @@ through
 are available to connect to each of the DLCI channels.
 .Sh HOOKS
 This node type supports the following hooks:
-.Bl -tag -width foobar
-.It Dv downstream
+.Bl -tag -width ".Va downstream"
+.It Va downstream
 The connection to the synchronous line.
-.It Dv dlciX
+.It Va dlciX
 Here X is a decimal number from 0 to 1023.
 This hook corresponds
 to the DLCI X frame relay virtual channel.
@@ -87,7 +85,7 @@ The
 node type was implemented in
 .Fx 4.0 .
 .Sh AUTHORS
-.An Julian Elischer Aq julian@FreeBSD.org
+.An Julian Elischer Aq Mt julian@FreeBSD.org
 .Sh BUGS
 Technically, frames on DLCI X should not be transmitted to the switch
 until the LMI protocol entity on both ends has configured DLCI X as active.

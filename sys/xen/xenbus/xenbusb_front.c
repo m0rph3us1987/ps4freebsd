@@ -35,8 +35,6 @@
  * XenBus management of the NewBus bus containing the frontend instances of
  * Xen split devices.
  */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/bus.h>
@@ -45,23 +43,21 @@ __FBSDID("$FreeBSD$");
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/sbuf.h>
+#include <sys/stdarg.h>
 #include <sys/sysctl.h>
 #include <sys/syslog.h>
 #include <sys/systm.h>
 #include <sys/sx.h>
 #include <sys/taskqueue.h>
 
-#include <machine/xen/xen-os.h>
-#include <machine/stdarg.h>
-
+#include <xen/xen-os.h>
 #include <xen/gnttab.h>
 #include <xen/xenbus/xenbusvar.h>
 #include <xen/xenbus/xenbusb.h>
 
-
 /*------------------ Private Device Attachment Functions  --------------------*/
 /**
- * \brief Probe for the existance of the XenBus front bus.
+ * \brief Probe for the existence of the XenBus front bus.
  *
  * \param dev  NewBus device_t for this XenBus front bus instance.
  *
@@ -172,7 +168,7 @@ static device_method_t xenbusb_front_methods[] = {
 	DEVMETHOD(device_shutdown,      bus_generic_shutdown), 
 	DEVMETHOD(device_suspend,       bus_generic_suspend), 
 	DEVMETHOD(device_resume,        xenbusb_resume), 
- 
+
 	/* Bus Interface */ 
 	DEVMETHOD(bus_print_child,      xenbusb_print_child),
 	DEVMETHOD(bus_read_ivar,        xenbusb_read_ivar), 
@@ -181,16 +177,15 @@ static device_method_t xenbusb_front_methods[] = {
 	DEVMETHOD(bus_release_resource, bus_generic_release_resource),
 	DEVMETHOD(bus_activate_resource, bus_generic_activate_resource),
 	DEVMETHOD(bus_deactivate_resource, bus_generic_deactivate_resource),
- 
+
 	/* XenBus Bus Interface */
 	DEVMETHOD(xenbusb_enumerate_type, xenbusb_front_enumerate_type),
 	DEVMETHOD(xenbusb_get_otherend_node, xenbusb_front_get_otherend_node),
-	{ 0, 0 } 
+
+	DEVMETHOD_END
 }; 
 
 DEFINE_CLASS_0(xenbusb_front, xenbusb_front_driver, xenbusb_front_methods,
 	       sizeof(struct xenbusb_softc));
-devclass_t xenbusb_front_devclass; 
- 
-DRIVER_MODULE(xenbusb_front, xenstore, xenbusb_front_driver,
-	      xenbusb_front_devclass, 0, 0);
+
+DRIVER_MODULE(xenbusb_front, xenstore, xenbusb_front_driver, 0, 0);

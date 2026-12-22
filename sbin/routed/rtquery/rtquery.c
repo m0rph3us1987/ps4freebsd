@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1982, 1986, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -25,11 +27,8 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
-#include <sys/cdefs.h>
 #include <sys/param.h>
 #include <sys/protosw.h>
 #include <sys/socket.h>
@@ -50,24 +49,6 @@
 #endif
 
 #define UNUSED __attribute__((unused))
-#ifndef __RCSID
-#define __RCSID(_s) static const char rcsid[] UNUSED = _s
-#endif
-#ifndef __COPYRIGHT
-#define __COPYRIGHT(_s) static const char copyright[] UNUSED = _s
-#endif
-__COPYRIGHT("@(#) Copyright (c) 1983, 1988, 1993\n"
-	    "The Regents of the University of California."
-	    "  All rights reserved.\n");
-#ifdef __NetBSD__
-__RCSID("$NetBSD$");
-#elif defined(__FreeBSD__)
-__RCSID("$FreeBSD$");
-#else
-__RCSID("$Revision: 2.26 $");
-#ident "$Revision: 2.26 $"
-#endif
-
 #ifndef sgi
 #define _HAVE_SIN_LEN
 #endif
@@ -129,7 +110,7 @@ static void query_loop(char *argv[], int) __attribute((__noreturn__));
 static int getnet(char *, struct netinfo *);
 static u_int std_mask(u_int);
 static int parse_quote(char **, const char *, char *, char *, int);
-static void usage(void);
+static void usage(void) __dead2;
 
 
 int
@@ -176,7 +157,7 @@ main(int argc,
 			rflag = getnet(optarg, &OMSG.rip_nets[0]);
 			if (!rflag) {
 				struct hostent *hp = gethostbyname(optarg);
-				if (hp == 0) {
+				if (hp == NULL) {
 					fprintf(stderr, "%s: %s:",
 						pgmname, optarg);
 					herror(0);
@@ -353,7 +334,7 @@ trace_loop(char *argv[])
 	}
 
 	res = 1;
-	while (*argv != 0) {
+	while (*argv != NULL) {
 		if (out(*argv++) <= 0)
 			res = 0;
 	}
@@ -417,9 +398,9 @@ query_loop(char *argv[], int argc)
 	}
 
 	/* ask the first (valid) host */
-	seen = 0;
+	seen = NULL;
 	while (0 > out(*argv++)) {
-		if (*argv == 0)
+		if (*argv == NULL)
 			exit(1);
 		answered++;
 	}
@@ -445,13 +426,13 @@ query_loop(char *argv[], int argc)
 			 * because a router might respond with a
 			 * different source address.
 			 */
-			for (sp = seen; sp != 0; sp = sp->next) {
+			for (sp = seen; sp != NULL; sp = sp->next) {
 				if (sp->addr.s_addr == from.sin_addr.s_addr)
 					break;
 			}
-			if (sp == 0) {
+			if (sp == NULL) {
 				sp = malloc(sizeof(*sp));
-				if (sp == 0) {
+				if (sp == NULL) {
 					fprintf(stderr,
 						"rtquery: malloc failed\n");
 					exit(1);
@@ -476,7 +457,7 @@ query_loop(char *argv[], int argc)
 		/* After a pause in responses, probe another host.
 		 * This reduces the intermingling of answers.
 		 */
-		while (*argv != 0 && 0 > out(*argv++))
+		while (*argv != NULL && out(*argv++) < 0)
 			answered++;
 
 		/* continue until no more packets arrive
@@ -520,7 +501,7 @@ out(const char *host)
 #endif
 	if (!inet_aton(host, &router.sin_addr)) {
 		hp = gethostbyname(host);
-		if (hp == 0) {
+		if (hp == NULL) {
 			herror(host);
 			return -1;
 		}
@@ -619,7 +600,7 @@ rip_input(struct sockaddr_in *from,
 	} else {
 		hp = gethostbyaddr((char*)&from->sin_addr,
 				   sizeof(struct in_addr), AF_INET);
-		if (hp == 0) {
+		if (hp == NULL) {
 			printf("%s:",
 			       inet_ntoa(from->sin_addr));
 		} else {
@@ -691,7 +672,7 @@ rip_input(struct sockaddr_in *from,
 				if ((in.s_addr & ~mask) == 0) {
 					np = getnetbyaddr((long)in.s_addr,
 							  AF_INET);
-					if (np != 0)
+					if (np != NULL)
 						name = np->n_name;
 					else if (in.s_addr == 0)
 						name = "default";
@@ -702,7 +683,7 @@ rip_input(struct sockaddr_in *from,
 					hp = gethostbyaddr((char*)&in,
 							   sizeof(in),
 							   AF_INET);
-					if (hp != 0)
+					if (hp != NULL)
 						name = hp->h_name;
 				}
 			}
@@ -770,12 +751,12 @@ rip_input(struct sockaddr_in *from,
 		if (n->n_nhop != 0) {
 			in.s_addr = n->n_nhop;
 			if (nflag)
-				hp = 0;
+				hp = NULL;
 			else
 				hp = gethostbyaddr((char*)&in, sizeof(in),
 						   AF_INET);
 			(void)printf(" nhop=%-15s%s",
-				     (hp != 0) ? hp->h_name : inet_ntoa(in),
+				     (hp != NULL) ? hp->h_name : inet_ntoa(in),
 				     (IMSG.rip_vers == RIPv1) ? " ?" : "");
 		}
 		if (n->n_tag != 0)
@@ -820,7 +801,7 @@ getnet(char *name,
 
 	/* Detect and separate "1.2.3.4/24"
 	 */
-	if (0 != (mname = strrchr(name,'/'))) {
+	if (NULL != (mname = strrchr(name,'/'))) {
 		i = (int)(mname - name);
 		if (i > (int)sizeof(hname)-1)	/* name too long */
 			return 0;
@@ -831,7 +812,7 @@ getnet(char *name,
 	}
 
 	nentp = getnetbyname(name);
-	if (nentp != 0) {
+	if (nentp != NULL) {
 		in.s_addr = nentp->n_net;
 	} else if (inet_aton(name, &in) == 1) {
 		in.s_addr = ntohl(in.s_addr);
@@ -839,7 +820,7 @@ getnet(char *name,
 		return 0;
 	}
 
-	if (mname == 0) {
+	if (mname == NULL) {
 		mask = std_mask(in.s_addr);
 		if ((~mask & in.s_addr) != 0)
 			mask = 0xffffffff;
@@ -910,7 +891,7 @@ parse_quote(char **linep,
 		--lim;
 	}
 exit:
-	if (delimp != 0)
+	if (delimp != NULL)
 		*delimp = c;
 	*linep = pc-1;
 	if (lim != 0)

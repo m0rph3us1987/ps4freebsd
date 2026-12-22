@@ -1,6 +1,7 @@
-/* $FreeBSD$ */
 /*-
- * Copyright (c) 2006-2008 Hans Petter Selasky. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2006-2023 Hans Petter Selasky
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -27,6 +28,12 @@
  * usb_dev.c - An abstraction layer for creating devices under /dev/...
  */
 
+#ifdef USB_GLOBAL_INCLUDE_FILE
+#include USB_GLOBAL_INCLUDE_FILE
+#else
+#ifdef COMPAT_FREEBSD32
+#include <sys/abi_compat.h>
+#endif
 #include <sys/stdint.h>
 #include <sys/stddef.h>
 #include <sys/param.h>
@@ -73,26 +80,21 @@
 #include <sys/filio.h>
 #include <sys/ttycom.h>
 #include <sys/syscallsubr.h>
-
-#include <machine/stdarg.h>
+#include <sys/stdarg.h>
+#endif			/* USB_GLOBAL_INCLUDE_FILE */
 
 #if USB_HAVE_UGEN
 
 #ifdef USB_DEBUG
 static int usb_fifo_debug = 0;
 
-static SYSCTL_NODE(_hw_usb, OID_AUTO, dev, CTLFLAG_RW, 0, "USB device");
-SYSCTL_INT(_hw_usb_dev, OID_AUTO, debug, CTLFLAG_RW | CTLFLAG_TUN,
+static SYSCTL_NODE(_hw_usb, OID_AUTO, dev, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "USB device");
+SYSCTL_INT(_hw_usb_dev, OID_AUTO, debug, CTLFLAG_RWTUN,
     &usb_fifo_debug, 0, "Debug Level");
-TUNABLE_INT("hw.usb.dev.debug", &usb_fifo_debug);
 #endif
 
-#if ((__FreeBSD_version >= 700001) || (__FreeBSD_version == 0) || \
-     ((__FreeBSD_version >= 600034) && (__FreeBSD_version < 700000)))
 #define	USB_UCRED struct ucred *ucred,
-#else
-#define	USB_UCRED
-#endif
 
 /* prototypes */
 
@@ -176,7 +178,7 @@ usb_loc_fill(struct usb_fs_privdata* pd, struct usb_cdev_privdata *cpd)
  *
  * This function is used to atomically refer an USB device by its
  * device location. If this function returns success the USB device
- * will not dissappear until the USB device is unreferenced.
+ * will not disappear until the USB device is unreferenced.
  *
  * Return values:
  *  0: Success, refcount incremented on the given USB device.
@@ -380,13 +382,12 @@ usb_fifo_alloc(struct mtx *mtx)
 	struct usb_fifo *f;
 
 	f = malloc(sizeof(*f), M_USBDEV, M_WAITOK | M_ZERO);
-	if (f != NULL) {
-		cv_init(&f->cv_io, "FIFO-IO");
-		cv_init(&f->cv_drain, "FIFO-DRAIN");
-		f->priv_mtx = mtx;
-		f->refcount = 1;
-		knlist_init_mtx(&f->selinfo.si_note, mtx);
-	}
+	cv_init(&f->cv_io, "FIFO-IO");
+	cv_init(&f->cv_drain, "FIFO-DRAIN");
+	sx_init(&f->fs_fastpath_lock, "FIFO-FP");
+	f->priv_mtx = mtx;
+	f->refcount = 1;
+	knlist_init_mtx(&f->selinfo.si_note, mtx);
 	return (f);
 }
 
@@ -435,7 +436,6 @@ usb_fifo_create(struct usb_cdev_privdata *cpd,
 	/* search for a free FIFO slot */
 	DPRINTFN(5, "Endpoint device, searching for 0x%02x\n", e);
 	for (n = 0;; n += 2) {
-
 		if (n == USB_FIFO_MAX) {
 			if (no_null) {
 				no_null = 0;
@@ -528,7 +528,6 @@ usb_fifo_create(struct usb_cdev_privdata *cpd,
 	/* Check RX FIFO */
 	if (is_rx &&
 	    (udev->fifo[n + USB_FIFO_RX] == NULL)) {
-
 		ep = usb_dev_get_ep(udev, e, USB_FIFO_RX);
 		DPRINTFN(5, "dev_get_endpoint(%d, 0x%x)\n", e, USB_FIFO_RX);
 		if (ep == NULL) {
@@ -626,6 +625,7 @@ usb_fifo_free(struct usb_fifo *f)
 
 	cv_destroy(&f->cv_io);
 	cv_destroy(&f->cv_drain);
+	sx_destroy(&f->fs_fastpath_lock);
 
 	knlist_clear(&f->selinfo.si_note, 0);
 	seldrain(&f->selinfo);
@@ -809,9 +809,7 @@ usb_fifo_close(struct usb_fifo *f, int fflags)
 
 	/* flush written data, if any */
 	if ((f->fifo_index & 1) == USB_FIFO_TX) {
-
 		if (!f->flag_iserror) {
-
 			/* set flushing flag */
 			f->flag_flushing = 1;
 
@@ -873,7 +871,7 @@ usb_open(struct cdev *dev, int fflags, int devtype, struct thread *td)
 	struct usb_fs_privdata* pd = (struct usb_fs_privdata*)dev->si_drv1;
 	struct usb_cdev_refdata refs;
 	struct usb_cdev_privdata *cpd;
-	int err, ep;
+	int err;
 
 	DPRINTFN(2, "%s fflags=0x%08x\n", devtoname(dev), fflags);
 
@@ -885,7 +883,6 @@ usb_open(struct cdev *dev, int fflags, int devtype, struct thread *td)
 	}
 
 	cpd = malloc(sizeof(*cpd), M_USBDEV, M_WAITOK | M_ZERO);
-	ep = cpd->ep_addr = pd->ep_addr;
 
 	usb_loc_fill(pd, cpd);
 	err = usb_ref_device(cpd, &refs, 1);
@@ -1118,7 +1115,6 @@ usb_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int fflag, struct thread* 
 	/* Wait for re-enumeration, if any */
 
 	while (f->udev->re_enumerate_wait != USB_RE_ENUM_DONE) {
-
 		usb_unref_device(cpd, &refs);
 
 		usb_pause_mtx(NULL, hz / 128);
@@ -1156,7 +1152,7 @@ usb_filter_write(struct knote *kn, long hint)
 
 	f = kn->kn_hook;
 
-	mtx_assert(f->priv_mtx, MA_OWNED);
+	USB_MTX_ASSERT(f->priv_mtx, MA_OWNED);
 
 	cpd = f->curr_cpd;
 	if (cpd == NULL) {
@@ -1197,7 +1193,7 @@ usb_filter_read(struct knote *kn, long hint)
 
 	f = kn->kn_hook;
 
-	mtx_assert(f->priv_mtx, MA_OWNED);
+	USB_MTX_ASSERT(f->priv_mtx, MA_OWNED);
 
 	cpd = f->curr_cpd;
 	if (cpd == NULL) {
@@ -1231,18 +1227,19 @@ usb_filter_read(struct knote *kn, long hint)
 	return (m ? 1 : 0);
 }
 
-static struct filterops usb_filtops_write = {
+static const struct filterops usb_filtops_write = {
 	.f_isfd = 1,
 	.f_detach = usb_filter_detach,
 	.f_event = usb_filter_write,
+	.f_copy = knote_triv_copy,
 };
 
-static struct filterops usb_filtops_read = {
+static const struct filterops usb_filtops_read = {
 	.f_isfd = 1,
 	.f_detach = usb_filter_detach,
 	.f_event = usb_filter_read,
+	.f_copy = knote_triv_copy,
 };
-
 
 /* ARGSUSED */
 static int
@@ -1315,7 +1312,6 @@ usb_poll(struct cdev* dev, int events, struct thread* td)
 	revents = 0;
 	if ((events & (POLLOUT | POLLWRNORM)) &&
 	    (fflags & FWRITE)) {
-
 		f = refs.txfifo;
 
 		mtx_lock(f->priv_mtx);
@@ -1354,7 +1350,6 @@ usb_poll(struct cdev* dev, int events, struct thread* td)
 	}
 	if ((events & (POLLIN | POLLRDNORM)) &&
 	    (fflags & FREAD)) {
-
 		f = refs.rxfifo;
 
 		mtx_lock(f->priv_mtx);
@@ -1407,8 +1402,6 @@ usb_read(struct cdev *dev, struct uio *uio, int ioflag)
 	struct usb_cdev_privdata* cpd;
 	struct usb_fifo *f;
 	struct usb_mbuf *m;
-	int fflags;
-	int resid;
 	int io_len;
 	int err;
 	uint8_t tr_data = 0;
@@ -1421,16 +1414,12 @@ usb_read(struct cdev *dev, struct uio *uio, int ioflag)
 	if (err)
 		return (ENXIO);
 
-	fflags = cpd->fflags;
-
 	f = refs.rxfifo;
 	if (f == NULL) {
 		/* should not happen */
 		usb_unref_device(cpd, &refs);
 		return (EPERM);
 	}
-
-	resid = uio->uio_resid;
 
 	mtx_lock(f->priv_mtx);
 
@@ -1449,11 +1438,9 @@ usb_read(struct cdev *dev, struct uio *uio, int ioflag)
 		goto done;
 	}
 	while (uio->uio_resid > 0) {
-
 		USB_IF_DEQUEUE(&f->used_q, m);
 
 		if (m == NULL) {
-
 			/* start read transfer, if not already started */
 
 			(f->methods->f_start_read) (f);
@@ -1496,7 +1483,6 @@ usb_read(struct cdev *dev, struct uio *uio, int ioflag)
 		m->cur_data_ptr += io_len;
 
 		if (m->cur_data_len == 0) {
-
 			uint8_t last_packet;
 
 			last_packet = m->last_packet;
@@ -1531,8 +1517,6 @@ usb_write(struct cdev *dev, struct uio *uio, int ioflag)
 	struct usb_fifo *f;
 	struct usb_mbuf *m;
 	uint8_t *pdata;
-	int fflags;
-	int resid;
 	int io_len;
 	int err;
 	uint8_t tr_data = 0;
@@ -1547,15 +1531,12 @@ usb_write(struct cdev *dev, struct uio *uio, int ioflag)
 	if (err)
 		return (ENXIO);
 
-	fflags = cpd->fflags;
-
 	f = refs.txfifo;
 	if (f == NULL) {
 		/* should not happen */
 		usb_unref_device(cpd, &refs);
 		return (EPERM);
 	}
-	resid = uio->uio_resid;
 
 	mtx_lock(f->priv_mtx);
 
@@ -1582,7 +1563,6 @@ usb_write(struct cdev *dev, struct uio *uio, int ioflag)
 		USB_IF_DEQUEUE(&f->free_q, m);
 
 		if (m == NULL) {
-
 			if (ioflag & IO_NDELAY) {
 				if (tr_data) {
 					/* return length before error */
@@ -1670,6 +1650,9 @@ usb_static_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 {
 	union {
 		struct usb_read_dir *urd;
+#ifdef COMPAT_FREEBSD32
+		struct usb_read_dir32 *urd32;
+#endif
 		void* data;
 	} u;
 	int err;
@@ -1680,6 +1663,12 @@ usb_static_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 			err = usb_read_symlink(u.urd->urd_data,
 			    u.urd->urd_startentry, u.urd->urd_maxlen);
 			break;
+#ifdef COMPAT_FREEBSD32
+		case USB_READ_DIR32:
+			err = usb_read_symlink(PTRIN(u.urd32->urd_data),
+			    u.urd32->urd_startentry, u.urd32->urd_maxlen);
+			break;
+#endif
 		case USB_DEV_QUIRK_GET:
 		case USB_QUIRK_NAME_GET:
 		case USB_DEV_QUIRK_ADD:
@@ -1727,7 +1716,7 @@ usb_fifo_wait(struct usb_fifo *f)
 {
 	int err;
 
-	mtx_assert(f->priv_mtx, MA_OWNED);
+	USB_MTX_ASSERT(f->priv_mtx, MA_OWNED);
 
 	if (f->flag_iserror) {
 		/* we are gone */
@@ -1859,7 +1848,6 @@ usb_fifo_attach(struct usb_device *udev, void *priv_sc,
 
 	/* search for a free FIFO slot */
 	for (n = 0;; n += 2) {
-
 		if (n == USB_FIFO_MAX) {
 			/* end of FIFOs reached */
 			return (ENOMEM);
@@ -1908,7 +1896,6 @@ usb_fifo_attach(struct usb_device *udev, void *priv_sc,
 	mtx_unlock(&usb_ref_lock);
 
 	for (n = 0; n != 4; n++) {
-
 		if (pm->basename[n] == NULL) {
 			continue;
 		}
@@ -1960,18 +1947,30 @@ int
 usb_fifo_alloc_buffer(struct usb_fifo *f, usb_size_t bufsize,
     uint16_t nbuf)
 {
+	struct usb_ifqueue temp_q = {};
+	void *queue_data;
+
 	usb_fifo_free_buffer(f);
 
-	/* allocate an endpoint */
-	f->free_q.ifq_maxlen = nbuf;
-	f->used_q.ifq_maxlen = nbuf;
+	temp_q.ifq_maxlen = nbuf;
 
-	f->queue_data = usb_alloc_mbufs(
-	    M_USBDEV, &f->free_q, bufsize, nbuf);
+	queue_data = usb_alloc_mbufs(
+	    M_USBDEV, &temp_q, bufsize, nbuf);
 
-	if ((f->queue_data == NULL) && bufsize && nbuf) {
+	if (queue_data == NULL && bufsize != 0 && nbuf != 0)
 		return (ENOMEM);
-	}
+
+	mtx_lock(f->priv_mtx);
+
+	/*
+	 * Setup queues and sizes under lock to avoid early use by
+	 * concurrent FIFO access:
+	 */
+	f->free_q = temp_q;
+	f->used_q.ifq_maxlen = nbuf;
+	f->queue_data = queue_data;
+	mtx_unlock(f->priv_mtx);
+
 	return (0);			/* success */
 }
 
@@ -1984,15 +1983,24 @@ usb_fifo_alloc_buffer(struct usb_fifo *f, usb_size_t bufsize,
 void
 usb_fifo_free_buffer(struct usb_fifo *f)
 {
-	if (f->queue_data) {
-		/* free old buffer */
-		free(f->queue_data, M_USBDEV);
-		f->queue_data = NULL;
-	}
-	/* reset queues */
+	void *queue_data;
 
+	mtx_lock(f->priv_mtx);
+
+	/* Get and clear pointer to free, if any. */
+	queue_data = f->queue_data;
+	f->queue_data = NULL;
+
+	/*
+	 * Reset queues under lock to avoid use of freed buffers by
+	 * concurrent FIFO activity:
+	 */
 	memset(&f->free_q, 0, sizeof(f->free_q));
 	memset(&f->used_q, 0, sizeof(f->used_q));
+	mtx_unlock(f->priv_mtx);
+
+	/* Free old buffer, if any. */
+	free(queue_data, M_USBDEV);
 }
 
 void
@@ -2045,7 +2053,6 @@ usb_fifo_put_data(struct usb_fifo *f, struct usb_page_cache *pc,
 	usb_frlength_t io_len;
 
 	while (len || (what == 1)) {
-
 		USB_IF_DEQUEUE(&f->free_q, m);
 
 		if (m) {
@@ -2083,7 +2090,6 @@ usb_fifo_put_data_linear(struct usb_fifo *f, void *ptr,
 	usb_size_t io_len;
 
 	while (len || (what == 1)) {
-
 		USB_IF_DEQUEUE(&f->free_q, m);
 
 		if (m) {
@@ -2160,11 +2166,9 @@ usb_fifo_get_data(struct usb_fifo *f, struct usb_page_cache *pc,
 	actlen[0] = 0;
 
 	while (1) {
-
 		USB_IF_DEQUEUE(&f->used_q, m);
 
 		if (m) {
-
 			tr_data = 1;
 
 			io_len = MIN(len, m->cur_data_len);
@@ -2189,7 +2193,6 @@ usb_fifo_get_data(struct usb_fifo *f, struct usb_page_cache *pc,
 				USB_IF_PREPEND(&f->used_q, m);
 			}
 		} else {
-
 			if (tr_data) {
 				/* wait for data to be written out */
 				break;
@@ -2225,11 +2228,9 @@ usb_fifo_get_data_linear(struct usb_fifo *f, void *ptr,
 	actlen[0] = 0;
 
 	while (1) {
-
 		USB_IF_DEQUEUE(&f->used_q, m);
 
 		if (m) {
-
 			tr_data = 1;
 
 			io_len = MIN(len, m->cur_data_len);
@@ -2254,7 +2255,6 @@ usb_fifo_get_data_linear(struct usb_fifo *f, void *ptr,
 				USB_IF_PREPEND(&f->used_q, m);
 			}
 		} else {
-
 			if (tr_data) {
 				/* wait for data to be written out */
 				break;
@@ -2315,9 +2315,6 @@ usb_alloc_symlink(const char *target)
 	struct usb_symlink *ps;
 
 	ps = malloc(sizeof(*ps), M_USBDEV, M_WAITOK);
-	if (ps == NULL) {
-		return (ps);
-	}
 	/* XXX no longer needed */
 	strlcpy(ps->src_path, target, sizeof(ps->src_path));
 	ps->src_len = strlen(ps->src_path);
@@ -2365,7 +2362,6 @@ usb_read_symlink(uint8_t *user_ptr, uint32_t startentry, uint32_t user_len)
 	sx_xlock(&usb_sym_lock);
 
 	TAILQ_FOREACH(ps, &usb_sym_head, sym_entry) {
-
 		/*
 		 * Compute total length of source and destination symlink
 		 * strings pluss one length byte and two NUL bytes:
@@ -2437,7 +2433,6 @@ usb_read_symlink(uint8_t *user_ptr, uint32_t startentry, uint32_t user_len)
 	/* a zero length entry indicates the end */
 
 	if ((user_len != 0) && (error == 0)) {
-
 		len = 0;
 
 		error = copyout(&len,

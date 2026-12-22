@@ -1,14 +1,12 @@
-#	@(#)Makefile	8.1 (Berkeley) 6/6/93
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
-
+CONFS=	inetd.conf
 PROG=	inetd
+PACKAGE=	inetd
 MAN=	inetd.8
 MLINKS=	inetd.8 inetd.conf.5
 SRCS=	inetd.c builtins.c
 
-WARNS?=	3
 CFLAGS+= -DLOGIN_CAP
 #CFLAGS+= -DSANITY_CHECK
 
@@ -16,14 +14,14 @@ CFLAGS+= -DLOGIN_CAP
 CFLAGS+= -DINET6
 .endif
 
-DPADD=	${LIBUTIL} ${LIBWRAP}
-LDADD=	-lutil -lwrap
+LIBADD=	util
 
-# XXX for src/release/picobsd
-.if !defined(RELEASE_CRUNCH)
-CFLAGS+= -DIPSEC
-DPADD+=	${LIBIPSEC}
-LDADD+=	-lipsec
+.if ${MK_TCP_WRAPPERS} != "no"
+CFLAGS+=	-DLIBWRAP
+LIBADD+=	wrap
 .endif
+
+CFLAGS+= -DIPSEC
+LIBADD+=	ipsec
 
 .include <bsd.prog.mk>

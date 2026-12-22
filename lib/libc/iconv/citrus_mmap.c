@@ -1,7 +1,8 @@
-/* $FreeBSD$ */
-/* $NetBSD: citrus_mmap.c,v 1.3 2005/01/19 00:52:37 mycroft Exp $ */
+/*	$NetBSD: citrus_mmap.c,v 1.4 2011/10/15 23:00:01 christos Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c)2003 Citrus Project,
  * All rights reserved.
  *
@@ -27,7 +28,7 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
+#include "namespace.h"
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -40,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "un-namespace.h"
 
 #include "citrus_namespace.h"
 #include "citrus_region.h"
@@ -57,14 +59,10 @@ _citrus_map_file(struct _citrus_region * __restrict r,
 
 	_region_init(r, NULL, 0);
 
-	if ((fd = open(path, O_RDONLY)) == -1)
+	if ((fd = _open(path, O_RDONLY | O_CLOEXEC)) == -1)
 		return (errno);
-	if (fcntl(fd, F_SETFD, FD_CLOEXEC) == -1) {
-		ret = errno;
-		goto error;
-	}
 
-	if (fstat(fd, &st)  == -1) {
+	if (_fstat(fd, &st)  == -1) {
 		ret = errno;
 		goto error;
 	}
@@ -82,7 +80,7 @@ _citrus_map_file(struct _citrus_region * __restrict r,
 	_region_init(r, head, (size_t)st.st_size);
 
 error:
-	(void)close(fd);
+	(void)_close(fd);
 	return (ret);
 }
 

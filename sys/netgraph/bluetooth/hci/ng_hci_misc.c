@@ -3,6 +3,8 @@
  */
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
  *
@@ -28,7 +30,6 @@
  * SUCH DAMAGE.
  *
  * $Id: ng_hci_misc.c,v 1.5 2003/09/08 18:57:51 max Exp $
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -65,7 +66,7 @@ ng_hci_mtap(ng_hci_unit_p unit, struct mbuf *m0)
 	int		 error = 0;
 
 	if (unit->raw != NULL && NG_HOOK_IS_VALID(unit->raw)) {
-		m = m_dup(m0, M_DONTWAIT);
+		m = m_dup(m0, M_NOWAIT);
 		if (m != NULL)
 			NG_SEND_DATA_ONLY(error, unit->raw, m);
 
@@ -214,7 +215,7 @@ ng_hci_flush_neighbor_cache(ng_hci_unit_p unit)
  */
 
 ng_hci_neighbor_p
-ng_hci_get_neighbor(ng_hci_unit_p unit, bdaddr_p bdaddr)
+ng_hci_get_neighbor(ng_hci_unit_p unit, bdaddr_p bdaddr,int link_type)
 {
 	ng_hci_neighbor_p	n = NULL;
 
@@ -222,14 +223,15 @@ ng_hci_get_neighbor(ng_hci_unit_p unit, bdaddr_p bdaddr)
 		ng_hci_neighbor_p	nn = LIST_NEXT(n, next);
 
 		if (!ng_hci_neighbor_stale(n)) {
-			if (bcmp(&n->bdaddr, bdaddr, sizeof(*bdaddr)) == 0)
+			if (n->addrtype == link_type && 
+			    bcmp(&n->bdaddr, bdaddr, sizeof(*bdaddr)) == 0)
 				break;
 		} else 
 			ng_hci_free_neighbor(n); /* remove old entry */
 
 		n = nn;
 	}
-	
+
 	return (n);
 } /* ng_hci_get_neighbor */
 
@@ -284,7 +286,7 @@ ng_hci_new_con(ng_hci_unit_p unit, int link_type)
 
 		con->link_type = link_type;
 
-		if (con->link_type == NG_HCI_LINK_ACL)
+		if (con->link_type != NG_HCI_LINK_SCO)
 			NG_HCI_BUFF_ACL_TOTAL(unit->buffer, num_pkts);
 		else
 			NG_HCI_BUFF_SCO_TOTAL(unit->buffer, num_pkts);
@@ -313,7 +315,7 @@ ng_hci_free_con(ng_hci_unit_con_p con)
 	 * flushed these packets and we can free them too
 	 */
 
-	if (con->link_type == NG_HCI_LINK_ACL)
+	if (con->link_type != NG_HCI_LINK_SCO)
 		NG_HCI_BUFF_ACL_FREE(con->unit->buffer, con->pending);
 	else
 		NG_HCI_BUFF_SCO_FREE(con->unit->buffer, con->pending);
@@ -388,7 +390,7 @@ ng_hci_command_untimeout(ng_hci_unit_p unit)
 		panic(
 "%s: %s - No command timeout!\n", __func__, NG_NODE_NAME(unit->node));
 
-	if (ng_uncallout(&unit->cmd_timo, unit->node) == 0)
+	if (ng_uncallout(&unit->cmd_timo, unit->node) < 1)
 		return (ETIMEDOUT);
 
 	unit->state &= ~NG_HCI_UNIT_COMMAND_PENDING;
@@ -429,7 +431,7 @@ ng_hci_con_untimeout(ng_hci_unit_con_p con)
 		panic(
 "%s: %s - No connection timeout!\n", __func__, NG_NODE_NAME(con->unit->node));
 
-	if (ng_uncallout(&con->con_timo, con->unit->node) == 0)
+	if (ng_uncallout(&con->con_timo, con->unit->node) < 1)
 		return (ETIMEDOUT);
 
 	con->flags &= ~NG_HCI_CON_TIMEOUT_PENDING;
@@ -488,11 +490,38 @@ ng_hci_str_error(u_int16_t code)
 	/* 0x26 */ "Unit key used",
 	/* 0x27 */ "QoS is not supported",
 	/* 0x28 */ "Instant passed",
-	/* 0x29 */ "Paring with unit key not supported",
+	/* 0x29 */ "Pairing with unit key not supported",
+	/* 0x2a */ "Different Transaction Collision",
+	/* 0x2b */ "Unknown error (Reserved for future use)",
+	/* 0x2c */ "QoS Unacceptable Parameter",
+	/* 0x2d */ "QoS Rejected",
+	/* 0x2e */ "Channel Classification Not Supported",
+	/* 0x2f */ "Insufficient Security",
+	/* 0x30 */ "Parameter Out Of Mandatory Range",
+	/* 0x31 */ "Unknown error (Reserved for future use)",
+	/* 0x32 */ "Role Switch Pending",
+	/* 0x33 */ "Unknown error (Reserved for future use)",
+	/* 0x34 */ "Reserved Slot Violation",
+	/* 0x35 */ "Role Switch Failed",
+	/* 0x36 */ "Extended Inquiry Response Too Large",
+	/* 0x37 */ "Secure Simple Pairing Not Supported By Host",
+	/* 0x38 */ "Host Busy - Pairing",
+	/* 0x39 */ "Connection Rejected due to No Suitable Channel Found",
+	/* 0x3a */ "Controller Busy",
+	/* 0x3b */ "Unacceptable Connection Parameters",
+	/* 0x3c */ "Advertising Timeout",
+	/* 0x3d */ "Connection Terminated due to MIC Failure",
+	/* 0x3e */ "Connection Failed to be Established / Synchronization Timeout",
+	/* 0x3f */ "MAC Connection Failed",
+	/* 0x40 */ "Coarse Clock Adjustment Rejected but Will Try to Adjust Using Clock Dragging",
+	/* 0x41 */ "Type0 Submap Not Defined",
+	/* 0x42 */ "Unknown Advertising Identifier",
+	/* 0x43 */ "Limit Reached",
+	/* 0x44 */ "Operation Cancelled by Host",
+	/* 0x45 */ "Packet Too Long",
 	/* SHOULD ALWAYS BE LAST */ "Unknown error"
 	};
 
 	return ((code >= LAST_ERROR_CODE)? s[LAST_ERROR_CODE] : s[code]);
 } /* ng_hci_str_error */
 #endif
-

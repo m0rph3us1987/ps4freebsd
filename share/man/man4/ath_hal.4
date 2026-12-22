@@ -25,10 +25,8 @@
 .\" IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 .\" ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 .\" THE POSSIBILITY OF SUCH DAMAGES.
-.\"
-.\" $FreeBSD$
 .\"/
-.Dd August 28, 2011
+.Dd August 7, 2023
 .Dt ATH_HAL 4
 .Os
 .Sh NAME
@@ -36,7 +34,6 @@
 .Nd "Atheros Hardware Access Layer (HAL)"
 .Sh SYNOPSIS
 .Cd "device ath_hal"
-.Cd "options AH_SUPPORT_AR5416"
 or
 .Cd "device ath_ar5210"
 .Cd "device ath_ar5211"
@@ -51,16 +48,16 @@ or
 .\".Cd "device ath_ar5312"
 .\".Cd "device ath_rf2136"
 .\".Cd "device ath_rf2137"
-.Cd "device ath_ar9130"
 .Cd "device ath_ar9160"
 .Cd "device ath_ar9280"
 .Cd "device ath_ar9285"
 .Cd "device ath_ar9287"
-.Cd "options AH_SUPPORT_AR5416"
+.Cd "device ath_ar9300"
 .Sh DESCRIPTION
 The hal provides hardware support for wireless network adapters based on
 the Atheros AR5210, AR5211, AR5212, AR5213, AR2413, AR2417, AR2425,
-AR5413, AR5416, AR5418, AR5424, AR9160, AR9220, AR9280, AR9285 and AR9287
+AR5413, AR5416, AR5418, AR5424, AR9160, AR9220, AR9280, AR9285,
+AR9287, AR9380, AR9390, AR9580, AR9590, AR9562 and QCA9565
 chips (and companion RF/baseband parts).
 This code is part of the
 .Xr ath 4
@@ -69,11 +66,6 @@ over the set of chips supported.
 Selecting
 .Nm
 enables support for all PCI and Cardbus devices.
-Note this includes AR5416, AR5418, AR9130, AR9160, AR9220, AR9280, AR9285
-and AR9287 devices and must be accompanied by the
-AH_SUPPORT_AR5416
-option to enable the extended hardware descriptor format used by
-AR5416 and later devices.
 .Pp
 Some devices come in Cardbus/MiniPCI/PCI format.
 Others (for example AR2413, AR2427, AR5418, AR9280, AR9285, AR9287) come in
@@ -128,6 +120,7 @@ module:
 .It "Sony PCWA-C300S	AR5212	Cardbus	b/g"
 .It "Sony PCWA-C500	AR5210	Cardbus	a"
 .It "3Com 3CRPAG175	AR5212	CardBus	a/b/g"
+.It "TP-LINK TL-WDN4800	AR9380	PCIe	a/b/g/n"
 .El
 .Sh SEE ALSO
 .Xr ath 4

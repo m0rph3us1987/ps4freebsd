@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009-2011 Spectra Logic Corporation
  * All rights reserved.
  *
@@ -33,8 +35,7 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
+#include <netinet/tcp.h>
 /**
  * \file netback_unit_tests.c
  *
@@ -43,7 +44,6 @@ __FBSDID("$FreeBSD$");
  * Due to the driver's use of static functions, these tests cannot be compiled
  * standalone; they must be #include'd from the driver's .c file.
  */
-
 
 /** Helper macro used to snprintf to a buffer and update the buffer pointer */
 #define	SNCATF(buffer, buflen, ...) do {				\
@@ -73,7 +73,6 @@ __FBSDID("$FreeBSD$");
 	}								\
 	})
 
-
 /**
  * The signature used by all testcases.  If the test writes anything
  * to buffer, then it will be considered a failure
@@ -98,7 +97,7 @@ struct test_fixture {
 	/** Will be run if setup succeeds */
 	testcase_t *test;
 
-	/** Cleans up test data whether or not the setup suceeded*/
+	/** Cleans up test data whether or not the setup succeeded */
 	teardown_t *teardown;
 };
 
@@ -642,22 +641,19 @@ xnb_ring2pkt_wraps(char *buffer, size_t buflen)
 	XNB_ASSERT(RING_GET_REQUEST(&xnb_unit_pvt.txb, pkt.cdr + 1) == req);
 }
 
-
 /**
  * xnb_txpkt2rsp should do nothing for an empty packet
  */
 static void
 xnb_txpkt2rsp_emptypkt(char *buffer, size_t buflen)
 {
-	int num_consumed;
 	struct xnb_pkt pkt;
 	netif_tx_back_ring_t txb_backup = xnb_unit_pvt.txb;
 	netif_tx_sring_t txs_backup = *xnb_unit_pvt.txs;
 	pkt.list_len = 0;
 
 	/* must call xnb_ring2pkt just to intialize pkt */
-	num_consumed = xnb_ring2pkt(&pkt, &xnb_unit_pvt.txb,
-	                            xnb_unit_pvt.txb.req_cons);
+	xnb_ring2pkt(&pkt, &xnb_unit_pvt.txb, xnb_unit_pvt.txb.req_cons);
 	xnb_txpkt2rsp(&pkt, &xnb_unit_pvt.txb, 0);
 	XNB_ASSERT(
 	    memcmp(&txb_backup, &xnb_unit_pvt.txb, sizeof(txb_backup)) == 0);
@@ -902,7 +898,6 @@ static void
 xnb_txpkt2rsp_wraps(char *buffer, size_t buflen)
 {
 	struct xnb_pkt pkt;
-	int num_consumed;
 	struct netif_tx_request *req;
 	struct netif_tx_response *rsp;
 	unsigned int rsize;
@@ -944,8 +939,7 @@ xnb_txpkt2rsp_wraps(char *buffer, size_t buflen)
 
 	RING_PUSH_REQUESTS(&xnb_unit_pvt.txf);
 
-	num_consumed = xnb_ring2pkt(&pkt, &xnb_unit_pvt.txb,
-	                            xnb_unit_pvt.txb.req_cons);
+	xnb_ring2pkt(&pkt, &xnb_unit_pvt.txb, xnb_unit_pvt.txb.req_cons);
 
 	xnb_txpkt2rsp(&pkt, &xnb_unit_pvt.txb, 0);
 
@@ -956,7 +950,6 @@ xnb_txpkt2rsp_wraps(char *buffer, size_t buflen)
 	XNB_ASSERT(rsp->id == req->id);
 	XNB_ASSERT(rsp->status == NETIF_RSP_OKAY);
 }
-
 
 /**
  * Helper function used to setup pkt2mbufc tests
@@ -988,14 +981,12 @@ xnb_get1pkt(struct xnb_pkt *pkt, size_t size, uint16_t flags)
 static void
 xnb_pkt2mbufc_empty(char *buffer, size_t buflen)
 {
-	int num_consumed;
 	struct xnb_pkt pkt;
 	struct mbuf *pMbuf;
 	pkt.list_len = 0;
 
 	/* must call xnb_ring2pkt just to intialize pkt */
-	num_consumed = xnb_ring2pkt(&pkt, &xnb_unit_pvt.txb,
-	                            xnb_unit_pvt.txb.req_cons);
+	xnb_ring2pkt(&pkt, &xnb_unit_pvt.txb, xnb_unit_pvt.txb.req_cons);
 	pkt.size = 0;
 	pMbuf = xnb_pkt2mbufc(&pkt, xnb_unit_pvt.ifp);
 	safe_m_freem(&pMbuf);
@@ -1227,6 +1218,10 @@ xnb_txpkt2gnttab_2cluster(char *buffer, size_t buflen)
 	xnb_ring2pkt(&pkt, &xnb_unit_pvt.txb, xnb_unit_pvt.txb.req_cons);
 
 	pMbuf = xnb_pkt2mbufc(&pkt, xnb_unit_pvt.ifp);
+	XNB_ASSERT(pMbuf != NULL);
+	if (pMbuf == NULL)
+		return;
+
 	n_entries = xnb_txpkt2gnttab(&pkt, pMbuf, xnb_unit_pvt.gnttab,
 	    &xnb_unit_pvt.txb, DOMID_FIRST_RESERVED);
 
@@ -1271,10 +1266,8 @@ xnb_txpkt2gnttab_2cluster(char *buffer, size_t buflen)
 		/* should never get here */
 		XNB_ASSERT(0);
 	}
-	if (pMbuf != NULL)
-		m_freem(pMbuf);
+	m_freem(pMbuf);
 }
-
 
 /**
  * xnb_update_mbufc on a short packet that only has one gnttab entry
@@ -1483,7 +1476,7 @@ xnb_mbufc2pkt_1cluster(char *buffer, size_t buflen) {
 	safe_m_freem(&mbuf);
 }
 
-/** xnb_mbufc2pkt on a a two-mbuf chain with short data regions */
+/** xnb_mbufc2pkt on a two-mbuf chain with short data regions */
 static void
 xnb_mbufc2pkt_2short(char *buffer, size_t buflen) {
 	struct xnb_pkt pkt;
@@ -1494,15 +1487,14 @@ xnb_mbufc2pkt_2short(char *buffer, size_t buflen) {
 	struct mbuf *mbufc, *mbufc2;
 
 	mbufc = m_getm(NULL, size1, M_WAITOK, MT_DATA);
-	mbufc->m_flags |= M_PKTHDR;
-	if (mbufc == NULL) {
-		XNB_ASSERT(mbufc != NULL);
+	XNB_ASSERT(mbufc != NULL);
+	if (mbufc == NULL)
 		return;
-	}
+	mbufc->m_flags |= M_PKTHDR;
 
 	mbufc2 = m_getm(mbufc, size2, M_WAITOK, MT_DATA);
+	XNB_ASSERT(mbufc2 != NULL);
 	if (mbufc2 == NULL) {
-		XNB_ASSERT(mbufc2 != NULL);
 		safe_m_freem(&mbufc);
 		return;
 	}
@@ -1526,7 +1518,7 @@ xnb_mbufc2pkt_2short(char *buffer, size_t buflen) {
 	safe_m_freem(&mbufc2);
 }
 
-/** xnb_mbufc2pkt on a a mbuf chain with >1 mbuf cluster */
+/** xnb_mbufc2pkt on a mbuf chain with >1 mbuf cluster */
 static void
 xnb_mbufc2pkt_long(char *buffer, size_t buflen) {
 	struct xnb_pkt pkt;
@@ -1537,11 +1529,10 @@ xnb_mbufc2pkt_long(char *buffer, size_t buflen) {
 	struct mbuf *mbufc, *m;
 
 	mbufc = m_getm(NULL, size, M_WAITOK, MT_DATA);
-	mbufc->m_flags |= M_PKTHDR;
-	if (mbufc == NULL) {
-		XNB_ASSERT(mbufc != NULL);
+	XNB_ASSERT(mbufc != NULL);
+	if (mbufc == NULL)
 		return;
-	}
+	mbufc->m_flags |= M_PKTHDR;
 
 	mbufc->m_pkthdr.len = size;
 	size_remaining = size;
@@ -1565,7 +1556,7 @@ xnb_mbufc2pkt_long(char *buffer, size_t buflen) {
 	safe_m_freem(&mbufc);
 }
 
-/** xnb_mbufc2pkt on a a mbuf chain with >1 mbuf cluster and extra info */
+/** xnb_mbufc2pkt on a mbuf chain with >1 mbuf cluster and extra info */
 static void
 xnb_mbufc2pkt_extra(char *buffer, size_t buflen) {
 	struct xnb_pkt pkt;
@@ -1576,10 +1567,9 @@ xnb_mbufc2pkt_extra(char *buffer, size_t buflen) {
 	struct mbuf *mbufc, *m;
 
 	mbufc = m_getm(NULL, size, M_WAITOK, MT_DATA);
-	if (mbufc == NULL) {
-		XNB_ASSERT(mbufc != NULL);
+	XNB_ASSERT(mbufc != NULL);
+	if (mbufc == NULL)
 		return;
-	}
 
 	mbufc->m_flags |= M_PKTHDR;
 	mbufc->m_pkthdr.len = size;
@@ -1619,11 +1609,10 @@ xnb_mbufc2pkt_nospace(char *buffer, size_t buflen) {
 	int error;
 
 	mbufc = m_getm(NULL, size, M_WAITOK, MT_DATA);
-	mbufc->m_flags |= M_PKTHDR;
-	if (mbufc == NULL) {
-		XNB_ASSERT(mbufc != NULL);
+	XNB_ASSERT(mbufc != NULL);
+	if (mbufc == NULL)
 		return;
-	}
+	mbufc->m_flags |= M_PKTHDR;
 
 	mbufc->m_pkthdr.len = size;
 	size_remaining = size;
@@ -1840,10 +1829,9 @@ xnb_rxpkt2rsp_extra(char *buffer, size_t buflen)
 	struct netif_extra_info *ext;
 
 	mbufc = m_getm(NULL, size, M_WAITOK, MT_DATA);
-	if (mbufc == NULL) {
-		XNB_ASSERT(mbufc != NULL);
+	XNB_ASSERT(mbufc != NULL);
+	if (mbufc == NULL)
 		return;
-	}
 
 	mbufc->m_flags |= M_PKTHDR;
 	mbufc->m_pkthdr.len = size;
@@ -1974,11 +1962,10 @@ xnb_rxpkt2rsp_2short(char *buffer, size_t buflen) {
 	struct mbuf *mbufc;
 
 	mbufc = m_getm(NULL, size1, M_WAITOK, MT_DATA);
-	mbufc->m_flags |= M_PKTHDR;
-	if (mbufc == NULL) {
-		XNB_ASSERT(mbufc != NULL);
+	XNB_ASSERT(mbufc != NULL);
+	if (mbufc == NULL)
 		return;
-	}
+	mbufc->m_flags |= M_PKTHDR;
 
 	m_getm(mbufc, size2, M_WAITOK, MT_DATA);
 	XNB_ASSERT(mbufc->m_next != NULL);
@@ -2033,7 +2020,7 @@ xnb_rxpkt2rsp_copyerror(char *buffer, size_t buflen)
 	struct netif_rx_request *req;
 	struct netif_rx_response *rsp;
 	struct mbuf *mbuf;
-	
+
 	mbuf = m_getm(NULL, size, M_WAITOK, MT_DATA);
 	mbuf->m_flags |= M_PKTHDR;
 	mbuf->m_pkthdr.len = size;
@@ -2325,9 +2312,8 @@ xnb_fill_tcp(struct mbuf *m)
 	tcp->th_dport = htons(2222);
 	tcp->th_seq = htonl(0x00f72b10);
 	tcp->th_ack = htonl(0x7f37ba6c);
-	tcp->th_x2 = 0;
+	tcp_set_flags(tcp, TH_ACK | TH_PUSH);
 	tcp->th_off = 8;
-	tcp->th_flags = 0x18;
 	tcp->th_win = htons(0x410);
 	/* th_sum is incorrect; will be inserted by function under test */
 	tcp->th_sum = htons(0xbaad);
@@ -2451,7 +2437,7 @@ xnb_sscanf_hhu(char *buffer, size_t buflen)
 	for (i = 0; i < 12; i++)
 		dest[i] = 'X';
 
-	sscanf(mystr, "%hhu", &dest[4]);
+	XNB_ASSERT(sscanf(mystr, "%hhu", &dest[4]) == 1);
 	for (i = 0; i < 12; i++)
 		XNB_ASSERT(dest[i] == (i == 4 ? 137 : 'X'));
 }
@@ -2469,7 +2455,7 @@ xnb_sscanf_hhd(char *buffer, size_t buflen)
 	for (i = 0; i < 12; i++)
 		dest[i] = 'X';
 
-	sscanf(mystr, "%hhd", &dest[4]);
+	XNB_ASSERT(sscanf(mystr, "%hhd", &dest[4]) == 1);
 	for (i = 0; i < 12; i++)
 		XNB_ASSERT(dest[i] == (i == 4 ? -27 : 'X'));
 }
@@ -2487,7 +2473,7 @@ xnb_sscanf_lld(char *buffer, size_t buflen)
 	for (i = 0; i < 3; i++)
 		dest[i] = (long long)0xdeadbeefdeadbeef;
 
-	sscanf(mystr, "%lld", &dest[1]);
+	XNB_ASSERT(sscanf(mystr, "%lld", &dest[1]) == 1);
 	for (i = 0; i < 3; i++)
 		XNB_ASSERT(dest[i] == (i != 1 ? (long long)0xdeadbeefdeadbeef :
 		    -123456789012345));
@@ -2506,7 +2492,7 @@ xnb_sscanf_llu(char *buffer, size_t buflen)
 	for (i = 0; i < 3; i++)
 		dest[i] = (long long)0xdeadbeefdeadbeef;
 
-	sscanf(mystr, "%llu", &dest[1]);
+	XNB_ASSERT(sscanf(mystr, "%llu", &dest[1]) == 1);
 	for (i = 0; i < 3; i++)
 		XNB_ASSERT(dest[i] == (i != 1 ? (long long)0xdeadbeefdeadbeef :
 		    12802747070103273189ull));
@@ -2528,10 +2514,10 @@ xnb_sscanf_hhn(char *buffer, size_t buflen)
 	for (i = 0; i < 12; i++)
 		dest[i] = (unsigned char)'X';
 
-	sscanf(mystr,
+	XNB_ASSERT(sscanf(mystr,
 	    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 	    "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
-	    "404142434445464748494a4b4c4d4e4f%hhn", &dest[4]);
+	    "404142434445464748494a4b4c4d4e4f%hhn", &dest[4]) == 0);
 	for (i = 0; i < 12; i++)
 		XNB_ASSERT(dest[i] == (i == 4 ? 160 : 'X'));
 }

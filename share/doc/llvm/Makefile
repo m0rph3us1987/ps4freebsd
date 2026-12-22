@@ -1,12 +1,8 @@
-# $FreeBSD$
-
 SUBDIR=		clang
 
-SRCDIR=		${.CURDIR}/../../../contrib/llvm
+SRCDIR=		${SRCTOP}/contrib/llvm-project/llvm
 
 .PATH: ${SRCDIR} ${SRCDIR}/lib/Support
-
-NO_OBJ=
 
 FILESGROUPS=	TOP
 TOP=		LICENSE.TXT COPYRIGHT.regex

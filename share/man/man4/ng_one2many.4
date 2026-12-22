@@ -32,14 +32,12 @@
 .\"
 .\" Author: Archie Cobbs <archie@FreeBSD.org>
 .\"
-.\" $FreeBSD$
-.\"
-.Dd March 1, 2011
+.Dd September 13, 2026
 .Dt NG_ONE2MANY 4
 .Os
 .Sh NAME
 .Nm ng_one2many
-.Nd packet multiplexing netgraph node type
+.Nd packet multiplexing netgraph node
 .Sh SYNOPSIS
 .In sys/types.h
 .In netgraph/ng_one2many.h
@@ -107,7 +105,7 @@ In the future other algorithms may be added as well.
 The node distinguishes between active and failed links.
 Data is sent only to active links.
 The following link failure detection algorithms are available:
-.Bl -tag -width indent
+.Bl -tag -width foo
 .It Dv NG_ONE2MANY_FAIL_MANUAL
 The node is explicitly told which of the links are up via the
 .Dv NGM_ONE2MANY_SET_CONFIG
@@ -149,7 +147,7 @@ plus a single hook named
 This node type supports the generic control messages, plus the
 following:
 .Bl -tag -width foo
-.It Dv NGM_ONE2MANY_SET_CONFIG
+.It Dv NGM_ONE2MANY_SET_CONFIG Pq Ic setconfig
 Sets the node configuration using a
 .Dv "struct ng_one2many_link_config"
 as the control message argument:
@@ -174,10 +172,10 @@ are
 .Dv NG_ONE2MANY_FAIL_MANUAL
 (default) or
 .Dv NG_ONE2MANY_FAIL_NOTIFY .
-.It Dv NGM_ONE2MANY_GET_CONFIG
+.It Dv NGM_ONE2MANY_GET_CONFIG Pq Ic getconfig
 Returns the current node configuration in a
 .Dv "struct ng_one2many_link_config" .
-.It Dv NGM_ONE2MANY_GET_STATS
+.It Dv NGM_ONE2MANY_GET_STATS Pq Ic getstats
 This command takes a 32 bit link number as an argument and
 returns a
 .Dv "struct ng_one2many_link_stats"
@@ -191,6 +189,7 @@ struct ng_one2many_link_stats {
   uint64_t   recvPackets;    /* total pkts rec'd on link */
   uint64_t   xmitOctets;     /* total octets xmit'd on link */
   uint64_t   xmitPackets;    /* total pkts xmit'd on link */
+  uint64_t   memoryFailures; /* times couldn't get mem or mbuf */
 };
 .Ed
 .Pp
@@ -198,10 +197,10 @@ To access statistics for the
 .Dv one
 link, use the link number
 .Dv -1 .
-.It Dv NGM_ONE2MANY_CLR_STATS
+.It Dv NGM_ONE2MANY_CLR_STATS Pq Ic clrstats
 This command takes a 32 bit link number as an argument and
 clears the statistics for that link.
-.It Dv NGM_ONE2MANY_GETCLR_STATS
+.It Dv NGM_ONE2MANY_GETCLR_STATS Pq Ic getclrstats
 Same as
 .Dv NGM_ONE2MANY_GET_STATS ,
 but also atomically clears the statistics for the link as well.
@@ -251,6 +250,7 @@ With a similar setup on a peer machine (using the address
 Ethernet connection with four times normal bandwidth is
 achieved.
 .Sh SEE ALSO
+.Xr lagg 4 ,
 .Xr netgraph 4 ,
 .Xr ng_bridge 4 ,
 .Xr ng_ether 4 ,
@@ -267,11 +267,9 @@ node type was implemented in
 The
 .Nm one2many
 netgraph node (with round-robin algorithm) was written by
-.An Archie Cobbs
-.Aq archie@FreeBSD.org .
+.An Archie Cobbs Aq Mt archie@FreeBSD.org .
 The all algorithm was added by
-.An Rogier R. Mulhuijzen
-.Aq drwilco@drwilco.net .
+.An Rogier R. Mulhuijzen Aq Mt drwilco@drwilco.net .
 .Sh BUGS
 More transmit and link failure algorithms should be supported.
 A good candidate is Cisco's Etherchannel.

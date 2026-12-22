@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2009 Alan L. Cox <alc@cs.rice.edu>
  * All rights reserved.
  *
@@ -22,15 +24,44 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _MACHINE_VM_H_
 #define	_MACHINE_VM_H_
 
-/* Memory attribute configuration. */
-#define	VM_MEMATTR_DEFAULT	0
-#define	VM_MEMATTR_UNCACHEABLE	1
+#define VM_MEMATTR_WB_WA		((vm_memattr_t)0)
+#define VM_MEMATTR_NOCACHE		((vm_memattr_t)1)
+#define VM_MEMATTR_DEVICE		((vm_memattr_t)2)
+#define VM_MEMATTR_SO			((vm_memattr_t)3)
+#define VM_MEMATTR_WRITE_THROUGH	((vm_memattr_t)4)
+
+#define VM_MEMATTR_DEFAULT		VM_MEMATTR_WB_WA
+#define VM_MEMATTR_UNCACHEABLE		VM_MEMATTR_NOCACHE	/* used by BUSDMA */
+#ifdef _KERNEL
+/* Don't export aliased VM_MEMATTR to userland */
+#define VM_MEMATTR_WRITE_COMBINING 	VM_MEMATTR_WRITE_THROUGH /* for DRM */
+#define VM_MEMATTR_WRITE_BACK		VM_MEMATTR_WB_WA	/* for DRM */
+
+#include <sys/_null.h>
+
+static inline const char *
+vm_memattr_name(vm_memattr_t memattr)
+{
+	switch (memattr) {
+	case VM_MEMATTR_WB_WA:
+		return ("write-back, write-allocate");
+	case VM_MEMATTR_NOCACHE:
+		return ("uncacheable");
+	case VM_MEMATTR_DEVICE:
+		return ("device");
+	case VM_MEMATTR_SO:
+		return ("strongly-ordered");
+	case VM_MEMATTR_WRITE_THROUGH:
+		return ("write-through");
+	default:
+		return (NULL);
+	}
+}
+#endif
 
 #endif /* !_MACHINE_VM_H_ */

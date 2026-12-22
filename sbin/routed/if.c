@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1983, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -25,24 +27,12 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <stdint.h>
 
 #include "defs.h"
 #include "pathnames.h"
-
-#ifdef __NetBSD__
-__RCSID("$NetBSD$");
-#elif defined(__FreeBSD__)
-__RCSID("$FreeBSD$");
-#else
-__RCSID("$Revision: 2.27 $");
-#ident "$Revision: 2.27 $"
-#endif
-
 struct ifhead ifnet = LIST_HEAD_INITIALIZER(ifnet);	/* all interfaces */
 struct ifhead remote_if = LIST_HEAD_INITIALIZER(remote_if);	/* remote interfaces */
 
@@ -110,14 +100,14 @@ if_link(struct interface *ifp)
 
 	hifp = AHASH(ifp->int_addr);
 	ifp->int_ahash_prev = hifp;
-	if ((ifp->int_ahash = *hifp) != 0)
+	if ((ifp->int_ahash = *hifp) != NULL)
 		(*hifp)->int_ahash_prev = &ifp->int_ahash;
 	*hifp = ifp;
 
 	if (ifp->int_if_flags & IFF_BROADCAST) {
 		hifp = BHASH(ifp->int_brdaddr);
 		ifp->int_bhash_prev = hifp;
-		if ((ifp->int_bhash = *hifp) != 0)
+		if ((ifp->int_bhash = *hifp) != NULL)
 			(*hifp)->int_bhash_prev = &ifp->int_bhash;
 		*hifp = ifp;
 	}
@@ -128,11 +118,11 @@ if_link(struct interface *ifp)
 	hifp = nhash(ifp->int_name);
 	if (ifp->int_state & IS_ALIAS) {
 		/* put aliases on the end of the hash chain */
-		while (*hifp != 0)
+		while (*hifp != NULL)
 			hifp = &(*hifp)->int_nhash;
 	}
 	ifp->int_nhash_prev = hifp;
-	if ((ifp->int_nhash = *hifp) != 0)
+	if ((ifp->int_nhash = *hifp) != NULL)
 		(*hifp)->int_nhash_prev = &ifp->int_nhash;
 	*hifp = ifp;
 }
@@ -145,7 +135,7 @@ ifwithaddr(naddr addr,
 	   int	bcast,			/* notice IFF_BROADCAST address */
 	   int	remote)			/* include IS_REMOTE interfaces */
 {
-	struct interface *ifp, *possible = 0;
+	struct interface *ifp, *possible = NULL;
 
 	remote = (remote == 0) ? IS_REMOTE : 0;
 
@@ -185,7 +175,7 @@ ifwithname(char *name,			/* "ec0" or whatever */
 	struct interface *ifp;
 
 	for (;;) {
-		for (ifp = *nhash(name); ifp != 0; ifp = ifp->int_nhash) {
+		for (ifp = *nhash(name); ifp != NULL; ifp = ifp->int_nhash) {
 			/* If the network address is not specified,
 			 * ignore any alias interfaces.  Otherwise, look
 			 * for the interface with the target name and address.
@@ -239,7 +229,7 @@ iflookup(naddr addr)
 	struct interface *ifp, *maybe;
 	int once = 0;
 
-	maybe = 0;
+	maybe = NULL;
 	for (;;) {
 		LIST_FOREACH(ifp, &ifnet, int_list) {
 			if (ifp->int_if_flags & IFF_POINTOPOINT) {
@@ -255,13 +245,13 @@ iflookup(naddr addr)
 				/* Look for the longest approximate match.
 				 */
 				if (on_net(addr, ifp->int_net, ifp->int_mask)
-				    && (maybe == 0
+				    && (maybe == NULL
 					|| ifp->int_mask > maybe->int_mask))
 					maybe = ifp;
 			}
 		}
 
-		if (maybe != 0 || once || IF_RESCAN_DELAY())
+		if (maybe != NULL || once || IF_RESCAN_DELAY())
 			return maybe;
 		once = 1;
 
@@ -304,7 +294,7 @@ ripv1_mask_net(naddr addr,		/* in network byte order */
 	if (addr == 0)			/* default always has 0 mask */
 		return mask;
 
-	if (ifp != 0 && ifp->int_ripv1_mask != HOST_MASK) {
+	if (ifp != NULL && ifp->int_ripv1_mask != HOST_MASK) {
 		/* If the target network is that of the associated interface
 		 * on which it arrived, then use the netmask of the interface.
 		 */
@@ -329,7 +319,7 @@ ripv1_mask_net(naddr addr,		/* in network byte order */
 
 	/* check special definitions */
 	if (mask == 0) {
-		for (r1p = r1nets; r1p != 0; r1p = r1p->r1net_next) {
+		for (r1p = r1nets; r1p != NULL; r1p = r1p->r1net_next) {
 			if (on_net(addr, r1p->r1net_net, r1p->r1net_match)
 			    && r1p->r1net_mask > mask)
 				mask = r1p->r1net_mask;
@@ -425,7 +415,7 @@ check_remote(struct interface *ifp)
 	    return 1;
 
 	rt = rtfind(ifp->int_addr);
-	if (rt != 0
+	if (rt != NULL 
 	    && rt->rt_ifp != 0
 	    &&on_net(ifp->int_addr,
 		     rt->rt_ifp->int_net, rt->rt_ifp->int_mask))
@@ -497,7 +487,7 @@ ifdel(struct interface *ifp)
 			    && !TRACEACTIONS)
 				LOGERR("setsockopt(MCAST_LEAVE_GROUP RIP)");
 			if (rip_sock_mcast == ifp)
-				rip_sock_mcast = 0;
+				rip_sock_mcast = NULL;
 		}
 		if (ifp->int_rip_sock >= 0) {
 			(void)close(ifp->int_rip_sock);
@@ -733,9 +723,6 @@ ifinit(void)
 			ifs0.int_data.ierrors = ifm->ifm_data.ifi_ierrors;
 			ifs0.int_data.opackets = ifm->ifm_data.ifi_opackets;
 			ifs0.int_data.oerrors = ifm->ifm_data.ifi_oerrors;
-#ifdef sgi
-			ifs0.int_data.odrops = ifm->ifm_data.ifi_odrops;
-#endif
 			sdl = (struct sockaddr_dl *)(ifm + 1);
 			sdl->sdl_data[sdl->sdl_nlen] = 0;
 			strncpy(ifs0.int_name, sdl->sdl_data,
@@ -906,7 +893,7 @@ ifinit(void)
 		ifp = ifwithname(ifs.int_name, ((ifs.int_state & IS_ALIAS)
 						? ifs.int_addr
 						: 0));
-		if (ifp != 0) {
+		if (ifp != NULL) {
 			ifp->int_state |= IS_CHECKED;
 
 			if (0 != ((ifp->int_if_flags ^ ifs.int_if_flags)
@@ -927,11 +914,11 @@ ifinit(void)
 				trace_act("interface %s has changed",
 					  ifp->int_name);
 				ifdel(ifp);
-				ifp = 0;
+				ifp = NULL;
 			}
 		}
 
-		if (ifp != 0) {
+		if (ifp != NULL) {
 			/* The primary representative of an alias worries
 			 * about how things are working.
 			 */
@@ -955,6 +942,7 @@ ifinit(void)
 						  (intmax_t)now.tv_sec -
 						      ifp->int_data.ts);
 					ifdel(ifp);
+					ifp = NULL;
 				}
 				continue;
 			}
@@ -974,16 +962,6 @@ ifinit(void)
 			ierr = ifs.int_data.ierrors - ifp->int_data.ierrors;
 			out = ifs.int_data.opackets - ifp->int_data.opackets;
 			oerr = ifs.int_data.oerrors - ifp->int_data.oerrors;
-#ifdef sgi
-			/* Through at least IRIX 6.2, PPP and SLIP
-			 * count packets dropped by the filters.
-			 * But FDDI rings stuck non-operational count
-			 * dropped packets as they wait for improvement.
-			 */
-			if (!(ifp->int_if_flags & IFF_POINTOPOINT))
-				oerr += (ifs.int_data.odrops
-					 - ifp->int_data.odrops);
-#endif
 			/* If the interface just awoke, restart the counters.
 			 */
 			if (ifp->int_data.ts == 0) {
@@ -1051,7 +1029,7 @@ ifinit(void)
 		 */
 		ifp = check_dup(ifs.int_addr,ifs.int_dstaddr,ifs.int_mask,
 				ifs.int_if_flags);
-		if (ifp != 0) {
+		if (ifp != NULL) {
 			/* Ignore duplicates of itself, caused by having
 			 * IP aliases on the same network.
 			 */
@@ -1151,18 +1129,18 @@ ifinit(void)
 	/* If we are multi-homed, optionally advertise a route to
 	 * our main address.
 	 */
-	if (advertise_mhome
+	if ((advertise_mhome && ifp)
 	    || (tot_interfaces > 1
 		&& mhome
-		&& (ifp = ifwithaddr(myaddr, 0, 0)) != 0
+		&& (ifp = ifwithaddr(myaddr, 0, 0)) != NULL
 		&& foundloopback)) {
 		advertise_mhome = 1;
 		rt = rtget(myaddr, HOST_MASK);
-		if (rt != 0) {
+		if (rt != NULL) {
 			if (rt->rt_ifp != ifp
 			    || rt->rt_router != loopaddr) {
 				rtdelete(rt);
-				rt = 0;
+				rt = NULL;
 			} else {
 				loop_rts.rts_ifp = ifp;
 				loop_rts.rts_metric = 0;
@@ -1171,7 +1149,7 @@ ifinit(void)
 					 &loop_rts, 0);
 			}
 		}
-		if (rt == 0) {
+		if (rt == NULL) {
 			loop_rts.rts_ifp = ifp;
 			loop_rts.rts_metric = 0;
 			rtadd(myaddr, HOST_MASK, RS_MHOME, &loop_rts);
@@ -1220,11 +1198,11 @@ ifinit(void)
 			 */
 			del_static(ifp->int_addr, HOST_MASK, 0, 0);
 			rt = rtget(ifp->int_addr, HOST_MASK);
-			if (rt != 0 && rt->rt_router != loopaddr) {
+			if (rt != NULL && rt->rt_router != loopaddr) {
 				rtdelete(rt);
-				rt = 0;
+				rt = NULL;
 			}
-			if (rt != 0) {
+			if (rt != NULL) {
 				if (!(rt->rt_state & RS_LOCAL)
 				    || rt->rt_metric > ifp->int_metric) {
 					ifp1 = ifp;
@@ -1247,16 +1225,17 @@ ifinit(void)
 	}
 
 	/* add the authority routes */
-	for (intnetp = intnets; intnetp!=0; intnetp = intnetp->intnet_next) {
+	for (intnetp = intnets; intnetp != NULL;
+	    intnetp = intnetp->intnet_next) {
 		rt = rtget(intnetp->intnet_addr, intnetp->intnet_mask);
-		if (rt != 0
+		if (rt != NULL
 		    && !(rt->rt_state & RS_NO_NET_SYN)
 		    && !(rt->rt_state & RS_NET_INT)) {
 			rtdelete(rt);
-			rt = 0;
+			rt = NULL;
 		}
-		if (rt == 0) {
-			loop_rts.rts_ifp = 0;
+		if (rt == NULL) {
+			loop_rts.rts_ifp = NULL;
 			loop_rts.rts_metric = intnetp->intnet_metric-1;
 			rtadd(intnetp->intnet_addr, intnetp->intnet_mask,
 			      RS_NET_SYN | RS_NET_INT, &loop_rts);
@@ -1281,14 +1260,14 @@ check_net_syn(struct interface *ifp)
 	if (have_ripv1_out || have_ripv1_in) {
 		ifp->int_state |= IS_NEED_NET_SYN;
 		rt = rtget(ifp->int_std_addr, ifp->int_std_mask);
-		if (rt != 0
+		if (rt != NULL
 		    && 0 == (rt->rt_state & RS_NO_NET_SYN)
 		    && (!(rt->rt_state & RS_NET_SYN)
 			|| rt->rt_metric > ifp->int_metric)) {
 			rtdelete(rt);
-			rt = 0;
+			rt = NULL;
 		}
-		if (rt == 0) {
+		if (rt == NULL) {
 			new.rts_ifp = ifp;
 			new.rts_gate = ifp->int_addr;
 			new.rts_router = ifp->int_addr;
@@ -1302,7 +1281,7 @@ check_net_syn(struct interface *ifp)
 
 		rt = rtget(ifp->int_std_addr,
 			   ifp->int_std_mask);
-		if (rt != 0
+		if (rt != NULL
 		    && (rt->rt_state & RS_NET_SYN)
 		    && rt->rt_ifp == ifp)
 			rtbad_sub(rt);
@@ -1357,21 +1336,21 @@ addrouteforif(struct interface *ifp)
 	 */
 	del_static(dst, ifp->int_mask, 0, 0);
 	rt = rtget(dst, ifp->int_mask);
-	if (rt != 0) {
+	if (rt != NULL) {
 		if ((rt->rt_ifp != ifp
 		     || rt->rt_router != ifp->int_addr)
 		    && (!(ifp->int_state & IS_DUP)
 			|| rt->rt_ifp == 0
 			|| (rt->rt_ifp->int_state & IS_BROKE))) {
 			rtdelete(rt);
-			rt = 0;
+			rt = NULL;
 		} else {
 			rtchange(rt, ((rt->rt_state | RS_IF)
 				      & ~(RS_NET_SYN | RS_LOCAL)),
 				 &new, 0);
 		}
 	}
-	if (rt == 0) {
+	if (rt == NULL) {
 		if (ifp->int_transitions++ > 0)
 			trace_act("re-install interface %s",
 				  ifp->int_name);

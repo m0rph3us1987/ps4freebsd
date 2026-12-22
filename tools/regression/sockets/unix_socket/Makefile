@@ -1,7 +1,4 @@
-# $FreeBSD$
-
 PROG=	unix_socket
-NO_MAN=
-WARNS?=	3
+MAN=
 
 .include <bsd.prog.mk>

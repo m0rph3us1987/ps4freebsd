@@ -1,4 +1,7 @@
-.\" Copyright (c) 2002-2003 David O'Brien <obrien@FreeBSD.org>
+.\"
+.\" SPDX-License-Identifier: BSD-3-Clause
+.\"
+.\" Copyright (c) 2002-2003, 2023 David O'Brien <obrien@FreeBSD.org>
 .\" All rights reserved.
 .\"
 .\" Redistribution and use in source and binary forms, with or without
@@ -25,32 +28,20 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd October 21, 2015
+.Dd July 17, 2023
 .Dt STYLE.MAKEFILE 5
 .Os
 .Sh NAME
 .Nm style.Makefile
-.Nd
-.Fx
-.Pa Makefile
-file style guide
+.Nd FreeBSD Makefile style guide
 .Sh DESCRIPTION
 This file specifies the preferred style for makefiles in the
 .Fx
 source tree.
 .Bl -bullet
 .It
-All makefiles should have an SCM ID at the start of the file,
-followed by a blank line.
-.Bd -literal
-# $FreeBSD\&$
-
-.Ed
-.It
 .Cm .PATH :
-comes next if needed, and is spelled
+comes first if needed, and is spelled
 .Dq Li ".PATH: " ,
 with a single
 .Tn ASCII
@@ -73,11 +64,12 @@ order is:
 .Va PROG Ns / Ns Oo Va SH Oc Ns Va LIB Ns / Ns Va SCRIPTS
 .Va FILES
 .Va LINKS
-.Oo Va NO_ Oc Ns Va MAN
+.Va MAN
 .Va MLINKS
 .Va INCS
 .Va SRCS
 .Va WARNS
+.Va CSTD
 .Va CFLAGS
 .Va DPADD
 .Va LDADD .
@@ -87,13 +79,14 @@ order is:
 .Va PROG Ns / Ns Oo Va SH Oc Ns Va LIB Ns / Ns Va SCRIPTS
 .Va SRCS
 .Va WARNS
+.Va CSTD
 .Va CFLAGS
 .Va DPADD
 .Va LDADD
 .Va INCS
 .Va FILES
 .Va LINKS
-.Oo Va NO_ Oc Ns Va MAN
+.Va MAN
 .Va MLINKS .
 .It
 Omit
@@ -150,11 +143,11 @@ is an important thing.
 The usage of
 .Va WARNS
 is spelled
-.Dq Li "WARNS?=	" ,
+.Dq Li "WARNS?= " ,
 so that it may be overridden on the command line or in
 .Xr make.conf 5 .
 .It
-.Dq Li "NO_WERROR= yes"
+.Dq Li "MK_WERROR=no"
 should not be used,
 it defeats the purpose of
 .Va WARNS .
@@ -248,8 +241,6 @@ The simplest program
 .Pa Makefile
 is:
 .Bd -literal -offset indent
-# $FreeBSD\&$
-
 PROG=	foo
 
 \&.include <bsd.prog.mk>
@@ -259,8 +250,6 @@ The simplest library
 .Pa Makefile
 is:
 .Bd -literal -offset indent
-# $FreeBSD\&$
-
 LIB=	foo
 SHLIB_MAJOR= 1
 MAN=	libfoo.3
@@ -273,10 +262,12 @@ SRCS=	foo.c
 .Xr make.conf 5 ,
 .Xr style 9
 .Sh HISTORY
-This manual page is inspired from the same source as
+This manual page is inspired from the
 .Xr style 9
-manual page in
-.Fx .
+manual page and first appeared in
+.Fx 5.1 .
+.Sh AUTHORS
+.An David O'Brien Aq Mt deo@NUXI.org
 .Sh BUGS
 There are few hard and fast style rules here.
 The style of many things is too dependent on the context of the whole makefile,

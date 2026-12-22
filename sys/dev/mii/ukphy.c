@@ -1,6 +1,8 @@
 /*	$NetBSD: ukphy.c,v 1.2 1999/04/23 04:24:32 thorpej Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1998, 1999 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
@@ -55,8 +57,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * driver for generic unknown PHYs
  */
@@ -89,15 +89,13 @@ static device_method_t ukphy_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t ukphy_devclass;
-
 static driver_t ukphy_driver = {
 	"ukphy",
 	ukphy_methods,
 	sizeof(struct mii_softc)
 };
 
-DRIVER_MODULE(ukphy, miibus, ukphy_driver, ukphy_devclass, 0, 0);
+DRIVER_MODULE(ukphy, miibus, ukphy_driver, 0, 0);
 
 static int	ukphy_service(struct mii_softc *, struct mii_data *, int);
 
@@ -140,12 +138,6 @@ ukphy_service(struct mii_softc *sc, struct mii_data *mii, int cmd)
 		break;
 
 	case MII_MEDIACHG:
-		/*
-		 * If the interface is not up, don't do anything.
-		 */
-		if ((mii->mii_ifp->if_flags & IFF_UP) == 0)
-			break;
-
 		mii_phy_setmedia(sc);
 		break;
 

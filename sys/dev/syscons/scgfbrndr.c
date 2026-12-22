@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Kazutaka YOKOTA <yokota@zodiac.mech.utsunomiya-u.ac.jp>
  * All rights reserved.
  *
@@ -27,10 +29,7 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_syscons.h"
-#include "opt_gfb.h"
 #ifdef __powerpc__
 #include "opt_ofwfb.h"
 #endif
@@ -105,37 +104,10 @@ sc_rndr_sw_t grrndrsw = {
 #endif /* SC_NO_MODE_CHANGE */
 
 #ifndef SC_NO_CUTPASTE
-#ifdef __sparc64__
-static u_char mouse_pointer[22 * 2] = {
-	0x00, 0x00,	/* ............ */
-	0x80, 0x00,	/* *........... */
-	0xc0, 0x00,	/* **.......... */
-	0xe0, 0x00,	/* ***......... */
-	0xf0, 0x00,	/* ****........ */
-	0xf8, 0x00,	/* *****....... */
-	0xfc, 0x00,	/* ******...... */
-	0xfe, 0x00,	/* *******..... */
-	0xff, 0x00,	/* ********.... */
-	0xff, 0x80,	/* *********... */
-	0xfc, 0xc0,	/* ******..**.. */
-	0xdc, 0x00,	/* **.***...... */
-	0x8e, 0x00,	/* *...***..... */
-	0x0e, 0x00,	/* ....***..... */
-	0x07, 0x00,	/* .....***.... */
-	0x04, 0x00,	/* .....*...... */
-	0x00, 0x00,	/* ............ */
-	0x00, 0x00,	/* ............ */
-	0x00, 0x00,	/* ............ */
-	0x00, 0x00,	/* ............ */
-	0x00, 0x00,	/* ............ */
-	0x00, 0x00	/* ............ */
-};
-#else
 static u_char mouse_pointer[16] = {
 	0x00, 0x40, 0x60, 0x70, 0x78, 0x7c, 0x7e, 0x68,
 	0x0c, 0x0c, 0x06, 0x06, 0x00, 0x00, 0x00, 0x00
 };
-#endif
 #endif
 
 static void
@@ -172,7 +144,6 @@ gfb_draw(scr_stat *scp, int from, int count, int flip)
 	   and the number of characters to be displayed...
 	 */
 	if (from + count > scp->xsize*scp->ysize) {
-
 		/*
 		   Calculate the number of characters past the end of the
 		   visible screen...
@@ -202,7 +173,6 @@ gfb_draw(scr_stat *scp, int from, int count, int flip)
 	   all-at-once...
 	*/
 	else {
-
 		/*
 		   Determine the method by which we are to display characters
 		   (are we going to print forwards or backwards?
@@ -239,7 +209,7 @@ gfb_cursor_shape(scr_stat *scp, int base, int height, int blink)
 
 static int pxlblinkrate = 0;
 
-#if defined(__sparc64__) || defined(SC_OFWFB)
+#if defined(SC_OFWFB)
 static void
 gfb_cursor(scr_stat *scp, int at, int blink, int on, int flip)
 {
@@ -271,13 +241,11 @@ gfb_cursor(scr_stat *scp, int at, int blink, int on, int flip)
 			c = sc_vtb_getc(&scp->vtb, at);
 			vidd_putc(scp->sc->adp, at, c,
 			    (a >> 4) | ((a & 0xf) << 4));
-			scp->cursor_saveunder_attr = a;
-			scp->cursor_saveunder_char = c;
 		} else {
 			if (scp->status & VR_CURSOR_ON)
 				vidd_putc(scp->sc->adp, at,
-				    scp->cursor_saveunder_char,
-				    scp->cursor_saveunder_attr);
+				    sc_vtb_getc(&scp->vtb, at),
+				    sc_vtb_geta(&scp->vtb, at) >> 8);
 			scp->status &= ~VR_CURSOR_ON;
 		}
 	}
@@ -336,31 +304,12 @@ gfb_blink(scr_stat *scp, int at, int flip)
 static void 
 gfb_mouse(scr_stat *scp, int x, int y, int on)
 {
-#ifdef __sparc64__
-		vidd_putm(scp->sc->adp, x, y, mouse_pointer,
-		    on ? 0xffffffff : 0x0, 22, 12);
-#else
-	int i, pos;
-
 	if (on) {
-
-		/* Display the mouse pointer image... */
 		vidd_putm(scp->sc->adp, x, y, mouse_pointer,
 		    0xffffffff, 16, 8);
 	} else {
-
-		/*
-		   Erase the mouse cursor image by redrawing the text
-		   underneath it...
-		*/
-		return;
-		pos = x*scp->xsize + y;
-		i = (y < scp->xsize - 1) ? 2 : 1;
-		(*scp->rndr->draw)(scp, pos, i, FALSE);
-		if (x < scp->ysize - 1)
-			(*scp->rndr->draw)(scp, pos + scp->xsize, i, FALSE);
+		/* XXX: removal is incomplete for h/w cursors and borders. */
 	}
-#endif
 }
 
 #endif /* SC_NO_CUTPASTE */

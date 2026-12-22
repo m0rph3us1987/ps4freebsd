@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Spectra Logic Corporation
  * All rights reserved.
  *
@@ -33,9 +35,6 @@
 /*
  * Serial Management Protocol helper functions.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/types.h>
@@ -118,8 +117,7 @@ smp_error_desc(int function_result)
 {
 	int i;
 
-	for (i = 0; i < (sizeof(smp_error_table)/sizeof(smp_error_table[0]));
-	     i++){
+	for (i = 0; i < nitems(smp_error_table); i++){
 		if (function_result == smp_error_table[i].function_result)
 			return (smp_error_table[i].desc);
 	}
@@ -164,7 +162,7 @@ smp_command_desc(uint8_t cmd_num)
 {
 	int i;
 
-	for (i = 0; i < (sizeof(smp_cmd_table)/sizeof(smp_cmd_table[0])) &&
+	for (i = 0; i < nitems(smp_cmd_table) &&
 	     smp_cmd_table[i].cmd_num <= cmd_num; i++) {
 		if (cmd_num == smp_cmd_table[i].cmd_num)
 			return (smp_cmd_table[i].desc);
@@ -214,7 +212,7 @@ smp_command_decode(uint8_t *smp_request, int request_len, struct sbuf *sb,
 		 */
 		if ((cur_len < 6)
 		 && (line_len < (strlen(line_prefix) + 3))) {
-			sbuf_printf(sb, "...");
+			sbuf_cat(sb, "...");
 			return;
 		}
 		if (cur_len < 3) {
@@ -263,7 +261,7 @@ smp_error_sbuf(struct cam_device *device, struct ccb_smpio *smpio,
 	cam_path_string(device, path_str, sizeof(path_str));
 #endif
 	smp_command_sbuf(smpio, sb, path_str, 80 - strlen(path_str), 80);
-	sbuf_printf(sb, "\n");
+	sbuf_putc(sb, '\n');
 
 	sbuf_cat(sb, path_str);
 	sbuf_printf(sb, "SMP Error: %s (0x%x)\n",
@@ -280,7 +278,7 @@ void
 smp_report_general_sbuf(struct smp_report_general_response *response,
 			int response_len, struct sbuf *sb)
 {
-	sbuf_printf(sb, "Report General\n");
+	sbuf_cat(sb, "Report General\n");
 	sbuf_printf(sb, "Response Length: %d words (%d bytes)\n",
 		    response->response_len,
 		    response->response_len * SMP_WORD_LEN);
@@ -422,7 +420,7 @@ smp_report_manuf_info_sbuf(struct smp_report_manuf_info_response *response,
 	char vendor[16], product[48], revision[16];
 	char comp_vendor[16];
 
-	sbuf_printf(sb, "Report Manufacturer Information\n");
+	sbuf_cat(sb, "Report Manufacturer Information\n");
 	sbuf_printf(sb, "Expander Change count: %d\n",
 		    scsi_2btoul(response->expander_change_count));
 	sbuf_printf(sb, "SAS 1.1 Format: %s\n",
@@ -439,7 +437,7 @@ smp_report_manuf_info_sbuf(struct smp_report_manuf_info_response *response,
 		uint8_t *curbyte;
 		int line_start, line_cursor;
 
-		sbuf_printf(sb, "Vendor Specific Data:\n");
+		sbuf_cat(sb, "Vendor Specific Data:\n");
 
 		/*
 		 * Print out the bytes roughly in the style of hd(1), but
@@ -463,14 +461,14 @@ smp_report_manuf_info_sbuf(struct smp_report_manuf_info_response *response,
 			sbuf_printf(sb, "%02x", *curbyte);
 
 			if (line_cursor == 15) {
-				sbuf_printf(sb, "\n");
+				sbuf_putc(sb, '\n');
 				line_start = 1;
 			} else
 				sbuf_printf(sb, " %s", (line_cursor == 7) ?
 					    " " : "");
 		}
 		if (line_cursor != 16)
-			sbuf_printf(sb, "\n");
+			sbuf_putc(sb, '\n');
 		return;
 	}
 
@@ -617,4 +615,3 @@ smp_phy_control(struct ccb_smpio *smpio, uint32_t retries,
 	request->config_bits0 = slumber_partial;
 	request->pp_timeout_value = pp_timeout_value;
 }
-

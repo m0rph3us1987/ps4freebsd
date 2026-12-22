@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * This file is provided under a dual BSD/GPLv2 license.  When using or
  * redistributing this file, you may do so under either license.
  *
@@ -51,8 +53,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /**
  * @file
  *
@@ -312,7 +312,7 @@ SCI_STATUS scic_sds_port_set_phy(
 {
    // Check to see if we can add this phy to a port
    // that means that the phy is not part of a port and that the port does
-   // not already have a phy assinged to the phy index.
+   // not already have a phy assigned to the phy index.
    if (
          (port->phy_table[phy->phy_index] == SCI_INVALID_HANDLE)
       && (scic_sds_phy_get_port(phy) == SCI_INVALID_HANDLE)
@@ -333,7 +333,7 @@ SCI_STATUS scic_sds_port_set_phy(
 
 /**
  * This method will clear the phy assigned to this port.  This method fails
- * if this phy is not currently assinged to this port.
+ * if this phy is not currently assigned to this port.
  *
  * @param[in, out] port The port from which the phy is being cleared.
  * @param[in, out] phy The phy being cleared from the port.
@@ -584,7 +584,7 @@ void scic_sds_port_get_attached_protocols(
 }
 
 /**
- * @brief This method returns the amount of memory requred for a port
+ * @brief This method returns the amount of memory required for a port
  *        object.
  *
  * @return U32
@@ -1537,7 +1537,7 @@ void scic_port_enable_broadcast_change_notification(
  *
  * @param[in] controller This parameter specifies the core controller, one of
  *            its phy's resources are to be released.
- * @param[in] this_port This parameter specifies the port whose resourse is to
+ * @param[in] this_port This parameter specifies the port whose resource is to
  *            be released.
  */
 void scic_sds_port_release_resource(
@@ -3013,7 +3013,7 @@ SCI_STATUS scic_sds_port_ready_waiting_substate_start_io_handler(
 //****************************************************************************
 
 /**
- * This method will casue the port to reset.
+ * This method will cause the port to reset.
  *
  * @param[in] port This is the SCI_BASE_PORT object which is cast into a
  *       SCIC_SDS_PORT object.

@@ -1,3 +1,6 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
 .\" Copyright (c) 2003 Giorgos Keramidas
 .\" All rights reserved.
 .\"
@@ -22,9 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd March 12, 2009
+.Dd February 1, 2025
 .Dt GSTAT 8
 .Os
 .Sh NAME
@@ -32,7 +33,7 @@
 .Nd print statistics about GEOM disks
 .Sh SYNOPSIS
 .Nm
-.Op Fl abcd
+.Op Fl abBcCdops
 .Op Fl f Ar filter
 .Op Fl I Ar interval
 .Sh DESCRIPTION
@@ -50,6 +51,10 @@ Only display providers that are at least 0.1% busy.
 Batch mode.
 Collect numbers, print and exit.
 Default if stdout is not a tty.
+.It Fl B
+Endless batch mode.
+Same as batch mode, but does not exit after collecting
+the first set of data.
 .It Fl c
 Enable display of
 .Xr geom 4
@@ -57,6 +62,10 @@ consumers too.
 The default is to show statistics only for
 .Xr geom 4
 producers.
+.It Fl C
+CSV output mode.
+Implies endless batch mode, but output is in the form of comma-separated
+values, with ISO 8601-like timestamps.
 .It Fl d
 Enable display of statistics for delete
 .Pq Dv BIO_DELETE
@@ -81,9 +90,41 @@ or
 .Cm us
 (the default) indicates that the update interval is specified in
 seconds, milliseconds, or microseconds, respectively.
+.It Fl o
+Enable display of statistics for other operations
+.Pq Dv BIO_FLUSH .
+.It Fl p
+Only display physical providers (those with rank of 1).
+.It Fl s
+Enable blocks' size statistics.
+.El
+.Sh INTERACTIVE COMMANDS
+These commands are currently recognized if
+.Nm
+is not running in batch mode:
+.Bl -tag -width indent
+.It Ic <
+Halve the update interval.
+.It Ic >
+Double the update interval.
+.It Ic c
+Toggle display of
+.Xr geom 4
+consumers.
+.It Ic f
+Display only devices with the names matching regular expression filter
+(prompt for filter).
+.It Ic F
+Remove device filter.
+.It Ic q
+Quit
+.Nm .
 .El
 .Sh EXIT STATUS
 .Ex -std
+.Sh EXAMPLES
+To filter the output to only physical disks named ada0 through ada4:
+.Dl # gstat -f ada[0-4]$
 .Sh SEE ALSO
 .Xr systat 1 ,
 .Xr geom 4 ,

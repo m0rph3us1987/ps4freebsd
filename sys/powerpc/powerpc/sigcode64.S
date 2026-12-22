@@ -1,4 +1,3 @@
-/* $FreeBSD$ */
 /* $NetBSD: sigcode.S,v 1.1 1999/11/17 14:56:11 kleink Exp $	*/
 
 /*-
@@ -34,7 +33,7 @@
 
 #include <machine/asm.h>
 #include <sys/syscall.h>
-#include "assym.s"
+#include "assym.inc"
 
 /*
  * The following code gets copied to the top of the user stack on process
@@ -42,25 +41,39 @@
  *
  * On entry r1 points to a struct sigframe at bottom of current stack.
  * All other registers are unchanged.
+ *
+ * Entered midway through for v2 ELF binaries that don't need to deal with
+ * function descriptors.
+ *
  */
 	.globl	CNAME(sigcode64),CNAME(szsigcode64)
+	.globl	CNAME(sigcode64_elfv2),CNAME(szsigcode64_elfv2)
 CNAME(sigcode64):
-	addi	1,1,-48			/* reserved space for callee */
 	mflr	2			/* resolve function descriptor */
 	ld	0,0(2)			
 	ld	2,8(2)
 	mtlr	0
 
+CNAME(sigcode64_elfv2):
+	addi	1,1,-112		/* reserved space for callee */
+	mflr	12			/* ELFv2 wants the address in r12 */
 	blrl
 
-	addi	3,1,48+SF_UC		/* restore sp, and get &frame->sf_uc */
+	addi	3,1,112+SF_UC		/* restore sp, and get &frame->sf_uc */
 	li	0,SYS_sigreturn
 	sc				/* sigreturn(scp) */
+	/*
+	 * If we get back to here, it means sigreturn failed.
+	 * As such, we are now stuck in the wrong context.
+	 * Exit immediately without touching the stack.
+	 */
 	li	0,SYS_exit
 	sc				/* exit(errno) */
-	nop				/* align to doubleword */
 endsigcode64:
 	
 	.data
 CNAME(szsigcode64):
 	.long	endsigcode64 - CNAME(sigcode64)
+CNAME(szsigcode64_elfv2):
+	.long	endsigcode64 - CNAME(sigcode64_elfv2)
+

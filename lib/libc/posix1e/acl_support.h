@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999, 2000, 2001 Robert N. M. Watson
  * All rights reserved.
  *
@@ -22,8 +24,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 /*
  * Support functionality for the POSIX.1e ACL interface
@@ -45,6 +45,8 @@ int	_acl_brand_may_be(const acl_t acl, int brand);
 int	_entry_brand_may_be(const acl_entry_t entry, int brand);
 void	_acl_brand_as(acl_t acl, int brand);
 void	_entry_brand_as(const acl_entry_t entry, int brand);
+int	_nfs4_acl_entry_from_text(acl_t, char *);
+char	*_nfs4_acl_to_text_np(const acl_t, ssize_t *, int);
 int	_nfs4_format_flags(char *str, size_t size, acl_flag_t var, int verbose);
 int	_nfs4_format_access_mask(char *str, size_t size, acl_perm_t var, int verbose);
 int	_nfs4_parse_flags(const char *str, acl_flag_t *var);

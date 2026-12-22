@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1994,1995 Stefan Esser, Wolfgang StanglMeier
  * Copyright (c) 2000 Michael Smith <msmith@freebsd.org>
  * Copyright (c) 2000 BSDi
@@ -29,8 +31,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * PCI:ISA bridge support
  */
@@ -52,10 +52,10 @@ __FBSDID("$FreeBSD$");
 static int	isab_pci_probe(device_t dev);
 static int	isab_pci_attach(device_t dev);
 static struct resource *	isab_pci_alloc_resource(device_t dev,
-    device_t child, int type, int *rid, u_long start, u_long end, u_long count,
-    u_int flags);
+    device_t child, int type, int *rid, rman_res_t start, rman_res_t end,
+    rman_res_t count, u_int flags);
 static int	isab_pci_release_resource(device_t dev, device_t child,
-    int type, int rid, struct resource *r);
+    struct resource *r);
 
 static device_method_t isab_methods[] = {
     /* Device interface */
@@ -93,7 +93,7 @@ static driver_t isab_driver = {
     sizeof(struct isab_pci_softc),
 };
 
-DRIVER_MODULE(isab, pci, isab_driver, isab_devclass, 0, 0);
+DRIVER_MODULE(isab, pci, isab_driver, 0, 0);
 
 /*
  * XXX we need to add a quirk list here for bridges that don't correctly
@@ -136,9 +136,6 @@ isab_pci_probe(device_t dev)
 	case 0x00001078:	/* Cyrix Cx5510 */
 	case 0x01001078:	/* Cyrix Cx5530 */
 	case 0xc7001045:	/* OPTi 82C700 (FireStar) */
-	case 0x00011033:	/* NEC 0001 (C-bus) */
-	case 0x002c1033:	/* NEC 002C (C-bus) */
-	case 0x003b1033:	/* NEC 003B (C-bus) */
 	case 0x886a1060:	/* UMC UM8886 ISA */
 	case 0x02001166:	/* ServerWorks IB6566 PCI */
 	    if (bootverbose)
@@ -146,7 +143,7 @@ isab_pci_probe(device_t dev)
 		       pci_get_subclass(dev));
 	    matched = 1;
 	    break;
-	
+
 	default:
 	    break;
 	}
@@ -163,13 +160,13 @@ static int
 isab_pci_attach(device_t dev)
 {
 
-	bus_generic_probe(dev);
+	bus_identify_children(dev);
 	return (isab_attach(dev));
 }
 
 static struct resource *
 isab_pci_alloc_resource(device_t dev, device_t child, int type, int *rid,
-    u_long start, u_long end, u_long count, u_int flags)
+    rman_res_t start, rman_res_t end, rman_res_t count, u_int flags)
 {
 	struct isab_pci_softc *sc;
 	int bar;
@@ -202,23 +199,22 @@ isab_pci_alloc_resource(device_t dev, device_t child, int type, int *rid,
 }
 
 static int
-isab_pci_release_resource(device_t dev, device_t child, int type, int rid,
-    struct resource *r)
+isab_pci_release_resource(device_t dev, device_t child, struct resource *r)
 {
 	struct isab_pci_softc *sc;
 	int bar, error;
 
 	if (device_get_parent(child) != dev)
-		return bus_generic_release_resource(dev, child, type, rid, r);
+		return bus_generic_release_resource(dev, child, r);
 
-	switch (type) {
+	switch (rman_get_type(r)) {
 	case SYS_RES_MEMORY:
 	case SYS_RES_IOPORT:
 		/*
 		 * For BARs, we release the resource from the PCI bus
 		 * when the last child reference goes away.
 		 */
-		bar = PCI_RID2BAR(rid);
+		bar = PCI_RID2BAR(rman_get_rid(r));
 		if (bar < 0 || bar > PCIR_MAX_BAR_0)
 			return (EINVAL);
 		sc = device_get_softc(dev);
@@ -232,7 +228,7 @@ isab_pci_release_resource(device_t dev, device_t child, int type, int rid,
 		}
 		KASSERT(sc->isab_pci_res[bar].ip_refs > 0,
 		    ("isa_pci resource reference count underflow"));
-		error = bus_release_resource(dev, type, rid, r);
+		error = bus_release_resource(dev, r);
 		if (error == 0) {
 			sc->isab_pci_res[bar].ip_res = NULL;
 			sc->isab_pci_res[bar].ip_refs = 0;
@@ -240,6 +236,5 @@ isab_pci_release_resource(device_t dev, device_t child, int type, int rid,
 		return (error);
 	}
 
-	return (BUS_RELEASE_RESOURCE(device_get_parent(dev), child, type,
-		rid, r));
+	return (bus_generic_release_resource(dev, child, r));
 }

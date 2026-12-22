@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Alexander Motin <mav@FreeBSD.org>
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -44,7 +43,6 @@ __FBSDID("$FreeBSD$");
 #include <sys/kthread.h>
 #include <geom/raid/g_raid.h>
 #include "g_raid_md_if.h"
-
 
 static struct g_raid_softc *
 g_raid_find_node(struct g_class *mp, const char *name)

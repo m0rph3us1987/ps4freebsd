@@ -1,4 +1,7 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Copyright (c) 2013 Gleb Smirnoff <glebius@FreeBSD.org>
  * Copyright (c) 2010 Juniper Networks, Inc.
  * Copyright (c) 2009 Robert N. M. Watson
  * Copyright (c) 2009 Bjoern A. Zeeb <bz@FreeBSD.org>
@@ -35,9 +38,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/pcpu.h>
 #include <sys/sysctl.h>
@@ -47,15 +47,27 @@ __FBSDID("$FreeBSD$");
 
 #include "kvm_private.h"
 
+#ifdef __amd64__
+#define	__OFFSET_BY_PCPU
+#endif
+
 static struct nlist kvm_pcpu_nl[] = {
-	{ .n_name = "_cpuid_to_pcpu" },
-	{ .n_name = "_mp_maxcpus" },
+	{ .n_name = "cpuid_to_pcpu" },
+	{ .n_name = "mp_maxcpus" },
+	{ .n_name = "mp_ncpus" },
+#ifdef __OFFSET_BY_PCPU
+	{ .n_name = "__pcpu" },
+#endif
 	{ .n_name = NULL },
 };
+#define	NL_CPUID_TO_PCPU	0
+#define	NL_MP_MAXCPUS		1
+#define	NL_MP_NCPUS		2
+#define	NL___PCPU		3
 
 /*
  * Kernel per-CPU data state.  We cache this stuff on the first
- * access.	
+ * access.
  *
  * XXXRW: Possibly, this (and kvmpcpu_nl) should be per-kvm_t, in case the
  * consumer has multiple handles in flight to differently configured
@@ -63,9 +75,10 @@ static struct nlist kvm_pcpu_nl[] = {
  */
 static void **pcpu_data;
 static int maxcpu;
-
-#define	NL_CPUID_TO_PCPU	0
-#define	NL_MP_MAXCPUS		1
+static int mp_ncpus;
+#ifdef __OFFSET_BY_PCPU
+static unsigned long __pcpu;
+#endif
 
 static int
 _kvm_pcpu_init(kvm_t *kd)
@@ -89,6 +102,26 @@ _kvm_pcpu_init(kvm_t *kd)
 		_kvm_err(kd, kd->program, "cannot read mp_maxcpus");
 		return (-1);
 	}
+	if (kvm_pcpu_nl[NL_MP_NCPUS].n_value == 0) {
+		_kvm_err(kd, kd->program, "unable to find mp_ncpus");
+		return (-1);
+	}
+	if (kvm_read(kd, kvm_pcpu_nl[NL_MP_NCPUS].n_value, &mp_ncpus,
+	    sizeof(mp_ncpus)) != sizeof(mp_ncpus)) {
+		_kvm_err(kd, kd->program, "cannot read mp_ncpus");
+		return (-1);
+	}
+#ifdef __OFFSET_BY_PCPU
+	if (kvm_pcpu_nl[NL___PCPU].n_value == 0) {
+		_kvm_err(kd, kd->program, "unable to find __pcpu");
+		return (-1);
+	}
+	if (kvm_read(kd, kvm_pcpu_nl[NL___PCPU].n_value, &__pcpu,
+	    sizeof(__pcpu)) != sizeof(__pcpu)) {
+		_kvm_err(kd, kd->program, "cannot read __pcpu");
+		return (-1);
+	}
+#endif
 	len = max * sizeof(void *);
 	data = malloc(len);
 	if (data == NULL) {
@@ -161,6 +194,16 @@ kvm_getmaxcpu(kvm_t *kd)
 	return (maxcpu);
 }
 
+int
+kvm_getncpus(kvm_t *kd)
+{
+
+	if (mp_ncpus == 0)
+		if (_kvm_pcpu_init(kd) < 0)
+			return (-1);
+	return (mp_ncpus);
+}
+
 static int
 _kvm_dpcpu_setcpu(kvm_t *kd, u_int cpu, int report_error)
 {
@@ -194,20 +237,26 @@ _kvm_dpcpu_setcpu(kvm_t *kd, u_int cpu, int report_error)
 static int
 _kvm_dpcpu_init(kvm_t *kd)
 {
-	struct nlist nl[] = {
+	struct kvm_nlist nl[] = {
 #define	NLIST_START_SET_PCPU	0
-		{ .n_name = "___start_" DPCPU_SETNAME },
+		{ .n_name = "__start_" DPCPU_SETNAME },
 #define	NLIST_STOP_SET_PCPU	1
-		{ .n_name = "___stop_" DPCPU_SETNAME },
+		{ .n_name = "__stop_" DPCPU_SETNAME },
 #define	NLIST_DPCPU_OFF		2
-		{ .n_name = "_dpcpu_off" },
+		{ .n_name = "dpcpu_off" },
 #define	NLIST_MP_MAXCPUS	3
-		{ .n_name = "_mp_maxcpus" },
+		{ .n_name = "mp_maxcpus" },
 		{ .n_name = NULL },
 	};
 	uintptr_t *dpcpu_off_buf;
 	size_t len;
 	u_int dpcpu_maxcpus;
+
+	/*
+	 * XXX: This only works for native kernels for now.
+	 */
+	if (!kvm_native(kd))
+		return (-1);
 
 	/*
 	 * Locate and cache locations of important symbols using the internal
@@ -238,7 +287,7 @@ _kvm_dpcpu_init(kvm_t *kd)
 }
 
 /*
- * Check whether the dpcpu module has been initialized sucessfully or not,
+ * Check whether the dpcpu module has been initialized successfully or not,
  * initialize it if permitted.
  */
 int
@@ -257,8 +306,8 @@ _kvm_dpcpu_initialized(kvm_t *kd, int intialize)
  * Check whether the value is within the dpcpu symbol range and only if so
  * adjust the offset relative to the current offset.
  */
-uintptr_t
-_kvm_dpcpu_validaddr(kvm_t *kd, uintptr_t value)
+kvaddr_t
+_kvm_dpcpu_validaddr(kvm_t *kd, kvaddr_t value)
 {
 
 	if (value == 0)
@@ -288,4 +337,46 @@ kvm_dpcpu_setcpu(kvm_t *kd, u_int cpu)
 	}
 
 	return (_kvm_dpcpu_setcpu(kd, cpu, 1));
+}
+
+/*
+ * Obtain a per-CPU copy for given cpu from UMA_ZONE_PCPU allocation.
+ */
+ssize_t
+kvm_read_zpcpu(kvm_t *kd, u_long base, void *buf, size_t size, int cpu)
+{
+
+	if (!kvm_native(kd))
+		return (-1);
+	if (mp_ncpus == 0)
+		if (_kvm_pcpu_init(kd) < 0)
+			return (0);
+
+#ifdef __OFFSET_BY_PCPU
+	base += __pcpu;
+#endif
+	return (kvm_read(kd, (uintptr_t)(base + sizeof(struct pcpu) * cpu),
+	    buf, size));
+}
+
+/*
+ * Fetch value of a counter(9).
+ */
+uint64_t
+kvm_counter_u64_fetch(kvm_t *kd, u_long base)
+{
+	uint64_t r, c;
+
+	if (mp_ncpus == 0)
+		if (_kvm_pcpu_init(kd) < 0)
+			return (0);
+
+	r = 0;
+	for (int i = 0; i < mp_ncpus; i++) {
+		if (kvm_read_zpcpu(kd, base, &c, sizeof(c), i) != sizeof(c))
+			return (0);
+		r += c;
+	}
+
+	return (r);
 }

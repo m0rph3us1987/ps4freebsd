@@ -1,23 +1,17 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
-
-SUBDIR= \
+SUBDIR.${MK_DTRACE}+= \
 	ctfconvert \
 	ctfdump \
-	ctfmerge \
-	${_zinject} \
-	${_zlook} \
-	${_zstreamdump} \
-	${_ztest}
+	ctfmerge
 
-.if ${MK_ZFS} != "no"
-_zinject= zinject
-#_zlook= zlook
-.if ${MK_LIBTHR} != "no"
-_ztest=	ztest
-_zstreamdump = zstreamdump
-.endif
-.endif
+SUBDIR.${MK_TESTS}+= tests
+
+SUBDIR.${MK_ZFS}+= \
+	zinject \
+	ztest \
+	zstream
+
+SUBDIR_PARALLEL=
 
 .include <bsd.subdir.mk>

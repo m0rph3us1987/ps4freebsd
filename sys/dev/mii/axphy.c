@@ -1,6 +1,7 @@
 /*-
- * Copyright (c) 2009, M. Warner Losh
- * All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2009 M. Warner Losh <imp@FreeBSD.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -25,8 +26,6 @@
  * SUCH DAMAGE.
  */
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * driver for internal phy in the AX88x9x chips.
  */
@@ -59,15 +58,13 @@ static device_method_t axphy_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t axphy_devclass;
-
 static driver_t axphy_driver = {
 	"axphy",
 	axphy_methods,
 	sizeof(struct mii_softc)
 };
 
-DRIVER_MODULE(axphy, miibus, axphy_driver, axphy_devclass, 0, 0);
+DRIVER_MODULE(axphy, miibus, axphy_driver, 0, 0);
 
 static int	axphy_service(struct mii_softc *, struct mii_data *, int);
 static void	axphy_status(struct mii_softc *);
@@ -113,12 +110,6 @@ axphy_service(struct mii_softc *sc, struct mii_data *mii, int cmd)
 		break;
 
 	case MII_MEDIACHG:
-		/*
-		 * If the interface is not up, don't do anything.
-		 */
-		if ((mii->mii_ifp->if_flags & IFF_UP) == 0)
-			break;
-
 		mii_phy_setmedia(sc);
 		break;
 

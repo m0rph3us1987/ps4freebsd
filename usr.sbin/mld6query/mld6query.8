@@ -27,8 +27,6 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd May 17, 1998
 .Dt MLD6QUERY 8
 .Os
@@ -39,7 +37,7 @@
 .\"
 .Sh SYNOPSIS
 .Nm
-.Op Fl dr
+.Op Fl dgr
 .Ar intface
 .Op Ar maddr
 .\"
@@ -65,6 +63,10 @@ prints it with its type and then waits for another reply.
 This program is provided only for debugging.
 It is not necessary for normal use.
 .Pp
+With
+.Fl g ,
+.Nm
+will transmit a General Query instead of the default Multicast-Address-Specific Query.
 With
 .Fl d ,
 .Nm

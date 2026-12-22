@@ -1,6 +1,9 @@
 /*
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1987, 1993, 1994
  *	The Regents of the University of California.  All rights reserved.
+ * Copyright (c) 2018 Philip Paeps
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -10,7 +13,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,22 +30,12 @@
  * SUCH DAMAGE.
  */
 
-#ifndef lint
-static const char copyright[] =
-"@(#) Copyright (c) 1987, 1993, 1994\n\
-	The Regents of the University of California.  All rights reserved.\n";
-#endif /* not lint */
-
-#ifndef lint
-static const char sccsid[] = "@(#)last.c	8.2 (Berkeley) 4/2/94";
-#endif /* not lint */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
+#include <sys/capsicum.h>
+#include <sys/queue.h>
 #include <sys/stat.h>
 
-#include <err.h>
+#include <capsicum_helpers.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <langinfo.h>
@@ -56,7 +49,8 @@ __FBSDID("$FreeBSD$");
 #include <timeconv.h>
 #include <unistd.h>
 #include <utmpx.h>
-#include <sys/queue.h>
+
+#include <libxo/xo.h>
 
 #define	NO	0				/* false/no */
 #define	YES	1				/* true/yes */
@@ -64,26 +58,27 @@ __FBSDID("$FreeBSD$");
 
 typedef struct arg {
 	char	*name;				/* argument */
+#define	REBOOT_TYPE	-1
 #define	HOST_TYPE	-2
 #define	TTY_TYPE	-3
 #define	USER_TYPE	-4
 	int	type;				/* type of arg */
 	struct arg	*next;			/* linked list pointer */
 } ARG;
-ARG	*arglist;				/* head of linked list */
+static ARG	*arglist;			/* head of linked list */
 
-LIST_HEAD(idlisthead, idtab) idlist;
+static SLIST_HEAD(, idtab) idlist;
 
 struct idtab {
 	time_t	logout;				/* log out time */
 	char	id[sizeof ((struct utmpx *)0)->ut_id]; /* identifier */
-	LIST_ENTRY(idtab) list;
+	SLIST_ENTRY(idtab) list;
 };
 
 static const	char *crmsg;			/* cause of last reboot */
 static time_t	currentout;			/* current logout value */
 static long	maxrec;				/* records to display */
-static const	char *file = NULL;		/* wtmp file */
+static const	char *file = NULL;		/* utx.log file */
 static int	sflag = 0;			/* show delta in seconds */
 static int	width = 5;			/* show seconds in delta */
 static int	yflag;				/* show year */
@@ -94,23 +89,23 @@ static time_t	snaptime;			/* if != 0, we will only
 						 * at this snapshot time
 						 */
 
-void	 addarg(int, char *);
-time_t	 dateconv(char *);
-void	 doentry(struct utmpx *);
-void	 hostconv(char *);
-void	 printentry(struct utmpx *, struct idtab *);
-char	*ttyconv(char *);
-int	 want(struct utmpx *);
-void	 usage(void);
-void	 wtmp(void);
+static void	 addarg(int, char *);
+static time_t	 dateconv(char *);
+static void	 doentry(struct utmpx *);
+static void	 hostconv(char *);
+static void	 printentry(struct utmpx *, struct idtab *);
+static char	*ttyconv(char *);
+static int	 want(struct utmpx *);
+static void	 usage(void);
+static void	 wtmp(void);
 
-void
+static void
 usage(void)
 {
-	(void)fprintf(stderr,
+	xo_error(
 "usage: last [-swy] [-d [[CC]YY][MMDD]hhmm[.SS]] [-f file] [-h host]\n"
 "            [-n maxrec] [-t tty] [user ...]\n");
-	exit(1);
+	exit(EXIT_FAILURE);
 }
 
 int
@@ -121,6 +116,10 @@ main(int argc, char *argv[])
 
 	(void) setlocale(LC_TIME, "");
 	d_first = (*nl_langinfo(D_MD_ORDER) == 'd');
+
+	argc = xo_parse_args(argc, argv);
+	if (argc < 0)
+		exit(EXIT_FAILURE);
 
 	maxrec = -1;
 	snaptime = 0;
@@ -137,8 +136,11 @@ main(int argc, char *argv[])
 				if (p == NULL)
 					p = strchr(argv[optind], ch);
 				maxrec = atol(p);
-				if (!maxrec)
-					exit(0);
+				if (!maxrec) {
+					if (xo_finish() < 0)
+						xo_err(EXIT_FAILURE, "stdout");
+					exit(EXIT_SUCCESS);
+				}
 			}
 			break;
 		case 'd':
@@ -156,7 +158,7 @@ main(int argc, char *argv[])
 			maxrec = strtol(optarg, &p, 10);
 			if (p == optarg || *p != '\0' || errno != 0 ||
 			    maxrec <= 0)
-				errx(1, "%s: bad line count", optarg);
+				xo_errx(1, "%s: bad line count", optarg);
 			break;
 		case 's':
 			sflag++;	/* Show delta as seconds */
@@ -175,11 +177,26 @@ main(int argc, char *argv[])
 			usage();
 		}
 
+	if (caph_limit_stdio() < 0)
+		xo_err(1, "can't limit stdio rights");
+
+	caph_cache_catpages();
+	caph_cache_tzdata();
+
+	/* Cache UTX database. */
+	if (setutxdb(UTXDB_LOG, file) != 0)
+		xo_err(1, "%s", file != NULL ? file : "(default utx db)");
+
+	if (caph_enter() < 0)
+		xo_err(1, "cap_enter");
+
 	if (sflag && width == 8) usage();
 
 	if (argc) {
 		setlinebuf(stdout);
 		for (argv += optind; *argv; ++argv) {
+			if (strcmp(*argv, "reboot") == 0)
+				addarg(REBOOT_TYPE, *argv);
 #define	COMPATIBILITY
 #ifdef	COMPATIBILITY
 			/* code to allow "last p5" to work */
@@ -189,14 +206,16 @@ main(int argc, char *argv[])
 		}
 	}
 	wtmp();
-	exit(0);
+	if (xo_finish() < 0)
+		xo_err(EXIT_FAILURE, "stdout");
+	exit(EXIT_SUCCESS);
 }
 
 /*
  * wtmp --
- *	read through the wtmp file
+ *	read through the utx.log file
  */
-void
+static void
 wtmp(void)
 {
 	struct utmpx *buf = NULL;
@@ -206,17 +225,17 @@ wtmp(void)
 	char ct[80];
 	struct tm *tm;
 
-	LIST_INIT(&idlist);
+	SLIST_INIT(&idlist);
 	(void)time(&t);
 
+	xo_open_container("last-information");
+
 	/* Load the last entries from the file. */
-	if (setutxdb(UTXDB_LOG, file) != 0)
-		err(1, "%s", file);
 	while ((ut = getutxent()) != NULL) {
 		if (amount % 128 == 0) {
 			buf = realloc(buf, (amount + 128) * sizeof *ut);
 			if (buf == NULL)
-				err(1, "realloc");
+				xo_err(1, "realloc");
 		}
 		memcpy(&buf[amount++], ut, sizeof *ut);
 		if (t > ut->ut_tv.tv_sec)
@@ -225,42 +244,48 @@ wtmp(void)
 	endutxent();
 
 	/* Display them in reverse order. */
+	xo_open_list("last");
 	while (amount > 0)
 		doentry(&buf[--amount]);
-
+	xo_close_list("last");
+	free(buf);
 	tm = localtime(&t);
-	(void) strftime(ct, sizeof(ct), "\nwtmp begins %+\n", tm);
-	printf("%s", ct);
+	(void) strftime(ct, sizeof(ct), "%+", tm);
+	xo_emit("\n{:utxdb/%s}", (file == NULL) ? "utx.log" : file);
+	xo_attr("seconds", "%lu", (unsigned long) t);
+	xo_emit(" begins {:begins/%hs}\n", ct);
+	xo_close_container("last-information");
 }
 
 /*
  * doentry --
- *	process a single wtmp entry
+ *	process a single utx.log entry
  */
-void
+static void
 doentry(struct utmpx *bp)
 {
-	struct idtab	*tt, *ttx;		/* idlist entry */
+	struct idtab *tt;
 
 	/* the machine stopped */
 	if (bp->ut_type == BOOT_TIME || bp->ut_type == SHUTDOWN_TIME) {
 		/* everybody just logged out */
-		for (tt = LIST_FIRST(&idlist); tt;) {
-			LIST_REMOVE(tt, list);
-			ttx = tt;
-			tt = LIST_NEXT(tt, list);
-			free(ttx);
+		while ((tt = SLIST_FIRST(&idlist)) != NULL) {
+			SLIST_REMOVE_HEAD(&idlist, list);
+			free(tt);
 		}
 		currentout = -bp->ut_tv.tv_sec;
 		crmsg = bp->ut_type != SHUTDOWN_TIME ?
 		    "crash" : "shutdown";
 		/*
 		 * if we're in snapshot mode, we want to exit if this
-		 * shutdown/reboot appears while we we are tracking the
+		 * shutdown/reboot appears while we are tracking the
 		 * active range
 		 */
-		if (snaptime && snapfound)
-			exit(0);
+		if (snaptime && snapfound) {
+			if (xo_finish() < 0)
+				xo_err(EXIT_FAILURE, "stdout");
+			exit(EXIT_SUCCESS);
+		}
 		/*
 		 * don't print shutdown/reboot entries unless flagged for
 		 */
@@ -279,7 +304,7 @@ doentry(struct utmpx *bp)
 		return;
 
 	/* find associated identifier */
-	LIST_FOREACH(tt, &idlist, list)
+	SLIST_FOREACH(tt, &idlist, list)
 	    if (!memcmp(tt->id, bp->ut_id, sizeof bp->ut_id))
 		    break;
 
@@ -287,10 +312,10 @@ doentry(struct utmpx *bp)
 		/* add new one */
 		tt = malloc(sizeof(struct idtab));
 		if (tt == NULL)
-			errx(1, "malloc failure");
+			xo_errx(1, "malloc failure");
 		tt->logout = currentout;
 		memcpy(tt->id, bp->ut_id, sizeof bp->ut_id);
-		LIST_INSERT_HEAD(&idlist, tt, list);
+		SLIST_INSERT_HEAD(&idlist, tt, list);
 	}
 
 	/*
@@ -313,7 +338,7 @@ doentry(struct utmpx *bp)
  * If `tt' is non-NULL, use it and `crmsg' to print the logout time or
  * logout type (crash/shutdown) as appropriate.
  */
-void
+static void
 printentry(struct utmpx *bp, struct idtab *tt)
 {
 	char ct[80];
@@ -321,8 +346,12 @@ printentry(struct utmpx *bp, struct idtab *tt)
 	time_t	delta;				/* time difference */
 	time_t	t;
 
-	if (maxrec != -1 && !maxrec--)
-		exit(0);
+	if (maxrec != -1 && !maxrec--) {
+		if (xo_finish() < 0)
+			xo_err(EXIT_FAILURE, "stdout");
+		exit(EXIT_SUCCESS);
+	}
+	xo_open_instance("last");
 	t = bp->ut_tv.tv_sec;
 	tm = localtime(&t);
 	(void) strftime(ct, sizeof(ct), d_first ?
@@ -330,55 +359,62 @@ printentry(struct utmpx *bp, struct idtab *tt)
 	    (yflag ? "%a %b %e %Y %R" : "%a %b %e %R"), tm);
 	switch (bp->ut_type) {
 	case BOOT_TIME:
-		printf("%-42s", "boot time");
+		xo_emit("{:user/%-42s/%s}", "boot time");
 		break;
 	case SHUTDOWN_TIME:
-		printf("%-42s", "shutdown time");
+		xo_emit("{:user/%-42s/%s}", "shutdown time");
 		break;
 	case OLD_TIME:
-		printf("%-42s", "old time");
+		xo_emit("{:user/%-42s/%s}", "old time");
 		break;
 	case NEW_TIME:
-		printf("%-42s", "new time");
+		xo_emit("{:user/%-42s/%s}", "new time");
 		break;
 	case USER_PROCESS:
-		printf("%-10s %-8s %-22.22s",
+		xo_emit("{:user/%-10s/%s} {:tty/%-8s/%s} {:from/%-22.22s/%s}",
 		    bp->ut_user, bp->ut_line, bp->ut_host);
 		break;
 	}
-	printf(" %s%c", ct, tt == NULL ? '\n' : ' ');
+	xo_attr("seconds", "%lu", (unsigned long)t);
+	xo_emit(" {:login-time/%hs%c/%s}", ct, tt == NULL ? '\n' : ' ');
 	if (tt == NULL)
-		return;
+		goto end;
 	if (!tt->logout) {
-		puts("  still logged in");
-		return;
+		xo_emit("  {:logout-time/still logged in}\n");
+		goto end;
 	}
 	if (tt->logout < 0) {
 		tt->logout = -tt->logout;
-		printf("- %s", crmsg);
+		xo_emit("- {:logout-reason/%s}", crmsg);
 	} else {
 		tm = localtime(&tt->logout);
 		(void) strftime(ct, sizeof(ct), "%R", tm);
-		printf("- %s", ct);
+		xo_attr("seconds", "%lu", (unsigned long)tt->logout);
+		xo_emit("- {:logout-time/%s}", ct);
 	}
 	delta = tt->logout - bp->ut_tv.tv_sec;
+	xo_attr("seconds", "%ld", (long)delta);
 	if (sflag) {
-		printf("  (%8ld)\n", (long)delta);
+		xo_emit("  ({:session-length/%8ld})\n", (long)delta);
 	} else {
 		tm = gmtime(&delta);
 		(void) strftime(ct, sizeof(ct), width >= 8 ? "%T" : "%R", tm);
 		if (delta < 86400)
-			printf("  (%s)\n", ct);
+			xo_emit("  ({:session-length/%s})\n", ct);
 		else
-			printf(" (%ld+%s)\n", (long)delta / 86400, ct);
+			xo_emit(" ({:session-length/%ld+%s})\n",
+			    (long)delta / 86400, ct);
 	}
+
+end:
+	xo_close_instance("last");
 }
 
 /*
  * want --
  *	see if want this entry
  */
-int
+static int
 want(struct utmpx *bp)
 {
 	ARG *step;
@@ -391,16 +427,21 @@ want(struct utmpx *bp)
 
 	for (step = arglist; step; step = step->next)
 		switch(step->type) {
+		case REBOOT_TYPE:
+			if (bp->ut_type == BOOT_TIME ||
+			    bp->ut_type == SHUTDOWN_TIME)
+				return (YES);
+			break;
 		case HOST_TYPE:
-			if (!strcasecmp(step->name, bp->ut_host))
+			if (strcasecmp(step->name, bp->ut_host) == 0)
 				return (YES);
 			break;
 		case TTY_TYPE:
-			if (!strcmp(step->name, bp->ut_line))
+			if (strcmp(step->name, bp->ut_line) == 0)
 				return (YES);
 			break;
 		case USER_TYPE:
-			if (!strcmp(step->name, bp->ut_user))
+			if (strcmp(step->name, bp->ut_user) == 0)
 				return (YES);
 			break;
 		}
@@ -411,13 +452,13 @@ want(struct utmpx *bp)
  * addarg --
  *	add an entry to a linked list of arguments
  */
-void
+static void
 addarg(int type, char *arg)
 {
 	ARG *cur;
 
 	if ((cur = malloc(sizeof(ARG))) == NULL)
-		errx(1, "malloc failure");
+		xo_errx(1, "malloc failure");
 	cur->next = arglist;
 	cur->type = type;
 	cur->name = arg;
@@ -430,22 +471,22 @@ addarg(int type, char *arg)
  *	has a domain attached that is the same as the current domain, rip
  *	off the domain suffix since that's what login(1) does.
  */
-void
+static void
 hostconv(char *arg)
 {
 	static int first = 1;
 	static char *hostdot, name[MAXHOSTNAMELEN];
 	char *argdot;
 
-	if (!(argdot = strchr(arg, '.')))
+	if ((argdot = strchr(arg, '.')) == NULL)
 		return;
 	if (first) {
 		first = 0;
 		if (gethostname(name, sizeof(name)))
-			err(1, "gethostname");
+			xo_err(1, "gethostname");
 		hostdot = strchr(name, '.');
 	}
-	if (hostdot && !strcasecmp(hostdot, argdot))
+	if (hostdot != NULL && strcasecmp(hostdot, argdot) == 0)
 		*argdot = '\0';
 }
 
@@ -453,7 +494,7 @@ hostconv(char *arg)
  * ttyconv --
  *	convert tty to correct name.
  */
-char *
+static char *
 ttyconv(char *arg)
 {
 	char *mval;
@@ -463,19 +504,16 @@ ttyconv(char *arg)
 	 * a two character suffix.
 	 */
 	if (strlen(arg) == 2) {
-		/* either 6 for "ttyxx" or 8 for "console" */
-		if ((mval = malloc(8)) == NULL)
-			errx(1, "malloc failure");
-		if (!strcmp(arg, "co"))
-			(void)strcpy(mval, "console");
-		else {
-			(void)strcpy(mval, "tty");
-			(void)strcpy(mval + 3, arg);
-		}
+		if (strcmp(arg, "co") == 0)
+			mval = strdup("console");
+		else
+			asprintf(&mval, "tty%s", arg);
+		if (mval == NULL)
+			xo_errx(1, "malloc failure");
 		return (mval);
 	}
-	if (!strncmp(arg, _PATH_DEV, sizeof(_PATH_DEV) - 1))
-		return (arg + 5);
+	if (strncmp(arg, _PATH_DEV, strlen(_PATH_DEV)) == 0)
+		return (arg + strlen(_PATH_DEV));
 	return (arg);
 }
 
@@ -485,7 +523,7 @@ ttyconv(char *arg)
  * 	[[CC]YY]MMDDhhmm[.SS]] to a time_t.
  * 	Derived from atime_arg1() in usr.bin/touch/touch.c
  */
-time_t
+static time_t
 dateconv(char *arg)
 {
         time_t timet;
@@ -495,9 +533,9 @@ dateconv(char *arg)
 
         /* Start with the current time. */
         if (time(&timet) < 0)
-                err(1, "time");
+                xo_err(1, "time");
         if ((t = localtime(&timet)) == NULL)
-                err(1, "localtime");
+                xo_err(1, "localtime");
 
         /* [[CC]YY]MMDDhhmm[.SS] */
         if ((p = strchr(arg, '.')) == NULL)
@@ -546,7 +584,7 @@ dateconv(char *arg)
         t->tm_isdst = -1;       	/* Figure out DST. */
         timet = mktime(t);
         if (timet == -1)
-terr:           errx(1,
+terr:           xo_errx(1,
         "out of range or illegal time specification: [[CC]YY]MMDDhhmm[.SS]");
         return timet;
 }

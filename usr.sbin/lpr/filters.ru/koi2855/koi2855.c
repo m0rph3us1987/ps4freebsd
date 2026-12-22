@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 1999 by Andrey A. Chernov, Moscow, Russia.
  * (C) 18 Sep 1999, Alex G. Bulushev (bag@demos.su)
  * All rights reserved.
@@ -26,8 +28,6 @@
  */
 
 #include "lp.cdefs.h"		/* A cross-platform version of <sys/cdefs.h> */
-__FBSDID("$FreeBSD$");
-
 /*
  * KOI8-R -> CP855 conversion filter (Russian character sets)
  */

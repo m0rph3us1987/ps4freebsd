@@ -27,8 +27,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Device driver for Granch SBNI12 leased line adapters
  *
@@ -59,7 +57,6 @@ __FBSDID("$FreeBSD$");
  *
  * Written with reference to NE2000 driver developed by David Greenman.
  */
- 
 
 #include <sys/param.h>
 #include <sys/bus.h>
@@ -79,6 +76,7 @@ __FBSDID("$FreeBSD$");
 #include <machine/resource.h>
 
 #include <net/if.h>
+#include <net/if_var.h>
 #include <net/if_dl.h>
 #include <net/ethernet.h>
 #include <net/bpf.h>
@@ -89,9 +87,9 @@ __FBSDID("$FreeBSD$");
 
 static void	sbni_init(void *);
 static void	sbni_init_locked(struct sbni_softc *);
-static void	sbni_start(struct ifnet *);
-static void	sbni_start_locked(struct ifnet *);
-static int	sbni_ioctl(struct ifnet *, u_long, caddr_t);
+static void	sbni_start(if_t);
+static void	sbni_start_locked(if_t);
+static int	sbni_ioctl(if_t, u_long, caddr_t);
 static void	sbni_stop(struct sbni_softc *);
 static void	handle_channel(struct sbni_softc *);
 
@@ -115,7 +113,7 @@ static void	send_frame_header(struct sbni_softc *, u_int32_t *);
 static void	set_initial_values(struct sbni_softc *, struct sbni_flags);
 
 static u_int32_t	calc_crc32(u_int32_t, caddr_t, u_int);
-static timeout_t	sbni_timeout;
+static callout_func_t	sbni_timeout;
 
 static __inline u_char	sbni_inb(struct sbni_softc *, enum sbni_reg);
 static __inline void	sbni_outb(struct sbni_softc *, enum sbni_reg, u_char);
@@ -168,7 +166,6 @@ sbni_outsb(struct sbni_softc *sc, u_char *from, u_int len)
 	    sc->io_off + DAT, from, len);
 }
 
-
 /*
 	Valid combinations in CSR0 (for probing):
 
@@ -194,7 +191,6 @@ sbni_outsb(struct sbni_softc *sc, u_char *from, u_int len)
 
 #define VALID_DECODER	(2 + 8 + 0x10 + 0x20 + 0x80 + 0x100 + 0x200)
 
-
 int
 sbni_probe(struct sbni_softc *sc)
 {
@@ -213,48 +209,45 @@ sbni_probe(struct sbni_softc *sc)
 	return (ENXIO);
 }
 
-
 /*
  * Install interface into kernel networking data structures
  */
-int
+void
 sbni_attach(struct sbni_softc *sc, int unit, struct sbni_flags flags)
 {
-	struct ifnet *ifp;
+	if_t ifp;
 	u_char csr0;
+	uint64_t baudrate;
    
 	ifp = sc->ifp = if_alloc(IFT_ETHER);
-	if (ifp == NULL)
-		return (ENOMEM);
 	sbni_outb(sc, CSR0, 0);
 	set_initial_values(sc, flags);
 
 	/* Initialize ifnet structure */
-	ifp->if_softc	= sc;
+	if_setsoftc(ifp, sc);
 	if_initname(ifp, "sbni", unit);
-	ifp->if_init	= sbni_init;
-	ifp->if_start	= sbni_start;
-	ifp->if_ioctl	= sbni_ioctl;
-	IFQ_SET_MAXLEN(&ifp->if_snd, ifqmaxlen);
+	if_setinitfn(ifp, sbni_init);
+	if_setstartfn(ifp, sbni_start);
+	if_setioctlfn(ifp, sbni_ioctl);
+	if_setsendqlen(ifp, ifqmaxlen);
 
 	/* report real baud rate */
 	csr0 = sbni_inb(sc, CSR0);
-	ifp->if_baudrate =
-		(csr0 & 0x01 ? 500000 : 2000000) / (1 << flags.rate);
+	baudrate = (csr0 & 0x01 ? 500000 : 2000000) / (1 << flags.rate);
 
-	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
+	if_setbaudrate(ifp, baudrate);
+	if_setflags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST);
 
-	mtx_init(&sc->lock, ifp->if_xname, MTX_NETWORK_LOCK, MTX_DEF);
+	mtx_init(&sc->lock, if_name(ifp), MTX_NETWORK_LOCK, MTX_DEF);
 	callout_init_mtx(&sc->wch, &sc->lock, 0);
 	ether_ifattach(ifp, sc->enaddr);
 	/* device attach does transition from UNCONFIGURED to IDLE state */
 
-	if_printf(ifp, "speed %ld, rxl ", ifp->if_baudrate);
+	if_printf(ifp, "speed %ju, rxl ", (uintmax_t)baudrate);
 	if (sc->delta_rxl)
 		printf("auto\n");
 	else
 		printf("%d (fixed)\n", sc->cur_rxl_index);
-	return (0);
 }
 
 void
@@ -300,7 +293,7 @@ sbni_init(void *xsc)
 static void
 sbni_init_locked(struct sbni_softc *sc)
 {
-	struct ifnet *ifp;
+	if_t ifp;
 
 	ifp = sc->ifp;
 
@@ -308,23 +301,23 @@ sbni_init_locked(struct sbni_softc *sc)
 	 * kludge to avoid multiple initialization when more than once
 	 * protocols configured
 	 */
-	if (ifp->if_drv_flags & IFF_DRV_RUNNING)
+	if (if_getdrvflags(ifp) & IFF_DRV_RUNNING)
 		return;
 
 	card_start(sc);
 	callout_reset(&sc->wch, hz/SBNI_HZ, sbni_timeout, sc);
 
-	ifp->if_drv_flags |= IFF_DRV_RUNNING;
-	ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+	if_setdrvflagbits(ifp, IFF_DRV_RUNNING, 0);
+	if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
 
 	/* attempt to start output */
 	sbni_start_locked(ifp);
 }
 
 static void
-sbni_start(struct ifnet *ifp)
+sbni_start(if_t ifp)
 {
-	struct sbni_softc *sc = ifp->if_softc;
+	struct sbni_softc *sc = if_getsoftc(ifp);
 
 	SBNI_LOCK(sc);
 	sbni_start_locked(ifp);
@@ -332,14 +325,13 @@ sbni_start(struct ifnet *ifp)
 }
 
 static void
-sbni_start_locked(struct ifnet *ifp)
+sbni_start_locked(if_t ifp)
 {
-	struct sbni_softc *sc = ifp->if_softc;
+	struct sbni_softc *sc = if_getsoftc(ifp);
 
 	if (sc->tx_frameno == 0)
 		prepare_to_send(sc);
 }
-
 
 static void
 sbni_stop(struct sbni_softc *sc)
@@ -353,7 +345,7 @@ sbni_stop(struct sbni_softc *sc)
 	}
 
 	callout_stop(&sc->wch);
-	sc->ifp->if_drv_flags &= ~(IFF_DRV_RUNNING | IFF_DRV_OACTIVE);
+	if_setdrvflagbits(sc->ifp, 0, (IFF_DRV_RUNNING | IFF_DRV_OACTIVE));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -401,7 +393,6 @@ sbni_intr(void *arg)
 	} while (repeat);
 }
 
-
 static void
 handle_channel(struct sbni_softc *sc)
 {
@@ -440,7 +431,6 @@ handle_channel(struct sbni_softc *sc)
 
 	sbni_outb(sc, CSR0, sbni_inb(sc, CSR0) | EN_INT);
 }
-
 
 /*
  * Routine returns 1 if it need to acknoweledge received frame.
@@ -481,7 +471,6 @@ recv_frame(struct sbni_softc *sc)
 	return (!frame_ok || framelen > 4);
 }
 
-
 static void
 send_frame(struct sbni_softc *sc)
 {
@@ -490,7 +479,6 @@ send_frame(struct sbni_softc *sc)
 
 	crc = CRC32_INITIAL;
 	if (sc->state & FL_NEED_RESEND) {
-
 		/* if frame was sended but not ACK'ed - resend it */
 		if (sc->trans_errors) {
 			sc->trans_errors--;
@@ -511,7 +499,6 @@ send_frame(struct sbni_softc *sc)
 	 * frame sended then in prepare_to_send next frame
 	 */
 
-
 	if (sc->framelen) {
 		download_data(sc, &crc);
 		sc->in_stats.all_tx_number++;
@@ -529,7 +516,6 @@ do_send:
 		sbni_outb(sc, CSR0, csr0 | TR_REQ);
 	}
 }
-
 
 static void
 download_data(struct sbni_softc *sc, u_int32_t *crc_p)
@@ -587,7 +573,6 @@ do_copy:
 	} while (pos < sc->framelen);
 }
 
-
 static int
 upload_data(struct sbni_softc *sc, u_int framelen, u_int frameno,
 	    u_int is_first, u_int32_t crc)
@@ -600,18 +585,17 @@ upload_data(struct sbni_softc *sc, u_int framelen, u_int frameno,
 	}
 
 	if (sc->wait_frameno == frameno) {
-
 		if (sc->inppos + framelen  <=  ETHER_MAX_LEN) {
 			frame_ok = append_frame_to_pkt(sc, framelen, crc);
 
 		/*
 		 * if CRC is right but framelen incorrect then transmitter
-		 * error was occured... drop entire packet
+		 * error was occurred... drop entire packet
 		 */
 		} else if ((frame_ok = skip_tail(sc, framelen, crc)) != 0) {
 			sc->wait_frameno = 0;
 			sc->inppos = 0;
-			sc->ifp->if_ierrors++;
+			if_inc_counter(sc->ifp, IFCOUNTER_IERRORS, 1);
 			/* now skip all frames until is_first != 0 */
 		}
 	} else
@@ -623,12 +607,11 @@ upload_data(struct sbni_softc *sc, u_int framelen, u_int frameno,
 		 * is_first already... Drop entire packet.
 		 */
 		sc->wait_frameno = 0;
-		sc->ifp->if_ierrors++;
+		if_inc_counter(sc->ifp, IFCOUNTER_IERRORS, 1);
 	}
 
 	return (frame_ok);
 }
-
 
 static __inline void	send_complete(struct sbni_softc *);
 
@@ -637,9 +620,8 @@ send_complete(struct sbni_softc *sc)
 {
 	m_freem(sc->tx_buf_p);
 	sc->tx_buf_p = NULL;
-	sc->ifp->if_opackets++;
+	if_inc_counter(sc->ifp, IFCOUNTER_OPACKETS, 1);
 }
-
 
 static void
 interpret_ack(struct sbni_softc *sc, u_int ack)
@@ -662,7 +644,6 @@ interpret_ack(struct sbni_softc *sc, u_int ack)
 
 	sc->state &= ~FL_WAIT_ACK;
 }
-
 
 /*
  * Glue received frame with previous fragments of packet.
@@ -688,12 +669,11 @@ append_frame_to_pkt(struct sbni_softc *sc, u_int framelen, u_int32_t crc)
 	sc->inppos += framelen - 4;
 	if (--sc->wait_frameno == 0) {		/* last frame received */
 		indicate_pkt(sc);
-		sc->ifp->if_ipackets++;
+		if_inc_counter(sc->ifp, IFCOUNTER_IPACKETS, 1);
 	}
 
 	return (1);
 }
-
 
 /*
  * Prepare to start output on adapter. Current priority must be set to splimp
@@ -715,13 +695,13 @@ prepare_to_send(struct sbni_softc *sc)
 	sc->state &= ~(FL_WAIT_ACK | FL_NEED_RESEND);
 
 	for (;;) {
-		IF_DEQUEUE(&sc->ifp->if_snd, sc->tx_buf_p);
+		sc->tx_buf_p = if_dequeue(sc->ifp);
 		if (!sc->tx_buf_p) {
 			/* nothing to transmit... */
 			sc->pktlen     = 0;
 			sc->tx_frameno = 0;
 			sc->framelen   = 0;
-			sc->ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+			if_setdrvflagbits(sc->ifp, 0, IFF_DRV_OACTIVE);
 			return;
 		}
 
@@ -737,14 +717,13 @@ prepare_to_send(struct sbni_softc *sc)
 		len = SBNI_MIN_LEN;
 
 	sc->pktlen	= len;
-	sc->tx_frameno	= (len + sc->maxframe - 1) / sc->maxframe;
+	sc->tx_frameno	= howmany(len, sc->maxframe);
 	sc->framelen	= min(len, sc->maxframe);
 
 	sbni_outb(sc, CSR0, sbni_inb(sc, CSR0) | TR_REQ);
-	sc->ifp->if_drv_flags |= IFF_DRV_OACTIVE;
+	if_setdrvflagbits(sc->ifp, IFF_DRV_OACTIVE, 0);
 	BPF_MTAP(sc->ifp, sc->tx_buf_p);
 }
-
 
 static void
 drop_xmit_queue(struct sbni_softc *sc)
@@ -754,24 +733,23 @@ drop_xmit_queue(struct sbni_softc *sc)
 	if (sc->tx_buf_p) {
 		m_freem(sc->tx_buf_p);
 		sc->tx_buf_p = NULL;
-		sc->ifp->if_oerrors++;
+		if_inc_counter(sc->ifp, IFCOUNTER_OERRORS, 1);
 	}
 
 	for (;;) {
-		IF_DEQUEUE(&sc->ifp->if_snd, m);
+		m = if_dequeue(sc->ifp);
 		if (m == NULL)
 			break;
 		m_freem(m);
-		sc->ifp->if_oerrors++;
+		if_inc_counter(sc->ifp, IFCOUNTER_OERRORS, 1);
 	}
 
 	sc->tx_frameno	= 0;
 	sc->framelen	= 0;
 	sc->outpos	= 0;
 	sc->state &= ~(FL_WAIT_ACK | FL_NEED_RESEND);
-	sc->ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+	if_setdrvflagbits(sc->ifp, 0, IFF_DRV_OACTIVE);
 }
-
 
 static void
 send_frame_header(struct sbni_softc *sc, u_int32_t *crc_p)
@@ -806,7 +784,6 @@ send_frame_header(struct sbni_softc *sc, u_int32_t *crc_p)
 	*crc_p = crc;
 }
 
-
 /*
  * if frame tail not needed (incorrect number or received twice),
  * it won't store, but CRC will be calculated
@@ -820,7 +797,6 @@ skip_tail(struct sbni_softc *sc, u_int tail_len, u_int32_t crc)
 
 	return (crc == CRC32_REMAINDER);
 }
-
 
 static int
 check_fhdr(struct sbni_softc *sc, u_int *framelen, u_int *frameno,
@@ -857,7 +833,6 @@ check_fhdr(struct sbni_softc *sc, u_int *framelen, u_int *frameno,
 	return (1);
 }
 
-
 static int
 get_rx_buf(struct sbni_softc *sc)
 {
@@ -877,8 +852,7 @@ get_rx_buf(struct sbni_softc *sc)
 	 */
 	if (ETHER_MAX_LEN + 2 > MHLEN) {
 		/* Attach an mbuf cluster */
-		MCLGET(m, M_NOWAIT);
-		if ((m->m_flags & M_EXT) == 0) {
+		if (!(MCLGET(m, M_NOWAIT))) {
 			m_freem(m);
 			return (0);
 		}
@@ -895,11 +869,10 @@ get_rx_buf(struct sbni_softc *sc)
 	return (1);
 }
 
-
 static void
 indicate_pkt(struct sbni_softc *sc)
 {
-	struct ifnet *ifp = sc->ifp;
+	if_t ifp = sc->ifp;
 	struct mbuf *m;
 
 	m = sc->rx_buf_p;
@@ -908,7 +881,7 @@ indicate_pkt(struct sbni_softc *sc)
 	sc->rx_buf_p = NULL;
 
 	SBNI_UNLOCK(sc);
-	(*ifp->if_input)(ifp, m);
+	if_input(ifp, m);
 	SBNI_LOCK(sc);
 }
 
@@ -930,7 +903,6 @@ sbni_timeout(void *xsc)
 
 	csr0 = sbni_inb(sc, CSR0);
 	if (csr0 & RC_CHK) {
-
 		if (sc->timer_ticks) {
 			if (csr0 & (RC_RDY | BU_EMP))
 				/* receiving not active */
@@ -1005,7 +977,6 @@ set_initial_values(struct sbni_softc *sc, struct sbni_flags flags)
 	}
 }
 
-
 #ifdef SBNI_DUAL_COMPOUND
 void
 sbni_add(struct sbni_softc *sc)
@@ -1042,7 +1013,6 @@ connect_to_master(struct sbni_softc *sc)
 
 #endif	/* SBNI_DUAL_COMPOUND */
 
-
 /* Receive level auto-selection */
 
 static void
@@ -1065,7 +1035,6 @@ change_level(struct sbni_softc *sc)
 	sc->prev_rxl_rcvd = sc->cur_rxl_rcvd;
 	sc->cur_rxl_rcvd  = 0;
 }
-
 
 static void
 timeout_change_level(struct sbni_softc *sc)
@@ -1090,7 +1059,7 @@ timeout_change_level(struct sbni_softc *sc)
  */
 
 static int
-sbni_ioctl(struct ifnet *ifp, u_long command, caddr_t data)
+sbni_ioctl(if_t ifp, u_long command, caddr_t data)
 {
 	struct sbni_softc *sc;
 	struct ifreq *ifr;
@@ -1099,7 +1068,7 @@ sbni_ioctl(struct ifnet *ifp, u_long command, caddr_t data)
 	struct sbni_flags flags;
 	int error;
 
-	sc = ifp->if_softc;
+	sc = if_getsoftc(ifp);
 	ifr = (struct ifreq *)data;
 	td = curthread;
 	error = 0;
@@ -1111,11 +1080,11 @@ sbni_ioctl(struct ifnet *ifp, u_long command, caddr_t data)
 		 * If it is marked down and running, then stop it.
 		 */
 		SBNI_LOCK(sc);
-		if (ifp->if_flags & IFF_UP) {
-			if (!(ifp->if_drv_flags & IFF_DRV_RUNNING))
+		if (if_getflags(ifp) & IFF_UP) {
+			if (!(if_getdrvflags(ifp) & IFF_DRV_RUNNING))
 				sbni_init_locked(sc);
 		} else {
-			if (ifp->if_drv_flags & IFF_DRV_RUNNING) {
+			if (if_getdrvflags(ifp) & IFF_DRV_RUNNING) {
 				sbni_stop(sc);
 			}
 		}
@@ -1138,13 +1107,13 @@ sbni_ioctl(struct ifnet *ifp, u_long command, caddr_t data)
 		 */
 	case SIOCGHWFLAGS:	/* get flags */
 		SBNI_LOCK(sc);
-		bcopy((caddr_t)IF_LLADDR(sc->ifp)+3, (caddr_t) &flags, 3);
+		bcopy((caddr_t)if_getlladdr(sc->ifp)+3, (caddr_t) &flags, 3);
 		flags.rxl = sc->cur_rxl_index;
 		flags.rate = sc->csr1.rate;
 		flags.fixed_rxl = (sc->delta_rxl == 0);
 		flags.fixed_rate = 1;
 		SBNI_UNLOCK(sc);
-		ifr->ifr_data = *(caddr_t*) &flags;
+		bcopy(&flags, &ifr->ifr_ifru, sizeof(flags));
 		break;
 
 	case SIOCGINSTATS:
@@ -1153,7 +1122,7 @@ sbni_ioctl(struct ifnet *ifp, u_long command, caddr_t data)
 		SBNI_LOCK(sc);
 		bcopy(&sc->in_stats, in_stats, sizeof(struct sbni_in_stats));
 		SBNI_UNLOCK(sc);
-		error = copyout(ifr->ifr_data, in_stats,
+		error = copyout(in_stats, ifr_data_get_ptr(ifr),
 		    sizeof(struct sbni_in_stats));
 		free(in_stats, M_DEVBUF);
 		break;
@@ -1163,7 +1132,7 @@ sbni_ioctl(struct ifnet *ifp, u_long command, caddr_t data)
 		error = priv_check(td, PRIV_DRIVER);
 		if (error)
 			break;
-		flags = *(struct sbni_flags*)&ifr->ifr_data;
+		bcopy(&ifr->ifr_ifru, &flags, sizeof(flags));
 		SBNI_LOCK(sc);
 		if (flags.fixed_rxl) {
 			sc->delta_rxl = 0;
@@ -1176,7 +1145,7 @@ sbni_ioctl(struct ifnet *ifp, u_long command, caddr_t data)
 		sc->csr1.rate = flags.fixed_rate ? flags.rate : DEFAULT_RATE;
 		if (flags.mac_addr)
 			bcopy((caddr_t) &flags,
-			      (caddr_t) IF_LLADDR(sc->ifp)+3, 3);
+			      (caddr_t) if_getlladdr(sc->ifp)+3, 3);
 
 		/* Don't be afraid... */
 		sbni_outb(sc, CSR1, *(char*)(&sc->csr1) | PR_RES);

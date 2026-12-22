@@ -1,5 +1,3 @@
-# $FreeBSD$
-
 PROG=p1003_1b
 
 SRCS=\
@@ -11,7 +9,7 @@ SRCS=\
 	sched.c \
 	yield.c
 
-NO_MAN=
+MAN=
 
 CFLAGS+=-DNO_MEMLOCK
 

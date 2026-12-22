@@ -22,8 +22,6 @@
  * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
  * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
- *
- * $FreeBSD$
  */
 
 /**
@@ -41,13 +39,12 @@
 #include <sys/eventhandler.h>
 #include <sys/malloc.h>
 #include <sys/sbuf.h>
+#include <sys/stdarg.h>
 
-#include <machine/stdarg.h>
-#include <machine/xen/xen-os.h>
-
-#include <xen/interface/grant_table.h>
-#include <xen/interface/io/xenbus.h>
-#include <xen/interface/io/xs_wire.h>
+#include <xen/xen-os.h>
+#include <contrib/xen/grant_table.h>
+#include <contrib/xen/io/xenbus.h>
+#include <contrib/xen/io/xs_wire.h>
 
 #include <xen/xenstore/xenstorevar.h>
 
@@ -58,7 +55,7 @@ enum {
 	/**
 	 * Path of this device node.
 	 */
-	XENBUS_IVAR_NODE,
+	XENBUS_IVAR_NODE = BUS_IVARS_PRIVATE,
 
 	/**
 	 * The device type (e.g. vif, vbd).
@@ -82,7 +79,13 @@ enum {
 };
 
 /**
- * Simplified accessors for xenbus devices
+ * Simplified accessors for xenbus devices:
+ *
+ * xenbus_get_node
+ * xenbus_get_type
+ * xenbus_get_state
+ * xenbus_get_otherend_id
+ * xenbus_get_otherend_path
  */
 #define	XENBUS_ACCESSOR(var, ivar, type) \
 	__BUS_ACCESSOR(xenbus, var, XENBUS, ivar, type)
@@ -118,62 +121,6 @@ xenbus_get_otherend_state(device_t dev)
 }
 
 /**
- * Initialize and register a watch on the given path (client suplied storage).
- *
- * \param dev       The XenBus device requesting the watch service.
- * \param path      The XenStore path of the object to be watched.  The
- *                  storage for this string must be stable for the lifetime
- *                  of the watch.
- * \param watch     The watch object to use for this request.  This object
- *                  must be stable for the lifetime of the watch.
- * \param callback  The function to call when XenStore objects at or below
- *                  path are modified.
- * \param cb_data   Client data that can be retrieved from the watch object
- *                  during the callback.
- *
- * \return  On success, 0. Otherwise an errno value indicating the
- *          type of failure.
- *
- * \note  On error, the device 'dev' will be switched to the XenbusStateClosing
- *        state and the returned error is saved in the per-device error node
- *        for dev in the XenStore.
- */
-int xenbus_watch_path(device_t dev, char *path,
-		      struct xs_watch *watch, 
-		      xs_watch_cb_t *callback,
-		      uintptr_t cb_data);
-
-/**
- * Initialize and register a watch at path/path2 in the XenStore.
- *
- * \param dev       The XenBus device requesting the watch service.
- * \param path      The base XenStore path of the object to be watched.
- * \param path2     The tail XenStore path of the object to be watched.
- * \param watch     The watch object to use for this request.  This object
- *                  must be stable for the lifetime of the watch.
- * \param callback  The function to call when XenStore objects at or below
- *                  path are modified.
- * \param cb_data   Client data that can be retrieved from the watch object
- *                  during the callback.
- *
- * \return  On success, 0. Otherwise an errno value indicating the
- *          type of failure.
- *
- * \note  On error, \a dev will be switched to the XenbusStateClosing
- *        state and the returned error is saved in the per-device error node
- *        for \a dev in the XenStore.
- *
- * Similar to xenbus_watch_path, however the storage for the path to the
- * watched object is allocated from the heap and filled with "path '/' path2".
- * Should a call to this function succeed, it is the callers responsibility
- * to free watch->node using the M_XENBUS malloc type.
- */
-int xenbus_watch_path2(device_t dev, const char *path,
-		       const char *path2, struct xs_watch *watch, 
-		       xs_watch_cb_t *callback,
-		       uintptr_t cb_data);
-
-/**
  * Grant access to the given ring_mfn to the peer of the given device.
  *
  * \param dev        The device granting access to the ring page.
@@ -195,39 +142,6 @@ int xenbus_watch_path2(device_t dev, const char *path,
 int xenbus_grant_ring(device_t dev, unsigned long ring_mfn, grant_ref_t *refp);
 
 /**
- * Allocate an event channel for the given XenBus device.
- *
- * \param dev        The device for which to allocate the event channel.
- * \param port[out]  The port identifier for the allocated event channel.
- *
- * \return  On success, 0. Otherwise an errno value indicating the
- *          type of failure.
- *
- * A successfully allocated event channel should be free'd using
- * xenbus_free_evtchn().
- *
- * \note  On error, \a dev will be switched to the XenbusStateClosing
- *        state and the returned error is saved in the per-device error node
- *        for \a dev in the XenStore.
- */
-int xenbus_alloc_evtchn(device_t dev, evtchn_port_t *port);
-
-/**
- * Free an existing event channel.
- *
- * \param dev   The device which allocated this event channel.
- * \param port  The port identifier for the event channel to free.
- *
- * \return  On success, 0. Otherwise an errno value indicating the
- *          type of failure.
- *
- * \note  On error, \a dev will be switched to the XenbusStateClosing
- *        state and the returned error is saved in the per-device error node
- *        for \a dev in the XenStore.
- */
-int xenbus_free_evtchn(device_t dev, evtchn_port_t port);
-
-/**
  * Record the given errno, along with the given, printf-style, formatted
  * message in dev's device specific error node in the XenStore.
  *
@@ -237,7 +151,7 @@ int xenbus_free_evtchn(device_t dev, evtchn_port_t port);
  *             printf arguments.
  */
 void xenbus_dev_error(device_t dev, int err, const char *fmt, ...)
-	__attribute__((format(printf, 3, 4)));
+	__printflike(3, 4);
 
 /**
  * va_list version of xenbus_dev_error().
@@ -248,7 +162,7 @@ void xenbus_dev_error(device_t dev, int err, const char *fmt, ...)
  * \param ap   Va_list of printf arguments.
  */
 void xenbus_dev_verror(device_t dev, int err, const char *fmt, va_list ap)
-	__attribute__((format(printf, 3, 0)));
+	__printflike(3, 0);
 
 /**
  * Equivalent to xenbus_dev_error(), followed by
@@ -260,7 +174,7 @@ void xenbus_dev_verror(device_t dev, int err, const char *fmt, va_list ap)
  *             printf arguments.
  */
 void xenbus_dev_fatal(device_t dev, int err, const char *fmt, ...)
-	__attribute__((format(printf, 3, 4)));
+	__printflike(3, 4);
 
 /**
  * va_list version of xenbus_dev_fatal().
@@ -271,7 +185,7 @@ void xenbus_dev_fatal(device_t dev, int err, const char *fmt, ...)
  * \param ap   Va_list of printf arguments.
  */
 void xenbus_dev_vfatal(device_t dev, int err, const char *fmt, va_list)
-	__attribute__((format(printf, 3, 0)));
+	__printflike(3, 0);
 
 /**
  * Convert a member of the xenbus_state enum into an ASCII string.

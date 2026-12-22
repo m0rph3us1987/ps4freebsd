@@ -1,6 +1,8 @@
 /*
   rpcsec_gss.h
   
+  SPDX-License-Identifier: BSD-3-Clause
+
   Copyright (c) 2000 The Regents of the University of Michigan.
   All rights reserved.
   
@@ -34,7 +36,6 @@
 
   $Id: auth_gss.h,v 1.12 2001/04/30 19:44:47 andros Exp $
 */
-/* $FreeBSD$ */
 
 #ifndef _RPCSEC_GSS_INT_H
 #define _RPCSEC_GSS_INT_H
@@ -71,6 +72,12 @@ struct rpc_gss_init_res {
 
 /* Maximum sequence number value. */
 #define MAXSEQ		0x80000000
+
+enum krb_imp {
+	KRBIMP_UNKNOWN,
+	KRBIMP_HEIMDALV1,
+	KRBIMP_MIT
+};
 
 /* Prototypes. */
 __BEGIN_DECLS

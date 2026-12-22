@@ -1,7 +1,4 @@
-# $FreeBSD$
-
 PROG=	scescx
-NO_MAN=
-WARNS?=	6
+MAN=
 
 .include <bsd.prog.mk>

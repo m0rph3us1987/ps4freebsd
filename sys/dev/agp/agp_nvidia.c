@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2003 Matthew N. Dodd <winter@jurai.net>
  * All rights reserved.
  *
@@ -25,14 +27,10 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Written using information gleaned from the
  * NVIDIA nForce/nForce2 AGPGART Linux Kernel Patch.
  */
-
-#include "opt_bus.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -41,15 +39,8 @@ __FBSDID("$FreeBSD$");
 #include <sys/module.h>
 #include <sys/bus.h>
 #include <sys/lock.h>
-
-#if __FreeBSD_version < 500000
-#include "opt_pci.h"
-#endif
-
-#if __FreeBSD_version > 500000
 #include <sys/mutex.h>
 #include <sys/proc.h>
-#endif
 
 #include <dev/agp/agppriv.h>
 #include <dev/agp/agpreg.h>
@@ -218,8 +209,8 @@ agp_nvidia_attach (device_t dev)
 	if (sc->num_dirs == 0) {
 		sc->num_dirs = 1;
 		sc->num_active_entries /= (64 / size);
-		sc->pg_offset = (apbase & (64 * 1024 * 1024 - 1) &
-				 ~(AGP_GET_APERTURE(dev) - 1)) / PAGE_SIZE;
+		sc->pg_offset = rounddown2(apbase & (64 * 1024 * 1024 - 1),
+		    AGP_GET_APERTURE(dev)) / PAGE_SIZE;
 	}
 
 	/* (G)ATT Base Address */
@@ -276,11 +267,11 @@ static u_int32_t
 agp_nvidia_get_aperture(device_t dev)
 {
 	switch (pci_read_config(dev, AGP_NVIDIA_0_APSIZE, 1) & 0x0f) {
-	case 0: return (512 * 1024 * 1024); break;
-	case 8: return (256 * 1024 * 1024); break;
-	case 12: return (128 * 1024 * 1024); break;
-	case 14: return (64 * 1024 * 1024); break;
-	case 15: return (32 * 1024 * 1024); break;
+	case 0: return (512 * 1024 * 1024);
+	case 8: return (256 * 1024 * 1024);
+	case 12: return (128 * 1024 * 1024);
+	case 14: return (64 * 1024 * 1024);
+	case 15: return (32 * 1024 * 1024);
 	default:
 		device_printf(dev, "Invalid aperture setting 0x%x\n",
 		    pci_read_config(dev, AGP_NVIDIA_0_APSIZE, 1));
@@ -345,7 +336,7 @@ static void
 agp_nvidia_flush_tlb (device_t dev)
 {
 	struct agp_nvidia_softc *sc;
-	u_int32_t wbc_reg, temp;
+	u_int32_t wbc_reg;
 	volatile u_int32_t *ag_virtual;
 	int i, pages;
 
@@ -375,9 +366,9 @@ agp_nvidia_flush_tlb (device_t dev)
 	/* Flush TLB entries. */
 	pages = sc->gatt->ag_entries * sizeof(u_int32_t) / PAGE_SIZE;
 	for(i = 0; i < pages; i++)
-		temp = ag_virtual[i * PAGE_SIZE / sizeof(u_int32_t)];
+		(void)ag_virtual[i * PAGE_SIZE / sizeof(u_int32_t)];
 	for(i = 0; i < pages; i++)
-		temp = ag_virtual[i * PAGE_SIZE / sizeof(u_int32_t)];
+		(void)ag_virtual[i * PAGE_SIZE / sizeof(u_int32_t)];
 }
 
 #define	SYSCFG		0xC0010010
@@ -412,7 +403,7 @@ nvidia_init_iorr(u_int32_t addr, u_int32_t size)
 	}
 
 	base = (addr & ~0xfff) | 0x18;
-	mask = (0xfULL << 32) | ((~(size - 1)) & 0xfffff000) | 0x800;
+	mask = (0xfULL << 32) | rounddown2(0xfffff000, size) | 0x800;
 	wrmsr(IORR_BASE0 + 2 * iorr_addr, base);
 	wrmsr(IORR_MASK0 + 2 * iorr_addr, mask);
 
@@ -444,8 +435,7 @@ static device_method_t agp_nvidia_methods[] = {
 	DEVMETHOD(agp_free_memory,	agp_generic_free_memory),
 	DEVMETHOD(agp_bind_memory,	agp_generic_bind_memory),
 	DEVMETHOD(agp_unbind_memory,	agp_generic_unbind_memory),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t agp_nvidia_driver = {
@@ -454,8 +444,6 @@ static driver_t agp_nvidia_driver = {
 	sizeof(struct agp_nvidia_softc),
 };
 
-static devclass_t agp_devclass;
-
-DRIVER_MODULE(agp_nvidia, hostb, agp_nvidia_driver, agp_devclass, 0, 0);
+DRIVER_MODULE(agp_nvidia, hostb, agp_nvidia_driver, 0, 0);
 MODULE_DEPEND(agp_nvidia, agp, 1, 1, 1);
 MODULE_DEPEND(agp_nvidia, pci, 1, 1, 1);

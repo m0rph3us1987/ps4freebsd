@@ -1,4 +1,6 @@
- /*-
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
@@ -29,10 +31,7 @@
  * official policies,either expressed or implied, of the FreeBSD Project.
  */
 
-
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_mfi.h"
 
 #include <sys/param.h>
@@ -82,11 +81,9 @@ static void mfi_queue_map_sync(struct mfi_softc *sc);
 
 #define MFI_FUSION_ENABLE_INTERRUPT_MASK	(0x00000008)
 
-
 extern int	mfi_polled_cmd_timeout;
 static int	mfi_fw_reset_test = 0;
 #ifdef MFI_DEBUG
-TUNABLE_INT("hw.mfi.fw_reset_test", &mfi_fw_reset_test);
 SYSCTL_INT(_hw_mfi, OID_AUTO, fw_reset_test, CTLFLAG_RWTUN, &mfi_fw_reset_test,
            0, "Force a firmware reset condition");
 #endif
@@ -133,7 +130,6 @@ mfi_tbolt_check_clear_intr_ppc(struct mfi_softc *sc)
 	MFI_READ4(sc, MFI_OSTS);
 	return 0;
 }
-
 
 void
 mfi_tbolt_issue_cmd_ppc(struct mfi_softc *sc, bus_addr_t bus_add,
@@ -662,7 +658,6 @@ mfi_tbolt_complete_cmd(struct mfi_softc *sc)
 	struct mfi_cmd_tbolt *cmd_tbolt;
 	uint16_t smid;
 	uint8_t reply_descript_type;
-	struct mfi_mpi2_request_raid_scsi_io  *scsi_io_req;
 	uint32_t status, extStatus;
 	uint16_t num_completed;
 	union desc_value val;
@@ -702,7 +697,6 @@ mfi_tbolt_complete_cmd(struct mfi_softc *sc)
 			goto next;
 		}
 		cmd_mfi = &sc->mfi_commands[cmd_tbolt->sync_cmd_idx];
-		scsi_io_req = cmd_tbolt->io_request;
 
 		status = cmd_mfi->cm_frame->dcmd.header.cmd_status;
 		extStatus = cmd_mfi->cm_frame->dcmd.header.scsi_status;
@@ -802,7 +796,6 @@ mfi_tbolt_get_request_descriptor(struct mfi_softc *sc, uint16_t index)
 	memset(p, 0, sizeof(union mfi_mpi2_request_descriptor));
 	return (union mfi_mpi2_request_descriptor *)p;
 }
-
 
 /* Used to build IOCTL cmd */
 uint8_t
@@ -938,12 +931,11 @@ mfi_tbolt_build_io(struct mfi_softc *sc, struct mfi_command *mfi_cmd,
 	return 0;
 }
 
-
 static int
 mfi_tbolt_make_sgl(struct mfi_softc *sc, struct mfi_command *mfi_cmd,
 		   pMpi25IeeeSgeChain64_t sgl_ptr, struct mfi_cmd_tbolt *cmd)
 {
-	uint8_t i, sg_processed, sg_to_process;
+	uint8_t i, sg_processed;
 	uint8_t sge_count, sge_idx;
 	union mfi_sgl *os_sgl;
 	pMpi25IeeeSgeChain64_t sgl_end;
@@ -1001,7 +993,7 @@ mfi_tbolt_make_sgl(struct mfi_softc *sc, struct mfi_command *mfi_cmd,
 
 	if (sg_processed < sge_count) {
 		pMpi25IeeeSgeChain64_t sg_chain;
-		sg_to_process = sge_count - sg_processed;
+
 		cmd->io_request->ChainOffset =
 		    sc->chain_offset_value_for_main_message;
 		sg_chain = sgl_ptr;
@@ -1090,12 +1082,10 @@ int
 mfi_tbolt_send_frame(struct mfi_softc *sc, struct mfi_command *cm)
 {
 	struct mfi_frame_header *hdr;
-	uint8_t *cdb;
 	union mfi_mpi2_request_descriptor *req_desc = NULL;
 	int tm = mfi_polled_cmd_timeout * 1000;
 
 	hdr = &cm->cm_frame->header;
-	cdb = cm->cm_frame->pass.cdb;
 	if (sc->adpreset)
 		return 1;
 	if ((cm->cm_flags & MFI_CMD_POLLED) == 0) {
@@ -1108,16 +1098,12 @@ mfi_tbolt_send_frame(struct mfi_softc *sc, struct mfi_command *cm)
 
 	if (hdr->cmd == MFI_CMD_PD_SCSI_IO) {
 		/* check for inquiry commands coming from CLI */
-		if (cdb[0] != 0x28 || cdb[0] != 0x2A) {
-			if ((req_desc = mfi_tbolt_build_mpt_cmd(sc, cm)) ==
-			    NULL) {
-				device_printf(sc->mfi_dev, "Mapping from MFI "
-				    "to MPT Failed \n");
-				return 1;
-			}
+		if ((req_desc = mfi_tbolt_build_mpt_cmd(sc, cm)) ==
+		    NULL) {
+			device_printf(sc->mfi_dev, "Mapping from MFI "
+			    "to MPT Failed \n");
+			return 1;
 		}
-		else
-			device_printf(sc->mfi_dev, "DJA NA XXX SYSPDIO\n");
 	} else if (hdr->cmd == MFI_CMD_LD_SCSI_IO ||
 	    hdr->cmd == MFI_CMD_LD_READ || hdr->cmd == MFI_CMD_LD_WRITE) {
 		cm->cm_flags |= MFI_CMD_SCSI;
@@ -1149,7 +1135,7 @@ mfi_tbolt_send_frame(struct mfi_softc *sc, struct mfi_command *cm)
 	 * This is a polled command, so busy-wait for it to complete.
 	 *
 	 * The value of hdr->cmd_status is updated directly by the hardware
-	 * so there is no garantee that mfi_tbolt_complete_cmd is called
+	 * so there is no guarantee that mfi_tbolt_complete_cmd is called
 	 * prior to this value changing.
 	 */
 	while (hdr->cmd_status == MFI_STAT_INVALID_STATUS) {
@@ -1185,7 +1171,6 @@ mfi_issue_pending_cmds_again(struct mfi_softc *sc)
 
 	mtx_assert(&sc->mfi_io_lock, MA_OWNED);
 	TAILQ_FOREACH_REVERSE_SAFE(cm, &sc->mfi_busy, BUSYQ, cm_link, tmp) {
-
 		cm->retry_for_fw_reset++;
 
 		/*
@@ -1352,7 +1337,7 @@ mfi_process_fw_state_chg_isr(void *arg)
  * interrupt thread.
  *
  * The driver could get the RAID state via the MFI_DCMD_LD_MAP_GET_INFO
- * That requires a bunch of structure and it is simplier to just do
+ * That requires a bunch of structure and it is simpler to just do
  * the MFI_DCMD_LD_GET_LIST versus walking the RAID map.
  */
 

@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2012 SRI International
  * All rights reserved.
  *
@@ -26,13 +28,13 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <vis.h>
 
 #define	_UNVIS_END	1
+
+int __unvis_44bsd(char *, int, int *, int);
 
 int
 __unvis_44bsd(char *cp, int c, int *astate, int flag)

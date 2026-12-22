@@ -22,9 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd May 12, 2010
+.Dd April 19, 2023
 .Dt MFI 4
 .Os
 .Sh NAME
@@ -75,14 +73,21 @@ then the driver will allow mounted volumes to be removed.
 .Pp
 A tunable is provided to adjust the
 .Nm
-driver's behaviour when attaching to a card.  By default the driver will
-attach to all known cards with high probe priority.  If the tunable
+driver's behaviour when attaching to a card.
+By default the driver will attach to all known cards with high probe priority.
+If the tunable
 .Va hw.mfi.mrsas_enable
 is set to 1,
 then the driver will reduce its probe priority to allow
-.Cd mrsas
+.Xr mrsas 4
 to attach to the card instead of
 .Nm .
+.Pp
+.Nm
+does not provide ATA TRIM support.
+Refer to
+.Xr mrsas 4
+if TRIM support is required.
 .Sh HARDWARE
 The
 .Nm
@@ -96,15 +101,27 @@ LSI MegaRAID SAS 8408E
 .It
 LSI MegaRAID SAS 8480E
 .It
+LSI MegaRAID SAS 9240
+.It
 LSI MegaRAID SAS 9260
 .It
 Dell PERC5
 .It
 Dell PERC6
 .It
+Fujitsu RAID Controller SAS 6Gbit/s 1GB (D3116)
+.It
+IBM ServeRAID M1015 SAS/SATA
+.It
+IBM ServeRAID M1115 SAS/SATA
+.It
 IBM ServeRAID M5015 SAS/SATA
 .It
+IBM ServeRAID M5110 SAS/SATA
+.It
 IBM ServeRAID-MR10i
+.It
+Intel RAID Controller SRCSAS18E
 .It
 Intel RAID Controller SROMBSAS18E
 .El
@@ -133,6 +150,6 @@ driver first appeared in
 The
 .Nm
 driver and this manual page were written by
-.An Scott Long Aq scottl@FreeBSD.org .
+.An Scott Long Aq Mt scottl@FreeBSD.org .
 .Sh BUGS
 The driver does not support big-endian architectures at this time.

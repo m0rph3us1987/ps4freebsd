@@ -23,8 +23,6 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd August 1, 2015
 .Dt OPEN_MEMSTREAM 3
 .Os
@@ -110,7 +108,7 @@ These multibyte characters are then converted back to wide characters when
 written into the stream.
 As a result,
 the wide-oriented streams maintain an internal multibyte character conversion
-state that is cleared on any seek opertion that changes the current position.
+state that is cleared on any seek operation that changes the current position.
 This should have no effect as long as wide-oriented output operations are used
 on a wide-oriented stream.
 .Sh RETURN VALUES
@@ -119,7 +117,7 @@ Upon successful completion,
 and
 .Fn open_wmemstream
 return a
-.Tn FILE
+.Vt FILE
 pointer.
 Otherwise,
 .Dv NULL
@@ -144,8 +142,8 @@ Memory for the stream or buffer could not be allocated.
 .Xr fopen 3 ,
 .Xr free 3 ,
 .Xr fseek 3 ,
-.Xr sbuf 3 ,
-.Xr stdio 3
+.Xr stdio 3 ,
+.Xr sbuf 9
 .Sh STANDARDS
 The
 .Fn open_memstream

@@ -1,3 +1,6 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
 .\" Copyright (c) 2006 Daniel Gerzo <danger@FreeBSD.org>
 .\" All rights reserved.
 .\"
@@ -22,18 +25,15 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd May 20, 2010
+.Dd July 14, 2025
 .Dt NANOBSD 8
 .Os
 .Sh NAME
 .Nm nanobsd.sh
-.Nd utility used to create a FreeBSD system image suitable for embedded
-applications
+.Nd create an embedded FreeBSD system image
 .Sh SYNOPSIS
 .Nm
-.Op Fl bhknw
+.Op Fl BbfhIiKknqvWwX
 .Op Fl c Ar config-file
 .Sh DESCRIPTION
 The
@@ -49,12 +49,24 @@ installation and maintenance.
 .Pp
 The following options are available:
 .Bl -tag -width ".Fl c Ar config-file" -offset indent
+.It Fl B
+Skip the install stages (both for kernel and world).
 .It Fl b
 Skip the build stages (both for kernel and world).
 .It Fl c Ar config-file
 Specify the configuration file to use.
+.It Fl f
+Skip the code slice extraction.
 .It Fl h
 Display usage information.
+.It Fl I
+Build the disk image from an existing build/install.
+.It Fl i
+Skip the disk image build stage.
+.It Fl K
+Skip the
+.Cm installkernel
+stage of the build.
 .It Fl k
 Skip the
 .Cm buildkernel
@@ -65,10 +77,21 @@ This suppresses the normal cleanup work done before the
 .Cm buildworld
 stage and adds -DNO_CLEAN to the make command line
 used for each build stage (world and kernel).
+.It Fl q
+Make output more quiet.
+.It Fl v
+Make output more verbose.
+.It Fl W
+Skip the
+.Cm installworld
+stage of the build.
 .It Fl w
 Skip the
 .Cm buildworld
 stage of the build.
+.It Fl X
+Make
+.Cm native-xtools .
 .El
 .Pp
 The features of
@@ -104,7 +127,7 @@ Making use of just one shell script and one configuration file it is
 possible to build reduced and customized images satisfying any arbitrary
 set of requirements.
 .El
-.Ss Nm NanoBSD Ss Media Layout
+.Ss NanoBSD Media Layout
 The mass storage medium is divided into three parts by default (which
 are normally mounted read-only):
 .Pp
@@ -204,7 +227,8 @@ Path to the source tree used to build the image.
 .It Va NANO_KERNEL
 Name of the kernel configuration file used to build the kernel.
 .It Va NANO_ARCH
-Machine processor architecture to build. Defaults to output of
+Machine processor architecture to build.
+Defaults to output of
 .Cm uname -p .
 .It Va NANO_BOOT0CFG
 Controls the options passed to
@@ -277,6 +301,8 @@ Disables
 .Xr getty 8
 on the virtual
 .Xr syscons 4
+or
+.Xr vt 4
 terminals
 .Pq Pa /dev/ttyv*
 and enables the use of the first serial port as the system
@@ -321,8 +347,7 @@ customize_cmd cust_etc_size
 .Sh SEE ALSO
 .Xr make.conf 5 ,
 .Xr boot 8 ,
-.Xr boot0cfg 8 ,
-.Xr picobsd 8
+.Xr boot0cfg 8
 .Sh HISTORY
 The
 .Nm
@@ -332,6 +357,6 @@ utility first appeared in
 .An -nosplit
 .Nm NanoBSD
 was developed by
-.An Poul-Henning Kamp Aq phk@FreeBSD.org .
+.An Poul-Henning Kamp Aq Mt phk@FreeBSD.org .
 This manual page was written by
-.An Daniel Gerzo Aq danger@FreeBSD.org .
+.An Daniel Gerzo Aq Mt danger@FreeBSD.org .

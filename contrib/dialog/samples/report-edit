@@ -1,10 +1,11 @@
-# $Id: report-edit,v 1.3 2010/01/13 09:59:43 tom Exp $
+#!/bin/sh
+# $Id: report-edit,v 1.8 2020/11/26 00:18:32 tom Exp $
 # Report results from editing.
 # vile:shmode
 
-case $retval in
+case ${returncode:-0} in
   $DIALOG_OK)
-    diff -c $input $output
+    diff -c "${input:-input}" "${output:-output}"
     echo "OK"
     ;;
   $DIALOG_CANCEL)
@@ -15,8 +16,12 @@ case $retval in
     echo "Extra pressed";;
   $DIALOG_ITEM_HELP)
     echo "Item-help button pressed.";;
+  $DIALOG_TIMEOUT)
+    echo "Timeout expired.";;
   $DIALOG_ERROR)
     echo "ERROR!";;
   $DIALOG_ESC)
     echo "ESC pressed.";;
+  *)
+    echo "Return code was $returncode";;
 esac

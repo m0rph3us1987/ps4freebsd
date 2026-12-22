@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)tftp.1	8.2 (Berkeley) 4/18/94
-.\" $FreeBSD$
-.\"
-.Dd June 22, 2011
+.Dd March 2, 2020
 .Dt TFTP 1
 .Os
 .Sh NAME
@@ -74,7 +71,8 @@ Shorthand for "mode binary"
 Sets the TFTP blksize option in TFTP Read Request or Write Request packets
 to
 .Ar [size]
-as specified in RFC 2348.  Valid values are between 8 and 65464.
+as specified in RFC 2348.
+Valid values are between 8 and 65464.
 If no blocksize is specified, then by default a blocksize of 512 bytes
 will be used.
 .Pp
@@ -82,8 +80,8 @@ will be used.
 Sets the TFTP blksize2 option in TFTP Read Request or Write Request packets
 to
 .Ar [size] .
-Values are restricted to powers of 2 between 8 and 32768.  This is a
-non-standard TFTP option.
+Values are restricted to powers of 2 between 8 and 32768.
+This is a non-standard TFTP option.
 .Pp
 .It Cm connect Ar host Op Ar port
 Set the
@@ -109,12 +107,13 @@ or
 commands.
 .Pp
 .It Cm debug Ar level
-Enable or disable debugging levels during verbose output.  The value of
+Enable or disable debugging levels during verbose output.
+The value of
 .Ar level
 can be one of
-.Cm packet, simple, options,
+.Cm packet , simple , options ,
 or
-.Cm access.
+.Cm access .
 .Pp
 .It Cm get Oo Ar host : Oc Ns Ar file Op Ar localname
 .It Cm get Xo
@@ -151,12 +150,13 @@ may be one of
 or
 .Em binary .
 The default is
-.Em ascii .
+.Em binary .
 .Pp
 .It Cm packetdrop [arg]
 Randomly drop
 .Ar arg
-out of 100 packets during a transfer.  This is a debugging feature.
+out of 100 packets during a transfer.
+This is a debugging feature.
 .Pp
 .It Cm put Ar file Op Oo Ar host : Oc Ns Ar remotename
 .It Cm put Ar file1 file2 ... fileN Op Oo Ar host : Oc Ns Ar remote-directory
@@ -178,7 +178,8 @@ see the example under the
 command.
 .Pp
 .It Cm options Ar [arg]
-Enable or disable support for TFTP options.  The valid values of
+Enable or disable support for TFTP options.
+The valid values of
 .Ar arg
 are
 .Cm on
@@ -198,8 +199,8 @@ Set the per-packet retransmission timeout, in seconds.
 .Pp
 .It Cm rollover [arg]
 Specify the rollover option in TFTP Read Request or Write
-Request packets.  After 65535 packets have been transmitted, set the block
-counter to
+Request packets.
+After 65535 packets have been transmitted, set the block counter to
 .Ar arg .
 Valid values of
 .Ar arg
@@ -216,6 +217,14 @@ Toggle packet tracing.
 .Pp
 .It Cm verbose
 Toggle verbose mode.
+.Pp
+.It Cm windowsize Op Ar size
+Sets the TFTP windowsize option in TFTP Read Request or Write Request packets to
+.Op Ar size
+blocks as specified in RFC 7440.
+Valid values are between 1 and 65535.
+If no windowsize is specified,
+then the default windowsize of 1 block will be used.
 .El
 .Sh SEE ALSO
 .Xr tftpd 8
@@ -236,6 +245,9 @@ The following RFC's are supported:
 .Rs
 .%T RFC 3617: Uniform Resource Identifier (URI) Scheme and Applicability Statement for the Trivial File Transfer Protocol (TFTP)
 .Re
+.Rs
+.%T RFC 7440: TFTP Windowsize Option
+.Re
 .Pp
 The non-standard
 .Cm rollover
@@ -244,7 +256,7 @@ and
 TFTP options are mentioned here:
 .Rs
 .%T Extending TFTP
-.%U http://www.compuphase.com/tftp.htm
+.%U https://www.compuphase.com/tftp.htm
 .Re
 .Sh HISTORY
 The

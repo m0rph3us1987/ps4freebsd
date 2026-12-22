@@ -1,6 +1,9 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1991, 1993, 1994
  *	The Regents of the University of California.  All rights reserved.
+ * Copyright (c) 2026 Dag-Erling Smørgrav
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -10,7 +13,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,56 +30,83 @@
  * SUCH DAMAGE.
  */
 
-#if 0
-#ifndef lint
-static char const copyright[] =
-"@(#) Copyright (c) 1991, 1993, 1994\n\
-	The Regents of the University of California.  All rights reserved.\n";
-#endif /* not lint */
-
-#ifndef lint
-static char sccsid[] = "@(#)pwd.c	8.3 (Berkeley) 4/1/94";
-#endif /* not lint */
-#endif
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/stat.h>
-#include <sys/types.h>
 
+#include <assert.h>
 #include <err.h>
-#include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
-static char *getcwd_logical(void);
-void usage(void);
+static char *
+getcwd_logical(void)
+{
+	struct stat log, phy;
+	char *pwd, *s, *e;
+
+	/* $PWD is set and absolute */
+	if ((pwd = getenv("PWD")) == NULL || *pwd != '/')
+		return (NULL);
+
+	/* $PWD does not contain /./ or /../ */
+	e = pwd;
+	do {
+		assert(*e == '/');
+		s = e + 1; /* Beginning of next component (may point to NUL). */
+		/* Search for the component's end. */
+		e = strchrnul(s, '/');
+		if (s[0] == '.' && (s + 1 == e || (s[1] == '.' && s + 2 == e)))
+			return (NULL);
+	} while (*e != '\0');
+
+	/* $PWD refers to the current directory */
+	if (stat(pwd, &log) != 0 || stat(".", &phy) != 0 ||
+	    log.st_dev != phy.st_dev || log.st_ino != phy.st_ino)
+		return (NULL);
+
+	return (pwd);
+}
+
+static char *
+getcwd_physical(void)
+{
+	static char pwd[MAXPATHLEN];
+
+	return (getcwd(pwd, sizeof(pwd)));
+}
+
+static void
+usage(void)
+{
+	(void)fprintf(stderr, "usage: pwd [-L | -P]\n");
+	exit(1);
+}
 
 int
 main(int argc, char *argv[])
 {
-	int physical;
-	int ch;
-	char *p;
+	char *pwd;
+	int opt;
+	bool logical;
 
-	physical = 1;
-	while ((ch = getopt(argc, argv, "LP")) != -1)
-		switch (ch) {
+	logical = true;
+	while ((opt = getopt(argc, argv, "LP")) != -1) {
+		switch (opt) {
 		case 'L':
-			physical = 0;
+			logical = true;
 			break;
 		case 'P':
-			physical = 1;
+			logical = false;
 			break;
-		case '?':
 		default:
 			usage();
 		}
+	}
 	argc -= optind;
 	argv += optind;
-
 	if (argc != 0)
 		usage();
 
@@ -84,40 +114,12 @@ main(int argc, char *argv[])
 	 * If we're trying to find the logical current directory and that
 	 * fails, behave as if -P was specified.
 	 */
-	if ((!physical && (p = getcwd_logical()) != NULL) ||
-	    (p = getcwd(NULL, 0)) != NULL)
-		printf("%s\n", p);
+	if ((logical && (pwd = getcwd_logical()) != NULL) ||
+	    (pwd = getcwd_physical()) != NULL)
+		printf("%s\n", pwd);
 	else
 		err(1, ".");
-
+	if (fflush(stdout) != 0)
+		err(1, "stdout");
 	exit(0);
-}
-
-void
-usage(void)
-{
-
-	(void)fprintf(stderr, "usage: pwd [-L | -P]\n");
-  	exit(1);
-}
-
-static char *
-getcwd_logical(void)
-{
-	struct stat lg, phy;
-	char *pwd;
-
-	/*
-	 * Check that $PWD is an absolute logical pathname referring to
-	 * the current working directory.
-	 */
-	if ((pwd = getenv("PWD")) != NULL && *pwd == '/') {
-		if (stat(pwd, &lg) == -1 || stat(".", &phy) == -1)
-			return (NULL);
-		if (lg.st_dev == phy.st_dev && lg.st_ino == phy.st_ino)
-			return (pwd);
-	}
-
-	errno = ENOENT;
-	return (NULL);
 }

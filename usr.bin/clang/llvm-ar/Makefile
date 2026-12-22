@@ -1,15 +1,18 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+PACKAGE=	toolchain
+PROG_CXX=	llvm-ar
+MAN=		llvm-ar.1 llvm-ranlib.1
 
-PROG_CXX=llvm-ar
+SRCDIR=		llvm/tools/llvm-ar
+SRCS+=		llvm-ar-driver.cpp
+SRCS+=		llvm-ar.cpp
 
-SRCDIR=	tools/llvm-ar
-SRCS=	llvm-ar.cpp
+LINKS+=		${BINDIR}/llvm-ar ${BINDIR}/llvm-ranlib
 
-LIBDEPS=llvmobject \
-	llvmbitreader \
-	llvmcore \
-	llvmsupport
+.if ${MK_LLVM_BINUTILS} != "no"
+LINKS+=		${BINDIR}/llvm-ar ${BINDIR}/ar ${BINDIR}/llvm-ar ${BINDIR}/ranlib
+MLINKS+=	llvm-ar.1 ar.1 llvm-ar.1 ranlib.1
+.endif
 
-.include "../clang.prog.mk"
+.include "../llvm.prog.mk"

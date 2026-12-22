@@ -1,6 +1,4 @@
-# $FreeBSD$
-
-.PATH: ${.CURDIR}/../../fs/cd9660
+.PATH: ${SRCTOP}/sys/fs/cd9660
 
 KMOD=	cd9660
 SRCS=	vnode_if.h \

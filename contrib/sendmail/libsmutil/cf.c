@@ -39,7 +39,7 @@ getcfname(opmode, submitmode, cftype, conffile)
 {
 #if NETINFO
 	char *cflocation;
-#endif /* NETINFO */
+#endif
 
 	if (conffile != NULL)
 		return conffile;
@@ -61,8 +61,11 @@ getcfname(opmode, submitmode, cftype, conffile)
 			(void) sm_strlcpy(cf, cflocation, sizeof cf);
 		else
 #endif /* NETINFO */
+		/* "else" in #if code above */
+		{
 			(void) sm_strlcpyn(cf, sizeof cf, 2, _DIR_SENDMAILCF,
 					   "submit.cf");
+		}
 		if (cftype == SM_GET_SUBMIT_CF || stat(cf, &sbuf) == 0)
 			return cf;
 	}
@@ -71,6 +74,6 @@ getcfname(opmode, submitmode, cftype, conffile)
 				"sendmail.cf", '\0');
 	if (cflocation != NULL)
 		return cflocation;
-#endif /* NETINFO */
+#endif
 	return _PATH_SENDMAILCF;
 }

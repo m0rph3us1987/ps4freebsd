@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Kazutaka YOKOTA <yokota@zodiac.mech.utsunomiya-u.ac.jp>
  * All rights reserved.
  *
@@ -25,8 +27,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_vga.h"
 #include "opt_fb.h"
 #include "opt_syscons.h"	/* should be removed in the future, XXX */
@@ -58,6 +58,13 @@ __FBSDID("$FreeBSD$");
 
 #include <isa/isareg.h>
 #include <isa/isavar.h>
+
+#define VGA_ID		0x0009d041	/* PNP0900 */
+
+static struct isa_pnp_id vga_ids[] = {
+	{ VGA_ID,	NULL },		/* PNP0900 */
+	{ 0,		NULL },
+};
 
 static void
 vga_suspend(device_t dev)
@@ -122,34 +129,6 @@ vga_resume(device_t dev)
 	}
 }
 
-#define VGA_SOFTC(unit)		\
-	((vga_softc_t *)devclass_get_softc(isavga_devclass, unit))
-
-static devclass_t	isavga_devclass;
-
-#ifdef FB_INSTALL_CDEV
-
-static d_open_t		isavga_open;
-static d_close_t	isavga_close;
-static d_read_t		isavga_read;
-static d_write_t	isavga_write;
-static d_ioctl_t	isavga_ioctl;
-static d_mmap_t		isavga_mmap;
-
-static struct cdevsw isavga_cdevsw = {
-	.d_version =	D_VERSION,
-	.d_flags =	D_NEEDGIANT,
-	.d_open =	isavga_open,
-	.d_close =	isavga_close,
-	.d_read =	isavga_read,
-	.d_write =	isavga_write,
-	.d_ioctl =	isavga_ioctl,
-	.d_mmap =	isavga_mmap,
-	.d_name =	VGA_DRIVER_NAME,
-};
-
-#endif /* FB_INSTALL_CDEV */
-
 static void
 isavga_identify(driver_t *driver, device_t parent)
 {
@@ -173,6 +152,8 @@ isavga_probe(device_t dev)
 				 adp.va_io_base, adp.va_io_size);
 		bus_set_resource(dev, SYS_RES_MEMORY, 0,
 				 adp.va_mem_base, adp.va_mem_size);
+		isa_set_vendorid(dev, VGA_ID);
+		isa_set_logicalid(dev, VGA_ID);
 #if 0
 		isa_set_port(dev, adp.va_io_base);
 		isa_set_portsize(dev, adp.va_io_size);
@@ -195,29 +176,22 @@ isavga_attach(device_t dev)
 	sc = device_get_softc(dev);
 
 	rid = 0;
-	bus_alloc_resource(dev, SYS_RES_IOPORT, &rid,
-				  0, ~0, 0, RF_ACTIVE | RF_SHAREABLE);
+	bus_alloc_resource_any(dev, SYS_RES_IOPORT, &rid,
+				  RF_ACTIVE | RF_SHAREABLE);
 	rid = 0;
-	bus_alloc_resource(dev, SYS_RES_MEMORY, &rid,
-				 0, ~0, 0, RF_ACTIVE | RF_SHAREABLE);
+	bus_alloc_resource_any(dev, SYS_RES_MEMORY, &rid,
+				 RF_ACTIVE | RF_SHAREABLE);
 
 	error = vga_attach_unit(unit, sc, device_get_flags(dev));
 	if (error)
 		return (error);
 
-#ifdef FB_INSTALL_CDEV
-	/* attach a virtual frame buffer device */
-	error = fb_attach(VGA_MKMINOR(unit), sc->adp, &isavga_cdevsw);
-	if (error)
-		return (error);
-#endif /* FB_INSTALL_CDEV */
-
 	if (0 && bootverbose)
 		vidd_diag(sc->adp, bootverbose);
 
 #if 0 /* experimental */
-	device_add_child(dev, "fb", -1);
-	bus_generic_attach(dev);
+	device_add_child(dev, "fb", DEVICE_UNIT_ANY);
+	bus_attach_children(dev);
 #endif
 
 	return (0);
@@ -245,48 +219,6 @@ isavga_resume(device_t dev)
 	return (bus_generic_resume(dev));
 }
 
-#ifdef FB_INSTALL_CDEV
-
-static int
-isavga_open(struct cdev *dev, int flag, int mode, struct thread *td)
-{
-	return (vga_open(dev, VGA_SOFTC(VGA_UNIT(dev)), flag, mode, td));
-}
-
-static int
-isavga_close(struct cdev *dev, int flag, int mode, struct thread *td)
-{
-	return (vga_close(dev, VGA_SOFTC(VGA_UNIT(dev)), flag, mode, td));
-}
-
-static int
-isavga_read(struct cdev *dev, struct uio *uio, int flag)
-{
-	return (vga_read(dev, VGA_SOFTC(VGA_UNIT(dev)), uio, flag));
-}
-
-static int
-isavga_write(struct cdev *dev, struct uio *uio, int flag)
-{
-	return (vga_write(dev, VGA_SOFTC(VGA_UNIT(dev)), uio, flag));
-}
-
-static int
-isavga_ioctl(struct cdev *dev, u_long cmd, caddr_t arg, int flag, struct thread *td)
-{
-	return (vga_ioctl(dev, VGA_SOFTC(VGA_UNIT(dev)), cmd, arg, flag, td));
-}
-
-static int
-isavga_mmap(struct cdev *dev, vm_ooffset_t offset, vm_paddr_t *paddr,
-    int prot, vm_memattr_t *memattr)
-{
-	return (vga_mmap(dev, VGA_SOFTC(VGA_UNIT(dev)), offset, paddr, prot,
-	    memattr));
-}
-
-#endif /* FB_INSTALL_CDEV */
-
 static device_method_t isavga_methods[] = {
 	DEVMETHOD(device_identify,	isavga_identify),
 	DEVMETHOD(device_probe,		isavga_probe),
@@ -303,9 +235,7 @@ static driver_t isavga_driver = {
 	sizeof(vga_softc_t),
 };
 
-DRIVER_MODULE(vga, isa, isavga_driver, isavga_devclass, 0, 0);
-
-static devclass_t	vgapm_devclass;
+DRIVER_MODULE(vga, isa, isavga_driver, 0, 0);
 
 static void
 vgapm_identify(driver_t *driver, device_t parent)
@@ -329,8 +259,8 @@ static int
 vgapm_attach(device_t dev)
 {
 
-	bus_generic_probe(dev);
-	bus_generic_attach(dev);
+	bus_identify_children(dev);
+	bus_attach_children(dev);
 
 	return (0);
 }
@@ -344,7 +274,7 @@ vgapm_suspend(device_t dev)
 	error = bus_generic_suspend(dev);
 	if (error != 0)
 		return (error);
-	vga_dev = devclass_get_device(isavga_devclass, 0);
+	vga_dev = devclass_get_device(devclass_find(VGA_DRIVER_NAME), 0);
 	if (vga_dev == NULL)
 		return (0);
 	vga_suspend(vga_dev);
@@ -357,7 +287,7 @@ vgapm_resume(device_t dev)
 {
 	device_t vga_dev;
 
-	vga_dev = devclass_get_device(isavga_devclass, 0);
+	vga_dev = devclass_get_device(devclass_find(VGA_DRIVER_NAME), 0);
 	if (vga_dev != NULL)
 		vga_resume(vga_dev);
 
@@ -379,4 +309,5 @@ static driver_t vgapm_driver = {
 	0
 };
 
-DRIVER_MODULE(vgapm, vgapci, vgapm_driver, vgapm_devclass, 0, 0);
+DRIVER_MODULE(vgapm, vgapci, vgapm_driver, 0, 0);
+ISA_PNP_INFO(vga_ids);

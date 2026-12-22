@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"	@(#)login.1	8.2 (Berkeley) 5/5/94
-.\" $FreeBSD$
-.\"
-.Dd September 13, 2006
+.Dd December 14, 2025
 .Dt LOGIN 1
 .Os
 .Sh NAME
@@ -63,7 +60,7 @@ logged in user is logging in as themselves.
 .It Fl h
 Specify the host from which the connection was received.
 It is used by various daemons such as
-.Xr telnetd 8 .
+.Nm telnetd .
 This option may only be used by the super-user.
 .It Fl p
 By default,
@@ -90,7 +87,7 @@ file.
 .Pp
 Immediately after logging a user in,
 .Nm
-displays the system copyright notice, the date and time the user last
+displays the date and time the user last
 logged in, the message of the day as well as other information.
 If the file
 .Pa .hushlogin
@@ -131,7 +128,7 @@ result in an error exit from
 changes device protections
 .It Pa /etc/login.conf
 login class capabilities database
-.It Pa /etc/motd
+.It Pa /var/run/motd
 message-of-the-day
 .It Pa /var/mail/user
 system mailboxes

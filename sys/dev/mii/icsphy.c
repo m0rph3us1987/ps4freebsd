@@ -1,6 +1,8 @@
 /*	$NetBSD: icsphy.c,v 1.41 2006/11/16 21:24:07 christos Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1998, 1999, 2000 The NetBSD Foundation, Inc.
  * All rights reserved.
  *
@@ -55,8 +57,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * driver for Integrated Circuit Systems' ICS1889-1893 ethernet 10/100 PHY
  * datasheet from www.icst.com
@@ -92,15 +92,13 @@ static device_method_t icsphy_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t icsphy_devclass;
-
 static driver_t icsphy_driver = {
 	"icsphy",
 	icsphy_methods,
 	sizeof(struct mii_softc)
 };
 
-DRIVER_MODULE(icsphy, miibus, icsphy_driver, icsphy_devclass, 0, 0);
+DRIVER_MODULE(icsphy, miibus, icsphy_driver, 0, 0);
 
 static int	icsphy_service(struct mii_softc *, struct mii_data *, int);
 static void	icsphy_status(struct mii_softc *);
@@ -111,6 +109,7 @@ static const struct mii_phydesc icsphys[] = {
 	MII_PHY_DESC(ICS, 1890),
 	MII_PHY_DESC(ICS, 1892),
 	MII_PHY_DESC(ICS, 1893),
+	MII_PHY_DESC(ICS, 1893C),
 	MII_PHY_END
 };
 
@@ -145,12 +144,6 @@ icsphy_service(struct mii_softc *sc, struct mii_data *mii, int cmd)
 		break;
 
 	case MII_MEDIACHG:
-		/*
-		 * If the interface is not up, don't do anything.
-		 */
-		if ((mii->mii_ifp->if_flags & IFF_UP) == 0)
-			break;
-
 		mii_phy_setmedia(sc);
 		break;
 

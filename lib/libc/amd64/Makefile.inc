@@ -1,9 +1,8 @@
-# $FreeBSD$
 #
 # Machine dependent definitions for the amd64 architecture.
 #
 
 # Long double is 80 bits
 GDTOASRCS+=strtorx.c
-MDSRCS+=machdep_ldisx.c
-SYM_MAPS+=${.CURDIR}/amd64/Symbol.map
+SRCS+=machdep_ldisx.c
+SYM_MAPS+=${LIBC_SRCTOP}/amd64/Symbol.map

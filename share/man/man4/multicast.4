@@ -23,9 +23,7 @@
 .\" FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 .\" DEALINGS IN THE SOFTWARE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd May 27, 2009
+.Dd February 13, 2026
 .Dt MULTICAST 4
 .Os
 .\"
@@ -126,15 +124,15 @@ Therefore, for portability reason the multicast
 routing socket should be reused for IGMP and MLD messages as well.
 .Pp
 After the multicast routing socket is open, it can be used to enable
-or disable multicast forwarding in the kernel:
+multicast forwarding in the kernel:
 .Bd -literal
 /* IPv4 */
-int v = 1;        /* 1 to enable, or 0 to disable */
+int v = 1;
 setsockopt(mrouter_s4, IPPROTO_IP, MRT_INIT, (void *)&v, sizeof(v));
 .Ed
 .Bd -literal
 /* IPv6 */
-int v = 1;        /* 1 to enable, or 0 to disable */
+int v = 1;
 setsockopt(mrouter_s6, IPPROTO_IPV6, MRT6_INIT, (void *)&v, sizeof(v));
 \&...
 /* If necessary, filter all ICMPv6 messages */
@@ -143,6 +141,24 @@ ICMP6_FILTER_SETBLOCKALL(&filter);
 setsockopt(mrouter_s6, IPPROTO_ICMPV6, ICMP6_FILTER, (void *)&filter,
            sizeof(filter));
 .Ed
+.Pp
+When applied to the multicast routing socket, the
+.Dv MRT_DONE
+and
+.Dv MRT6_DONE
+socket options disable multicast forwarding in the kernel:
+.Bd -literal
+/* IPv4 */
+int v = 1;
+setsockopt(mrouter_s4, IPPROTO_IP, MRT_DONE, (void *)&v, sizeof(v));
+.Ed
+.Bd -literal
+/* IPv6 */
+int v = 1;
+setsockopt(mrouter_s6, IPPROTO_IPV6, MRT6_DONE, (void *)&v, sizeof(v));
+.Ed
+.Pp
+Closing the socket has the same effect.
 .Pp
 After multicast forwarding is enabled, the multicast routing socket
 can be used to enable PIM processing in the kernel if we are running PIM-SM or
@@ -945,16 +961,16 @@ signal, but the next upcall will be triggered no earlier than
 after the previous upcall.
 .\"
 .Sh SEE ALSO
-.Xr altq 4 ,
-.Xr dummynet 4 ,
 .Xr getsockopt 2 ,
-.Xr gif 4 ,
-.Xr gre 4 ,
 .Xr recvfrom 2 ,
 .Xr recvmsg 2 ,
 .Xr setsockopt 2 ,
 .Xr socket 2 ,
 .Xr sourcefilter 3 ,
+.Xr altq 4 ,
+.Xr dummynet 4 ,
+.Xr gif 4 ,
+.Xr gre 4 ,
 .Xr icmp6 4 ,
 .Xr igmp 4 ,
 .Xr inet 4 ,
@@ -994,7 +1010,7 @@ and later modified by the following individuals:
 .An Bill Fenner
 (PARC).
 The IPv6 multicast support was implemented by the KAME project
-.Pq Pa http://www.kame.net ,
+.Pq Pa https://www.kame.net ,
 and was based on the IPv4 multicast code.
 The advanced multicast API and the multicast bandwidth
 monitoring were implemented by

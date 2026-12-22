@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1998 Kazutaka YOKOTA <yokota@zodiac.mech.utsunomiya-u.ac.jp>
  * All rights reserved.
  *
@@ -28,9 +30,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_compat.h"
 #include "opt_syscons.h"
 
 #include <sys/param.h>
@@ -139,7 +138,9 @@ sc_set_text_mode(scr_stat *scp, struct tty *tp, int mode, int xsize, int ysize,
     video_info_t info;
     struct winsize wsz;
     u_char *font;
+#ifndef SC_NO_HISTORY
     int prev_ysize;
+#endif
     int error;
     int s;
 
@@ -199,8 +200,8 @@ sc_set_text_mode(scr_stat *scp, struct tty *tp, int mode, int xsize, int ysize,
 #ifndef SC_NO_HISTORY
     if (scp->history != NULL)
 	sc_hist_save(scp);
-#endif
     prev_ysize = scp->ysize;
+#endif
     /*
      * This is a kludge to fend off scrn_update() while we
      * muck around with scp. XXX
@@ -312,7 +313,9 @@ sc_set_pixel_mode(scr_stat *scp, struct tty *tp, int xsize, int ysize,
     video_info_t info;
     struct winsize wsz;
     u_char *font;
+#ifndef SC_NO_HISTORY
     int prev_ysize;
+#endif
     int error;
     int s;
 
@@ -383,8 +386,8 @@ sc_set_pixel_mode(scr_stat *scp, struct tty *tp, int xsize, int ysize,
 #ifndef SC_NO_HISTORY
     if (scp->history != NULL)
 	sc_hist_save(scp);
-#endif
     prev_ysize = scp->ysize;
+#endif
     scp->status |= (UNKNOWN_MODE | PIXEL_MODE | MOUSE_HIDDEN);
     scp->status &= ~(GRAPHICS_MODE | MOUSE_VISIBLE);
     scp->xsize = xsize;
@@ -490,7 +493,6 @@ sc_vid_ioctl(struct tty *tp, u_long cmd, caddr_t data, struct thread *td)
 	return ENODEV;
 
     switch (cmd) {
-
     case CONS_CURRENTADP:	/* get current adapter index */
     case FBIO_ADAPTER:
 	return fb_ioctl(adp, FBIO_ADAPTER, data);
@@ -614,14 +616,6 @@ sc_vid_ioctl(struct tty *tp, u_long cmd, caddr_t data, struct thread *td)
     case FBIOPUTCMAP:
     case FBIOGETCMAP:
     case FBIOGTYPE:
-    case FBIOGATTR:
-    case FBIOSVIDEO:
-    case FBIOGVIDEO:
-    case FBIOSCURSOR:
-    case FBIOGCURSOR:
-    case FBIOSCURPOS:
-    case FBIOGCURPOS:
-    case FBIOGCURMAX:
 	if (scp != scp->sc->cur_scp)
 	    return ENODEV;	/* XXX */
 	return fb_ioctl(adp, cmd, data);
@@ -655,15 +649,9 @@ sc_vid_ioctl(struct tty *tp, u_long cmd, caddr_t data, struct thread *td)
     case SW_ENH_B80x25: case SW_ENH_C80x25:
     case SW_ENH_B80x43: case SW_ENH_C80x43:
     case SW_EGAMONO80x25:
-
-#ifdef PC98
-    /* PC98 TEXT MODES */
-    case SW_PC98_80x25:
-    case SW_PC98_80x30:
-#endif
 	if (!(adp->va_flags & V_ADP_MODECHANGE))
  	    return ENODEV;
-	return sc_set_text_mode(scp, tp, cmd & 0xff, 0, 0, 0, 0);
+	return sc_set_text_mode(scp, tp, IOCNUM(cmd), 0, 0, 0, 0);
 
     /* GRAPHICS MODES */
     case SW_BG320:     case SW_BG640:
@@ -671,14 +659,9 @@ sc_vid_ioctl(struct tty *tp, u_long cmd, caddr_t data, struct thread *td)
     case SW_CG640x350: case SW_ENH_CG640:
     case SW_BG640x480: case SW_CG640x480: case SW_VGA_CG320:
     case SW_VGA_MODEX:
-#ifdef PC98
-    /* PC98 GRAPHICS MODES */
-    case SW_PC98_EGC640x400:	case SW_PC98_PEGC640x400:
-    case SW_PC98_PEGC640x480:
-#endif
 	if (!(adp->va_flags & V_ADP_MODECHANGE))
 	    return ENODEV;
-	return sc_set_graphics_mode(scp, tp, cmd & 0xff);
+	return sc_set_graphics_mode(scp, tp, IOCNUM(cmd));
 #endif /* SC_NO_MODE_CHANGE */
 
 #if defined(COMPAT_FREEBSD6) || defined(COMPAT_FREEBSD5) || \
@@ -725,10 +708,8 @@ sc_vid_ioctl(struct tty *tp, u_long cmd, caddr_t data, struct thread *td)
 	    vidd_load_palette(adp, scp->sc->palette);
 #endif
 
-#ifndef PC98
 	    /* move hardware cursor out of the way */
 	    vidd_set_hw_cursor(adp, -1, -1);
-#endif
 
 	    /* FALLTHROUGH */
 
@@ -744,7 +725,6 @@ sc_vid_ioctl(struct tty *tp, u_long cmd, caddr_t data, struct thread *td)
 		splx(s);
 		return error;
 	    }
-#ifndef PC98
 	    scp->status |= UNKNOWN_MODE | MOUSE_HIDDEN;
 	    splx(s);
 	    /* no restore fonts & palette */
@@ -752,14 +732,6 @@ sc_vid_ioctl(struct tty *tp, u_long cmd, caddr_t data, struct thread *td)
 		set_mode(scp);
 	    sc_clear_screen(scp);
 	    scp->status &= ~UNKNOWN_MODE;
-#else /* PC98 */
-	    scp->status &= ~UNKNOWN_MODE;
-	    /* no restore fonts & palette */
-	    if (scp == scp->sc->cur_scp)
-		set_mode(scp);
-	    sc_clear_screen(scp);
-	    splx(s);
-#endif /* PC98 */
 	    return 0;
 
 #ifdef SC_PIXEL_MODE
@@ -798,10 +770,6 @@ sc_vid_ioctl(struct tty *tp, u_long cmd, caddr_t data, struct thread *td)
 	    }
 	    scp->status |= UNKNOWN_MODE | MOUSE_HIDDEN;
 	    splx(s);
-#ifdef PC98
-	    if (scp == scp->sc->cur_scp)
-		set_mode(scp);
-#endif
 	    return 0;
 
 	default:

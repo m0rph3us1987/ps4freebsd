@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 1984-2015  Mark Nudelman
+ * Copyright (C) 1984-2026  Mark Nudelman
  *
  * You may distribute under the terms of either the GNU General Public
  * License or the Less License, as specified in the README file.
@@ -19,6 +19,10 @@
 
 #if MSDOS_COMPILER
 #include <dos.h>
+#if MSDOS_COMPILER==WIN32C && defined(__MINGW32__)
+#include <direct.h>
+#define setdisk(n) _chdrive((n)+1)
+#else
 #ifdef _MSC_VER
 #include <direct.h>
 #define setdisk(n) _chdrive((n)+1)
@@ -26,8 +30,9 @@
 #include <dir.h>
 #endif
 #endif
+#endif
 
-extern int screen_trashed;
+extern int sigs;
 extern IFILE curr_ifile;
 
 
@@ -37,15 +42,12 @@ extern IFILE curr_ifile;
  * Pass the specified command to a shell to be executed.
  * Like plain "system()", but handles resetting terminal modes, etc.
  */
-	public void
-lsystem(cmd, donemsg)
-	char *cmd;
-	char *donemsg;
+public void lsystem(constant char *cmd, constant char *donemsg)
 {
-	register int inp;
+	int inp;
 #if HAVE_SHELL
-	register char *shell;
-	register char *p;
+	constant char *shell;
+	char *p;
 #endif
 	IFILE save_ifile;
 #if MSDOS_COMPILER && MSDOS_COMPILER!=WIN32C
@@ -91,17 +93,21 @@ lsystem(cmd, donemsg)
 	/*
 	 * De-initialize the terminal and take out of raw mode.
 	 */
-	deinit();
-	flush();	/* Make sure the deinit chars get out */
-	raw_mode(0);
+	term_deinit();
+	flush();         /* Make sure the deinit chars get out */
+	raw_mode(FALSE);
 #if MSDOS_COMPILER==WIN32C
 	close_getchr();
 #endif
 
+#if !MSDOS_COMPILER
 	/*
 	 * Restore signals to their defaults.
+	 * But not on Windows, since signals are received by background processes
+	 * and a ctrl-C while running the child would kill this instance of less.
 	 */
-	init_signals(0);
+	init_signals(FALSE);
+#endif
 
 #if HAVE_DUP
 	/*
@@ -111,11 +117,8 @@ lsystem(cmd, donemsg)
 	 */
 	inp = dup(0);
 	close(0);
-#if OS2
-	/* The __open() system call translates "/dev/tty" to "con". */
-	if (__open("/dev/tty", OPEN_READ) < 0)
-#else
-	if (open("/dev/tty", OPEN_READ) < 0)
+#if !MSDOS_COMPILER
+	if (open_tty() < 0)
 #endif
 		dup(inp);
 #endif
@@ -134,13 +137,19 @@ lsystem(cmd, donemsg)
 			p = save(shell);
 		else
 		{
-			char *esccmd = shell_quote(cmd);
-			if (esccmd != NULL)
+			constant char *copt = shell_coption();
+			if (copt == NULL)
+				p = save(cmd);
+			else
 			{
-				int len = (int) (strlen(shell) + strlen(esccmd) + 5);
-				p = (char *) ecalloc(len, sizeof(char));
-				SNPRINTF3(p, len, "%s %s %s", shell, shell_coption(), esccmd);
-				free(esccmd);
+				char *esccmd = shell_quote(cmd);
+				if (esccmd != NULL)
+				{
+					size_t len = strlen(shell) + strlen(esccmd) + strlen(copt) + 3;
+					p = (char *) ecalloc(len, sizeof(char));
+					SNPRINTF3(p, len, "%s %s %s", shell, copt, esccmd);
+					free(esccmd);
+				}
 			}
 		}
 	}
@@ -164,7 +173,7 @@ lsystem(cmd, donemsg)
 	 * also makes trouble with some DPMI servers).
 	 */
 	__djgpp_exception_toggle();
-  	system(cmd);
+	system(cmd);
 	__djgpp_exception_toggle();
 #else
 	system(cmd);
@@ -183,18 +192,21 @@ lsystem(cmd, donemsg)
 #if MSDOS_COMPILER==WIN32C
 	open_getchr();
 #endif
-	init_signals(1);
-	raw_mode(1);
+#if !MSDOS_COMPILER
+	init_signals(TRUE);
+#endif
+	raw_mode(TRUE);
 	if (donemsg != NULL)
 	{
 		putstr(donemsg);
-		putstr("  (press RETURN)");
+		putstr("  ");
+		putstr(LM(press_RETURN));
 		get_return();
 		putchr('\n');
 		flush();
 	}
-	init();
-	screen_trashed = 1;
+	term_init();
+	screen_trashed();
 
 #if MSDOS_COMPILER && MSDOS_COMPILER!=WIN32C
 	/*
@@ -222,76 +234,26 @@ lsystem(cmd, donemsg)
 	 */
 	reedit_ifile(save_ifile);
 
-#if defined(SIGWINCH) || defined(SIGWIND)
 	/*
 	 * Since we were ignoring window change signals while we executed
 	 * the system command, we must assume the window changed.
 	 * Warning: this leaves a signal pending (in "sigs"),
 	 * so psignals() should be called soon after lsystem().
 	 */
-	winch(0);
-#endif
+	sigs |= S_WINCH;
 }
 
 #endif
 
 #if PIPEC
-
-/*
- * Pipe a section of the input file into the given shell command.
- * The section to be piped is the section "between" the current
- * position and the position marked by the given letter.
- *
- * If the mark is after the current screen, the section between
- * the top line displayed and the mark is piped.
- * If the mark is before the current screen, the section between
- * the mark and the bottom line displayed is piped.
- * If the mark is on the current screen, or if the mark is ".",
- * the whole current screen is piped.
- */
-	public int
-pipe_mark(c, cmd)
-	int c;
-	char *cmd;
-{
-	POSITION mpos, tpos, bpos;
-
-	/*
-	 * mpos = the marked position.
-	 * tpos = top of screen.
-	 * bpos = bottom of screen.
-	 */
-	mpos = markpos(c);
-	if (mpos == NULL_POSITION)
-		return (-1);
-	tpos = position(TOP);
-	if (tpos == NULL_POSITION)
-		tpos = ch_zero();
-	bpos = position(BOTTOM);
-
- 	if (c == '.') 
- 		return (pipe_data(cmd, tpos, bpos));
- 	else if (mpos <= tpos)
- 		return (pipe_data(cmd, mpos, bpos));
- 	else if (bpos == NULL_POSITION)
- 		return (pipe_data(cmd, tpos, bpos));
- 	else
- 		return (pipe_data(cmd, tpos, mpos));
-}
-
 /*
  * Create a pipe to the given shell command.
  * Feed it the file contents between the positions spos and epos.
  */
-	public int
-pipe_data(cmd, spos, epos)
-	char *cmd;
-	POSITION spos;
-	POSITION epos;
+static int pipe_data(constant char *cmd, POSITION spos, POSITION epos)
 {
-	register FILE *f;
-	register int c;
-	extern FILE *popen();
+	FILE *f;
+	int c;
 
 	/*
 	 * This is structured much like lsystem().
@@ -301,13 +263,13 @@ pipe_data(cmd, spos, epos)
 	 */
 	if (ch_seek(spos) != 0)
 	{
-		error("Cannot seek to start position", NULL_PARG);
+		error(LM(Cannot_seek_to_start_position), NULL_PARG);
 		return (-1);
 	}
 
 	if ((f = popen(cmd, "w")) == NULL)
 	{
-		error("Cannot create pipe", NULL_PARG);
+		error(LM(Cannot_create_pipe), NULL_PARG);
 		return (-1);
 	}
 	clear_bot();
@@ -315,10 +277,12 @@ pipe_data(cmd, spos, epos)
 	putstr(cmd);
 	putstr("\n");
 
-	deinit();
+	term_deinit();
 	flush();
-	raw_mode(0);
-	init_signals(0);
+	raw_mode(FALSE);
+#if !MSDOS_COMPILER
+	init_signals(FALSE);
+#endif
 #if MSDOS_COMPILER==WIN32C
 	close_getchr();
 #endif
@@ -342,14 +306,14 @@ pipe_data(cmd, spos, epos)
 	/*
 	 * Finish up the last line.
 	 */
- 	while (c != '\n' && c != EOI ) 
- 	{
- 		c = ch_forw_get();
- 		if (c == EOI)
- 			break;
- 		if (putc(c, f) == EOF)
- 			break;
- 	}
+	while (c != '\n' && c != EOI ) 
+	{
+		c = ch_forw_get();
+		if (c == EOI)
+			break;
+		if (putc(c, f) == EOF)
+			break;
+	}
 
 	pclose(f);
 
@@ -359,15 +323,47 @@ pipe_data(cmd, spos, epos)
 #if MSDOS_COMPILER==WIN32C
 	open_getchr();
 #endif
-	init_signals(1);
-	raw_mode(1);
-	init();
-	screen_trashed = 1;
+#if !MSDOS_COMPILER
+	init_signals(TRUE);
+#endif
+	raw_mode(TRUE);
+	term_init();
+	screen_trashed();
 #if defined(SIGWINCH) || defined(SIGWIND)
 	/* {{ Probably don't need this here. }} */
-	winch(0);
+	lwinch(0);
 #endif
 	return (0);
+}
+
+/*
+ * Pipe a section of the input file into the given shell command.
+ * If mpos2 is not NULL_POSITION, the section between
+ * mpos1 and mpos2 is piped.
+ * Otherwise, if mpos1 is before the current screen,
+ * the section between mpos1 and the bottom line displayed is piped.
+ * Otherwise, the section between the top line displayed and
+ * mpos1 is piped.
+ */
+public int pipe_pos(constant char *cmd, POSITION mpos1, POSITION mpos2)
+{
+	POSITION tpos, bpos;
+
+	tpos = position(TOP);
+	if (tpos == NULL_POSITION)
+		tpos = ch_zero();
+	bpos = position(BOTTOM);
+
+	if (mpos2 != NULL_POSITION)
+	{
+		if (mpos1 < mpos2)
+			return pipe_data(cmd, mpos1, mpos2);
+		else
+			return pipe_data(cmd, mpos2, mpos1);
+	} else if (mpos1 < tpos)
+		return pipe_data(cmd, mpos1, bpos);
+	else
+		return pipe_data(cmd, tpos, mpos1);
 }
 
 #endif

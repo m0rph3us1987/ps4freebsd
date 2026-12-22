@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1994, 1995 Gordon W. Ross
  * Copyright (c) 1994 Theo de Raadt
  * All rights reserved.
@@ -40,21 +42,6 @@
  *	from: $NetBSD: disksubr.c,v 1.13 2000/12/17 22:39:18 pk $
  */
 
-#if 0
-#ifndef lint
-static const char copyright[] =
-"@(#) Copyright (c) 1987, 1993\n\
-	The Regents of the University of California.  All rights reserved.\n";
-#endif /* not lint */
-
-#ifndef lint
-static char sccsid[] = "@(#)disklabel.c	8.2 (Berkeley) 1/7/94";
-/* from static char sccsid[] = "@(#)disklabel.c	1.2 (Symmetric) 11/28/85"; */
-#endif /* not lint */
-#endif
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <stdint.h>
 #include <sys/file.h>
@@ -63,7 +50,7 @@ __FBSDID("$FreeBSD$");
 #include <sys/disk.h>
 #define DKTYPENAMES
 #define FSTYPENAMES
-#define MAXPARTITIONS	20
+#define MAXPARTITIONS	8 /* XXX should be 20, but see PR276517 */
 #include <sys/disklabel.h>
 
 #include <unistd.h>
@@ -130,7 +117,7 @@ static int labelsoffset = LABELSECTOR;
 static int labeloffset = LABELOFFSET;
 static int bbsize = BBSIZE;
 
-enum	{
+static enum {
 	UNSPEC, EDIT, READ, RESTORE, WRITE, WRITEBOOT
 } op = UNSPEC;
 
@@ -144,9 +131,13 @@ main(int argc, char *argv[])
 	FILE *t;
 	int ch, error, fd;
 	const char *name;
-	
+
 	error = 0;
 	name = NULL;
+
+	fprintf(stderr,
+	    "WARNING: bsdlabel is deprecated and is not available in FreeBSD 16 or later.\n"
+	    "Please use gpart instead.\n\n");
 
 	while ((ch = getopt(argc, argv, "ABb:efm:nRrw")) != -1)
 		switch (ch) {
@@ -164,9 +155,7 @@ main(int argc, char *argv[])
 				break;
 			case 'm':
 				if (!strcmp(optarg, "i386") ||
-				    !strcmp(optarg, "amd64") ||
-				    !strcmp(optarg, "ia64") ||
-				    !strcmp(optarg, "pc98")) {
+				    !strcmp(optarg, "amd64")) {
 					labelsoffset = 1;
 					labeloffset = 0;
 					bbsize = 8192;
@@ -189,8 +178,8 @@ main(int argc, char *argv[])
 				break;
 			case 'r':
 				/*
-				 * We accept and ignode -r for compatibility with
-				 * historically disklabel usage.
+				 * We accept and ignore -r for compatibility with
+				 * historical disklabel usage.
 				 */
 				break;
 			case 'w':
@@ -381,12 +370,10 @@ static int
 writelabel(void)
 {
 	int i, fd, serrno;
-	struct gctl_req *grq;
-	char const *errstr;
 	struct disklabel *lp = &lab;
 
 	if (disable_write) {
-		warnx("write to disk label supressed - label was as follows:");
+		warnx("write to disk label suppressed - label was as follows:");
 		display(stdout, NULL);
 		return (0);
 	}
@@ -400,7 +387,7 @@ writelabel(void)
 	for (i = 0; i < lab.d_npartitions; i++)
 		if (lab.d_partitions[i].p_size)
 			lab.d_partitions[i].p_offset += lba_offset;
-	bsd_disklabel_le_enc(bootarea + labeloffset + labelsoffset * secsize,
+	bsd_disklabel_le_enc(bootarea + labeloffset + labelsoffset * lab.d_secsize,
 	    lp);
 
 	fd = open(specname, O_RDWR);
@@ -423,39 +410,8 @@ writelabel(void)
 			return (1);
 		}
 
-		/* Give up if GEOM_BSD is not available. */
-		if (geom_class_available("BSD") == 0) {
-			warnc(serrno, "%s", specname);
-			return (1);
-		}
-
-		grq = gctl_get_handle();
-		gctl_ro_param(grq, "verb", -1, "write label");
-		gctl_ro_param(grq, "class", -1, "BSD");
-		gctl_ro_param(grq, "geom", -1, pname);
-		gctl_ro_param(grq, "label", 148+16*8,
-			bootarea + labeloffset + labelsoffset * secsize);
-		errstr = gctl_issue(grq);
-		if (errstr != NULL) {
-			warnx("%s", errstr);
-			gctl_free(grq);
-			return(1);
-		}
-		gctl_free(grq);
-		if (installboot) {
-			grq = gctl_get_handle();
-			gctl_ro_param(grq, "verb", -1, "write bootcode");
-			gctl_ro_param(grq, "class", -1, "BSD");
-			gctl_ro_param(grq, "geom", -1, pname);
-			gctl_ro_param(grq, "bootcode", BBSIZE, bootarea);
-			errstr = gctl_issue(grq);
-			if (errstr != NULL) {
-				warnx("%s", errstr);
-				gctl_free(grq);
-				return (1);
-			}
-			gctl_free(grq);
-		}
+		warnc(serrno, "%s", specname);
+		return (1);
 	} else {
 		if (write(fd, bootarea, bbsize) != bbsize) {
 			warn("write %s", specname);
@@ -782,12 +738,12 @@ getasciilabel(FILE *f, struct disklabel *lp)
 	lp->d_sbsize = 0;				/* XXX */
 	while (fgets(line, sizeof(line) - 1, f)) {
 		lineno++;
-		if ((cp = index(line,'\n')) != 0)
+		if ((cp = strchr(line,'\n')) != NULL)
 			*cp = '\0';
 		cp = skip(line);
 		if (cp == NULL)
 			continue;
-		tp = index(cp, ':');
+		tp = strchr(cp, ':');
 		if (tp == NULL) {
 			fprintf(stderr, "line %d: syntax error\n", lineno);
 			errors++;
@@ -1127,7 +1083,7 @@ checklabel(struct disklabel *lp)
 	struct partition *pp;
 	int i, errors = 0;
 	char part;
-	u_long base_offset, needed, total_size, total_percent, current_offset;
+	u_long base_offset, needed, total_percent, current_offset;
 	long free_space;
 	int seen_default_offset;
 	int hog_part;
@@ -1206,7 +1162,6 @@ checklabel(struct disklabel *lp)
 
 
 	/* first allocate space to the partitions, then offsets */
-	total_size = 0; /* in sectors */
 	total_percent = 0; /* in percent */
 	hog_part = -1;
 	/* find all fixed partitions */
@@ -1267,9 +1222,6 @@ checklabel(struct disklabel *lp)
 						size /= lp->d_secsize;
 						pp->p_size = size;
 					}
-					/* else already in sectors */
-					if (i != RAW_PART)
-						total_size += size;
 				}
 			}
 		}
@@ -1305,7 +1257,6 @@ checklabel(struct disklabel *lp)
 				if (part_set[i] && part_size_type[i] == '%') {
 					/* careful of overflows! and integer roundoff */
 					pp->p_size = ((double)pp->p_size/100) * free_space;
-					total_size += pp->p_size;
 
 					/* FIX we can lose a sector or so due to roundoff per
 					   partition.  A more complex algorithm could avoid that */
@@ -1361,7 +1312,6 @@ checklabel(struct disklabel *lp)
 		} else {
 			lp->d_partitions[hog_part].p_size = current_offset -
 			    base_offset - needed;
-			total_size += lp->d_partitions[hog_part].p_size;
 		}
 	}
 
@@ -1513,8 +1463,8 @@ getvirginlabel(void)
 	loclab.d_secperunit = mediasize / secsize;
 
 	/*
-	 * Nobody in these enligthened days uses the CHS geometry for
-	 * anything, but nontheless try to get it right.  If we fail
+	 * Nobody in these enlightened days uses the CHS geometry for
+	 * anything, but nonetheless try to get it right.  If we fail
 	 * to get any good ideas from the device, construct something
 	 * which is IBM-PC friendly.
 	 */

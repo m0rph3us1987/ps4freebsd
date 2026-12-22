@@ -1,10 +1,7 @@
-# $FreeBSD$
-
 PROG=	stumbler
 BINDIR=	/usr/local/bin
-DPADD=	${LIBPCAP} ${LIBNCURSES}
-LDADD=	-lpcap -lncurses
+LIBADD=	pcap tinfow ncursesw
 CFLAGS=-g
-NO_MAN=
+MAN=
 
 .include <bsd.prog.mk>

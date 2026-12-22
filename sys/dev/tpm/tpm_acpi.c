@@ -15,8 +15,6 @@
  * AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
  * OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -38,13 +36,13 @@ __FBSDID("$FreeBSD$");
 #include <isa/isareg.h>
 #include <isa/isavar.h>
 #include "tpmvar.h"
+#include "tpm_irq.h"
+#include "tpm_if.h"
 
 #include "opt_acpi.h"
 #include <contrib/dev/acpica/include/acpi.h>
 #include <contrib/dev/acpica/include/accommon.h>
 #include <dev/acpica/acpivar.h>
-
-
 
 char *tpm_ids[] = {"ATM1200",  "BCM0102", "INTC0102", "SNO3504", "WEC1000",
     "PNP0C31", NULL};
@@ -52,17 +50,18 @@ char *tpm_ids[] = {"ATM1200",  "BCM0102", "INTC0102", "SNO3504", "WEC1000",
 static int
 tpm_acpi_probe(device_t dev)
 {
-	if (ACPI_ID_PROBE(device_get_parent(dev), dev, tpm_ids) != NULL) {
+	int rv;
+
+	rv = ACPI_ID_PROBE(device_get_parent(dev), dev, tpm_ids, NULL);
+	if (rv <= 0)
 		device_set_desc(dev, "Trusted Platform Module");
-		return BUS_PROBE_DEFAULT;
-	}
-	
-	return ENXIO;
+		
+	return (rv);
 }
 
 static device_method_t tpm_acpi_methods[] = {
 #if 0
-	/*In some case, TPM existance is found only in TPCA header*/
+	/*In some case, TPM existence is found only in TPCA header*/
 	DEVMETHOD(device_identify,	tpm_acpi_identify),
 #endif
 
@@ -71,11 +70,12 @@ static device_method_t tpm_acpi_methods[] = {
 	DEVMETHOD(device_detach,	tpm_detach),
 	DEVMETHOD(device_suspend,	tpm_suspend),
 	DEVMETHOD(device_resume,	tpm_resume),
-	{ 0, 0 }
+	DEVMETHOD(tpm_configure_irq,	tpm_acpi_configure_irq),
+	DEVMETHOD_END
 };
+
 static driver_t tpm_acpi_driver = {
 	"tpm", tpm_acpi_methods, sizeof(struct tpm_softc),
 };
 
-devclass_t tpm_devclass;
-DRIVER_MODULE(tpm, acpi, tpm_acpi_driver, tpm_devclass, 0, 0);
+DRIVER_MODULE(tpm, acpi, tpm_acpi_driver, 0, 0);

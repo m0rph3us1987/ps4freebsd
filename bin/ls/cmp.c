@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1989, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -13,7 +15,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -29,15 +31,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#if 0
-#ifndef lint
-static char sccsid[] = "@(#)cmp.c	8.1 (Berkeley) 5/31/93";
-#endif /* not lint */
-#endif
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -63,6 +56,20 @@ revnamecmp(const FTSENT *a, const FTSENT *b)
 }
 
 int
+verscmp(const FTSENT *a, const FTSENT *b)
+{
+
+	return (strverscmp(a->fts_name, b->fts_name));
+}
+
+int
+revverscmp(const FTSENT *a, const FTSENT *b)
+{
+
+	return (strverscmp(b->fts_name, a->fts_name));
+}
+
+int
 modcmp(const FTSENT *a, const FTSENT *b)
 {
 
@@ -81,7 +88,7 @@ modcmp(const FTSENT *a, const FTSENT *b)
 	if (f_samesort)
 		return (strcoll(b->fts_name, a->fts_name));
 	else
-	return (strcoll(a->fts_name, b->fts_name));
+		return (strcoll(a->fts_name, b->fts_name));
 }
 
 int
@@ -110,7 +117,7 @@ acccmp(const FTSENT *a, const FTSENT *b)
 	if (f_samesort)
 		return (strcoll(b->fts_name, a->fts_name));
 	else
-	return (strcoll(a->fts_name, b->fts_name));
+		return (strcoll(a->fts_name, b->fts_name));
 }
 
 int
@@ -139,7 +146,7 @@ birthcmp(const FTSENT *a, const FTSENT *b)
 	if (f_samesort)
 		return (strcoll(b->fts_name, a->fts_name));
 	else
-	return (strcoll(a->fts_name, b->fts_name));
+		return (strcoll(a->fts_name, b->fts_name));
 }
 
 int
@@ -168,7 +175,7 @@ statcmp(const FTSENT *a, const FTSENT *b)
 	if (f_samesort)
 		return (strcoll(b->fts_name, a->fts_name));
 	else
-	return (strcoll(a->fts_name, b->fts_name));
+		return (strcoll(a->fts_name, b->fts_name));
 }
 
 int

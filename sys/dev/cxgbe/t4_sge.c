@@ -1,6 +1,7 @@
 /*-
- * Copyright (c) 2011 Chelsio Communications, Inc.
- * All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2011, 2025 Chelsio Communications.
  * Written by: Navdeep Parhar <np@FreeBSD.org>
  *
  * Redistribution and use in source and binary forms, with or without
@@ -26,51 +27,66 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_inet.h"
 #include "opt_inet6.h"
+#include "opt_kern_tls.h"
+#include "opt_ratelimit.h"
 
 #include <sys/types.h>
+#include <sys/eventhandler.h>
 #include <sys/mbuf.h>
 #include <sys/socket.h>
 #include <sys/kernel.h>
-#include <sys/kdb.h>
+#include <sys/ktls.h>
 #include <sys/malloc.h>
+#include <sys/msan.h>
 #include <sys/queue.h>
 #include <sys/sbuf.h>
 #include <sys/taskqueue.h>
+#include <sys/time.h>
+#include <sys/sglist.h>
 #include <sys/sysctl.h>
 #include <sys/smp.h>
+#include <sys/socketvar.h>
+#include <sys/counter.h>
 #include <net/bpf.h>
 #include <net/ethernet.h>
 #include <net/if.h>
 #include <net/if_vlan_var.h>
+#include <net/if_vxlan.h>
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/ip6.h>
 #include <netinet/tcp.h>
+#include <netinet/udp.h>
+#include <machine/in_cksum.h>
 #include <machine/md_var.h>
 #include <vm/vm.h>
 #include <vm/pmap.h>
+#ifdef DEV_NETMAP
+#include <machine/bus.h>
+#include <sys/selinfo.h>
+#include <net/if_var.h>
+#include <net/netmap.h>
+#include <dev/netmap/netmap_kern.h>
+#endif
 
 #include "common/common.h"
 #include "common/t4_regs.h"
 #include "common/t4_regs_values.h"
 #include "common/t4_msg.h"
+#include "t4_l2t.h"
+#include "t4_mp_ring.h"
 
-#ifdef T4_PKT_TIMESTAMP
-#define RX_COPY_THRESHOLD (MINCLSIZE - 8)
-#else
 #define RX_COPY_THRESHOLD MINCLSIZE
-#endif
 
 /*
  * Ethernet frames are DMA'd at this byte offset into the freelist buffer.
  * 0-7 are valid values.
  */
-static int fl_pktshift = 2;
-TUNABLE_INT("hw.cxgbe.fl_pktshift", &fl_pktshift);
+static int fl_pktshift = 0;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, fl_pktshift, CTLFLAG_RDTUN, &fl_pktshift, 0,
+    "payload DMA offset in rx buffer (bytes)");
 
 /*
  * Pad ethernet payload up to this boundary.
@@ -78,8 +94,9 @@ TUNABLE_INT("hw.cxgbe.fl_pktshift", &fl_pktshift);
  *  0: disable padding.
  *  Any power of 2 from 32 to 4096 (both inclusive) is also a valid value.
  */
-static int fl_pad = -1;
-TUNABLE_INT("hw.cxgbe.fl_pad", &fl_pad);
+int fl_pad = -1;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, fl_pad, CTLFLAG_RDTUN, &fl_pad, 0,
+    "payload pad boundary (bytes)");
 
 /*
  * Status page length.
@@ -87,16 +104,24 @@ TUNABLE_INT("hw.cxgbe.fl_pad", &fl_pad);
  *  64 or 128 are the only other valid values.
  */
 static int spg_len = -1;
-TUNABLE_INT("hw.cxgbe.spg_len", &spg_len);
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, spg_len, CTLFLAG_RDTUN, &spg_len, 0,
+    "status page size (bytes)");
 
 /*
  * Congestion drops.
  * -1: no congestion feedback (not recommended).
  *  0: backpressure the channel instead of dropping packets right away.
  *  1: no backpressure, drop packets for the congested queue immediately.
+ *  2: both backpressure and drop.
  */
 static int cong_drop = 0;
-TUNABLE_INT("hw.cxgbe.cong_drop", &cong_drop);
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, cong_drop, CTLFLAG_RDTUN, &cong_drop, 0,
+    "Congestion control for NIC RX queues (0 = backpressure, 1 = drop, 2 = both");
+#ifdef TCP_OFFLOAD
+static int ofld_cong_drop = 0;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, ofld_cong_drop, CTLFLAG_RDTUN, &ofld_cong_drop, 0,
+    "Congestion control for TOE RX queues (0 = backpressure, 1 = drop, 2 = both");
+#endif
 
 /*
  * Deliver multiple frames in the same free list buffer if they fit.
@@ -105,141 +130,423 @@ TUNABLE_INT("hw.cxgbe.cong_drop", &cong_drop);
  *  1: enable buffer packing.
  */
 static int buffer_packing = -1;
-TUNABLE_INT("hw.cxgbe.buffer_packing", &buffer_packing);
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, buffer_packing, CTLFLAG_RDTUN, &buffer_packing,
+    0, "Enable buffer packing");
 
 /*
  * Start next frame in a packed buffer at this boundary.
  * -1: driver should figure out a good value.
- * T4:
- * ---
- * if fl_pad != 0
- * 	value specified here will be overridden by fl_pad.
- * else
- * 	power of 2 from 32 to 4096 (both inclusive) is a valid value here.
- * T5:
- * ---
- * 16, or a power of 2 from 64 to 4096 (both inclusive) is a valid value.
+ * T4: driver will ignore this and use the same value as fl_pad above.
+ * T5: 16, or a power of 2 from 64 to 4096 (both inclusive) is a valid value.
  */
 static int fl_pack = -1;
-static int t4_fl_pack;
-static int t5_fl_pack;
-TUNABLE_INT("hw.cxgbe.fl_pack", &fl_pack);
-
-/*
- * Allow the driver to create mbuf(s) in a cluster allocated for rx.
- * 0: never; always allocate mbufs from the zone_mbuf UMA zone.
- * 1: ok to create mbuf(s) within a cluster if there is room.
- */
-static int allow_mbufs_in_cluster = 1;
-TUNABLE_INT("hw.cxgbe.allow_mbufs_in_cluster", &allow_mbufs_in_cluster);
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, fl_pack, CTLFLAG_RDTUN, &fl_pack, 0,
+    "payload pack boundary (bytes)");
 
 /*
  * Largest rx cluster size that the driver is allowed to allocate.
  */
 static int largest_rx_cluster = MJUM16BYTES;
-TUNABLE_INT("hw.cxgbe.largest_rx_cluster", &largest_rx_cluster);
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, largest_rx_cluster, CTLFLAG_RDTUN,
+    &largest_rx_cluster, 0, "Largest rx cluster (bytes)");
 
 /*
  * Size of cluster allocation that's most likely to succeed.  The driver will
  * fall back to this size if it fails to allocate clusters larger than this.
  */
 static int safest_rx_cluster = PAGE_SIZE;
-TUNABLE_INT("hw.cxgbe.safest_rx_cluster", &safest_rx_cluster);
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, safest_rx_cluster, CTLFLAG_RDTUN,
+    &safest_rx_cluster, 0, "Safe rx cluster (bytes)");
 
-/* Used to track coalesced tx work request */
-struct txpkts {
-	uint64_t *flitp;	/* ptr to flit where next pkt should start */
-	uint8_t npkt;		/* # of packets in this work request */
-	uint8_t nflits;		/* # of flits used by this work request */
-	uint16_t plen;		/* total payload (sum of all packets) */
-};
+#ifdef RATELIMIT
+/*
+ * Knob to control TCP timestamp rewriting, and the granularity of the tick used
+ * for rewriting.  -1 and 0-3 are all valid values.
+ * -1: hardware should leave the TCP timestamps alone.
+ * 0: 1ms
+ * 1: 100us
+ * 2: 10us
+ * 3: 1us
+ */
+static int tsclk = -1;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, tsclk, CTLFLAG_RDTUN, &tsclk, 0,
+    "Control TCP timestamp rewriting when using pacing");
 
-/* A packet's SGL.  This + m_pkthdr has all info needed for tx */
-struct sgl {
-	int nsegs;		/* # of segments in the SGL, 0 means imm. tx */
-	int nflits;		/* # of flits needed for the SGL */
-	bus_dma_segment_t seg[TX_SGL_SEGS];
-};
+static int eo_max_backlog = 1024 * 1024;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, eo_max_backlog, CTLFLAG_RDTUN, &eo_max_backlog,
+    0, "Maximum backlog of ratelimited data per flow");
+#endif
+
+/*
+ * The interrupt holdoff timers are multiplied by this value on T6+.
+ * 1 and 3-17 (both inclusive) are legal values.
+ */
+static int tscale = 1;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, tscale, CTLFLAG_RDTUN, &tscale, 0,
+    "Interrupt holdoff timer scale on T6+");
+
+/*
+ * Number of LRO entries in the lro_ctrl structure per rx queue.
+ */
+static int lro_entries = TCP_LRO_ENTRIES;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, lro_entries, CTLFLAG_RDTUN, &lro_entries, 0,
+    "Number of LRO entries per RX queue");
+
+/*
+ * This enables presorting of frames before they're fed into tcp_lro_rx.
+ */
+static int lro_mbufs = 0;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, lro_mbufs, CTLFLAG_RDTUN, &lro_mbufs, 0,
+    "Enable presorting of LRO frames");
+
+static counter_u64_t pullups;
+SYSCTL_COUNTER_U64(_hw_cxgbe, OID_AUTO, pullups, CTLFLAG_RD, &pullups,
+    "Number of mbuf pullups performed");
+
+static counter_u64_t defrags;
+SYSCTL_COUNTER_U64(_hw_cxgbe, OID_AUTO, defrags, CTLFLAG_RD, &defrags,
+    "Number of mbuf defrags performed");
+
+static int t4_tx_coalesce = 1;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, tx_coalesce, CTLFLAG_RWTUN, &t4_tx_coalesce, 0,
+    "tx coalescing allowed");
+
+/*
+ * The driver will make aggressive attempts at tx coalescing if it sees these
+ * many packets eligible for coalescing in quick succession, with no more than
+ * the specified gap in between the eth_tx calls that delivered the packets.
+ */
+static int t4_tx_coalesce_pkts = 32;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, tx_coalesce_pkts, CTLFLAG_RWTUN,
+    &t4_tx_coalesce_pkts, 0,
+    "# of consecutive packets (1 - 255) that will trigger tx coalescing");
+static int t4_tx_coalesce_gap = 5;
+SYSCTL_INT(_hw_cxgbe, OID_AUTO, tx_coalesce_gap, CTLFLAG_RWTUN,
+    &t4_tx_coalesce_gap, 0, "tx gap (in microseconds)");
 
 static int service_iq(struct sge_iq *, int);
-static struct mbuf *get_fl_payload(struct adapter *, struct sge_fl *, uint32_t,
-    int *);
-static int t4_eth_rx(struct sge_iq *, const struct rss_header *, struct mbuf *);
+static int service_iq_fl(struct sge_iq *, int);
+static struct mbuf *get_fl_payload(struct adapter *, struct sge_fl *, uint32_t);
+static int eth_rx(struct adapter *, struct sge_rxq *, const struct iq_desc *,
+    u_int);
 static inline void init_iq(struct sge_iq *, struct adapter *, int, int, int,
-    int);
-static inline void init_fl(struct adapter *, struct sge_fl *, int, int, int,
-    char *);
-static inline void init_eq(struct sge_eq *, int, int, uint8_t, uint16_t,
-    char *);
-static int alloc_ring(struct adapter *, size_t, bus_dma_tag_t *, bus_dmamap_t *,
-    bus_addr_t *, void **);
-static int free_ring(struct adapter *, bus_dma_tag_t, bus_dmamap_t, bus_addr_t,
-    void *);
-static int alloc_iq_fl(struct port_info *, struct sge_iq *, struct sge_fl *,
-    int, int);
-static int free_iq_fl(struct port_info *, struct sge_iq *, struct sge_fl *);
-static void add_fl_sysctls(struct sysctl_ctx_list *, struct sysctl_oid *,
-    struct sge_fl *);
+    int, int, int);
+static inline void init_fl(struct adapter *, struct sge_fl *, int, int, char *);
+static inline void init_eq(struct adapter *, struct sge_eq *, int, int, uint8_t,
+    struct sge_iq *, char *);
+static int alloc_iq_fl(struct vi_info *, struct sge_iq *, struct sge_fl *,
+    struct sysctl_ctx_list *, struct sysctl_oid *);
+static void free_iq_fl(struct adapter *, struct sge_iq *, struct sge_fl *);
+static void add_iq_sysctls(struct sysctl_ctx_list *, struct sysctl_oid *,
+    struct sge_iq *);
+static void add_fl_sysctls(struct adapter *, struct sysctl_ctx_list *,
+    struct sysctl_oid *, struct sge_fl *);
+static int alloc_iq_fl_hwq(struct vi_info *, struct sge_iq *, struct sge_fl *);
+static int free_iq_fl_hwq(struct adapter *, struct sge_iq *, struct sge_fl *);
 static int alloc_fwq(struct adapter *);
-static int free_fwq(struct adapter *);
-static int alloc_mgmtq(struct adapter *);
-static int free_mgmtq(struct adapter *);
-static int alloc_rxq(struct port_info *, struct sge_rxq *, int, int,
-    struct sysctl_oid *);
-static int free_rxq(struct port_info *, struct sge_rxq *);
+static void free_fwq(struct adapter *);
+static int alloc_ctrlq(struct adapter *, int);
+static void free_ctrlq(struct adapter *, int);
+static int alloc_rxq(struct vi_info *, struct sge_rxq *, int, int, int);
+static void free_rxq(struct vi_info *, struct sge_rxq *);
+static void add_rxq_sysctls(struct sysctl_ctx_list *, struct sysctl_oid *,
+    struct sge_rxq *);
 #ifdef TCP_OFFLOAD
-static int alloc_ofld_rxq(struct port_info *, struct sge_ofld_rxq *, int, int,
-    struct sysctl_oid *);
-static int free_ofld_rxq(struct port_info *, struct sge_ofld_rxq *);
+static int alloc_ofld_rxq(struct vi_info *, struct sge_ofld_rxq *, int, int,
+    int);
+static void free_ofld_rxq(struct vi_info *, struct sge_ofld_rxq *);
+static void add_ofld_rxq_sysctls(struct sysctl_ctx_list *, struct sysctl_oid *,
+    struct sge_ofld_rxq *);
 #endif
-static int ctrl_eq_alloc(struct adapter *, struct sge_eq *);
-static int eth_eq_alloc(struct adapter *, struct port_info *, struct sge_eq *);
-#ifdef TCP_OFFLOAD
-static int ofld_eq_alloc(struct adapter *, struct port_info *, struct sge_eq *);
+static int ctrl_eq_alloc(struct adapter *, struct sge_eq *, int);
+static int eth_eq_alloc(struct adapter *, struct vi_info *, struct sge_eq *,
+    int);
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+static int ofld_eq_alloc(struct adapter *, struct vi_info *, struct sge_eq *,
+    int);
 #endif
-static int alloc_eq(struct adapter *, struct port_info *, struct sge_eq *);
-static int free_eq(struct adapter *, struct sge_eq *);
-static int alloc_wrq(struct adapter *, struct port_info *, struct sge_wrq *,
+static int alloc_eq(struct adapter *, struct sge_eq *, struct sysctl_ctx_list *,
     struct sysctl_oid *);
-static int free_wrq(struct adapter *, struct sge_wrq *);
-static int alloc_txq(struct port_info *, struct sge_txq *, int,
-    struct sysctl_oid *);
-static int free_txq(struct port_info *, struct sge_txq *);
+static void free_eq(struct adapter *, struct sge_eq *);
+static void add_eq_sysctls(struct adapter *, struct sysctl_ctx_list *,
+    struct sysctl_oid *, struct sge_eq *);
+static int alloc_eq_hwq(struct adapter *, struct vi_info *, struct sge_eq *,
+    int);
+static int free_eq_hwq(struct adapter *, struct vi_info *, struct sge_eq *);
+static int alloc_wrq(struct adapter *, struct vi_info *, struct sge_wrq *,
+    struct sysctl_ctx_list *, struct sysctl_oid *);
+static void free_wrq(struct adapter *, struct sge_wrq *);
+static void add_wrq_sysctls(struct sysctl_ctx_list *, struct sysctl_oid *,
+    struct sge_wrq *);
+static int alloc_txq(struct vi_info *, struct sge_txq *, int);
+static void free_txq(struct vi_info *, struct sge_txq *);
+static void add_txq_sysctls(struct vi_info *, struct sysctl_ctx_list *,
+    struct sysctl_oid *, struct sge_txq *);
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+static int alloc_ofld_txq(struct vi_info *, struct sge_ofld_txq *, int);
+static void free_ofld_txq(struct vi_info *, struct sge_ofld_txq *);
+static void add_ofld_txq_sysctls(struct sysctl_ctx_list *, struct sysctl_oid *,
+    struct sge_ofld_txq *);
+#endif
 static void oneseg_dma_callback(void *, bus_dma_segment_t *, int, int);
-static inline bool is_new_response(const struct sge_iq *, struct rsp_ctrl **);
-static inline void iq_next(struct sge_iq *);
 static inline void ring_fl_db(struct adapter *, struct sge_fl *);
 static int refill_fl(struct adapter *, struct sge_fl *, int);
 static void refill_sfl(void *);
-static int alloc_fl_sdesc(struct sge_fl *);
-static void free_fl_sdesc(struct adapter *, struct sge_fl *);
-static void find_best_refill_source(struct adapter *, struct sge_fl *, int);
-static void find_safe_refill_source(struct adapter *, struct sge_fl *);
+static int find_refill_source(struct adapter *, int, bool);
 static void add_fl_to_sfl(struct adapter *, struct sge_fl *);
 
-static int get_pkt_sgl(struct sge_txq *, struct mbuf **, struct sgl *, int);
-static int free_pkt_sgl(struct sge_txq *, struct sgl *);
-static int write_txpkt_wr(struct port_info *, struct sge_txq *, struct mbuf *,
-    struct sgl *);
-static int add_to_txpkts(struct port_info *, struct sge_txq *, struct txpkts *,
-    struct mbuf *, struct sgl *);
-static void write_txpkts_wr(struct sge_txq *, struct txpkts *);
-static inline void write_ulp_cpl_sgl(struct port_info *, struct sge_txq *,
-    struct txpkts *, struct mbuf *, struct sgl *);
-static int write_sgl_to_txd(struct sge_eq *, struct sgl *, caddr_t *);
+static inline void get_pkt_gl(struct mbuf *, struct sglist *);
+static inline u_int txpkt_len16(u_int, const u_int);
+static inline u_int txpkt_vm_len16(u_int, const u_int);
+static inline void calculate_mbuf_len16(struct mbuf *, bool);
+static inline u_int txpkts0_len16(u_int);
+static inline u_int txpkts1_len16(void);
+static u_int write_raw_wr(struct sge_txq *, void *, struct mbuf *, u_int);
+static u_int write_txpkt_wr(struct adapter *, struct sge_txq *, struct mbuf *,
+    u_int);
+static u_int write_txpkt_vm_wr(struct adapter *, struct sge_txq *,
+    struct mbuf *);
+static int add_to_txpkts_vf(struct adapter *, struct sge_txq *, struct mbuf *,
+    int, bool *);
+static int add_to_txpkts_pf(struct adapter *, struct sge_txq *, struct mbuf *,
+    int, bool *);
+static u_int write_txpkts_wr(struct adapter *, struct sge_txq *);
+static u_int write_txpkts_vm_wr(struct adapter *, struct sge_txq *);
+static void write_gl_to_txd(struct sge_txq *, struct mbuf *, caddr_t *, int);
 static inline void copy_to_txd(struct sge_eq *, caddr_t, caddr_t *, int);
-static inline void ring_eq_db(struct adapter *, struct sge_eq *);
-static inline int reclaimable(struct sge_eq *);
-static int reclaim_tx_descs(struct sge_txq *, int, int);
-static void write_eqflush_wr(struct sge_eq *);
-static __be64 get_flit(bus_dma_segment_t *, int, int);
+static inline void ring_eq_db(struct adapter *, struct sge_eq *, u_int);
+static inline uint16_t read_hw_cidx(struct sge_eq *);
+static inline u_int reclaimable_tx_desc(struct sge_eq *);
+static inline u_int total_available_tx_desc(struct sge_eq *);
+static u_int reclaim_tx_descs(struct sge_txq *, u_int);
+static void tx_reclaim(void *, int);
+static __be64 get_flit(struct sglist_seg *, int, int);
 static int handle_sge_egr_update(struct sge_iq *, const struct rss_header *,
     struct mbuf *);
 static int handle_fw_msg(struct sge_iq *, const struct rss_header *,
     struct mbuf *);
+static int t4_handle_wrerr_rpl(struct adapter *, const __be64 *);
+static void wrq_tx_drain(void *, int);
+static void drain_wrq_wr_list(struct adapter *, struct sge_wrq *);
 
-static int sysctl_uint16(SYSCTL_HANDLER_ARGS);
 static int sysctl_bufsizes(SYSCTL_HANDLER_ARGS);
+#ifdef RATELIMIT
+static int ethofld_fw4_ack(struct sge_iq *, const struct rss_header *,
+    struct mbuf *);
+#if defined(INET) || defined(INET6)
+static inline u_int txpkt_eo_len16(u_int, u_int, u_int);
+static int ethofld_transmit(if_t, struct mbuf *);
+#endif
+#endif
+
+static counter_u64_t extfree_refs;
+static counter_u64_t extfree_rels;
+
+an_handler_t t4_an_handler;
+fw_msg_handler_t t4_fw_msg_handler[NUM_FW6_TYPES];
+cpl_handler_t t4_cpl_handler[NUM_CPL_CMDS];
+cpl_handler_t set_tcb_rpl_handlers[NUM_CPL_COOKIES];
+cpl_handler_t l2t_write_rpl_handlers[NUM_CPL_COOKIES];
+cpl_handler_t act_open_rpl_handlers[NUM_CPL_COOKIES];
+cpl_handler_t abort_rpl_rss_handlers[NUM_CPL_COOKIES];
+cpl_handler_t fw4_ack_handlers[NUM_CPL_COOKIES];
+cpl_handler_t fw6_pld_handlers[NUM_CPL_FW6_COOKIES];
+
+void
+t4_register_an_handler(an_handler_t h)
+{
+	uintptr_t *loc;
+
+	MPASS(h == NULL || t4_an_handler == NULL);
+
+	loc = (uintptr_t *)&t4_an_handler;
+	atomic_store_rel_ptr(loc, (uintptr_t)h);
+}
+
+void
+t4_register_fw_msg_handler(int type, fw_msg_handler_t h)
+{
+	uintptr_t *loc;
+
+	MPASS(type < nitems(t4_fw_msg_handler));
+	MPASS(h == NULL || t4_fw_msg_handler[type] == NULL);
+	/*
+	 * These are dispatched by the handler for FW{4|6}_CPL_MSG using the CPL
+	 * handler dispatch table.  Reject any attempt to install a handler for
+	 * this subtype.
+	 */
+	MPASS(type != FW_TYPE_RSSCPL);
+	MPASS(type != FW6_TYPE_RSSCPL);
+
+	loc = (uintptr_t *)&t4_fw_msg_handler[type];
+	atomic_store_rel_ptr(loc, (uintptr_t)h);
+}
+
+void
+t4_register_cpl_handler(int opcode, cpl_handler_t h)
+{
+	uintptr_t *loc;
+
+	MPASS(opcode < nitems(t4_cpl_handler));
+	MPASS(h == NULL || t4_cpl_handler[opcode] == NULL);
+
+	loc = (uintptr_t *)&t4_cpl_handler[opcode];
+	atomic_store_rel_ptr(loc, (uintptr_t)h);
+}
+
+static int
+set_tcb_rpl_handler(struct sge_iq *iq, const struct rss_header *rss,
+    struct mbuf *m)
+{
+	const struct cpl_set_tcb_rpl *cpl = (const void *)(rss + 1);
+	u_int tid;
+	int cookie;
+
+	MPASS(m == NULL);
+
+	tid = GET_TID(cpl);
+	if (is_hpftid(iq->adapter, tid) || is_ftid(iq->adapter, tid)) {
+		/*
+		 * The return code for filter-write is put in the CPL cookie so
+		 * we have to rely on the hardware tid (is_ftid) to determine
+		 * that this is a response to a filter.
+		 */
+		cookie = CPL_COOKIE_FILTER;
+	} else {
+		cookie = G_COOKIE(cpl->cookie);
+	}
+	MPASS(cookie > CPL_COOKIE_RESERVED);
+	MPASS(cookie < nitems(set_tcb_rpl_handlers));
+
+	return (set_tcb_rpl_handlers[cookie](iq, rss, m));
+}
+
+static int
+l2t_write_rpl_handler(struct sge_iq *iq, const struct rss_header *rss,
+    struct mbuf *m)
+{
+	const struct cpl_l2t_write_rpl *rpl = (const void *)(rss + 1);
+	unsigned int cookie;
+
+	MPASS(m == NULL);
+
+	cookie = GET_TID(rpl) & F_SYNC_WR ? CPL_COOKIE_TOM : CPL_COOKIE_FILTER;
+	return (l2t_write_rpl_handlers[cookie](iq, rss, m));
+}
+
+static int
+act_open_rpl_handler(struct sge_iq *iq, const struct rss_header *rss,
+    struct mbuf *m)
+{
+	const struct cpl_act_open_rpl *cpl = (const void *)(rss + 1);
+	u_int cookie = G_TID_COOKIE(G_AOPEN_ATID(be32toh(cpl->atid_status)));
+
+	MPASS(m == NULL);
+	MPASS(cookie != CPL_COOKIE_RESERVED);
+
+	return (act_open_rpl_handlers[cookie](iq, rss, m));
+}
+
+static int
+abort_rpl_rss_handler(struct sge_iq *iq, const struct rss_header *rss,
+    struct mbuf *m)
+{
+	struct adapter *sc = iq->adapter;
+	u_int cookie;
+
+	MPASS(m == NULL);
+	if (is_hashfilter(sc))
+		cookie = CPL_COOKIE_HASHFILTER;
+	else
+		cookie = CPL_COOKIE_TOM;
+
+	return (abort_rpl_rss_handlers[cookie](iq, rss, m));
+}
+
+static int
+fw4_ack_handler(struct sge_iq *iq, const struct rss_header *rss, struct mbuf *m)
+{
+	struct adapter *sc = iq->adapter;
+	const struct cpl_fw4_ack *cpl = (const void *)(rss + 1);
+	unsigned int tid = G_CPL_FW4_ACK_FLOWID(be32toh(OPCODE_TID(cpl)));
+	u_int cookie;
+
+	MPASS(m == NULL);
+	if (is_etid(sc, tid))
+		cookie = CPL_COOKIE_ETHOFLD;
+	else
+		cookie = CPL_COOKIE_TOM;
+
+	return (fw4_ack_handlers[cookie](iq, rss, m));
+}
+
+static int
+fw6_pld_handler(struct sge_iq *iq, const struct rss_header *rss, struct mbuf *m)
+{
+	const struct cpl_fw6_pld *cpl;
+	uint64_t cookie;
+
+	if (m != NULL)
+		cpl = mtod(m, const void *);
+	else
+		cpl = (const void *)(rss + 1);
+	cookie = be64toh(cpl->data[1]) & CPL_FW6_COOKIE_MASK;
+
+	return (fw6_pld_handlers[cookie](iq, rss, m));
+}
+
+static void
+t4_init_shared_cpl_handlers(void)
+{
+
+	t4_register_cpl_handler(CPL_SET_TCB_RPL, set_tcb_rpl_handler);
+	t4_register_cpl_handler(CPL_L2T_WRITE_RPL, l2t_write_rpl_handler);
+	t4_register_cpl_handler(CPL_ACT_OPEN_RPL, act_open_rpl_handler);
+	t4_register_cpl_handler(CPL_ABORT_RPL_RSS, abort_rpl_rss_handler);
+	t4_register_cpl_handler(CPL_FW4_ACK, fw4_ack_handler);
+	t4_register_cpl_handler(CPL_FW6_PLD, fw6_pld_handler);
+}
+
+void
+t4_register_shared_cpl_handler(int opcode, cpl_handler_t h, int cookie)
+{
+	uintptr_t *loc;
+
+	MPASS(opcode < nitems(t4_cpl_handler));
+	if (opcode == CPL_FW6_PLD) {
+		MPASS(cookie < NUM_CPL_FW6_COOKIES);
+	} else {
+		MPASS(cookie > CPL_COOKIE_RESERVED);
+		MPASS(cookie < NUM_CPL_COOKIES);
+	}
+	MPASS(t4_cpl_handler[opcode] != NULL);
+
+	switch (opcode) {
+	case CPL_SET_TCB_RPL:
+		loc = (uintptr_t *)&set_tcb_rpl_handlers[cookie];
+		break;
+	case CPL_L2T_WRITE_RPL:
+		loc = (uintptr_t *)&l2t_write_rpl_handlers[cookie];
+		break;
+	case CPL_ACT_OPEN_RPL:
+		loc = (uintptr_t *)&act_open_rpl_handlers[cookie];
+		break;
+	case CPL_ABORT_RPL_RSS:
+		loc = (uintptr_t *)&abort_rpl_rss_handlers[cookie];
+		break;
+	case CPL_FW4_ACK:
+		loc = (uintptr_t *)&fw4_ack_handlers[cookie];
+		break;
+	case CPL_FW6_PLD:
+		loc = (uintptr_t *)&fw6_pld_handlers[cookie];
+		break;
+	default:
+		MPASS(0);
+		return;
+	}
+	MPASS(h == NULL || *loc == (uintptr_t)NULL);
+	atomic_store_rel_ptr(loc, (uintptr_t)h);
+}
 
 /*
  * Called on MOD_LOAD.  Validates and calculates the SGE tunables.
@@ -247,50 +554,12 @@ static int sysctl_bufsizes(SYSCTL_HANDLER_ARGS);
 void
 t4_sge_modload(void)
 {
-	int pad;
-
-	/* set pad to a reasonable powerof2 between 16 and 4096 (inclusive) */
-#if defined(__i386__) || defined(__amd64__)
-	pad = max(cpu_clflush_line_size, 16);
-#else
-	pad = max(CACHE_LINE_SIZE, 16);
-#endif
-	pad = min(pad, 4096);
 
 	if (fl_pktshift < 0 || fl_pktshift > 7) {
 		printf("Invalid hw.cxgbe.fl_pktshift value (%d),"
-		    " using 2 instead.\n", fl_pktshift);
-		fl_pktshift = 2;
+		    " using 0 instead.\n", fl_pktshift);
+		fl_pktshift = 0;
 	}
-
-	if (fl_pad != 0 &&
-	    (fl_pad < 32 || fl_pad > 4096 || !powerof2(fl_pad))) {
-
-		if (fl_pad != -1) {
-			printf("Invalid hw.cxgbe.fl_pad value (%d),"
-			    " using %d instead.\n", fl_pad, max(pad, 32));
-		}
-		fl_pad = max(pad, 32);
-	}
-
-	/*
-	 * T4 has the same pad and pack boundary.  If a pad boundary is set,
-	 * pack boundary must be set to the same value.  Otherwise take the
-	 * specified value or auto-calculate something reasonable.
-	 */
-	if (fl_pad)
-		t4_fl_pack = fl_pad;
-	else if (fl_pack < 32 || fl_pack > 4096 || !powerof2(fl_pack))
-		t4_fl_pack = max(pad, 32);
-	else
-		t4_fl_pack = fl_pack;
-
-	/* T5's pack boundary is independent of the pad boundary. */
-	if (fl_pack < 16 || fl_pack == 32 || fl_pack > 4096 ||
-	    !powerof2(fl_pack))
-	       t5_fl_pack = max(pad, CACHE_LINE_SIZE);
-	else
-	       t5_fl_pack = fl_pack;
 
 	if (spg_len != 64 && spg_len != 128) {
 		int len;
@@ -307,23 +576,162 @@ t4_sge_modload(void)
 		spg_len = len;
 	}
 
-	if (cong_drop < -1 || cong_drop > 1) {
+	if (cong_drop < -1 || cong_drop > 2) {
 		printf("Invalid hw.cxgbe.cong_drop value (%d),"
 		    " using 0 instead.\n", cong_drop);
 		cong_drop = 0;
 	}
+#ifdef TCP_OFFLOAD
+	if (ofld_cong_drop < -1 || ofld_cong_drop > 2) {
+		printf("Invalid hw.cxgbe.ofld_cong_drop value (%d),"
+		    " using 0 instead.\n", ofld_cong_drop);
+		ofld_cong_drop = 0;
+	}
+#endif
+
+	if (tscale != 1 && (tscale < 3 || tscale > 17)) {
+		printf("Invalid hw.cxgbe.tscale value (%d),"
+		    " using 1 instead.\n", tscale);
+		tscale = 1;
+	}
+
+	if (largest_rx_cluster != MCLBYTES &&
+#if MJUMPAGESIZE != MCLBYTES
+	    largest_rx_cluster != MJUMPAGESIZE &&
+#endif
+	    largest_rx_cluster != MJUM9BYTES &&
+	    largest_rx_cluster != MJUM16BYTES) {
+		printf("Invalid hw.cxgbe.largest_rx_cluster value (%d),"
+		    " using %d instead.\n", largest_rx_cluster, MJUM16BYTES);
+		largest_rx_cluster = MJUM16BYTES;
+	}
+
+	if (safest_rx_cluster != MCLBYTES &&
+#if MJUMPAGESIZE != MCLBYTES
+	    safest_rx_cluster != MJUMPAGESIZE &&
+#endif
+	    safest_rx_cluster != MJUM9BYTES &&
+	    safest_rx_cluster != MJUM16BYTES) {
+		printf("Invalid hw.cxgbe.safest_rx_cluster value (%d),"
+		    " using %d instead.\n", safest_rx_cluster, MJUMPAGESIZE);
+		safest_rx_cluster = MJUMPAGESIZE;
+	}
+
+	extfree_refs = counter_u64_alloc(M_WAITOK);
+	extfree_rels = counter_u64_alloc(M_WAITOK);
+	pullups = counter_u64_alloc(M_WAITOK);
+	defrags = counter_u64_alloc(M_WAITOK);
+	counter_u64_zero(extfree_refs);
+	counter_u64_zero(extfree_rels);
+	counter_u64_zero(pullups);
+	counter_u64_zero(defrags);
+
+	t4_init_shared_cpl_handlers();
+	t4_register_cpl_handler(CPL_FW4_MSG, handle_fw_msg);
+	t4_register_cpl_handler(CPL_FW6_MSG, handle_fw_msg);
+	t4_register_cpl_handler(CPL_SGE_EGR_UPDATE, handle_sge_egr_update);
+#ifdef RATELIMIT
+	t4_register_shared_cpl_handler(CPL_FW4_ACK, ethofld_fw4_ack,
+	    CPL_COOKIE_ETHOFLD);
+#endif
+	t4_register_fw_msg_handler(FW6_TYPE_CMD_RPL, t4_handle_fw_rpl);
+	t4_register_fw_msg_handler(FW6_TYPE_WRERR_RPL, t4_handle_wrerr_rpl);
 }
 
 void
-t4_init_sge_cpl_handlers(struct adapter *sc)
+t4_sge_modunload(void)
 {
 
-	t4_register_cpl_handler(sc, CPL_FW4_MSG, handle_fw_msg);
-	t4_register_cpl_handler(sc, CPL_FW6_MSG, handle_fw_msg);
-	t4_register_cpl_handler(sc, CPL_SGE_EGR_UPDATE, handle_sge_egr_update);
-	t4_register_cpl_handler(sc, CPL_RX_PKT, t4_eth_rx);
+	counter_u64_free(extfree_refs);
+	counter_u64_free(extfree_rels);
+	counter_u64_free(pullups);
+	counter_u64_free(defrags);
+}
 
-	t4_register_fw_msg_handler(sc, FW6_TYPE_CMD_RPL, t4_handle_fw_rpl);
+uint64_t
+t4_sge_extfree_refs(void)
+{
+	uint64_t refs, rels;
+
+	rels = counter_u64_fetch(extfree_rels);
+	refs = counter_u64_fetch(extfree_refs);
+
+	return (refs - rels);
+}
+
+/* max 4096 */
+#define MAX_PACK_BOUNDARY 512
+
+static inline void
+setup_pad_and_pack_boundaries(struct adapter *sc)
+{
+	uint32_t v, m;
+	int pad, pack, pad_shift;
+
+	pad_shift = chip_id(sc) > CHELSIO_T5 ? X_T6_INGPADBOUNDARY_SHIFT :
+	    X_INGPADBOUNDARY_SHIFT;
+	pad = fl_pad;
+	if (fl_pad < (1 << pad_shift) ||
+	    fl_pad > (1 << (pad_shift + M_INGPADBOUNDARY)) ||
+	    !powerof2(fl_pad)) {
+		/*
+		 * If there is any chance that we might use buffer packing and
+		 * the chip is a T4, then pick 64 as the pad/pack boundary.  Set
+		 * it to the minimum allowed in all other cases.
+		 */
+		pad = is_t4(sc) && buffer_packing ? 64 : 1 << pad_shift;
+
+		/*
+		 * For fl_pad = 0 we'll still write a reasonable value to the
+		 * register but all the freelists will opt out of padding.
+		 * We'll complain here only if the user tried to set it to a
+		 * value greater than 0 that was invalid.
+		 */
+		if (fl_pad > 0) {
+			device_printf(sc->dev, "Invalid hw.cxgbe.fl_pad value"
+			    " (%d), using %d instead.\n", fl_pad, pad);
+		}
+	}
+	m = V_INGPADBOUNDARY(M_INGPADBOUNDARY);
+	v = V_INGPADBOUNDARY(ilog2(pad) - pad_shift);
+	t4_set_reg_field(sc, A_SGE_CONTROL, m, v);
+
+	if (is_t4(sc)) {
+		if (fl_pack != -1 && fl_pack != pad) {
+			/* Complain but carry on. */
+			device_printf(sc->dev, "hw.cxgbe.fl_pack (%d) ignored,"
+			    " using %d instead.\n", fl_pack, pad);
+		}
+		return;
+	}
+
+	pack = fl_pack;
+	if (fl_pack < 16 || fl_pack == 32 || fl_pack > 4096 ||
+	    !powerof2(fl_pack)) {
+		if (sc->params.pci.mps > MAX_PACK_BOUNDARY)
+			pack = MAX_PACK_BOUNDARY;
+		else
+			pack = max(sc->params.pci.mps, CACHE_LINE_SIZE);
+		MPASS(powerof2(pack));
+		if (pack < 16)
+			pack = 16;
+		if (pack == 32)
+			pack = 64;
+		if (pack > 4096)
+			pack = 4096;
+		if (fl_pack != -1) {
+			device_printf(sc->dev, "Invalid hw.cxgbe.fl_pack value"
+			    " (%d), using %d instead.\n", fl_pack, pack);
+		}
+	}
+	m = V_INGPACKBOUNDARY(M_INGPACKBOUNDARY);
+	if (pack == 16)
+		v = V_INGPACKBOUNDARY(0);
+	else
+		v = V_INGPACKBOUNDARY(ilog2(pack) - 5);
+
+	MPASS(!is_t4(sc));	/* T4 doesn't have SGE_CONTROL2 */
+	t4_set_reg_field(sc, A_SGE_CONTROL2, m, v);
 }
 
 /*
@@ -332,24 +740,19 @@ t4_init_sge_cpl_handlers(struct adapter *sc)
 void
 t4_tweak_chip_settings(struct adapter *sc)
 {
-	int i;
+	int i, reg;
 	uint32_t v, m;
 	int intr_timer[SGE_NTIMERS] = {1, 5, 10, 50, 100, 200};
 	int timer_max = M_TIMERVALUE0 * 1000 / sc->params.vpd.cclk;
 	int intr_pktcount[SGE_NCOUNTERS] = {1, 8, 16, 32}; /* 63 max */
 	uint16_t indsz = min(RX_COPY_THRESHOLD - 1, M_INDICATESIZE);
-	static int sge_flbuf_sizes[] = {
+	static int sw_buf_sizes[] = {
 		MCLBYTES,
 #if MJUMPAGESIZE != MCLBYTES
 		MJUMPAGESIZE,
-		MJUMPAGESIZE - CL_METADATA_SIZE,
-		MJUMPAGESIZE - 2 * MSIZE - CL_METADATA_SIZE,
 #endif
 		MJUM9BYTES,
-		MJUM16BYTES,
-		MCLBYTES - MSIZE - CL_METADATA_SIZE,
-		MJUM9BYTES - CL_METADATA_SIZE,
-		MJUM16BYTES - CL_METADATA_SIZE,
+		MJUM16BYTES
 	};
 
 	KASSERT(sc->flags & MASTER_PF,
@@ -358,24 +761,9 @@ t4_tweak_chip_settings(struct adapter *sc)
 	m = V_PKTSHIFT(M_PKTSHIFT) | F_RXPKTCPLMODE | F_EGRSTATUSPAGESIZE;
 	v = V_PKTSHIFT(fl_pktshift) | F_RXPKTCPLMODE |
 	    V_EGRSTATUSPAGESIZE(spg_len == 128);
-	if (is_t4(sc) && (fl_pad || buffer_packing)) {
-		/* t4_fl_pack has the correct value even when fl_pad = 0 */
-		m |= V_INGPADBOUNDARY(M_INGPADBOUNDARY);
-		v |= V_INGPADBOUNDARY(ilog2(t4_fl_pack) - 5);
-	} else if (is_t5(sc) && fl_pad) {
-		m |= V_INGPADBOUNDARY(M_INGPADBOUNDARY);
-		v |= V_INGPADBOUNDARY(ilog2(fl_pad) - 5);
-	}
 	t4_set_reg_field(sc, A_SGE_CONTROL, m, v);
 
-	if (is_t5(sc) && buffer_packing) {
-		m = V_INGPACKBOUNDARY(M_INGPACKBOUNDARY);
-		if (t5_fl_pack == 16)
-			v = V_INGPACKBOUNDARY(0);
-		else
-			v = V_INGPACKBOUNDARY(ilog2(t5_fl_pack) - 5);
-		t4_set_reg_field(sc, A_SGE_CONTROL2, m, v);
-	}
+	setup_pad_and_pack_boundaries(sc);
 
 	v = V_HOSTPAGESIZEPF0(PAGE_SHIFT - 10) |
 	    V_HOSTPAGESIZEPF1(PAGE_SHIFT - 10) |
@@ -387,11 +775,16 @@ t4_tweak_chip_settings(struct adapter *sc)
 	    V_HOSTPAGESIZEPF7(PAGE_SHIFT - 10);
 	t4_write_reg(sc, A_SGE_HOST_PAGE_SIZE, v);
 
-	KASSERT(nitems(sge_flbuf_sizes) <= SGE_FLBUF_SIZES,
-	    ("%s: hw buffer size table too big", __func__));
-	for (i = 0; i < min(nitems(sge_flbuf_sizes), SGE_FLBUF_SIZES); i++) {
-		t4_write_reg(sc, A_SGE_FL_BUFFER_SIZE0 + (4 * i),
-		    sge_flbuf_sizes[i]);
+	t4_write_reg(sc, A_SGE_FL_BUFFER_SIZE0, 4096);
+	t4_write_reg(sc, A_SGE_FL_BUFFER_SIZE1, 65536);
+	reg = A_SGE_FL_BUFFER_SIZE2;
+	for (i = 0; i < nitems(sw_buf_sizes); i++) {
+		MPASS(reg <= A_SGE_FL_BUFFER_SIZE15);
+		t4_write_reg(sc, reg, sw_buf_sizes[i]);
+		reg += 4;
+		MPASS(reg <= A_SGE_FL_BUFFER_SIZE15);
+		t4_write_reg(sc, reg, sw_buf_sizes[i] - CL_METADATA_SIZE);
+		reg += 4;
 	}
 
 	v = V_THRESHOLD_0(intr_pktcount[0]) | V_THRESHOLD_1(intr_pktcount[1]) |
@@ -426,17 +819,39 @@ t4_tweak_chip_settings(struct adapter *sc)
 	    V_TIMERVALUE5(us_to_core_ticks(sc, intr_timer[5]));
 	t4_write_reg(sc, A_SGE_TIMER_VALUE_4_AND_5, v);
 
-	if (cong_drop == 0) {
-		m = F_TUNNELCNGDROP0 | F_TUNNELCNGDROP1 | F_TUNNELCNGDROP2 |
-		    F_TUNNELCNGDROP3;
-		t4_set_reg_field(sc, A_TP_PARA_REG3, m, 0);
+	if (chip_id(sc) >= CHELSIO_T6) {
+		m = V_TSCALE(M_TSCALE);
+		if (tscale == 1)
+			v = 0;
+		else
+			v = V_TSCALE(tscale - 2);
+		t4_set_reg_field(sc, A_SGE_ITP_CONTROL, m, v);
+
+		if (sc->debug_flags & DF_DISABLE_TCB_CACHE) {
+			m = V_RDTHRESHOLD(M_RDTHRESHOLD) | F_WRTHRTHRESHEN |
+			    V_WRTHRTHRESH(M_WRTHRTHRESH);
+			t4_tp_pio_read(sc, &v, 1, A_TP_CMM_CONFIG, 1);
+			v &= ~m;
+			v |= V_RDTHRESHOLD(1) | F_WRTHRTHRESHEN |
+			    V_WRTHRTHRESH(16);
+			t4_tp_pio_write(sc, &v, 1, A_TP_CMM_CONFIG, 1);
+		}
 	}
 
-	/* 4K, 16K, 64K, 256K DDP "page sizes" */
+	/* 4K, 16K, 64K, 256K DDP "page sizes" for TDDP */
 	v = V_HPZ0(0) | V_HPZ1(2) | V_HPZ2(4) | V_HPZ3(6);
 	t4_write_reg(sc, A_ULP_RX_TDDP_PSZ, v);
 
-	m = v = F_TDDPTAGTCB;
+	/*
+	 * 4K, 8K, 16K, 64K DDP "page sizes" for iSCSI DDP.  These have been
+	 * chosen with MAXPHYS = 128K in mind.  The largest DDP buffer that we
+	 * may have to deal with is MAXPHYS + 1 page.
+	 */
+	v = V_HPZ0(0) | V_HPZ1(1) | V_HPZ2(2) | V_HPZ3(4);
+	t4_write_reg(sc, A_ULP_RX_ISCSI_PSZ, v);
+
+	/* We use multiple DDP page sizes both in plain-TOE and ISCSI modes. */
+	m = v = F_TDDPTAGTCB | F_ISCSITAGTCB;
 	t4_set_reg_field(sc, A_ULP_RX_CTL, m, v);
 
 	m = V_INDICATESIZE(M_INDICATESIZE) | F_REARMDDPOFFSET |
@@ -446,27 +861,30 @@ t4_tweak_chip_settings(struct adapter *sc)
 }
 
 /*
- * SGE wants the buffer to be at least 64B and then a multiple of the pad
- * boundary or 16, whichever is greater.
+ * SGE wants the buffer to be at least 64B and then a multiple of 16.  Its
+ * address mut be 16B aligned.  If padding is in use the buffer's start and end
+ * need to be aligned to the pad boundary as well.  We'll just make sure that
+ * the size is a multiple of the pad boundary here, it is up to the buffer
+ * allocation code to make sure the start of the buffer is aligned.
  */
 static inline int
-hwsz_ok(int hwsz)
+hwsz_ok(struct adapter *sc, int hwsz)
 {
-	int mask = max(fl_pad, 16) - 1;
+	int mask = fl_pad ? sc->params.sge.pad_boundary - 1 : 16 - 1;
 
 	return (hwsz >= 64 && (hwsz & mask) == 0);
 }
 
 /*
- * XXX: driver really should be able to deal with unexpected settings.
+ * Initialize the rx buffer sizes and figure out which zones the buffers will
+ * be allocated from.
  */
-int
-t4_read_chip_settings(struct adapter *sc)
+void
+t4_init_rx_buf_info(struct adapter *sc)
 {
 	struct sge *s = &sc->sge;
-	int i, j, n, rc = 0;
-	uint32_t m, v, r;
-	uint16_t indsz = min(RX_COPY_THRESHOLD - 1, M_INDICATESIZE);
+	struct sge_params *sp = &sc->params.sge;
+	int i, j, n;
 	static int sw_buf_sizes[] = {	/* Sorted by size */
 		MCLBYTES,
 #if MJUMPAGESIZE != MCLBYTES
@@ -475,181 +893,100 @@ t4_read_chip_settings(struct adapter *sc)
 		MJUM9BYTES,
 		MJUM16BYTES
 	};
-	struct sw_zone_info *swz, *safe_swz;
-	struct hw_buf_info *hwb;
+	struct rx_buf_info *rxb;
 
-	m = V_PKTSHIFT(M_PKTSHIFT) | F_RXPKTCPLMODE | F_EGRSTATUSPAGESIZE;
-	v = V_PKTSHIFT(fl_pktshift) | F_RXPKTCPLMODE |
-	    V_EGRSTATUSPAGESIZE(spg_len == 128);
-	if (is_t4(sc) && (fl_pad || buffer_packing)) {
-		m |= V_INGPADBOUNDARY(M_INGPADBOUNDARY);
-		v |= V_INGPADBOUNDARY(ilog2(t4_fl_pack) - 5);
-	} else if (is_t5(sc) && fl_pad) {
-		m |= V_INGPADBOUNDARY(M_INGPADBOUNDARY);
-		v |= V_INGPADBOUNDARY(ilog2(fl_pad) - 5);
+	s->safe_zidx = -1;
+	rxb = &s->rx_buf_info[0];
+	for (i = 0; i < SW_ZONE_SIZES; i++, rxb++) {
+		rxb->size1 = sw_buf_sizes[i];
+		rxb->zone = m_getzone(rxb->size1);
+		rxb->type = m_gettype(rxb->size1);
+		rxb->size2 = 0;
+		rxb->hwidx1 = -1;
+		rxb->hwidx2 = -1;
+		for (j = 0; j < SGE_FLBUF_SIZES; j++) {
+			int hwsize = sp->sge_fl_buffer_size[j];
+
+			if (!hwsz_ok(sc, hwsize))
+				continue;
+
+			/* hwidx for size1 */
+			if (rxb->hwidx1 == -1 && rxb->size1 == hwsize)
+				rxb->hwidx1 = j;
+
+			/* hwidx for size2 (buffer packing) */
+			if (rxb->size1 - CL_METADATA_SIZE < hwsize)
+				continue;
+			n = rxb->size1 - hwsize - CL_METADATA_SIZE;
+			if (n == 0) {
+				rxb->hwidx2 = j;
+				rxb->size2 = hwsize;
+				break;	/* stop looking */
+			}
+			if (rxb->hwidx2 != -1) {
+				if (n < sp->sge_fl_buffer_size[rxb->hwidx2] -
+				    hwsize - CL_METADATA_SIZE) {
+					rxb->hwidx2 = j;
+					rxb->size2 = hwsize;
+				}
+			} else if (n <= 2 * CL_METADATA_SIZE) {
+				rxb->hwidx2 = j;
+				rxb->size2 = hwsize;
+			}
+		}
+		if (rxb->hwidx2 != -1)
+			sc->flags |= BUF_PACKING_OK;
+		if (s->safe_zidx == -1 && rxb->size1 == safest_rx_cluster)
+			s->safe_zidx = i;
 	}
-	r = t4_read_reg(sc, A_SGE_CONTROL);
+}
+
+/*
+ * Verify some basic SGE settings for the PF and VF driver, and other
+ * miscellaneous settings for the PF driver.
+ */
+int
+t4_verify_chip_settings(struct adapter *sc)
+{
+	struct sge_params *sp = &sc->params.sge;
+	uint32_t m, v, r;
+	int rc = 0;
+	const uint16_t indsz = min(RX_COPY_THRESHOLD - 1, M_INDICATESIZE);
+
+	m = F_RXPKTCPLMODE;
+	v = F_RXPKTCPLMODE;
+	r = sp->sge_control;
 	if ((r & m) != v) {
 		device_printf(sc->dev, "invalid SGE_CONTROL(0x%x)\n", r);
 		rc = EINVAL;
 	}
 
-	if (is_t5(sc) && buffer_packing) {
-		m = V_INGPACKBOUNDARY(M_INGPACKBOUNDARY);
-		if (t5_fl_pack == 16)
-			v = V_INGPACKBOUNDARY(0);
-		else
-			v = V_INGPACKBOUNDARY(ilog2(t5_fl_pack) - 5);
-		r = t4_read_reg(sc, A_SGE_CONTROL2);
-		if ((r & m) != v) {
-			device_printf(sc->dev,
-			    "invalid SGE_CONTROL2(0x%x)\n", r);
-			rc = EINVAL;
-		}
-	}
-	s->pack_boundary = is_t4(sc) ? t4_fl_pack : t5_fl_pack;
-
-	v = V_HOSTPAGESIZEPF0(PAGE_SHIFT - 10) |
-	    V_HOSTPAGESIZEPF1(PAGE_SHIFT - 10) |
-	    V_HOSTPAGESIZEPF2(PAGE_SHIFT - 10) |
-	    V_HOSTPAGESIZEPF3(PAGE_SHIFT - 10) |
-	    V_HOSTPAGESIZEPF4(PAGE_SHIFT - 10) |
-	    V_HOSTPAGESIZEPF5(PAGE_SHIFT - 10) |
-	    V_HOSTPAGESIZEPF6(PAGE_SHIFT - 10) |
-	    V_HOSTPAGESIZEPF7(PAGE_SHIFT - 10);
-	r = t4_read_reg(sc, A_SGE_HOST_PAGE_SIZE);
-	if (r != v) {
+	/*
+	 * If this changes then every single use of PAGE_SHIFT in the driver
+	 * needs to be carefully reviewed for PAGE_SHIFT vs sp->page_shift.
+	 */
+	if (sp->page_shift != PAGE_SHIFT) {
 		device_printf(sc->dev, "invalid SGE_HOST_PAGE_SIZE(0x%x)\n", r);
 		rc = EINVAL;
 	}
 
-	/* Filter out unusable hw buffer sizes entirely (mark with -2). */
-	hwb = &s->hw_buf_info[0];
-	for (i = 0; i < nitems(s->hw_buf_info); i++, hwb++) {
-		r = t4_read_reg(sc, A_SGE_FL_BUFFER_SIZE0 + (4 * i));
-		hwb->size = r;
-		hwb->zidx = hwsz_ok(r) ? -1 : -2;
-		hwb->next = -1;
-	}
-
-	/*
-	 * Create a sorted list in decreasing order of hw buffer sizes (and so
-	 * increasing order of spare area) for each software zone.
-	 */
-	n = 0;	/* no usable buffer size to begin with */
-	swz = &s->sw_zone_info[0];
-	safe_swz = NULL;
-	for (i = 0; i < SW_ZONE_SIZES; i++, swz++) {
-		int8_t head = -1, tail = -1;
-
-		swz->size = sw_buf_sizes[i];
-		swz->zone = m_getzone(swz->size);
-		swz->type = m_gettype(swz->size);
-
-		if (swz->size == safest_rx_cluster)
-			safe_swz = swz;
-
-		hwb = &s->hw_buf_info[0];
-		for (j = 0; j < SGE_FLBUF_SIZES; j++, hwb++) {
-			if (hwb->zidx != -1 || hwb->size > swz->size)
-				continue;
-			hwb->zidx = i;
-			if (head == -1)
-				head = tail = j;
-			else if (hwb->size < s->hw_buf_info[tail].size) {
-				s->hw_buf_info[tail].next = j;
-				tail = j;
-			} else {
-				int8_t *cur;
-				struct hw_buf_info *t;
-
-				for (cur = &head; *cur != -1; cur = &t->next) {
-					t = &s->hw_buf_info[*cur];
-					if (hwb->size == t->size) {
-						hwb->zidx = -2;
-						break;
-					}
-					if (hwb->size > t->size) {
-						hwb->next = *cur;
-						*cur = j;
-						break;
-					}
-				}
-			}
-		}
-		swz->head_hwidx = head;
-		swz->tail_hwidx = tail;
-
-		if (tail != -1) {
-			n++;
-			if (swz->size - s->hw_buf_info[tail].size >=
-			    CL_METADATA_SIZE)
-				sc->flags |= BUF_PACKING_OK;
-		}
-	}
-	if (n == 0) {
-		device_printf(sc->dev, "no usable SGE FL buffer size.\n");
-		rc = EINVAL;
-	}
-
-	s->safe_hwidx1 = -1;
-	s->safe_hwidx2 = -1;
-	if (safe_swz != NULL) {
-		s->safe_hwidx1 = safe_swz->head_hwidx;
-		for (i = safe_swz->head_hwidx; i != -1; i = hwb->next) {
-			int spare;
-
-			hwb = &s->hw_buf_info[i];
-			spare = safe_swz->size - hwb->size;
-			if (spare < CL_METADATA_SIZE)
-				continue;
-			if (s->safe_hwidx2 == -1 ||
-			    spare == CL_METADATA_SIZE + MSIZE)
-				s->safe_hwidx2 = i;
-			if (spare >= CL_METADATA_SIZE + MSIZE)
-				break;
-		}
-	}
-
-	r = t4_read_reg(sc, A_SGE_INGRESS_RX_THRESHOLD);
-	s->counter_val[0] = G_THRESHOLD_0(r);
-	s->counter_val[1] = G_THRESHOLD_1(r);
-	s->counter_val[2] = G_THRESHOLD_2(r);
-	s->counter_val[3] = G_THRESHOLD_3(r);
-
-	r = t4_read_reg(sc, A_SGE_TIMER_VALUE_0_AND_1);
-	s->timer_val[0] = G_TIMERVALUE0(r) / core_ticks_per_usec(sc);
-	s->timer_val[1] = G_TIMERVALUE1(r) / core_ticks_per_usec(sc);
-	r = t4_read_reg(sc, A_SGE_TIMER_VALUE_2_AND_3);
-	s->timer_val[2] = G_TIMERVALUE2(r) / core_ticks_per_usec(sc);
-	s->timer_val[3] = G_TIMERVALUE3(r) / core_ticks_per_usec(sc);
-	r = t4_read_reg(sc, A_SGE_TIMER_VALUE_4_AND_5);
-	s->timer_val[4] = G_TIMERVALUE4(r) / core_ticks_per_usec(sc);
-	s->timer_val[5] = G_TIMERVALUE5(r) / core_ticks_per_usec(sc);
-
-	if (cong_drop == 0) {
-		m = F_TUNNELCNGDROP0 | F_TUNNELCNGDROP1 | F_TUNNELCNGDROP2 |
-		    F_TUNNELCNGDROP3;
-		r = t4_read_reg(sc, A_TP_PARA_REG3);
-		if (r & m) {
-			device_printf(sc->dev,
-			    "invalid TP_PARA_REG3(0x%x)\n", r);
-			rc = EINVAL;
-		}
-	}
+	if (sc->flags & IS_VF)
+		return (0);
 
 	v = V_HPZ0(0) | V_HPZ1(2) | V_HPZ2(4) | V_HPZ3(6);
 	r = t4_read_reg(sc, A_ULP_RX_TDDP_PSZ);
 	if (r != v) {
 		device_printf(sc->dev, "invalid ULP_RX_TDDP_PSZ(0x%x)\n", r);
-		rc = EINVAL;
+		if (sc->vres.ddp.size != 0)
+			rc = EINVAL;
 	}
 
 	m = v = F_TDDPTAGTCB;
 	r = t4_read_reg(sc, A_ULP_RX_CTL);
 	if ((r & m) != v) {
 		device_printf(sc->dev, "invalid ULP_RX_CTL(0x%x)\n", r);
-		rc = EINVAL;
+		if (sc->vres.ddp.size != 0)
+			rc = EINVAL;
 	}
 
 	m = V_INDICATESIZE(M_INDICATESIZE) | F_REARMDDPOFFSET |
@@ -658,32 +995,9 @@ t4_read_chip_settings(struct adapter *sc)
 	r = t4_read_reg(sc, A_TP_PARA_REG5);
 	if ((r & m) != v) {
 		device_printf(sc->dev, "invalid TP_PARA_REG5(0x%x)\n", r);
-		rc = EINVAL;
+		if (sc->vres.ddp.size != 0)
+			rc = EINVAL;
 	}
-
-	r = t4_read_reg(sc, A_SGE_CONM_CTRL);
-	s->fl_starve_threshold = G_EGRTHRESHOLD(r) * 2 + 1;
-	if (is_t4(sc))
-		s->fl_starve_threshold2 = s->fl_starve_threshold;
-	else
-		s->fl_starve_threshold2 = G_EGRTHRESHOLDPACKING(r) * 2 + 1;
-
-	/* egress queues: log2 of # of doorbells per BAR2 page */
-	r = t4_read_reg(sc, A_SGE_EGRESS_QUEUES_PER_PAGE_PF);
-	r >>= S_QUEUESPERPAGEPF0 +
-	    (S_QUEUESPERPAGEPF1 - S_QUEUESPERPAGEPF0) * sc->pf;
-	s->eq_s_qpp = r & M_QUEUESPERPAGEPF0;
-
-	/* ingress queues: log2 of # of doorbells per BAR2 page */
-	r = t4_read_reg(sc, A_SGE_INGRESS_QUEUES_PER_PAGE_PF);
-	r >>= S_QUEUESPERPAGEPF0 +
-	    (S_QUEUESPERPAGEPF1 - S_QUEUESPERPAGEPF0) * sc->pf;
-	s->iq_s_qpp = r & M_QUEUESPERPAGEPF0;
-
-	t4_init_tp_params(sc);
-
-	t4_read_mtu_tbl(sc, sc->params.mtus, NULL);
-	t4_load_mtus(sc, sc->params.mtus, sc->params.a_wnd, sc->params.b_wnd);
 
 	return (rc);
 }
@@ -705,44 +1019,34 @@ t4_create_dma_tag(struct adapter *sc)
 	return (rc);
 }
 
-static inline int
-enable_buffer_packing(struct adapter *sc)
-{
-
-	if (sc->flags & BUF_PACKING_OK &&
-	    ((is_t5(sc) && buffer_packing) ||	/* 1 or -1 both ok for T5 */
-	    (is_t4(sc) && buffer_packing == 1)))
-		return (1);
-	return (0);
-}
-
 void
 t4_sge_sysctls(struct adapter *sc, struct sysctl_ctx_list *ctx,
     struct sysctl_oid_list *children)
 {
+	struct sge_params *sp = &sc->params.sge;
 
 	SYSCTL_ADD_PROC(ctx, children, OID_AUTO, "buffer_sizes",
-	    CTLTYPE_STRING | CTLFLAG_RD, &sc->sge, 0, sysctl_bufsizes, "A",
-	    "freelist buffer sizes");
+	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, sc, 0,
+	    sysctl_bufsizes, "A", "freelist buffer sizes");
 
 	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "fl_pktshift", CTLFLAG_RD,
-	    NULL, fl_pktshift, "payload DMA offset in rx buffer (bytes)");
+	    NULL, sp->fl_pktshift, "payload DMA offset in rx buffer (bytes)");
 
 	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "fl_pad", CTLFLAG_RD,
-	    NULL, fl_pad, "payload pad boundary (bytes)");
+	    NULL, sp->pad_boundary, "payload pad boundary (bytes)");
 
 	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "spg_len", CTLFLAG_RD,
-	    NULL, spg_len, "status page size (bytes)");
+	    NULL, sp->spg_len, "status page size (bytes)");
 
 	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "cong_drop", CTLFLAG_RD,
 	    NULL, cong_drop, "congestion drop setting");
-
-	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "buffer_packing", CTLFLAG_RD,
-	    NULL, enable_buffer_packing(sc),
-	    "pack multiple frames in one fl buffer");
+#ifdef TCP_OFFLOAD
+	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "ofld_cong_drop", CTLFLAG_RD,
+	    NULL, ofld_cong_drop, "congestion drop setting");
+#endif
 
 	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "fl_pack", CTLFLAG_RD,
-	    NULL, sc->sge.pack_boundary, "payload pack boundary (bytes)");
+	    NULL, sp->pack_boundary, "payload pack boundary (bytes)");
 }
 
 int
@@ -755,7 +1059,8 @@ t4_destroy_dma_tag(struct adapter *sc)
 }
 
 /*
- * Allocate and initialize the firmware event queue and the management queue.
+ * Allocate and initialize the firmware event queue, control queues, and special
+ * purpose rx queues owned by the adapter.
  *
  * Returns errno on failure.  Resources allocated up to that point may still be
  * allocated.  Caller is responsible for cleanup in case this function fails.
@@ -763,12 +1068,9 @@ t4_destroy_dma_tag(struct adapter *sc)
 int
 t4_setup_adapter_queues(struct adapter *sc)
 {
-	int rc;
+	int rc, i;
 
 	ADAPTER_LOCK_ASSERT_NOTOWNED(sc);
-
-	sysctl_ctx_init(&sc->ctx);
-	sc->flags |= ADAP_SYSCTL_CTX;
 
 	/*
 	 * Firmware event queue
@@ -778,10 +1080,23 @@ t4_setup_adapter_queues(struct adapter *sc)
 		return (rc);
 
 	/*
-	 * Management queue.  This is just a control queue that uses the fwq as
-	 * its associated iq.
+	 * That's all for the VF driver.
 	 */
-	rc = alloc_mgmtq(sc);
+	if (sc->flags & IS_VF)
+		return (rc);
+
+	/*
+	 * XXX: General purpose rx queues, one per port.
+	 */
+
+	/*
+	 * Control queues.  At least one per port and per internal core.
+	 */
+	for (i = 0; i < sc->sge.nctrlq; i++) {
+		rc = alloc_ctrlq(sc, i);
+		if (rc != 0)
+			return (rc);
+	}
 
 	return (rc);
 }
@@ -792,305 +1107,136 @@ t4_setup_adapter_queues(struct adapter *sc)
 int
 t4_teardown_adapter_queues(struct adapter *sc)
 {
+	int i;
 
 	ADAPTER_LOCK_ASSERT_NOTOWNED(sc);
 
-	/* Do this before freeing the queue */
-	if (sc->flags & ADAP_SYSCTL_CTX) {
-		sysctl_ctx_free(&sc->ctx);
-		sc->flags &= ~ADAP_SYSCTL_CTX;
+	if (sc->sge.ctrlq != NULL) {
+		MPASS(!(sc->flags & IS_VF));	/* VFs don't allocate ctrlq. */
+		for (i = 0; i < sc->sge.nctrlq; i++)
+			free_ctrlq(sc, i);
 	}
-
-	free_mgmtq(sc);
 	free_fwq(sc);
 
 	return (0);
 }
 
+/* Maximum payload that could arrive with a single iq descriptor. */
 static inline int
-first_vector(struct port_info *pi)
+max_rx_payload(struct adapter *sc, if_t ifp, const bool ofld)
 {
-	struct adapter *sc = pi->adapter;
-	int rc = T4_EXTRA_INTR, i;
+	int maxp;
 
-	if (sc->intr_count == 1)
-		return (0);
-
-	for_each_port(sc, i) {
-		struct port_info *p = sc->port[i];
-
-		if (i == pi->port_id)
-			break;
-
-#ifdef TCP_OFFLOAD
-		if (sc->flags & INTR_DIRECT)
-			rc += p->nrxq + p->nofldrxq;
-		else
-			rc += max(p->nrxq, p->nofldrxq);
-#else
-		/*
-		 * Not compiled with offload support and intr_count > 1.  Only
-		 * NIC queues exist and they'd better be taking direct
-		 * interrupts.
-		 */
-		KASSERT(sc->flags & INTR_DIRECT,
-		    ("%s: intr_count %d, !INTR_DIRECT", __func__,
-		    sc->intr_count));
-
-		rc += p->nrxq;
-#endif
-	}
-
-	return (rc);
-}
-
-/*
- * Given an arbitrary "index," come up with an iq that can be used by other
- * queues (of this port) for interrupt forwarding, SGE egress updates, etc.
- * The iq returned is guaranteed to be something that takes direct interrupts.
- */
-static struct sge_iq *
-port_intr_iq(struct port_info *pi, int idx)
-{
-	struct adapter *sc = pi->adapter;
-	struct sge *s = &sc->sge;
-	struct sge_iq *iq = NULL;
-
-	if (sc->intr_count == 1)
-		return (&sc->sge.fwq);
-
-#ifdef TCP_OFFLOAD
-	if (sc->flags & INTR_DIRECT) {
-		idx %= pi->nrxq + pi->nofldrxq;
-
-		if (idx >= pi->nrxq) {
-			idx -= pi->nrxq;
-			iq = &s->ofld_rxq[pi->first_ofld_rxq + idx].iq;
-		} else
-			iq = &s->rxq[pi->first_rxq + idx].iq;
-
-	} else {
-		idx %= max(pi->nrxq, pi->nofldrxq);
-
-		if (pi->nrxq >= pi->nofldrxq)
-			iq = &s->rxq[pi->first_rxq + idx].iq;
-		else
-			iq = &s->ofld_rxq[pi->first_ofld_rxq + idx].iq;
-	}
-#else
-	/*
-	 * Not compiled with offload support and intr_count > 1.  Only NIC
-	 * queues exist and they'd better be taking direct interrupts.
-	 */
-	KASSERT(sc->flags & INTR_DIRECT,
-	    ("%s: intr_count %d, !INTR_DIRECT", __func__, sc->intr_count));
-
-	idx %= pi->nrxq;
-	iq = &s->rxq[pi->first_rxq + idx].iq;
-#endif
-
-	KASSERT(iq->flags & IQ_INTR, ("%s: EDOOFUS", __func__));
-	return (iq);
-}
-
-/* Maximum payload that can be delivered with a single iq descriptor */
-static inline int
-mtu_to_max_payload(struct adapter *sc, int mtu, const int toe)
-{
-	int payload;
-
-#ifdef TCP_OFFLOAD
-	if (toe) {
-		payload = sc->tt.rx_coalesce ?
-		    G_RXCOALESCESIZE(t4_read_reg(sc, A_TP_PARA_REG2)) : mtu;
-	} else {
-#endif
-		/* large enough even when hw VLAN extraction is disabled */
-		payload = fl_pktshift + ETHER_HDR_LEN + ETHER_VLAN_ENCAP_LEN +
-		    mtu;
-#ifdef TCP_OFFLOAD
-	}
-#endif
-	payload = roundup2(payload, fl_pad);
-
-	return (payload);
+	/* large enough even when hw VLAN extraction is disabled */
+	maxp = sc->params.sge.fl_pktshift + ETHER_HDR_LEN +
+	    ETHER_VLAN_ENCAP_LEN + if_getmtu(ifp);
+	if (ofld && sc->tt.tls && sc->cryptocaps & FW_CAPS_CONFIG_TLSKEYS &&
+	    maxp < sc->params.tp.max_rx_pdu)
+		maxp = sc->params.tp.max_rx_pdu;
+	return (maxp);
 }
 
 int
-t4_setup_port_queues(struct port_info *pi)
+t4_setup_vi_queues(struct vi_info *vi)
 {
-	int rc = 0, i, j, intr_idx, iqid;
+	int rc = 0, i, intr_idx;
 	struct sge_rxq *rxq;
 	struct sge_txq *txq;
-	struct sge_wrq *ctrlq;
 #ifdef TCP_OFFLOAD
 	struct sge_ofld_rxq *ofld_rxq;
-	struct sge_wrq *ofld_txq;
-	struct sysctl_oid *oid2 = NULL;
 #endif
-	char name[16];
-	struct adapter *sc = pi->adapter;
-	struct ifnet *ifp = pi->ifp;
-	struct sysctl_oid *oid = device_get_sysctl_tree(pi->dev);
-	struct sysctl_oid_list *children = SYSCTL_CHILDREN(oid);
-	int maxp, pack, mtu = ifp->if_mtu;
-
-	oid = SYSCTL_ADD_NODE(&pi->ctx, children, OID_AUTO, "rxq", CTLFLAG_RD,
-	    NULL, "rx queues");
-
-#ifdef TCP_OFFLOAD
-	if (is_offload(sc)) {
-		oid2 = SYSCTL_ADD_NODE(&pi->ctx, children, OID_AUTO, "ofld_rxq",
-		    CTLFLAG_RD, NULL,
-		    "rx queues for offloaded TCP connections");
-	}
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+	struct sge_ofld_txq *ofld_txq;
 #endif
+#ifdef DEV_NETMAP
+	int saved_idx, iqidx;
+	struct sge_nm_rxq *nm_rxq;
+	struct sge_nm_txq *nm_txq;
+#endif
+	struct adapter *sc = vi->adapter;
+	if_t ifp = vi->ifp;
+	int maxp;
 
 	/* Interrupt vector to start from (when using multiple vectors) */
-	intr_idx = first_vector(pi);
+	intr_idx = vi->first_intr;
 
-	/*
-	 * First pass over all rx queues (NIC and TOE):
-	 * a) initialize iq and fl
-	 * b) allocate queue iff it will take direct interrupts.
-	 */
-	maxp = mtu_to_max_payload(sc, mtu, 0);
-	pack = enable_buffer_packing(sc);
-	for_each_rxq(pi, i, rxq) {
+#ifdef DEV_NETMAP
+	saved_idx = intr_idx;
+	if (if_getcapabilities(ifp) & IFCAP_NETMAP) {
 
-		init_iq(&rxq->iq, sc, pi->tmr_idx, pi->pktc_idx, pi->qsize_rxq,
-		    RX_IQ_ESIZE);
+		/* netmap is supported with direct interrupts only. */
+		MPASS(!forwarding_intr_to_fwq(sc));
+		MPASS(vi->first_intr >= 0);
 
-		snprintf(name, sizeof(name), "%s rxq%d-fl",
-		    device_get_nameunit(pi->dev), i);
-		init_fl(sc, &rxq->fl, pi->qsize_rxq / 8, maxp, pack, name);
-
-		if (sc->flags & INTR_DIRECT
-#ifdef TCP_OFFLOAD
-		    || (sc->intr_count > 1 && pi->nrxq >= pi->nofldrxq)
-#endif
-		   ) {
-			rxq->iq.flags |= IQ_INTR;
-			rc = alloc_rxq(pi, rxq, intr_idx, i, oid);
+		/*
+		 * We don't have buffers to back the netmap rx queues
+		 * right now so we create the queues in a way that
+		 * doesn't set off any congestion signal in the chip.
+		 */
+		for_each_nm_rxq(vi, i, nm_rxq) {
+			rc = alloc_nm_rxq(vi, nm_rxq, intr_idx, i);
 			if (rc != 0)
 				goto done;
 			intr_idx++;
 		}
-	}
 
-#ifdef TCP_OFFLOAD
-	maxp = mtu_to_max_payload(sc, mtu, 1);
-	for_each_ofld_rxq(pi, i, ofld_rxq) {
-
-		init_iq(&ofld_rxq->iq, sc, pi->tmr_idx, pi->pktc_idx,
-		    pi->qsize_rxq, RX_IQ_ESIZE);
-
-		snprintf(name, sizeof(name), "%s ofld_rxq%d-fl",
-		    device_get_nameunit(pi->dev), i);
-		init_fl(sc, &ofld_rxq->fl, pi->qsize_rxq / 8, maxp, pack, name);
-
-		if (sc->flags & INTR_DIRECT ||
-		    (sc->intr_count > 1 && pi->nofldrxq > pi->nrxq)) {
-			ofld_rxq->iq.flags |= IQ_INTR;
-			rc = alloc_ofld_rxq(pi, ofld_rxq, intr_idx, i, oid2);
+		for_each_nm_txq(vi, i, nm_txq) {
+			iqidx = vi->first_nm_rxq + (i % vi->nnmrxq);
+			rc = alloc_nm_txq(vi, nm_txq, iqidx, i);
 			if (rc != 0)
 				goto done;
-			intr_idx++;
 		}
 	}
+
+	/* Normal rx queues and netmap rx queues share the same interrupts. */
+	intr_idx = saved_idx;
 #endif
 
 	/*
-	 * Second pass over all rx queues (NIC and TOE).  The queues forwarding
-	 * their interrupts are allocated now.
+	 * Allocate rx queues first because a default iqid is required when
+	 * creating a tx queue.
 	 */
-	j = 0;
-	for_each_rxq(pi, i, rxq) {
-		if (rxq->iq.flags & IQ_INTR)
-			continue;
-
-		intr_idx = port_intr_iq(pi, j)->abs_id;
-
-		rc = alloc_rxq(pi, rxq, intr_idx, i, oid);
+	maxp = max_rx_payload(sc, ifp, false);
+	for_each_rxq(vi, i, rxq) {
+		rc = alloc_rxq(vi, rxq, i, intr_idx, maxp);
 		if (rc != 0)
 			goto done;
-		j++;
+		if (!forwarding_intr_to_fwq(sc))
+			intr_idx++;
 	}
-
+#ifdef DEV_NETMAP
+	if (if_getcapabilities(ifp) & IFCAP_NETMAP)
+		intr_idx = saved_idx + max(vi->nrxq, vi->nnmrxq);
+#endif
 #ifdef TCP_OFFLOAD
-	for_each_ofld_rxq(pi, i, ofld_rxq) {
-		if (ofld_rxq->iq.flags & IQ_INTR)
-			continue;
-
-		intr_idx = port_intr_iq(pi, j)->abs_id;
-
-		rc = alloc_ofld_rxq(pi, ofld_rxq, intr_idx, i, oid2);
+	maxp = max_rx_payload(sc, ifp, true);
+	for_each_ofld_rxq(vi, i, ofld_rxq) {
+		rc = alloc_ofld_rxq(vi, ofld_rxq, i, intr_idx, maxp);
 		if (rc != 0)
 			goto done;
-		j++;
+		if (!forwarding_intr_to_fwq(sc))
+			intr_idx++;
 	}
 #endif
 
 	/*
-	 * Now the tx queues.  Only one pass needed.
+	 * Now the tx queues.
 	 */
-	oid = SYSCTL_ADD_NODE(&pi->ctx, children, OID_AUTO, "txq", CTLFLAG_RD,
-	    NULL, "tx queues");
-	j = 0;
-	for_each_txq(pi, i, txq) {
-		uint16_t iqid;
-
-		iqid = port_intr_iq(pi, j)->cntxt_id;
-
-		snprintf(name, sizeof(name), "%s txq%d",
-		    device_get_nameunit(pi->dev), i);
-		init_eq(&txq->eq, EQ_ETH, pi->qsize_txq, pi->tx_chan, iqid,
-		    name);
-
-		rc = alloc_txq(pi, txq, i, oid);
+	for_each_txq(vi, i, txq) {
+		rc = alloc_txq(vi, txq, i);
 		if (rc != 0)
 			goto done;
-		j++;
 	}
-
-#ifdef TCP_OFFLOAD
-	oid = SYSCTL_ADD_NODE(&pi->ctx, children, OID_AUTO, "ofld_txq",
-	    CTLFLAG_RD, NULL, "tx queues for offloaded TCP connections");
-	for_each_ofld_txq(pi, i, ofld_txq) {
-		uint16_t iqid;
-
-		iqid = port_intr_iq(pi, j)->cntxt_id;
-
-		snprintf(name, sizeof(name), "%s ofld_txq%d",
-		    device_get_nameunit(pi->dev), i);
-		init_eq(&ofld_txq->eq, EQ_OFLD, pi->qsize_txq, pi->tx_chan,
-		    iqid, name);
-
-		snprintf(name, sizeof(name), "%d", i);
-		oid2 = SYSCTL_ADD_NODE(&pi->ctx, SYSCTL_CHILDREN(oid), OID_AUTO,
-		    name, CTLFLAG_RD, NULL, "offload tx queue");
-
-		rc = alloc_wrq(sc, pi, ofld_txq, oid2);
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+	for_each_ofld_txq(vi, i, ofld_txq) {
+		rc = alloc_ofld_txq(vi, ofld_txq, i);
 		if (rc != 0)
 			goto done;
-		j++;
 	}
 #endif
-
-	/*
-	 * Finally, the control queue.
-	 */
-	oid = SYSCTL_ADD_NODE(&pi->ctx, children, OID_AUTO, "ctrlq", CTLFLAG_RD,
-	    NULL, "ctrl queue");
-	ctrlq = &sc->sge.ctrlq[pi->port_id];
-	iqid = port_intr_iq(pi, 0)->cntxt_id;
-	snprintf(name, sizeof(name), "%s ctrlq", device_get_nameunit(pi->dev));
-	init_eq(&ctrlq->eq, EQ_CTRL, CTRL_EQ_QSIZE, pi->tx_chan, iqid, name);
-	rc = alloc_wrq(sc, pi, ctrlq, oid);
-
 done:
 	if (rc)
-		t4_teardown_port_queues(pi);
+		t4_teardown_vi_queues(vi);
 
 	return (rc);
 }
@@ -1099,70 +1245,58 @@ done:
  * Idempotent
  */
 int
-t4_teardown_port_queues(struct port_info *pi)
+t4_teardown_vi_queues(struct vi_info *vi)
 {
 	int i;
-	struct adapter *sc = pi->adapter;
 	struct sge_rxq *rxq;
 	struct sge_txq *txq;
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+	struct sge_ofld_txq *ofld_txq;
+#endif
 #ifdef TCP_OFFLOAD
 	struct sge_ofld_rxq *ofld_rxq;
-	struct sge_wrq *ofld_txq;
+#endif
+#ifdef DEV_NETMAP
+	struct sge_nm_rxq *nm_rxq;
+	struct sge_nm_txq *nm_txq;
 #endif
 
-	/* Do this before freeing the queues */
-	if (pi->flags & PORT_SYSCTL_CTX) {
-		sysctl_ctx_free(&pi->ctx);
-		pi->flags &= ~PORT_SYSCTL_CTX;
+#ifdef DEV_NETMAP
+	if (if_getcapabilities(vi->ifp) & IFCAP_NETMAP) {
+		for_each_nm_txq(vi, i, nm_txq) {
+			free_nm_txq(vi, nm_txq);
+		}
+
+		for_each_nm_rxq(vi, i, nm_rxq) {
+			free_nm_rxq(vi, nm_rxq);
+		}
 	}
+#endif
 
 	/*
 	 * Take down all the tx queues first, as they reference the rx queues
 	 * (for egress updates, etc.).
 	 */
 
-	free_wrq(sc, &sc->sge.ctrlq[pi->port_id]);
-
-	for_each_txq(pi, i, txq) {
-		free_txq(pi, txq);
+	for_each_txq(vi, i, txq) {
+		free_txq(vi, txq);
 	}
-
-#ifdef TCP_OFFLOAD
-	for_each_ofld_txq(pi, i, ofld_txq) {
-		free_wrq(sc, ofld_txq);
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+	for_each_ofld_txq(vi, i, ofld_txq) {
+		free_ofld_txq(vi, ofld_txq);
 	}
 #endif
 
 	/*
-	 * Then take down the rx queues that forward their interrupts, as they
-	 * reference other rx queues.
+	 * Then take down the rx queues.
 	 */
 
-	for_each_rxq(pi, i, rxq) {
-		if ((rxq->iq.flags & IQ_INTR) == 0)
-			free_rxq(pi, rxq);
+	for_each_rxq(vi, i, rxq) {
+		free_rxq(vi, rxq);
 	}
-
 #ifdef TCP_OFFLOAD
-	for_each_ofld_rxq(pi, i, ofld_rxq) {
-		if ((ofld_rxq->iq.flags & IQ_INTR) == 0)
-			free_ofld_rxq(pi, ofld_rxq);
-	}
-#endif
-
-	/*
-	 * Then take down the rx queues that take direct interrupts.
-	 */
-
-	for_each_rxq(pi, i, rxq) {
-		if (rxq->iq.flags & IQ_INTR)
-			free_rxq(pi, rxq);
-	}
-
-#ifdef TCP_OFFLOAD
-	for_each_ofld_rxq(pi, i, ofld_rxq) {
-		if (ofld_rxq->iq.flags & IQ_INTR)
-			free_ofld_rxq(pi, ofld_rxq);
+	for_each_ofld_rxq(vi, i, ofld_rxq) {
+		free_ofld_rxq(vi, ofld_rxq);
 	}
 #endif
 
@@ -1170,8 +1304,12 @@ t4_teardown_port_queues(struct port_info *pi)
 }
 
 /*
- * Deals with errors and the firmware event queue.  All data rx queues forward
- * their interrupt to the firmware event queue.
+ * Interrupt handler when the driver is using only 1 interrupt.  This is a very
+ * unusual scenario.
+ *
+ * a) Deals with errors, if any.
+ * b) Services firmware event queue, which is taking interrupts for all other
+ *    queues.
  */
 void
 t4_intr_all(void *arg)
@@ -1179,23 +1317,43 @@ t4_intr_all(void *arg)
 	struct adapter *sc = arg;
 	struct sge_iq *fwq = &sc->sge.fwq;
 
+	MPASS(sc->intr_count == 1);
+
+	if (sc->intr_type == INTR_INTX)
+		t4_write_reg(sc, MYPF_REG(A_PCIE_PF_CLI), 0);
+
 	t4_intr_err(arg);
-	if (atomic_cmpset_int(&fwq->state, IQS_IDLE, IQS_BUSY)) {
-		service_iq(fwq, 0);
-		atomic_cmpset_int(&fwq->state, IQS_BUSY, IQS_IDLE);
-	}
+	t4_intr_evt(fwq);
 }
 
-/* Deals with error interrupts */
+/*
+ * Interrupt handler for errors (installed directly when multiple interrupts are
+ * being used, or called by t4_intr_all).
+ */
 void
 t4_intr_err(void *arg)
 {
 	struct adapter *sc = arg;
+	uint32_t v;
+	const bool verbose = (sc->debug_flags & DF_VERBOSE_SLOWINTR) != 0;
 
-	t4_write_reg(sc, MYPF_REG(A_PCIE_PF_CLI), 0);
-	t4_slow_intr_handler(sc);
+	if (atomic_load_int(&sc->error_flags) & ADAP_FATAL_ERR)
+		return;
+
+	v = t4_read_reg(sc, MYPF_REG(A_PL_PF_INT_CAUSE));
+	if (v & F_PFSW) {
+		sc->swintr++;
+		t4_write_reg(sc, MYPF_REG(A_PL_PF_INT_CAUSE), v);
+	}
+
+	if (t4_slow_intr_handler(sc, verbose))
+		t4_fatal_err(sc, false);
 }
 
+/*
+ * Interrupt handler for iq-only queues.  The firmware event queue is the only
+ * such queue right now.
+ */
 void
 t4_intr_evt(void *arg)
 {
@@ -1203,108 +1361,122 @@ t4_intr_evt(void *arg)
 
 	if (atomic_cmpset_int(&iq->state, IQS_IDLE, IQS_BUSY)) {
 		service_iq(iq, 0);
-		atomic_cmpset_int(&iq->state, IQS_BUSY, IQS_IDLE);
+		(void) atomic_cmpset_int(&iq->state, IQS_BUSY, IQS_IDLE);
 	}
 }
 
+/*
+ * Interrupt handler for iq+fl queues.
+ */
 void
 t4_intr(void *arg)
 {
 	struct sge_iq *iq = arg;
 
 	if (atomic_cmpset_int(&iq->state, IQS_IDLE, IQS_BUSY)) {
-		service_iq(iq, 0);
-		atomic_cmpset_int(&iq->state, IQS_BUSY, IQS_IDLE);
+		service_iq_fl(iq, 0);
+		(void) atomic_cmpset_int(&iq->state, IQS_BUSY, IQS_IDLE);
+	}
+}
+
+#ifdef DEV_NETMAP
+/*
+ * Interrupt handler for netmap rx queues.
+ */
+void
+t4_nm_intr(void *arg)
+{
+	struct sge_nm_rxq *nm_rxq = arg;
+
+	if (atomic_cmpset_int(&nm_rxq->nm_state, NM_ON, NM_BUSY)) {
+		service_nm_rxq(nm_rxq);
+		(void) atomic_cmpset_int(&nm_rxq->nm_state, NM_BUSY, NM_ON);
 	}
 }
 
 /*
- * Deals with anything and everything on the given ingress queue.
+ * Interrupt handler for vectors shared between NIC and netmap rx queues.
+ */
+void
+t4_vi_intr(void *arg)
+{
+	struct irq *irq = arg;
+
+	MPASS(irq->nm_rxq != NULL);
+	t4_nm_intr(irq->nm_rxq);
+
+	MPASS(irq->rxq != NULL);
+	t4_intr(irq->rxq);
+}
+#endif
+
+/*
+ * Deals with interrupts on an iq-only (no freelist) queue.
  */
 static int
 service_iq(struct sge_iq *iq, int budget)
 {
 	struct sge_iq *q;
-	struct sge_rxq *rxq = iq_to_rxq(iq);	/* Use iff iq is part of rxq */
-	struct sge_fl *fl = &rxq->fl;		/* Use iff IQ_HAS_FL */
 	struct adapter *sc = iq->adapter;
-	struct rsp_ctrl *ctrl;
-	const struct rss_header *rss;
-	int ndescs = 0, limit, fl_bufs_used = 0;
+	struct iq_desc *d = &iq->desc[iq->cidx];
+	int ndescs = 0, limit;
 	int rsp_type;
 	uint32_t lq;
-	struct mbuf *m0;
 	STAILQ_HEAD(, sge_iq) iql = STAILQ_HEAD_INITIALIZER(iql);
 
-	limit = budget ? budget : iq->qsize / 8;
-
 	KASSERT(iq->state == IQS_BUSY, ("%s: iq %p not BUSY", __func__, iq));
+	KASSERT((iq->flags & IQ_HAS_FL) == 0,
+	    ("%s: called for iq %p with fl (iq->flags 0x%x)", __func__, iq,
+	    iq->flags));
+	MPASS((iq->flags & IQ_ADJ_CREDIT) == 0);
+	MPASS((iq->flags & IQ_LRO_ENABLED) == 0);
+
+	limit = budget ? budget : iq->qsize / 16;
 
 	/*
 	 * We always come back and check the descriptor ring for new indirect
 	 * interrupts and other responses after running a single handler.
 	 */
 	for (;;) {
-		while (is_new_response(iq, &ctrl)) {
+		while ((d->rsp.u.type_gen & F_RSPD_GEN) == iq->gen) {
 
 			rmb();
 
-			m0 = NULL;
-			rsp_type = G_RSPD_TYPE(ctrl->u.type_gen);
-			lq = be32toh(ctrl->pldbuflen_qid);
-			rss = (const void *)iq->cdesc;
+			rsp_type = G_RSPD_TYPE(d->rsp.u.type_gen);
+			lq = be32toh(d->rsp.pldbuflen_qid);
 
 			switch (rsp_type) {
 			case X_RSPD_TYPE_FLBUF:
+				panic("%s: data for an iq (%p) with no freelist",
+				    __func__, iq);
 
-				KASSERT(iq->flags & IQ_HAS_FL,
-				    ("%s: data for an iq (%p) with no freelist",
-				    __func__, iq));
-
-				m0 = get_fl_payload(sc, fl, lq, &fl_bufs_used);
-				if (__predict_false(m0 == NULL))
-					goto process_iql;
-#ifdef T4_PKT_TIMESTAMP
-				/*
-				 * 60 bit timestamp for the payload is
-				 * *(uint64_t *)m0->m_pktdat.  Note that it is
-				 * in the leading free-space in the mbuf.  The
-				 * kernel can clobber it during a pullup,
-				 * m_copymdata, etc.  You need to make sure that
-				 * the mbuf reaches you unmolested if you care
-				 * about the timestamp.
-				 */
-				*(uint64_t *)m0->m_pktdat =
-				    be64toh(ctrl->u.last_flit) &
-				    0xfffffffffffffff;
-#endif
-
-				/* fall through */
+				/* NOTREACHED */
 
 			case X_RSPD_TYPE_CPL:
-				KASSERT(rss->opcode < NUM_CPL_CMDS,
+				KASSERT(d->rss.opcode < NUM_CPL_CMDS,
 				    ("%s: bad opcode %02x.", __func__,
-				    rss->opcode));
-				sc->cpl_handler[rss->opcode](iq, rss, m0);
+				    d->rss.opcode));
+				t4_cpl_handler[d->rss.opcode](iq, &d->rss, NULL);
 				break;
 
 			case X_RSPD_TYPE_INTR:
-
 				/*
-				 * Interrupts should be forwarded only to queues
-				 * that are not forwarding their interrupts.
-				 * This means service_iq can recurse but only 1
-				 * level deep.
+				 * There are 1K interrupt-capable queues (qids 0
+				 * through 1023).  A response type indicating a
+				 * forwarded interrupt with a qid >= 1K is an
+				 * iWARP async notification.
 				 */
-				KASSERT(budget == 0,
-				    ("%s: budget %u, rsp_type %u", __func__,
-				    budget, rsp_type));
+				if (__predict_true(lq >= 1024)) {
+					t4_an_handler(iq, &d->rsp);
+					break;
+				}
 
-				q = sc->sge.iqmap[lq - sc->sge.iq_start];
+				q = sc->sge.iqmap[lq - sc->sge.iq_start -
+				    sc->sge.iq_base];
 				if (atomic_cmpset_int(&q->state, IQS_IDLE,
 				    IQS_BUSY)) {
-					if (service_iq(q, q->qsize / 8) == 0) {
-						atomic_cmpset_int(&q->state,
+					if (service_iq_fl(q, q->qsize / 16) == 0) {
+						(void) atomic_cmpset_int(&q->state,
 						    IQS_BUSY, IQS_IDLE);
 					} else {
 						STAILQ_INSERT_TAIL(&iql, q,
@@ -1314,39 +1486,34 @@ service_iq(struct sge_iq *iq, int budget)
 				break;
 
 			default:
-				sc->an_handler(iq, ctrl);
+				KASSERT(0,
+				    ("%s: illegal response type %d on iq %p",
+				    __func__, rsp_type, iq));
+				log(LOG_ERR,
+				    "%s: illegal response type %d on iq %p",
+				    device_get_nameunit(sc->dev), rsp_type, iq);
 				break;
 			}
 
-			if (fl_bufs_used >= 16) {
-				FL_LOCK(fl);
-				fl->needed += fl_bufs_used;
-				refill_fl(sc, fl, 32);
-				FL_UNLOCK(fl);
-				fl_bufs_used = 0;
+			d++;
+			if (__predict_false(++iq->cidx == iq->sidx)) {
+				iq->cidx = 0;
+				iq->gen ^= F_RSPD_GEN;
+				d = &iq->desc[0];
 			}
-
-			iq_next(iq);
-			if (++ndescs == limit) {
-				t4_write_reg(sc, MYPF_REG(A_SGE_PF_GTS),
+			if (__predict_false(++ndescs == limit)) {
+				t4_write_reg(sc, sc->sge_gts_reg,
 				    V_CIDXINC(ndescs) |
 				    V_INGRESSQID(iq->cntxt_id) |
 				    V_SEINTARM(V_QINTR_TIMER_IDX(X_TIMERREG_UPDATE_CIDX)));
 				ndescs = 0;
 
 				if (budget) {
-					if (fl_bufs_used) {
-						FL_LOCK(fl);
-						fl->needed += fl_bufs_used;
-						refill_fl(sc, fl, 32);
-						FL_UNLOCK(fl);
-					}
 					return (EINPROGRESS);
 				}
 			}
 		}
 
-process_iql:
 		if (STAILQ_EMPTY(&iql))
 			break;
 
@@ -1356,210 +1523,353 @@ process_iql:
 		 */
 		q = STAILQ_FIRST(&iql);
 		STAILQ_REMOVE_HEAD(&iql, link);
-		if (service_iq(q, q->qsize / 8) == 0)
-			atomic_cmpset_int(&q->state, IQS_BUSY, IQS_IDLE);
+		if (service_iq_fl(q, q->qsize / 8) == 0)
+			(void) atomic_cmpset_int(&q->state, IQS_BUSY, IQS_IDLE);
 		else
 			STAILQ_INSERT_TAIL(&iql, q, link);
 	}
 
-#if defined(INET) || defined(INET6)
-	if (iq->flags & IQ_LRO_ENABLED) {
-		struct lro_ctrl *lro = &rxq->lro;
-		struct lro_entry *l;
-
-		while (!SLIST_EMPTY(&lro->lro_active)) {
-			l = SLIST_FIRST(&lro->lro_active);
-			SLIST_REMOVE_HEAD(&lro->lro_active, next);
-			tcp_lro_flush(lro, l);
-		}
-	}
-#endif
-
-	t4_write_reg(sc, MYPF_REG(A_SGE_PF_GTS), V_CIDXINC(ndescs) |
+	t4_write_reg(sc, sc->sge_gts_reg, V_CIDXINC(ndescs) |
 	    V_INGRESSQID((u32)iq->cntxt_id) | V_SEINTARM(iq->intr_params));
-
-	if (iq->flags & IQ_HAS_FL) {
-		int starved;
-
-		FL_LOCK(fl);
-		fl->needed += fl_bufs_used;
-		starved = refill_fl(sc, fl, 64);
-		FL_UNLOCK(fl);
-		if (__predict_false(starved != 0))
-			add_fl_to_sfl(sc, fl);
-	}
 
 	return (0);
 }
 
+#if defined(INET) || defined(INET6)
 static inline int
-cl_has_metadata(struct sge_fl *fl, struct cluster_layout *cll)
+sort_before_lro(struct lro_ctrl *lro)
 {
-	int rc = fl->flags & FL_BUF_PACKING || cll->region1 > 0;
 
-	if (rc)
-		MPASS(cll->region3 >= CL_METADATA_SIZE);
-
-	return (rc);
+	return (lro->lro_mbuf_max != 0);
 }
+#endif
 
-static inline struct cluster_metadata *
-cl_metadata(struct adapter *sc, struct sge_fl *fl, struct cluster_layout *cll,
-    caddr_t cl)
+#define CGBE_SHIFT_SCALE 10
+
+static inline uint64_t
+t4_tstmp_to_ns(struct adapter *sc, uint64_t lf)
 {
+	struct clock_sync *cur, dcur;
+	uint64_t hw_clocks;
+	uint64_t hw_clk_div;
+	sbintime_t sbt_cur_to_prev, sbt;
+	uint64_t hw_tstmp = lf & 0xfffffffffffffffULL;	/* 60b, not 64b. */
+	seqc_t gen;
 
-	if (cl_has_metadata(fl, cll)) {
-		struct sw_zone_info *swz = &sc->sge.sw_zone_info[cll->zidx];
-
-		return ((struct cluster_metadata *)(cl + swz->size) - 1);
+	for (;;) {
+		cur = &sc->cal_info[sc->cal_current];
+		gen = seqc_read(&cur->gen);
+		if (gen == 0)
+			return (0);
+		dcur = *cur;
+		if (seqc_consistent(&cur->gen, gen))
+			break;
 	}
-	return (NULL);
+
+	/*
+	 * Our goal here is to have a result that is:
+	 *
+	 * (                             (cur_time - prev_time)   )
+	 * ((hw_tstmp - hw_prev) *  ----------------------------- ) + prev_time
+	 * (                             (hw_cur - hw_prev)       )
+	 *
+	 * With the constraints that we cannot use float and we
+	 * don't want to overflow the uint64_t numbers we are using.
+	 */
+	hw_clocks = hw_tstmp - dcur.hw_prev;
+	sbt_cur_to_prev = (dcur.sbt_cur - dcur.sbt_prev);
+	hw_clk_div = dcur.hw_cur - dcur.hw_prev;
+	sbt = hw_clocks * sbt_cur_to_prev / hw_clk_div + dcur.sbt_prev;
+	return (sbttons(sbt));
 }
 
-static void
-rxb_free(void *arg1, void *arg2)
+static inline void
+move_to_next_rxbuf(struct sge_fl *fl)
 {
-	uma_zone_t zone = arg1;
-	caddr_t cl = arg2;
 
-	uma_zfree(zone, cl);
+	fl->rx_offset = 0;
+	if (__predict_false((++fl->cidx & 7) == 0)) {
+		uint16_t cidx = fl->cidx >> 3;
+
+		if (__predict_false(cidx == fl->sidx))
+			fl->cidx = cidx = 0;
+		fl->hw_cidx = cidx;
+	}
 }
 
 /*
- * The mbuf returned by this function could be allocated from zone_mbuf or
- * constructed in spare room in the cluster.
- *
- * The mbuf carries the payload in one of these ways
- * a) frame inside the mbuf (mbuf from zone_mbuf)
- * b) m_cljset (for clusters without metadata) zone_mbuf
- * c) m_extaddref (cluster with metadata) inline mbuf
- * d) m_extaddref (cluster with metadata) zone_mbuf
+ * Deals with interrupts on an iq+fl queue.
+ */
+static int
+service_iq_fl(struct sge_iq *iq, int budget)
+{
+	struct sge_rxq *rxq = iq_to_rxq(iq);
+	struct sge_fl *fl;
+	struct adapter *sc = iq->adapter;
+	struct iq_desc *d = &iq->desc[iq->cidx];
+	int ndescs, limit;
+	int rsp_type, starved;
+	uint32_t lq;
+	uint16_t fl_hw_cidx;
+	struct mbuf *m0;
+#if defined(INET) || defined(INET6)
+	const struct timeval lro_timeout = {0, sc->lro_timeout};
+	struct lro_ctrl *lro = &rxq->lro;
+#endif
+
+	KASSERT(iq->state == IQS_BUSY, ("%s: iq %p not BUSY", __func__, iq));
+	MPASS(iq->flags & IQ_HAS_FL);
+
+	ndescs = 0;
+#if defined(INET) || defined(INET6)
+	if (iq->flags & IQ_ADJ_CREDIT) {
+		MPASS(sort_before_lro(lro));
+		iq->flags &= ~IQ_ADJ_CREDIT;
+		if ((d->rsp.u.type_gen & F_RSPD_GEN) != iq->gen) {
+			tcp_lro_flush_all(lro);
+			t4_write_reg(sc, sc->sge_gts_reg, V_CIDXINC(1) |
+			    V_INGRESSQID((u32)iq->cntxt_id) |
+			    V_SEINTARM(iq->intr_params));
+			return (0);
+		}
+		ndescs = 1;
+	}
+#else
+	MPASS((iq->flags & IQ_ADJ_CREDIT) == 0);
+#endif
+
+	limit = budget ? budget : iq->qsize / 16;
+	fl = &rxq->fl;
+	fl_hw_cidx = fl->hw_cidx;	/* stable snapshot */
+	while ((d->rsp.u.type_gen & F_RSPD_GEN) == iq->gen) {
+
+		rmb();
+
+		m0 = NULL;
+		rsp_type = G_RSPD_TYPE(d->rsp.u.type_gen);
+		lq = be32toh(d->rsp.pldbuflen_qid);
+
+		switch (rsp_type) {
+		case X_RSPD_TYPE_FLBUF:
+			if (lq & F_RSPD_NEWBUF) {
+				if (fl->rx_offset > 0)
+					move_to_next_rxbuf(fl);
+				lq = G_RSPD_LEN(lq);
+			}
+			if (IDXDIFF(fl->hw_cidx, fl_hw_cidx, fl->sidx) > 4) {
+				FL_LOCK(fl);
+				refill_fl(sc, fl, 64);
+				FL_UNLOCK(fl);
+				fl_hw_cidx = fl->hw_cidx;
+			}
+
+			if (d->rss.opcode == CPL_RX_PKT) {
+				if (__predict_true(eth_rx(sc, rxq, d, lq) == 0))
+					break;
+				goto out;
+			}
+			m0 = get_fl_payload(sc, fl, lq);
+			if (__predict_false(m0 == NULL))
+				goto out;
+
+			/* fall through */
+
+		case X_RSPD_TYPE_CPL:
+			KASSERT(d->rss.opcode < NUM_CPL_CMDS,
+			    ("%s: bad opcode %02x.", __func__, d->rss.opcode));
+			t4_cpl_handler[d->rss.opcode](iq, &d->rss, m0);
+			break;
+
+		case X_RSPD_TYPE_INTR:
+
+			/*
+			 * There are 1K interrupt-capable queues (qids 0
+			 * through 1023).  A response type indicating a
+			 * forwarded interrupt with a qid >= 1K is an
+			 * iWARP async notification.  That is the only
+			 * acceptable indirect interrupt on this queue.
+			 */
+			if (__predict_false(lq < 1024)) {
+				panic("%s: indirect interrupt on iq_fl %p "
+				    "with qid %u", __func__, iq, lq);
+			}
+
+			t4_an_handler(iq, &d->rsp);
+			break;
+
+		default:
+			KASSERT(0, ("%s: illegal response type %d on iq %p",
+			    __func__, rsp_type, iq));
+			log(LOG_ERR, "%s: illegal response type %d on iq %p",
+			    device_get_nameunit(sc->dev), rsp_type, iq);
+			break;
+		}
+
+		d++;
+		if (__predict_false(++iq->cidx == iq->sidx)) {
+			iq->cidx = 0;
+			iq->gen ^= F_RSPD_GEN;
+			d = &iq->desc[0];
+		}
+		if (__predict_false(++ndescs == limit)) {
+			t4_write_reg(sc, sc->sge_gts_reg, V_CIDXINC(ndescs) |
+			    V_INGRESSQID(iq->cntxt_id) |
+			    V_SEINTARM(V_QINTR_TIMER_IDX(X_TIMERREG_UPDATE_CIDX)));
+
+#if defined(INET) || defined(INET6)
+			if (iq->flags & IQ_LRO_ENABLED &&
+			    !sort_before_lro(lro) &&
+			    sc->lro_timeout != 0) {
+				tcp_lro_flush_inactive(lro, &lro_timeout);
+			}
+#endif
+			if (budget)
+				return (EINPROGRESS);
+			ndescs = 0;
+		}
+	}
+out:
+#if defined(INET) || defined(INET6)
+	if (iq->flags & IQ_LRO_ENABLED) {
+		if (ndescs > 0 && lro->lro_mbuf_count > 8) {
+			MPASS(sort_before_lro(lro));
+			/* hold back one credit and don't flush LRO state */
+			iq->flags |= IQ_ADJ_CREDIT;
+			ndescs--;
+		} else {
+			tcp_lro_flush_all(lro);
+		}
+	}
+#endif
+
+	t4_write_reg(sc, sc->sge_gts_reg, V_CIDXINC(ndescs) |
+	    V_INGRESSQID((u32)iq->cntxt_id) | V_SEINTARM(iq->intr_params));
+
+	FL_LOCK(fl);
+	starved = refill_fl(sc, fl, 64);
+	FL_UNLOCK(fl);
+	if (__predict_false(starved != 0))
+		add_fl_to_sfl(sc, fl);
+
+	return (0);
+}
+
+static inline struct cluster_metadata *
+cl_metadata(struct fl_sdesc *sd)
+{
+
+	return ((void *)(sd->cl + sd->moff));
+}
+
+static void
+rxb_free(struct mbuf *m)
+{
+	struct cluster_metadata *clm = m->m_ext.ext_arg1;
+
+	uma_zfree(clm->zone, clm->cl);
+	counter_u64_add(extfree_rels, 1);
+}
+
+/*
+ * The mbuf returned comes from zone_muf and carries the payload in one of these
+ * ways
+ * a) complete frame inside the mbuf
+ * b) m_cljset (for clusters without metadata)
+ * d) m_extaddref (cluster with metadata)
  */
 static struct mbuf *
-get_scatter_segment(struct adapter *sc, struct sge_fl *fl, int total, int flags)
+get_scatter_segment(struct adapter *sc, struct sge_fl *fl, int fr_offset,
+    int remaining)
 {
 	struct mbuf *m;
 	struct fl_sdesc *sd = &fl->sdesc[fl->cidx];
-	struct cluster_layout *cll = &sd->cll;
-	struct sw_zone_info *swz = &sc->sge.sw_zone_info[cll->zidx];
-	struct hw_buf_info *hwb = &sc->sge.hw_buf_info[cll->hwidx];
-	struct cluster_metadata *clm = cl_metadata(sc, fl, cll, sd->cl);
-	int len, padded_len;
+	struct rx_buf_info *rxb = &sc->sge.rx_buf_info[sd->zidx];
+	struct cluster_metadata *clm;
+	int len, blen;
 	caddr_t payload;
 
-	len = min(total, hwb->size - fl->rx_offset);
-	padded_len = roundup2(len, fl_pad);
-	payload = sd->cl + cll->region1 + fl->rx_offset;
+	if (fl->flags & FL_BUF_PACKING) {
+		u_int l, pad;
+
+		blen = rxb->size2 - fl->rx_offset;	/* max possible in this buf */
+		len = min(remaining, blen);
+		payload = sd->cl + fl->rx_offset;
+
+		l = fr_offset + len;
+		pad = roundup2(l, fl->buf_boundary) - l;
+		if (fl->rx_offset + len + pad < rxb->size2)
+			blen = len + pad;
+		MPASS(fl->rx_offset + blen <= rxb->size2);
+	} else {
+		MPASS(fl->rx_offset == 0);	/* not packing */
+		blen = rxb->size1;
+		len = min(remaining, blen);
+		payload = sd->cl;
+	}
+
+	if (fr_offset == 0) {
+		m = m_gethdr(M_NOWAIT, MT_DATA);
+		if (__predict_false(m == NULL))
+			return (NULL);
+		m->m_pkthdr.len = remaining;
+	} else {
+		m = m_get(M_NOWAIT, MT_DATA);
+		if (__predict_false(m == NULL))
+			return (NULL);
+	}
+	m->m_len = len;
+	kmsan_mark(payload, len, KMSAN_STATE_INITED);
 
 	if (sc->sc_do_rxcopy && len < RX_COPY_THRESHOLD) {
-
-		/*
-		 * Copy payload into a freshly allocated mbuf.
-		 */
-
-		m = flags & M_PKTHDR ?
-		    m_gethdr(M_NOWAIT, MT_DATA) : m_get(M_NOWAIT, MT_DATA);
-		if (m == NULL)
-			return (NULL);
-		fl->mbuf_allocated++;
-#ifdef T4_PKT_TIMESTAMP
-		/* Leave room for a timestamp */
-		m->m_data += 8;
-#endif
 		/* copy data to mbuf */
 		bcopy(payload, mtod(m, caddr_t), len);
-
-	} else if (sd->nmbuf * MSIZE < cll->region1) {
-
-		/*
-		 * There's spare room in the cluster for an mbuf.  Create one
-		 * and associate it with the payload that's in the cluster.
-		 */
-
-		MPASS(clm != NULL);
-		m = (struct mbuf *)(sd->cl + sd->nmbuf * MSIZE);
-		/* No bzero required */
-		if (m_init(m, NULL, 0, M_NOWAIT, MT_DATA, flags | M_NOFREE))
-			return (NULL);
-		fl->mbuf_inlined++;
-		m_extaddref(m, payload, padded_len, &clm->refcount, rxb_free,
-		    swz->zone, sd->cl);
-		sd->nmbuf++;
-
-	} else {
-
-		/*
-		 * Grab an mbuf from zone_mbuf and associate it with the
-		 * payload in the cluster.
-		 */
-
-		m = flags & M_PKTHDR ?
-		    m_gethdr(M_NOWAIT, MT_DATA) : m_get(M_NOWAIT, MT_DATA);
-		if (m == NULL)
-			return (NULL);
-		fl->mbuf_allocated++;
-		if (clm != NULL) {
-			m_extaddref(m, payload, padded_len, &clm->refcount,
-			    rxb_free, swz->zone, sd->cl);
-			sd->nmbuf++;
-		} else {
-			m_cljset(m, sd->cl, swz->type);
-			sd->cl = NULL;	/* consumed, not a recycle candidate */
+		if (fl->flags & FL_BUF_PACKING) {
+			fl->rx_offset += blen;
+			MPASS(fl->rx_offset <= rxb->size2);
+			if (fl->rx_offset < rxb->size2)
+				return (m);	/* without advancing the cidx */
 		}
-	}
-	if (flags & M_PKTHDR)
-		m->m_pkthdr.len = total;
-	m->m_len = len;
+	} else if (fl->flags & FL_BUF_PACKING) {
+		clm = cl_metadata(sd);
+		if (sd->nmbuf++ == 0) {
+			clm->refcount = 1;
+			clm->zone = rxb->zone;
+			clm->cl = sd->cl;
+			counter_u64_add(extfree_refs, 1);
+		}
+		m_extaddref(m, payload, blen, &clm->refcount, rxb_free, clm,
+		    NULL);
 
-	if (fl->flags & FL_BUF_PACKING) {
-		fl->rx_offset += roundup2(padded_len, sc->sge.pack_boundary);
-		MPASS(fl->rx_offset <= hwb->size);
-		if (fl->rx_offset < hwb->size)
+		fl->rx_offset += blen;
+		MPASS(fl->rx_offset <= rxb->size2);
+		if (fl->rx_offset < rxb->size2)
 			return (m);	/* without advancing the cidx */
+	} else {
+		m_cljset(m, sd->cl, rxb->type);
+		sd->cl = NULL;	/* consumed, not a recycle candidate */
 	}
 
-	if (__predict_false(++fl->cidx == fl->cap))
-		fl->cidx = 0;
-	fl->rx_offset = 0;
+	move_to_next_rxbuf(fl);
 
 	return (m);
 }
 
 static struct mbuf *
-get_fl_payload(struct adapter *sc, struct sge_fl *fl, uint32_t len_newbuf,
-    int *fl_bufs_used)
+get_fl_payload(struct adapter *sc, struct sge_fl *fl, const u_int plen)
 {
 	struct mbuf *m0, *m, **pnext;
-	u_int nbuf, len;
+	u_int remaining;
 
-	/*
-	 * No assertion for the fl lock because we don't need it.  This routine
-	 * is called only from the rx interrupt handler and it only updates
-	 * fl->cidx.  (Contrast that with fl->pidx/fl->needed which could be
-	 * updated in the rx interrupt handler or the starvation helper routine.
-	 * That's why code that manipulates fl->pidx/fl->needed needs the fl
-	 * lock but this routine does not).
-	 */
-
-	nbuf = 0;
-	len = G_RSPD_LEN(len_newbuf);
-	if (__predict_false(fl->m0 != NULL)) {
+	if (__predict_false(fl->flags & FL_BUF_RESUME)) {
 		M_ASSERTPKTHDR(fl->m0);
-		MPASS(len == fl->m0->m_pkthdr.len);
-		MPASS(fl->remaining < len);
+		MPASS(fl->m0->m_pkthdr.len == plen);
+		MPASS(fl->remaining < plen);
 
 		m0 = fl->m0;
 		pnext = fl->pnext;
-		len = fl->remaining;
-		fl->m0 = NULL;
+		remaining = fl->remaining;
+		fl->flags &= ~FL_BUF_RESUME;
 		goto get_segment;
-	}
-
-	if (fl->rx_offset > 0 && len_newbuf & F_RSPD_NEWBUF) {
-		nbuf++;
-		fl->rx_offset = 0;
-		if (__predict_false(++fl->cidx == fl->cap))
-			fl->cidx = 0;
 	}
 
 	/*
@@ -1567,91 +1877,380 @@ get_fl_payload(struct adapter *sc, struct sge_fl *fl, uint32_t len_newbuf,
 	 * 'len' and it may span multiple hw buffers.
 	 */
 
-	m0 = get_scatter_segment(sc, fl, len, M_PKTHDR);
+	m0 = get_scatter_segment(sc, fl, 0, plen);
 	if (m0 == NULL)
-		goto done;
-	len -= m0->m_len;
+		return (NULL);
+	remaining = plen - m0->m_len;
 	pnext = &m0->m_next;
-	while (len > 0) {
-		nbuf++;
+	while (remaining > 0) {
 get_segment:
 		MPASS(fl->rx_offset == 0);
-		m = get_scatter_segment(sc, fl, len, 0);
-		if (m == NULL) {
+		m = get_scatter_segment(sc, fl, plen - remaining, remaining);
+		if (__predict_false(m == NULL)) {
 			fl->m0 = m0;
 			fl->pnext = pnext;
-			fl->remaining = len;
-			m0 = NULL;
-			goto done;
+			fl->remaining = remaining;
+			fl->flags |= FL_BUF_RESUME;
+			return (NULL);
 		}
 		*pnext = m;
 		pnext = &m->m_next;
-		len -= m->m_len;
+		remaining -= m->m_len;
 	}
 	*pnext = NULL;
-	if (fl->rx_offset == 0)
-		nbuf++;
-done:
-	(*fl_bufs_used) += nbuf;
+
+	M_ASSERTPKTHDR(m0);
 	return (m0);
 }
 
 static int
-t4_eth_rx(struct sge_iq *iq, const struct rss_header *rss, struct mbuf *m0)
+skip_scatter_segment(struct adapter *sc, struct sge_fl *fl, int fr_offset,
+    int remaining)
 {
-	struct sge_rxq *rxq = iq_to_rxq(iq);
-	struct ifnet *ifp = rxq->ifp;
-	const struct cpl_rx_pkt *cpl = (const void *)(rss + 1);
+	struct fl_sdesc *sd = &fl->sdesc[fl->cidx];
+	struct rx_buf_info *rxb = &sc->sge.rx_buf_info[sd->zidx];
+	int len, blen;
+
+	if (fl->flags & FL_BUF_PACKING) {
+		u_int l, pad;
+
+		blen = rxb->size2 - fl->rx_offset;	/* max possible in this buf */
+		len = min(remaining, blen);
+
+		l = fr_offset + len;
+		pad = roundup2(l, fl->buf_boundary) - l;
+		if (fl->rx_offset + len + pad < rxb->size2)
+			blen = len + pad;
+		fl->rx_offset += blen;
+		MPASS(fl->rx_offset <= rxb->size2);
+		if (fl->rx_offset < rxb->size2)
+			return (len);	/* without advancing the cidx */
+	} else {
+		MPASS(fl->rx_offset == 0);	/* not packing */
+		blen = rxb->size1;
+		len = min(remaining, blen);
+	}
+	move_to_next_rxbuf(fl);
+	return (len);
+}
+
+static inline void
+skip_fl_payload(struct adapter *sc, struct sge_fl *fl, int plen)
+{
+	int remaining, fr_offset, len;
+
+	fr_offset = 0;
+	remaining = plen;
+	while (remaining > 0) {
+		len = skip_scatter_segment(sc, fl, fr_offset, remaining);
+		fr_offset += len;
+		remaining -= len;
+	}
+}
+
+static inline int
+get_segment_len(struct adapter *sc, struct sge_fl *fl, int plen)
+{
+	int len;
+	struct fl_sdesc *sd = &fl->sdesc[fl->cidx];
+	struct rx_buf_info *rxb = &sc->sge.rx_buf_info[sd->zidx];
+
+	if (fl->flags & FL_BUF_PACKING)
+		len = rxb->size2 - fl->rx_offset;
+	else
+		len = rxb->size1;
+
+	return (min(plen, len));
+}
+
+static int
+eth_rx(struct adapter *sc, struct sge_rxq *rxq, const struct iq_desc *d,
+    u_int plen)
+{
+	struct mbuf *m0;
+	if_t ifp = rxq->ifp;
+	struct sge_fl *fl = &rxq->fl;
+	struct vi_info *vi = if_getsoftc(ifp);
+	const struct cpl_rx_pkt *cpl;
 #if defined(INET) || defined(INET6)
 	struct lro_ctrl *lro = &rxq->lro;
 #endif
+	uint16_t err_vec, tnl_type, tnlhdr_len;
+	static const int sw_hashtype[4][2] = {
+		{M_HASHTYPE_NONE, M_HASHTYPE_NONE},
+		{M_HASHTYPE_RSS_IPV4, M_HASHTYPE_RSS_IPV6},
+		{M_HASHTYPE_RSS_TCP_IPV4, M_HASHTYPE_RSS_TCP_IPV6},
+		{M_HASHTYPE_RSS_UDP_IPV4, M_HASHTYPE_RSS_UDP_IPV6},
+	};
+	static const int sw_csum_flags[2][2] = {
+		{
+			/* IP, inner IP */
+			CSUM_ENCAP_VXLAN |
+			    CSUM_L3_CALC | CSUM_L3_VALID |
+			    CSUM_L4_CALC | CSUM_L4_VALID |
+			    CSUM_INNER_L3_CALC | CSUM_INNER_L3_VALID |
+			    CSUM_INNER_L4_CALC | CSUM_INNER_L4_VALID,
 
-	KASSERT(m0 != NULL, ("%s: no payload with opcode %02x", __func__,
-	    rss->opcode));
+			/* IP, inner IP6 */
+			CSUM_ENCAP_VXLAN |
+			    CSUM_L3_CALC | CSUM_L3_VALID |
+			    CSUM_L4_CALC | CSUM_L4_VALID |
+			    CSUM_INNER_L4_CALC | CSUM_INNER_L4_VALID,
+		},
+		{
+			/* IP6, inner IP */
+			CSUM_ENCAP_VXLAN |
+			    CSUM_L4_CALC | CSUM_L4_VALID |
+			    CSUM_INNER_L3_CALC | CSUM_INNER_L3_VALID |
+			    CSUM_INNER_L4_CALC | CSUM_INNER_L4_VALID,
 
-	m0->m_pkthdr.len -= fl_pktshift;
-	m0->m_len -= fl_pktshift;
-	m0->m_data += fl_pktshift;
+			/* IP6, inner IP6 */
+			CSUM_ENCAP_VXLAN |
+			    CSUM_L4_CALC | CSUM_L4_VALID |
+			    CSUM_INNER_L4_CALC | CSUM_INNER_L4_VALID,
+		},
+	};
 
-	m0->m_pkthdr.rcvif = ifp;
-	m0->m_flags |= M_FLOWID;
-	m0->m_pkthdr.flowid = be32toh(rss->hash_val);
+	MPASS(plen > sc->params.sge.fl_pktshift);
+	if (vi->pfil != NULL && PFIL_HOOKED_IN(vi->pfil) &&
+	    __predict_true((fl->flags & FL_BUF_RESUME) == 0)) {
+		struct fl_sdesc *sd = &fl->sdesc[fl->cidx];
+		caddr_t frame;
+		int rc, slen;
 
-	if (cpl->csum_calc && !cpl->err_vec) {
-		if (ifp->if_capenable & IFCAP_RXCSUM &&
-		    cpl->l2info & htobe32(F_RXF_IP)) {
-			m0->m_pkthdr.csum_flags = (CSUM_IP_CHECKED |
-			    CSUM_IP_VALID | CSUM_DATA_VALID | CSUM_PSEUDO_HDR);
-			rxq->rxcsum++;
-		} else if (ifp->if_capenable & IFCAP_RXCSUM_IPV6 &&
-		    cpl->l2info & htobe32(F_RXF_IP6)) {
-			m0->m_pkthdr.csum_flags = (CSUM_DATA_VALID_IPV6 |
-			    CSUM_PSEUDO_HDR);
-			rxq->rxcsum++;
+		slen = get_segment_len(sc, fl, plen) -
+		    sc->params.sge.fl_pktshift;
+		frame = sd->cl + fl->rx_offset + sc->params.sge.fl_pktshift;
+		CURVNET_SET_QUIET(if_getvnet(ifp));
+		rc = pfil_mem_in(vi->pfil, frame, slen, ifp, &m0);
+		CURVNET_RESTORE();
+		if (rc == PFIL_DROPPED || rc == PFIL_CONSUMED) {
+			skip_fl_payload(sc, fl, plen);
+			return (0);
 		}
+		if (rc == PFIL_REALLOCED) {
+			skip_fl_payload(sc, fl, plen);
+			goto have_mbuf;
+		}
+	}
 
-		if (__predict_false(cpl->ip_frag))
-			m0->m_pkthdr.csum_data = be16toh(cpl->csum);
-		else
-			m0->m_pkthdr.csum_data = 0xffff;
+	m0 = get_fl_payload(sc, fl, plen);
+	if (__predict_false(m0 == NULL))
+		return (ENOMEM);
+
+	m0->m_pkthdr.len -= sc->params.sge.fl_pktshift;
+	m0->m_len -= sc->params.sge.fl_pktshift;
+	m0->m_data += sc->params.sge.fl_pktshift;
+
+have_mbuf:
+	m0->m_pkthdr.rcvif = ifp;
+	M_HASHTYPE_SET(m0, sw_hashtype[d->rss.hash_type][d->rss.ipv6]);
+	m0->m_pkthdr.flowid = be32toh(d->rss.hash_val);
+
+	cpl = (const void *)(&d->rss + 1);
+	if (sc->params.tp.rx_pkt_encap) {
+		const uint16_t ev = be16toh(cpl->err_vec);
+
+		err_vec = G_T6_COMPR_RXERR_VEC(ev);
+		tnl_type = G_T6_RX_TNL_TYPE(ev);
+		tnlhdr_len = G_T6_RX_TNLHDR_LEN(ev);
+	} else {
+		err_vec = be16toh(cpl->err_vec);
+		tnl_type = 0;
+		tnlhdr_len = 0;
+	}
+	if (cpl->csum_calc && err_vec == 0) {
+		int ipv6 = !!(cpl->l2info & htobe32(F_RXF_IP6));
+
+		/* checksum(s) calculated and found to be correct. */
+
+		MPASS((cpl->l2info & htobe32(F_RXF_IP)) ^
+		    (cpl->l2info & htobe32(F_RXF_IP6)));
+		m0->m_pkthdr.csum_data = be16toh(cpl->csum);
+		if (tnl_type == 0) {
+			if (!ipv6 && if_getcapenable(ifp) & IFCAP_RXCSUM) {
+				m0->m_pkthdr.csum_flags = CSUM_L3_CALC |
+				    CSUM_L3_VALID | CSUM_L4_CALC |
+				    CSUM_L4_VALID;
+			} else if (ipv6 && if_getcapenable(ifp) & IFCAP_RXCSUM_IPV6) {
+				m0->m_pkthdr.csum_flags = CSUM_L4_CALC |
+				    CSUM_L4_VALID;
+			}
+			rxq->rxcsum++;
+		} else {
+			MPASS(tnl_type == RX_PKT_TNL_TYPE_VXLAN);
+
+			M_HASHTYPE_SETINNER(m0);
+			if (__predict_false(cpl->ip_frag)) {
+				/*
+				 * csum_data is for the inner frame (which is an
+				 * IP fragment) and is not 0xffff.  There is no
+				 * way to pass the inner csum_data to the stack.
+				 * We don't want the stack to use the inner
+				 * csum_data to validate the outer frame or it
+				 * will get rejected.  So we fix csum_data here
+				 * and let sw do the checksum of inner IP
+				 * fragments.
+				 *
+				 * XXX: Need 32b for csum_data2 in an rx mbuf.
+				 * Maybe stuff it into rcv_tstmp?
+				 */
+				m0->m_pkthdr.csum_data = 0xffff;
+				if (ipv6) {
+					m0->m_pkthdr.csum_flags = CSUM_L4_CALC |
+					    CSUM_L4_VALID;
+				} else {
+					m0->m_pkthdr.csum_flags = CSUM_L3_CALC |
+					    CSUM_L3_VALID | CSUM_L4_CALC |
+					    CSUM_L4_VALID;
+				}
+			} else {
+				int outer_ipv6;
+
+				MPASS(m0->m_pkthdr.csum_data == 0xffff);
+
+				outer_ipv6 = tnlhdr_len >=
+				    sizeof(struct ether_header) +
+				    sizeof(struct ip6_hdr);
+				m0->m_pkthdr.csum_flags =
+				    sw_csum_flags[outer_ipv6][ipv6];
+			}
+			rxq->vxlan_rxcsum++;
+		}
 	}
 
 	if (cpl->vlan_ex) {
-		m0->m_pkthdr.ether_vtag = be16toh(cpl->vlan);
-		m0->m_flags |= M_VLANTAG;
-		rxq->vlan_extraction++;
+		if (sc->flags & IS_VF && sc->vlan_id) {
+			/*
+			 * HW is not setup correctly if extracted vlan_id does
+			 * not match the VF's setting.
+			 */
+			MPASS(be16toh(cpl->vlan) == sc->vlan_id);
+		} else {
+			m0->m_pkthdr.ether_vtag = be16toh(cpl->vlan);
+			m0->m_flags |= M_VLANTAG;
+			rxq->vlan_extraction++;
+		}
 	}
 
-#if defined(INET) || defined(INET6)
-	if (cpl->l2info & htobe32(F_RXF_LRO) &&
-	    iq->flags & IQ_LRO_ENABLED &&
-	    tcp_lro_rx(lro, m0, 0) == 0) {
-		/* queued for LRO */
-	} else
+	if (rxq->iq.flags & IQ_RX_TIMESTAMP) {
+		/*
+		 * Fill up rcv_tstmp but do not set M_TSTMP as
+		 * long as we get a non-zero back from t4_tstmp_to_ns().
+		 */
+		m0->m_pkthdr.rcv_tstmp = t4_tstmp_to_ns(sc,
+		    be64toh(d->rsp.u.last_flit));
+		if (m0->m_pkthdr.rcv_tstmp != 0)
+			m0->m_flags |= M_TSTMP;
+	}
+
+#ifdef NUMA
+	m0->m_pkthdr.numa_domain = if_getnumadomain(ifp);
 #endif
-	ifp->if_input(ifp, m0);
+#if defined(INET) || defined(INET6)
+	if (rxq->iq.flags & IQ_LRO_ENABLED && tnl_type == 0 &&
+	    (M_HASHTYPE_GET(m0) == M_HASHTYPE_RSS_TCP_IPV4 ||
+	    M_HASHTYPE_GET(m0) == M_HASHTYPE_RSS_TCP_IPV6)) {
+		if (sort_before_lro(lro)) {
+			tcp_lro_queue_mbuf(lro, m0);
+			return (0); /* queued for sort, then LRO */
+		}
+		if (tcp_lro_rx(lro, m0, 0) == 0)
+			return (0); /* queued for LRO */
+	}
+#endif
+	if_input(ifp, m0);
 
 	return (0);
+}
+
+/*
+ * Must drain the wrq or make sure that someone else will.
+ */
+static void
+wrq_tx_drain(void *arg, int n)
+{
+	struct sge_wrq *wrq = arg;
+	struct sge_eq *eq = &wrq->eq;
+
+	EQ_LOCK(eq);
+	if (TAILQ_EMPTY(&wrq->incomplete_wrs) && !STAILQ_EMPTY(&wrq->wr_list))
+		drain_wrq_wr_list(wrq->adapter, wrq);
+	EQ_UNLOCK(eq);
+}
+
+static void
+drain_wrq_wr_list(struct adapter *sc, struct sge_wrq *wrq)
+{
+	struct sge_eq *eq = &wrq->eq;
+	u_int available, dbdiff;	/* # of hardware descriptors */
+	u_int n;
+	struct wrqe *wr;
+	struct fw_eth_tx_pkt_wr *dst;	/* any fw WR struct will do */
+
+	EQ_LOCK_ASSERT_OWNED(eq);
+	MPASS(TAILQ_EMPTY(&wrq->incomplete_wrs));
+	wr = STAILQ_FIRST(&wrq->wr_list);
+	MPASS(wr != NULL);	/* Must be called with something useful to do */
+	MPASS(eq->pidx == eq->dbidx);
+	dbdiff = 0;
+
+	do {
+		eq->cidx = read_hw_cidx(eq);
+		if (eq->pidx == eq->cidx)
+			available = eq->sidx - 1;
+		else
+			available = IDXDIFF(eq->cidx, eq->pidx, eq->sidx) - 1;
+
+		MPASS(wr->wrq == wrq);
+		n = howmany(wr->wr_len, EQ_ESIZE);
+		if (available < n)
+			break;
+
+		dst = (void *)&eq->desc[eq->pidx];
+		if (__predict_true(eq->sidx - eq->pidx > n)) {
+			/* Won't wrap, won't end exactly at the status page. */
+			bcopy(&wr->wr[0], dst, wr->wr_len);
+			eq->pidx += n;
+		} else {
+			int first_portion = (eq->sidx - eq->pidx) * EQ_ESIZE;
+
+			bcopy(&wr->wr[0], dst, first_portion);
+			if (wr->wr_len > first_portion) {
+				bcopy(&wr->wr[first_portion], &eq->desc[0],
+				    wr->wr_len - first_portion);
+			}
+			eq->pidx = n - (eq->sidx - eq->pidx);
+		}
+		wrq->tx_wrs_copied++;
+
+		if (available < eq->sidx / 4 &&
+		    atomic_cmpset_int(&eq->equiq, 0, 1)) {
+				/*
+				 * XXX: This is not 100% reliable with some
+				 * types of WRs.  But this is a very unusual
+				 * situation for an ofld/ctrl queue anyway.
+				 */
+			dst->equiq_to_len16 |= htobe32(F_FW_WR_EQUIQ |
+			    F_FW_WR_EQUEQ);
+		}
+
+		dbdiff += n;
+		if (dbdiff >= 16) {
+			ring_eq_db(sc, eq, dbdiff);
+			dbdiff = 0;
+		}
+
+		STAILQ_REMOVE_HEAD(&wrq->wr_list, link);
+		free_wrqe(wr);
+		MPASS(wrq->nwr_pending > 0);
+		wrq->nwr_pending--;
+		MPASS(wrq->ndesc_needed >= n);
+		wrq->ndesc_needed -= n;
+	} while ((wr = STAILQ_FIRST(&wrq->wr_list)) != NULL);
+
+	if (dbdiff)
+		ring_eq_db(sc, eq, dbdiff);
 }
 
 /*
@@ -1660,335 +2259,1147 @@ t4_eth_rx(struct sge_iq *iq, const struct rss_header *rss, struct mbuf *m0)
 void
 t4_wrq_tx_locked(struct adapter *sc, struct sge_wrq *wrq, struct wrqe *wr)
 {
-	struct sge_eq *eq = &wrq->eq;
-	int can_reclaim;
-	caddr_t dst;
-
-	TXQ_LOCK_ASSERT_OWNED(wrq);
-#ifdef TCP_OFFLOAD
-	KASSERT((eq->flags & EQ_TYPEMASK) == EQ_OFLD ||
-	    (eq->flags & EQ_TYPEMASK) == EQ_CTRL,
-	    ("%s: eq type %d", __func__, eq->flags & EQ_TYPEMASK));
-#else
-	KASSERT((eq->flags & EQ_TYPEMASK) == EQ_CTRL,
-	    ("%s: eq type %d", __func__, eq->flags & EQ_TYPEMASK));
-#endif
-
-	if (__predict_true(wr != NULL))
-		STAILQ_INSERT_TAIL(&wrq->wr_list, wr, link);
-
-	can_reclaim = reclaimable(eq);
-	if (__predict_false(eq->flags & EQ_STALLED)) {
-		if (eq->avail + can_reclaim < tx_resume_threshold(eq))
-			return;
-		eq->flags &= ~EQ_STALLED;
-		eq->unstalled++;
-	}
-	eq->cidx += can_reclaim;
-	eq->avail += can_reclaim;
-	if (__predict_false(eq->cidx >= eq->cap))
-		eq->cidx -= eq->cap;
-
-	while ((wr = STAILQ_FIRST(&wrq->wr_list)) != NULL) {
-		int ndesc;
-
-		if (__predict_false(wr->wr_len < 0 ||
-		    wr->wr_len > SGE_MAX_WR_LEN || (wr->wr_len & 0x7))) {
-
 #ifdef INVARIANTS
-			panic("%s: work request with length %d", __func__,
-			    wr->wr_len);
+	struct sge_eq *eq = &wrq->eq;
 #endif
-#ifdef KDB
-			kdb_backtrace();
-#endif
-			log(LOG_ERR, "%s: %s work request with length %d",
-			    device_get_nameunit(sc->dev), __func__, wr->wr_len);
-			STAILQ_REMOVE_HEAD(&wrq->wr_list, link);
-			free_wrqe(wr);
-			continue;
-		}
 
-		ndesc = howmany(wr->wr_len, EQ_ESIZE);
-		if (eq->avail < ndesc) {
-			wrq->no_desc++;
-			break;
-		}
+	EQ_LOCK_ASSERT_OWNED(eq);
+	MPASS(wr != NULL);
+	MPASS(wr->wr_len > 0 && wr->wr_len <= SGE_MAX_WR_LEN);
+	MPASS((wr->wr_len & 0x7) == 0);
 
-		dst = (void *)&eq->desc[eq->pidx];
-		copy_to_txd(eq, wrtod(wr), &dst, wr->wr_len);
+	STAILQ_INSERT_TAIL(&wrq->wr_list, wr, link);
+	wrq->nwr_pending++;
+	wrq->ndesc_needed += howmany(wr->wr_len, EQ_ESIZE);
 
-		eq->pidx += ndesc;
-		eq->avail -= ndesc;
-		if (__predict_false(eq->pidx >= eq->cap))
-			eq->pidx -= eq->cap;
+	if (!TAILQ_EMPTY(&wrq->incomplete_wrs))
+		return;	/* commit_wrq_wr will drain wr_list as well. */
 
-		eq->pending += ndesc;
-		if (eq->pending >= 8)
-			ring_eq_db(sc, eq);
+	drain_wrq_wr_list(sc, wrq);
 
-		wrq->tx_wrs++;
-		STAILQ_REMOVE_HEAD(&wrq->wr_list, link);
-		free_wrqe(wr);
-
-		if (eq->avail < 8) {
-			can_reclaim = reclaimable(eq);
-			eq->cidx += can_reclaim;
-			eq->avail += can_reclaim;
-			if (__predict_false(eq->cidx >= eq->cap))
-				eq->cidx -= eq->cap;
-		}
-	}
-
-	if (eq->pending)
-		ring_eq_db(sc, eq);
-
-	if (wr != NULL) {
-		eq->flags |= EQ_STALLED;
-		if (callout_pending(&eq->tx_callout) == 0)
-			callout_reset(&eq->tx_callout, 1, t4_tx_callout, eq);
-	}
-}
-
-/* Per-packet header in a coalesced tx WR, before the SGL starts (in flits) */
-#define TXPKTS_PKT_HDR ((\
-    sizeof(struct ulp_txpkt) + \
-    sizeof(struct ulptx_idata) + \
-    sizeof(struct cpl_tx_pkt_core) \
-    ) / 8)
-
-/* Header of a coalesced tx WR, before SGL of first packet (in flits) */
-#define TXPKTS_WR_HDR (\
-    sizeof(struct fw_eth_tx_pkts_wr) / 8 + \
-    TXPKTS_PKT_HDR)
-
-/* Header of a tx WR, before SGL of first packet (in flits) */
-#define TXPKT_WR_HDR ((\
-    sizeof(struct fw_eth_tx_pkt_wr) + \
-    sizeof(struct cpl_tx_pkt_core) \
-    ) / 8 )
-
-/* Header of a tx LSO WR, before SGL of first packet (in flits) */
-#define TXPKT_LSO_WR_HDR ((\
-    sizeof(struct fw_eth_tx_pkt_wr) + \
-    sizeof(struct cpl_tx_pkt_lso_core) + \
-    sizeof(struct cpl_tx_pkt_core) \
-    ) / 8 )
-
-int
-t4_eth_tx(struct ifnet *ifp, struct sge_txq *txq, struct mbuf *m)
-{
-	struct port_info *pi = (void *)ifp->if_softc;
-	struct adapter *sc = pi->adapter;
-	struct sge_eq *eq = &txq->eq;
-	struct buf_ring *br = txq->br;
-	struct mbuf *next;
-	int rc, coalescing, can_reclaim;
-	struct txpkts txpkts;
-	struct sgl sgl;
-
-	TXQ_LOCK_ASSERT_OWNED(txq);
-	KASSERT(m, ("%s: called with nothing to do.", __func__));
-	KASSERT((eq->flags & EQ_TYPEMASK) == EQ_ETH,
-	    ("%s: eq type %d", __func__, eq->flags & EQ_TYPEMASK));
-
-	prefetch(&eq->desc[eq->pidx]);
-	prefetch(&txq->sdesc[eq->pidx]);
-
-	txpkts.npkt = 0;/* indicates there's nothing in txpkts */
-	coalescing = 0;
-
-	can_reclaim = reclaimable(eq);
-	if (__predict_false(eq->flags & EQ_STALLED)) {
-		if (eq->avail + can_reclaim < tx_resume_threshold(eq)) {
-			txq->m = m;
-			return (0);
-		}
-		eq->flags &= ~EQ_STALLED;
-		eq->unstalled++;
-	}
-
-	if (__predict_false(eq->flags & EQ_DOOMED)) {
-		m_freem(m);
-		while ((m = buf_ring_dequeue_sc(txq->br)) != NULL)
-			m_freem(m);
-		return (ENETDOWN);
-	}
-
-	if (eq->avail < 8 && can_reclaim)
-		reclaim_tx_descs(txq, can_reclaim, 32);
-
-	for (; m; m = next ? next : drbr_dequeue(ifp, br)) {
-
-		if (eq->avail < 8)
-			break;
-
-		next = m->m_nextpkt;
-		m->m_nextpkt = NULL;
-
-		if (next || buf_ring_peek(br))
-			coalescing = 1;
-
-		rc = get_pkt_sgl(txq, &m, &sgl, coalescing);
-		if (rc != 0) {
-			if (rc == ENOMEM) {
-
-				/* Short of resources, suspend tx */
-
-				m->m_nextpkt = next;
-				break;
-			}
-
-			/*
-			 * Unrecoverable error for this packet, throw it away
-			 * and move on to the next.  get_pkt_sgl may already
-			 * have freed m (it will be NULL in that case and the
-			 * m_freem here is still safe).
-			 */
-
-			m_freem(m);
-			continue;
-		}
-
-		if (coalescing &&
-		    add_to_txpkts(pi, txq, &txpkts, m, &sgl) == 0) {
-
-			/* Successfully absorbed into txpkts */
-
-			write_ulp_cpl_sgl(pi, txq, &txpkts, m, &sgl);
-			goto doorbell;
-		}
-
-		/*
-		 * We weren't coalescing to begin with, or current frame could
-		 * not be coalesced (add_to_txpkts flushes txpkts if a frame
-		 * given to it can't be coalesced).  Either way there should be
-		 * nothing in txpkts.
-		 */
-		KASSERT(txpkts.npkt == 0,
-		    ("%s: txpkts not empty: %d", __func__, txpkts.npkt));
-
-		/* We're sending out individual packets now */
-		coalescing = 0;
-
-		if (eq->avail < 8)
-			reclaim_tx_descs(txq, 0, 8);
-		rc = write_txpkt_wr(pi, txq, m, &sgl);
-		if (rc != 0) {
-
-			/* Short of hardware descriptors, suspend tx */
-
-			/*
-			 * This is an unlikely but expensive failure.  We've
-			 * done all the hard work (DMA mappings etc.) and now we
-			 * can't send out the packet.  What's worse, we have to
-			 * spend even more time freeing up everything in sgl.
-			 */
-			txq->no_desc++;
-			free_pkt_sgl(txq, &sgl);
-
-			m->m_nextpkt = next;
-			break;
-		}
-
-		ETHER_BPF_MTAP(ifp, m);
-		if (sgl.nsegs == 0)
-			m_freem(m);
-doorbell:
-		if (eq->pending >= 8)
-			ring_eq_db(sc, eq);
-
-		can_reclaim = reclaimable(eq);
-		if (can_reclaim >= 32)
-			reclaim_tx_descs(txq, can_reclaim, 64);
-	}
-
-	if (txpkts.npkt > 0)
-		write_txpkts_wr(txq, &txpkts);
-
-	/*
-	 * m not NULL means there was an error but we haven't thrown it away.
-	 * This can happen when we're short of tx descriptors (no_desc) or maybe
-	 * even DMA maps (no_dmamap).  Either way, a credit flush and reclaim
-	 * will get things going again.
-	 */
-	if (m && !(eq->flags & EQ_CRFLUSHED)) {
-		struct tx_sdesc *txsd = &txq->sdesc[eq->pidx];
-
-		/*
-		 * If EQ_CRFLUSHED is not set then we know we have at least one
-		 * available descriptor because any WR that reduces eq->avail to
-		 * 0 also sets EQ_CRFLUSHED.
-		 */
-		KASSERT(eq->avail > 0, ("%s: no space for eqflush.", __func__));
-
-		txsd->desc_used = 1;
-		txsd->credits = 0;
-		write_eqflush_wr(eq);
-	}
-	txq->m = m;
-
-	if (eq->pending)
-		ring_eq_db(sc, eq);
-
-	reclaim_tx_descs(txq, 0, 128);
-
-	if (eq->flags & EQ_STALLED && callout_pending(&eq->tx_callout) == 0)
-		callout_reset(&eq->tx_callout, 1, t4_tx_callout, eq);
-
-	return (0);
+	/* Doorbell must have caught up to the pidx. */
+	MPASS(eq->pidx == eq->dbidx);
 }
 
 void
-t4_update_fl_bufsize(struct ifnet *ifp)
+t4_update_fl_bufsize(if_t ifp)
 {
-	struct port_info *pi = ifp->if_softc;
-	struct adapter *sc = pi->adapter;
+	struct vi_info *vi = if_getsoftc(ifp);
+	struct adapter *sc = vi->adapter;
 	struct sge_rxq *rxq;
 #ifdef TCP_OFFLOAD
 	struct sge_ofld_rxq *ofld_rxq;
 #endif
 	struct sge_fl *fl;
-	int i, maxp, mtu = ifp->if_mtu;
+	int i, maxp;
 
-	maxp = mtu_to_max_payload(sc, mtu, 0);
-	for_each_rxq(pi, i, rxq) {
+	maxp = max_rx_payload(sc, ifp, false);
+	for_each_rxq(vi, i, rxq) {
 		fl = &rxq->fl;
 
 		FL_LOCK(fl);
-		find_best_refill_source(sc, fl, maxp);
+		fl->zidx = find_refill_source(sc, maxp,
+		    fl->flags & FL_BUF_PACKING);
 		FL_UNLOCK(fl);
 	}
 #ifdef TCP_OFFLOAD
-	maxp = mtu_to_max_payload(sc, mtu, 1);
-	for_each_ofld_rxq(pi, i, ofld_rxq) {
+	maxp = max_rx_payload(sc, ifp, true);
+	for_each_ofld_rxq(vi, i, ofld_rxq) {
 		fl = &ofld_rxq->fl;
 
 		FL_LOCK(fl);
-		find_best_refill_source(sc, fl, maxp);
+		fl->zidx = find_refill_source(sc, maxp,
+		    fl->flags & FL_BUF_PACKING);
 		FL_UNLOCK(fl);
 	}
 #endif
 }
 
-int
-can_resume_tx(struct sge_eq *eq)
+#ifdef RATELIMIT
+static inline int
+mbuf_eo_nsegs(struct mbuf *m)
 {
 
-	return (eq->avail + reclaimable(eq) >= tx_resume_threshold(eq));
+	M_ASSERTPKTHDR(m);
+	return (m->m_pkthdr.PH_loc.eight[1]);
+}
+
+#if defined(INET) || defined(INET6)
+static inline void
+set_mbuf_eo_nsegs(struct mbuf *m, uint8_t nsegs)
+{
+
+	M_ASSERTPKTHDR(m);
+	m->m_pkthdr.PH_loc.eight[1] = nsegs;
+}
+#endif
+
+static inline int
+mbuf_eo_len16(struct mbuf *m)
+{
+	int n;
+
+	M_ASSERTPKTHDR(m);
+	n = m->m_pkthdr.PH_loc.eight[2];
+	MPASS(n > 0 && n <= SGE_MAX_WR_LEN / 16);
+
+	return (n);
+}
+
+#if defined(INET) || defined(INET6)
+static inline void
+set_mbuf_eo_len16(struct mbuf *m, uint8_t len16)
+{
+
+	M_ASSERTPKTHDR(m);
+	m->m_pkthdr.PH_loc.eight[2] = len16;
+}
+#endif
+
+static inline int
+mbuf_eo_tsclk_tsoff(struct mbuf *m)
+{
+
+	M_ASSERTPKTHDR(m);
+	return (m->m_pkthdr.PH_loc.eight[3]);
+}
+
+#if defined(INET) || defined(INET6)
+static inline void
+set_mbuf_eo_tsclk_tsoff(struct mbuf *m, uint8_t tsclk_tsoff)
+{
+
+	M_ASSERTPKTHDR(m);
+	m->m_pkthdr.PH_loc.eight[3] = tsclk_tsoff;
+}
+#endif
+
+static inline int
+needs_eo(struct m_snd_tag *mst)
+{
+
+	return (mst != NULL && mst->sw->type == IF_SND_TAG_TYPE_RATE_LIMIT);
+}
+#endif
+
+/*
+ * Try to allocate an mbuf to contain a raw work request.  To make it
+ * easy to construct the work request, don't allocate a chain but a
+ * single mbuf.
+ */
+struct mbuf *
+alloc_wr_mbuf(int len, int how)
+{
+	struct mbuf *m;
+
+	if (len <= MHLEN)
+		m = m_gethdr(how, MT_DATA);
+	else if (len <= MCLBYTES)
+		m = m_getcl(how, MT_DATA, M_PKTHDR);
+	else
+		m = NULL;
+	if (m == NULL)
+		return (NULL);
+	m->m_pkthdr.len = len;
+	m->m_len = len;
+	set_mbuf_cflags(m, MC_RAW_WR);
+	set_mbuf_len16(m, howmany(len, 16));
+	return (m);
+}
+
+static inline bool
+needs_hwcsum(struct mbuf *m)
+{
+	const uint32_t csum_flags = CSUM_IP | CSUM_IP_UDP | CSUM_IP_TCP |
+	    CSUM_IP_TSO | CSUM_INNER_IP | CSUM_INNER_IP_UDP |
+	    CSUM_INNER_IP_TCP | CSUM_INNER_IP_TSO | CSUM_IP6_UDP |
+	    CSUM_IP6_TCP | CSUM_IP6_TSO | CSUM_INNER_IP6_UDP |
+	    CSUM_INNER_IP6_TCP | CSUM_INNER_IP6_TSO;
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_pkthdr.csum_flags & csum_flags);
+}
+
+static inline bool
+needs_tso(struct mbuf *m)
+{
+	const uint32_t csum_flags = CSUM_IP_TSO | CSUM_IP6_TSO |
+	    CSUM_INNER_IP_TSO | CSUM_INNER_IP6_TSO;
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_pkthdr.csum_flags & csum_flags);
+}
+
+static inline bool
+needs_vxlan_csum(struct mbuf *m)
+{
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_pkthdr.csum_flags & CSUM_ENCAP_VXLAN);
+}
+
+static inline bool
+needs_vxlan_tso(struct mbuf *m)
+{
+	const uint32_t csum_flags = CSUM_ENCAP_VXLAN | CSUM_INNER_IP_TSO |
+	    CSUM_INNER_IP6_TSO;
+
+	M_ASSERTPKTHDR(m);
+
+	return ((m->m_pkthdr.csum_flags & csum_flags) != 0 &&
+	    (m->m_pkthdr.csum_flags & csum_flags) != CSUM_ENCAP_VXLAN);
+}
+
+#if defined(INET) || defined(INET6)
+static inline bool
+needs_inner_tcp_csum(struct mbuf *m)
+{
+	const uint32_t csum_flags = CSUM_INNER_IP_TSO | CSUM_INNER_IP6_TSO;
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_pkthdr.csum_flags & csum_flags);
+}
+#endif
+
+static inline bool
+needs_l3_csum(struct mbuf *m)
+{
+	const uint32_t csum_flags = CSUM_IP | CSUM_IP_TSO | CSUM_INNER_IP |
+	    CSUM_INNER_IP_TSO;
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_pkthdr.csum_flags & csum_flags);
+}
+
+static inline bool
+needs_outer_tcp_csum(struct mbuf *m)
+{
+	const uint32_t csum_flags = CSUM_IP_TCP | CSUM_IP_TSO | CSUM_IP6_TCP |
+	    CSUM_IP6_TSO;
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_pkthdr.csum_flags & csum_flags);
+}
+
+#ifdef RATELIMIT
+static inline bool
+needs_outer_l4_csum(struct mbuf *m)
+{
+	const uint32_t csum_flags = CSUM_IP_UDP | CSUM_IP_TCP | CSUM_IP_TSO |
+	    CSUM_IP6_UDP | CSUM_IP6_TCP | CSUM_IP6_TSO;
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_pkthdr.csum_flags & csum_flags);
+}
+
+static inline bool
+needs_outer_udp_csum(struct mbuf *m)
+{
+	const uint32_t csum_flags = CSUM_IP_UDP | CSUM_IP6_UDP;
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_pkthdr.csum_flags & csum_flags);
+}
+#endif
+
+static inline bool
+needs_vlan_insertion(struct mbuf *m)
+{
+
+	M_ASSERTPKTHDR(m);
+
+	return (m->m_flags & M_VLANTAG);
+}
+
+#if defined(INET) || defined(INET6)
+static void *
+m_advance(struct mbuf **pm, int *poffset, int len)
+{
+	struct mbuf *m = *pm;
+	int offset = *poffset;
+	uintptr_t p = 0;
+
+	MPASS(len > 0);
+
+	for (;;) {
+		if (offset + len < m->m_len) {
+			offset += len;
+			p = mtod(m, uintptr_t) + offset;
+			break;
+		}
+		len -= m->m_len - offset;
+		m = m->m_next;
+		offset = 0;
+		MPASS(m != NULL);
+	}
+	*poffset = offset;
+	*pm = m;
+	return ((void *)p);
+}
+#endif
+
+static inline int
+count_mbuf_ext_pgs(struct mbuf *m, int skip, vm_paddr_t *nextaddr)
+{
+	vm_paddr_t paddr;
+	int i, len, off, pglen, pgoff, seglen, segoff;
+	int nsegs = 0;
+
+	M_ASSERTEXTPG(m);
+	off = mtod(m, vm_offset_t);
+	len = m->m_len;
+	off += skip;
+	len -= skip;
+
+	if (m->m_epg_hdrlen != 0) {
+		if (off >= m->m_epg_hdrlen) {
+			off -= m->m_epg_hdrlen;
+		} else {
+			seglen = m->m_epg_hdrlen - off;
+			segoff = off;
+			seglen = min(seglen, len);
+			off = 0;
+			len -= seglen;
+			paddr = pmap_kextract(
+			    (vm_offset_t)&m->m_epg_hdr[segoff]);
+			if (*nextaddr != paddr)
+				nsegs++;
+			*nextaddr = paddr + seglen;
+		}
+	}
+	pgoff = m->m_epg_1st_off;
+	for (i = 0; i < m->m_epg_npgs && len > 0; i++) {
+		pglen = m_epg_pagelen(m, i, pgoff);
+		if (off >= pglen) {
+			off -= pglen;
+			pgoff = 0;
+			continue;
+		}
+		seglen = pglen - off;
+		segoff = pgoff + off;
+		off = 0;
+		seglen = min(seglen, len);
+		len -= seglen;
+		paddr = m->m_epg_pa[i] + segoff;
+		if (*nextaddr != paddr)
+			nsegs++;
+		*nextaddr = paddr + seglen;
+		pgoff = 0;
+	};
+	if (len != 0) {
+		seglen = min(len, m->m_epg_trllen - off);
+		len -= seglen;
+		paddr = pmap_kextract((vm_offset_t)&m->m_epg_trail[off]);
+		if (*nextaddr != paddr)
+			nsegs++;
+		*nextaddr = paddr + seglen;
+	}
+
+	return (nsegs);
+}
+
+
+/*
+ * Can deal with empty mbufs in the chain that have m_len = 0, but the chain
+ * must have at least one mbuf that's not empty.  It is possible for this
+ * routine to return 0 if skip accounts for all the contents of the mbuf chain.
+ */
+static inline int
+count_mbuf_nsegs(struct mbuf *m, int skip, uint8_t *cflags)
+{
+	vm_paddr_t nextaddr, paddr;
+	vm_offset_t va;
+	int len, nsegs;
+
+	M_ASSERTPKTHDR(m);
+	MPASS(m->m_pkthdr.len > 0);
+	MPASS(m->m_pkthdr.len >= skip);
+
+	nsegs = 0;
+	nextaddr = 0;
+	for (; m; m = m->m_next) {
+		len = m->m_len;
+		if (__predict_false(len == 0))
+			continue;
+		if (skip >= len) {
+			skip -= len;
+			continue;
+		}
+		if ((m->m_flags & M_EXTPG) != 0) {
+			*cflags |= MC_NOMAP;
+			nsegs += count_mbuf_ext_pgs(m, skip, &nextaddr);
+			skip = 0;
+			continue;
+		}
+		va = mtod(m, vm_offset_t) + skip;
+		len -= skip;
+		skip = 0;
+		paddr = pmap_kextract(va);
+		nsegs += sglist_count((void *)(uintptr_t)va, len);
+		if (paddr == nextaddr)
+			nsegs--;
+		nextaddr = pmap_kextract(va + len - 1) + 1;
+	}
+
+	return (nsegs);
+}
+
+/*
+ * The maximum number of segments that can fit in a WR.
+ */
+static int
+max_nsegs_allowed(struct mbuf *m, bool vm_wr)
+{
+
+	if (vm_wr) {
+		if (needs_tso(m))
+			return (TX_SGL_SEGS_VM_TSO);
+		return (TX_SGL_SEGS_VM);
+	}
+
+	if (needs_tso(m)) {
+		if (needs_vxlan_tso(m))
+			return (TX_SGL_SEGS_VXLAN_TSO);
+		else
+			return (TX_SGL_SEGS_TSO);
+	}
+
+	return (TX_SGL_SEGS);
+}
+
+static struct timeval txerr_ratecheck = {0};
+static const struct timeval txerr_interval = {3, 0};
+
+/*
+ * Analyze the mbuf to determine its tx needs.  The mbuf passed in may change:
+ * a) caller can assume it's been freed if this function returns with an error.
+ * b) it may get defragged up if the gather list is too long for the hardware.
+ */
+int
+parse_pkt(struct mbuf **mp, bool vm_wr)
+{
+	struct mbuf *m0 = *mp, *m;
+	int rc, nsegs, defragged = 0;
+	struct ether_header *eh;
+#ifdef INET
+	void *l3hdr;
+#endif
+#if defined(INET) || defined(INET6)
+	int offset;
+	struct tcphdr *tcp;
+#endif
+#if defined(KERN_TLS) || defined(RATELIMIT)
+	struct m_snd_tag *mst;
+#endif
+	uint16_t eh_type;
+	uint8_t cflags;
+
+	cflags = 0;
+	M_ASSERTPKTHDR(m0);
+	if (__predict_false(m0->m_pkthdr.len < ETHER_HDR_LEN)) {
+		rc = EINVAL;
+fail:
+		m_freem(m0);
+		*mp = NULL;
+		return (rc);
+	}
+restart:
+	/*
+	 * First count the number of gather list segments in the payload.
+	 * Defrag the mbuf if nsegs exceeds the hardware limit.
+	 */
+	M_ASSERTPKTHDR(m0);
+	MPASS(m0->m_pkthdr.len > 0);
+	nsegs = count_mbuf_nsegs(m0, 0, &cflags);
+#if defined(KERN_TLS) || defined(RATELIMIT)
+	if (m0->m_pkthdr.csum_flags & CSUM_SND_TAG)
+		mst = m0->m_pkthdr.snd_tag;
+	else
+		mst = NULL;
+#endif
+#ifdef KERN_TLS
+	if (mst != NULL && mst->sw->type == IF_SND_TAG_TYPE_TLS) {
+		struct vi_info *vi = if_getsoftc(mst->ifp);
+
+		cflags |= MC_TLS;
+		set_mbuf_cflags(m0, cflags);
+		if (is_t6(vi->pi->adapter))
+			rc = t6_ktls_parse_pkt(m0);
+		else
+			rc = t7_ktls_parse_pkt(m0);
+		if (rc != 0)
+			goto fail;
+		return (EINPROGRESS);
+	}
+#endif
+	if (nsegs > max_nsegs_allowed(m0, vm_wr)) {
+		if (defragged++ > 0) {
+			rc = EFBIG;
+			goto fail;
+		}
+		counter_u64_add(defrags, 1);
+		if ((m = m_defrag(m0, M_NOWAIT)) == NULL) {
+			rc = ENOMEM;
+			goto fail;
+		}
+		*mp = m0 = m;	/* update caller's copy after defrag */
+		goto restart;
+	}
+
+	if (__predict_false(nsegs > 2 && m0->m_pkthdr.len <= MHLEN &&
+	    !(cflags & MC_NOMAP))) {
+		counter_u64_add(pullups, 1);
+		m0 = m_pullup(m0, m0->m_pkthdr.len);
+		if (m0 == NULL) {
+			/* Should have left well enough alone. */
+			rc = EFBIG;
+			goto fail;
+		}
+		*mp = m0;	/* update caller's copy after pullup */
+		goto restart;
+	}
+	set_mbuf_nsegs(m0, nsegs);
+	set_mbuf_cflags(m0, cflags);
+	calculate_mbuf_len16(m0, vm_wr);
+
+#ifdef RATELIMIT
+	/*
+	 * Ethofld is limited to TCP and UDP for now, and only when L4 hw
+	 * checksumming is enabled.  needs_outer_l4_csum happens to check for
+	 * all the right things.
+	 */
+	if (__predict_false(needs_eo(mst) && !needs_outer_l4_csum(m0))) {
+		m_snd_tag_rele(m0->m_pkthdr.snd_tag);
+		m0->m_pkthdr.snd_tag = NULL;
+		m0->m_pkthdr.csum_flags &= ~CSUM_SND_TAG;
+		mst = NULL;
+	}
+#endif
+
+	if (!needs_hwcsum(m0)
+#ifdef RATELIMIT
+		 && !needs_eo(mst)
+#endif
+	)
+		return (0);
+
+	m = m0;
+	eh = mtod(m, struct ether_header *);
+	eh_type = ntohs(eh->ether_type);
+	if (eh_type == ETHERTYPE_VLAN) {
+		struct ether_vlan_header *evh = (void *)eh;
+
+		eh_type = ntohs(evh->evl_proto);
+		m0->m_pkthdr.l2hlen = sizeof(*evh);
+	} else
+		m0->m_pkthdr.l2hlen = sizeof(*eh);
+
+#if defined(INET) || defined(INET6)
+	offset = 0;
+#ifdef INET
+	l3hdr = m_advance(&m, &offset, m0->m_pkthdr.l2hlen);
+#else
+	m_advance(&m, &offset, m0->m_pkthdr.l2hlen);
+#endif
+#endif
+
+	switch (eh_type) {
+#ifdef INET6
+	case ETHERTYPE_IPV6:
+		m0->m_pkthdr.l3hlen = sizeof(struct ip6_hdr);
+		break;
+#endif
+#ifdef INET
+	case ETHERTYPE_IP:
+	{
+		struct ip *ip = l3hdr;
+
+		if (needs_vxlan_csum(m0)) {
+			/* Driver will do the outer IP hdr checksum. */
+			ip->ip_sum = 0;
+			if (needs_vxlan_tso(m0)) {
+				const uint16_t ipl = ip->ip_len;
+
+				ip->ip_len = 0;
+				ip->ip_sum = ~in_cksum_hdr(ip);
+				ip->ip_len = ipl;
+			} else
+				ip->ip_sum = in_cksum_hdr(ip);
+		}
+		m0->m_pkthdr.l3hlen = ip->ip_hl << 2;
+		break;
+	}
+#endif
+	default:
+		if (ratecheck(&txerr_ratecheck, &txerr_interval)) {
+			log(LOG_ERR, "%s: ethertype 0x%04x unknown.  "
+			    "if_cxgbe must be compiled with the same "
+			    "INET/INET6 options as the kernel.\n", __func__,
+			    eh_type);
+		}
+		rc = EINVAL;
+		goto fail;
+	}
+
+#if defined(INET) || defined(INET6)
+	if (needs_vxlan_csum(m0)) {
+		m0->m_pkthdr.l4hlen = sizeof(struct udphdr);
+		m0->m_pkthdr.l5hlen = sizeof(struct vxlan_header);
+
+		/* Inner headers. */
+		eh = m_advance(&m, &offset, m0->m_pkthdr.l3hlen +
+		    sizeof(struct udphdr) + sizeof(struct vxlan_header));
+		eh_type = ntohs(eh->ether_type);
+		if (eh_type == ETHERTYPE_VLAN) {
+			struct ether_vlan_header *evh = (void *)eh;
+
+			eh_type = ntohs(evh->evl_proto);
+			m0->m_pkthdr.inner_l2hlen = sizeof(*evh);
+		} else
+			m0->m_pkthdr.inner_l2hlen = sizeof(*eh);
+#ifdef INET
+		l3hdr = m_advance(&m, &offset, m0->m_pkthdr.inner_l2hlen);
+#else
+		m_advance(&m, &offset, m0->m_pkthdr.inner_l2hlen);
+#endif
+
+		switch (eh_type) {
+#ifdef INET6
+		case ETHERTYPE_IPV6:
+			m0->m_pkthdr.inner_l3hlen = sizeof(struct ip6_hdr);
+			break;
+#endif
+#ifdef INET
+		case ETHERTYPE_IP:
+		{
+			struct ip *ip = l3hdr;
+
+			m0->m_pkthdr.inner_l3hlen = ip->ip_hl << 2;
+			break;
+		}
+#endif
+		default:
+			if (ratecheck(&txerr_ratecheck, &txerr_interval)) {
+				log(LOG_ERR, "%s: VXLAN hw offload requested"
+				    "with unknown ethertype 0x%04x.  if_cxgbe "
+				    "must be compiled with the same INET/INET6 "
+				    "options as the kernel.\n", __func__,
+				    eh_type);
+			}
+			rc = EINVAL;
+			goto fail;
+		}
+		if (needs_inner_tcp_csum(m0)) {
+			tcp = m_advance(&m, &offset, m0->m_pkthdr.inner_l3hlen);
+			m0->m_pkthdr.inner_l4hlen = tcp->th_off * 4;
+		}
+		MPASS((m0->m_pkthdr.csum_flags & CSUM_SND_TAG) == 0);
+		m0->m_pkthdr.csum_flags &= CSUM_INNER_IP6_UDP |
+		    CSUM_INNER_IP6_TCP | CSUM_INNER_IP6_TSO | CSUM_INNER_IP |
+		    CSUM_INNER_IP_UDP | CSUM_INNER_IP_TCP | CSUM_INNER_IP_TSO |
+		    CSUM_ENCAP_VXLAN;
+	}
+
+	if (needs_outer_tcp_csum(m0)) {
+		tcp = m_advance(&m, &offset, m0->m_pkthdr.l3hlen);
+		m0->m_pkthdr.l4hlen = tcp->th_off * 4;
+#ifdef RATELIMIT
+		if (tsclk >= 0 && *(uint32_t *)(tcp + 1) == ntohl(0x0101080a)) {
+			set_mbuf_eo_tsclk_tsoff(m0,
+			    V_FW_ETH_TX_EO_WR_TSCLK(tsclk) |
+			    V_FW_ETH_TX_EO_WR_TSOFF(sizeof(*tcp) / 2 + 1));
+		} else
+			set_mbuf_eo_tsclk_tsoff(m0, 0);
+	} else if (needs_outer_udp_csum(m0)) {
+		m0->m_pkthdr.l4hlen = sizeof(struct udphdr);
+#endif
+	}
+#ifdef RATELIMIT
+	if (needs_eo(mst)) {
+		u_int immhdrs;
+
+		/* EO WRs have the headers in the WR and not the GL. */
+		immhdrs = m0->m_pkthdr.l2hlen + m0->m_pkthdr.l3hlen +
+		    m0->m_pkthdr.l4hlen;
+		cflags = 0;
+		nsegs = count_mbuf_nsegs(m0, immhdrs, &cflags);
+		MPASS(cflags == mbuf_cflags(m0));
+		set_mbuf_eo_nsegs(m0, nsegs);
+		set_mbuf_eo_len16(m0,
+		    txpkt_eo_len16(nsegs, immhdrs, needs_tso(m0)));
+		rc = ethofld_transmit(mst->ifp, m0);
+		if (rc != 0)
+			goto fail;
+		return (EINPROGRESS);
+	}
+#endif
+#endif
+	MPASS(m0 == *mp);
+	return (0);
+}
+
+void *
+start_wrq_wr(struct sge_wrq *wrq, int len16, struct wrq_cookie *cookie)
+{
+	struct sge_eq *eq = &wrq->eq;
+	struct adapter *sc = wrq->adapter;
+	int ndesc, available;
+	struct wrqe *wr;
+	void *w;
+
+	MPASS(len16 > 0);
+	ndesc = tx_len16_to_desc(len16);
+	MPASS(ndesc > 0 && ndesc <= SGE_MAX_WR_NDESC);
+
+	EQ_LOCK(eq);
+	if (__predict_false((eq->flags & EQ_HW_ALLOCATED) == 0)) {
+		EQ_UNLOCK(eq);
+		return (NULL);
+	}
+
+	if (TAILQ_EMPTY(&wrq->incomplete_wrs) && !STAILQ_EMPTY(&wrq->wr_list))
+		drain_wrq_wr_list(sc, wrq);
+
+	if (!STAILQ_EMPTY(&wrq->wr_list)) {
+slowpath:
+		EQ_UNLOCK(eq);
+		wr = alloc_wrqe(len16 * 16, wrq);
+		if (__predict_false(wr == NULL))
+			return (NULL);
+		cookie->pidx = -1;
+		cookie->ndesc = ndesc;
+		return (&wr->wr);
+	}
+
+	eq->cidx = read_hw_cidx(eq);
+	if (eq->pidx == eq->cidx)
+		available = eq->sidx - 1;
+	else
+		available = IDXDIFF(eq->cidx, eq->pidx, eq->sidx) - 1;
+	if (available < ndesc)
+		goto slowpath;
+
+	cookie->pidx = eq->pidx;
+	cookie->ndesc = ndesc;
+	TAILQ_INSERT_TAIL(&wrq->incomplete_wrs, cookie, link);
+
+	w = &eq->desc[eq->pidx];
+	IDXINCR(eq->pidx, ndesc, eq->sidx);
+	if (__predict_false(cookie->pidx + ndesc > eq->sidx)) {
+		w = &wrq->ss[0];
+		wrq->ss_pidx = cookie->pidx;
+		wrq->ss_len = len16 * 16;
+	}
+
+	EQ_UNLOCK(eq);
+
+	return (w);
+}
+
+void
+commit_wrq_wr(struct sge_wrq *wrq, void *w, struct wrq_cookie *cookie)
+{
+	struct sge_eq *eq = &wrq->eq;
+	struct adapter *sc = wrq->adapter;
+	int ndesc, pidx;
+	struct wrq_cookie *prev, *next;
+
+	if (cookie->pidx == -1) {
+		struct wrqe *wr = __containerof(w, struct wrqe, wr);
+
+		t4_wrq_tx(sc, wr);
+		return;
+	}
+
+	if (__predict_false(w == &wrq->ss[0])) {
+		int n = (eq->sidx - wrq->ss_pidx) * EQ_ESIZE;
+
+		MPASS(wrq->ss_len > n);	/* WR had better wrap around. */
+		bcopy(&wrq->ss[0], &eq->desc[wrq->ss_pidx], n);
+		bcopy(&wrq->ss[n], &eq->desc[0], wrq->ss_len - n);
+		wrq->tx_wrs_ss++;
+	} else
+		wrq->tx_wrs_direct++;
+
+	EQ_LOCK(eq);
+	ndesc = cookie->ndesc;	/* Can be more than SGE_MAX_WR_NDESC here. */
+	pidx = cookie->pidx;
+	MPASS(pidx >= 0 && pidx < eq->sidx);
+	prev = TAILQ_PREV(cookie, wrq_incomplete_wrs, link);
+	next = TAILQ_NEXT(cookie, link);
+	if (prev == NULL) {
+		MPASS(pidx == eq->dbidx);
+		if (next == NULL || ndesc >= 16) {
+			int available;
+			struct fw_eth_tx_pkt_wr *dst;	/* any fw WR struct will do */
+
+			/*
+			 * Note that the WR via which we'll request tx updates
+			 * is at pidx and not eq->pidx, which has moved on
+			 * already.
+			 */
+			dst = (void *)&eq->desc[pidx];
+			available = IDXDIFF(eq->cidx, eq->pidx, eq->sidx) - 1;
+			if (available < eq->sidx / 4 &&
+			    atomic_cmpset_int(&eq->equiq, 0, 1)) {
+				/*
+				 * XXX: This is not 100% reliable with some
+				 * types of WRs.  But this is a very unusual
+				 * situation for an ofld/ctrl queue anyway.
+				 */
+				dst->equiq_to_len16 |= htobe32(F_FW_WR_EQUIQ |
+				    F_FW_WR_EQUEQ);
+			}
+
+			if (__predict_true(eq->flags & EQ_HW_ALLOCATED))
+				ring_eq_db(wrq->adapter, eq, ndesc);
+			else
+				IDXINCR(eq->dbidx, ndesc, eq->sidx);
+		} else {
+			MPASS(IDXDIFF(next->pidx, pidx, eq->sidx) == ndesc);
+			next->pidx = pidx;
+			next->ndesc += ndesc;
+		}
+	} else {
+		MPASS(IDXDIFF(pidx, prev->pidx, eq->sidx) == prev->ndesc);
+		prev->ndesc += ndesc;
+	}
+	TAILQ_REMOVE(&wrq->incomplete_wrs, cookie, link);
+
+	if (TAILQ_EMPTY(&wrq->incomplete_wrs) && !STAILQ_EMPTY(&wrq->wr_list))
+		drain_wrq_wr_list(sc, wrq);
+
+#ifdef INVARIANTS
+	if (TAILQ_EMPTY(&wrq->incomplete_wrs)) {
+		/* Doorbell must have caught up to the pidx. */
+		MPASS(wrq->eq.pidx == wrq->eq.dbidx);
+	}
+#endif
+	EQ_UNLOCK(eq);
+}
+
+static u_int
+can_resume_eth_tx(struct mp_ring *r)
+{
+	struct sge_eq *eq = r->cookie;
+
+	return (total_available_tx_desc(eq) > eq->sidx / 8);
+}
+
+static inline bool
+cannot_use_txpkts(struct mbuf *m)
+{
+	/* maybe put a GL limit too, to avoid silliness? */
+
+	return (needs_tso(m) || (mbuf_cflags(m) & (MC_RAW_WR | MC_TLS)) != 0);
+}
+
+static inline int
+discard_tx(struct sge_eq *eq)
+{
+
+	return ((eq->flags & (EQ_ENABLED | EQ_QFLUSH)) != EQ_ENABLED);
+}
+
+static inline int
+wr_can_update_eq(void *p)
+{
+	struct fw_eth_tx_pkts_wr *wr = p;
+
+	switch (G_FW_WR_OP(be32toh(wr->op_pkd))) {
+	case FW_ULPTX_WR:
+	case FW_ETH_TX_PKT_WR:
+	case FW_ETH_TX_PKTS_WR:
+	case FW_ETH_TX_PKTS2_WR:
+	case FW_ETH_TX_PKT_VM_WR:
+	case FW_ETH_TX_PKTS_VM_WR:
+		return (1);
+	default:
+		return (0);
+	}
+}
+
+static inline void
+set_txupdate_flags(struct sge_txq *txq, u_int avail,
+    struct fw_eth_tx_pkt_wr *wr)
+{
+	struct sge_eq *eq = &txq->eq;
+	struct txpkts *txp = &txq->txp;
+
+	if ((txp->npkt > 0 || avail < eq->sidx / 2) &&
+	    atomic_cmpset_int(&eq->equiq, 0, 1)) {
+		wr->equiq_to_len16 |= htobe32(F_FW_WR_EQUEQ | F_FW_WR_EQUIQ);
+		eq->equeqidx = eq->pidx;
+	} else if (IDXDIFF(eq->pidx, eq->equeqidx, eq->sidx) >= 32) {
+		wr->equiq_to_len16 |= htobe32(F_FW_WR_EQUEQ);
+		eq->equeqidx = eq->pidx;
+	}
+}
+
+#if defined(__i386__) || defined(__amd64__)
+extern uint64_t tsc_freq;
+#endif
+
+static inline bool
+record_eth_tx_time(struct sge_txq *txq)
+{
+	const uint64_t cycles = get_cyclecount();
+	const uint64_t last_tx = txq->last_tx;
+#if defined(__i386__) || defined(__amd64__)
+	const uint64_t itg = tsc_freq * t4_tx_coalesce_gap / 1000000;
+#else
+	const uint64_t itg = 0;
+#endif
+
+	MPASS(cycles >= last_tx);
+	txq->last_tx = cycles;
+	return (cycles - last_tx < itg);
+}
+
+/*
+ * r->items[cidx] to r->items[pidx], with a wraparound at r->size, are ready to
+ * be consumed.  Return the actual number consumed.  0 indicates a stall.
+ */
+static u_int
+eth_tx(struct mp_ring *r, u_int cidx, u_int pidx, bool *coalescing)
+{
+	struct sge_txq *txq = r->cookie;
+	if_t ifp = txq->ifp;
+	struct sge_eq *eq = &txq->eq;
+	struct txpkts *txp = &txq->txp;
+	struct vi_info *vi = if_getsoftc(ifp);
+	struct adapter *sc = vi->adapter;
+	u_int total, remaining;		/* # of packets */
+	u_int n, avail, dbdiff;		/* # of hardware descriptors */
+	int i, rc;
+	struct mbuf *m0;
+	bool snd, recent_tx;
+	void *wr;	/* start of the last WR written to the ring */
+
+	TXQ_LOCK_ASSERT_OWNED(txq);
+	recent_tx = record_eth_tx_time(txq);
+
+	remaining = IDXDIFF(pidx, cidx, r->size);
+	if (__predict_false(discard_tx(eq))) {
+		for (i = 0; i < txp->npkt; i++)
+			m_freem(txp->mb[i]);
+		txp->npkt = 0;
+		while (cidx != pidx) {
+			m0 = r->items[cidx];
+			m_freem(m0);
+			if (++cidx == r->size)
+				cidx = 0;
+		}
+		reclaim_tx_descs(txq, eq->sidx);
+		*coalescing = false;
+		return (remaining);	/* emptied */
+	}
+
+	/* How many hardware descriptors do we have readily available. */
+	if (eq->pidx == eq->cidx)
+		avail = eq->sidx - 1;
+	else
+		avail = IDXDIFF(eq->cidx, eq->pidx, eq->sidx) - 1;
+
+	total = 0;
+	if (remaining == 0) {
+		txp->score = 0;
+		txq->txpkts_flush++;
+		goto send_txpkts;
+	}
+
+	dbdiff = 0;
+	MPASS(remaining > 0);
+	while (remaining > 0) {
+		m0 = r->items[cidx];
+		M_ASSERTPKTHDR(m0);
+		MPASS(m0->m_nextpkt == NULL);
+
+		if (avail < 2 * SGE_MAX_WR_NDESC)
+			avail += reclaim_tx_descs(txq, 64);
+
+		if (t4_tx_coalesce == 0 && txp->npkt == 0)
+			goto skip_coalescing;
+		if (cannot_use_txpkts(m0))
+			txp->score = 0;
+		else if (recent_tx) {
+			if (++txp->score == 0)
+				txp->score = UINT8_MAX;
+		} else
+			txp->score = 1;
+		if (txp->npkt > 0 || remaining > 1 ||
+		    txp->score >= t4_tx_coalesce_pkts ||
+		    atomic_load_int(&txq->eq.equiq) != 0) {
+			if (vi->flags & TX_USES_VM_WR)
+				rc = add_to_txpkts_vf(sc, txq, m0, avail, &snd);
+			else
+				rc = add_to_txpkts_pf(sc, txq, m0, avail, &snd);
+		} else {
+			snd = false;
+			rc = EINVAL;
+		}
+		if (snd) {
+			MPASS(txp->npkt > 0);
+			for (i = 0; i < txp->npkt; i++)
+				ETHER_BPF_MTAP(ifp, txp->mb[i]);
+			if (txp->npkt > 1) {
+				MPASS(avail >= tx_len16_to_desc(txp->len16));
+				if (vi->flags & TX_USES_VM_WR)
+					n = write_txpkts_vm_wr(sc, txq);
+				else
+					n = write_txpkts_wr(sc, txq);
+			} else {
+				MPASS(avail >=
+				    tx_len16_to_desc(mbuf_len16(txp->mb[0])));
+				if (vi->flags & TX_USES_VM_WR)
+					n = write_txpkt_vm_wr(sc, txq,
+					    txp->mb[0]);
+				else
+					n = write_txpkt_wr(sc, txq, txp->mb[0],
+					    avail);
+			}
+			MPASS(n <= SGE_MAX_WR_NDESC);
+			avail -= n;
+			dbdiff += n;
+			wr = &eq->desc[eq->pidx];
+			IDXINCR(eq->pidx, n, eq->sidx);
+			txp->npkt = 0;	/* emptied */
+		}
+		if (rc == 0) {
+			/* m0 was coalesced into txq->txpkts. */
+			goto next_mbuf;
+		}
+		if (rc == EAGAIN) {
+			/*
+			 * m0 is suitable for tx coalescing but could not be
+			 * combined with the existing txq->txpkts, which has now
+			 * been transmitted.  Start a new txpkts with m0.
+			 */
+			MPASS(snd);
+			MPASS(txp->npkt == 0);
+			continue;
+		}
+
+		MPASS(rc != 0 && rc != EAGAIN);
+		MPASS(txp->npkt == 0);
+skip_coalescing:
+		n = tx_len16_to_desc(mbuf_len16(m0));
+		if (__predict_false(avail < n)) {
+			avail += reclaim_tx_descs(txq, min(n, 32));
+			if (avail < n)
+				break;	/* out of descriptors */
+		}
+
+		wr = &eq->desc[eq->pidx];
+		if (mbuf_cflags(m0) & MC_RAW_WR) {
+			n = write_raw_wr(txq, wr, m0, avail);
+#ifdef KERN_TLS
+		} else if (mbuf_cflags(m0) & MC_TLS) {
+			ETHER_BPF_MTAP(ifp, m0);
+			if (is_t6(sc))
+				n = t6_ktls_write_wr(txq, wr, m0, avail);
+			else
+				n = t7_ktls_write_wr(txq, wr, m0, avail);
+#endif
+		} else {
+			ETHER_BPF_MTAP(ifp, m0);
+			if (vi->flags & TX_USES_VM_WR)
+				n = write_txpkt_vm_wr(sc, txq, m0);
+			else
+				n = write_txpkt_wr(sc, txq, m0, avail);
+		}
+		MPASS(n >= 1 && n <= avail);
+		if (!(mbuf_cflags(m0) & MC_TLS))
+			MPASS(n <= SGE_MAX_WR_NDESC);
+
+		avail -= n;
+		dbdiff += n;
+		IDXINCR(eq->pidx, n, eq->sidx);
+
+		if (dbdiff >= 512 / EQ_ESIZE) {	/* X_FETCHBURSTMAX_512B */
+			if (wr_can_update_eq(wr))
+				set_txupdate_flags(txq, avail, wr);
+			ring_eq_db(sc, eq, dbdiff);
+			avail += reclaim_tx_descs(txq, 32);
+			dbdiff = 0;
+		}
+next_mbuf:
+		total++;
+		remaining--;
+		if (__predict_false(++cidx == r->size))
+			cidx = 0;
+	}
+	if (dbdiff != 0) {
+		if (wr_can_update_eq(wr))
+			set_txupdate_flags(txq, avail, wr);
+		ring_eq_db(sc, eq, dbdiff);
+		reclaim_tx_descs(txq, 32);
+	} else if (eq->pidx == eq->cidx && txp->npkt > 0 &&
+	    atomic_load_int(&txq->eq.equiq) == 0) {
+		/*
+		 * If nothing was submitted to the chip for tx (it was coalesced
+		 * into txpkts instead) and there is no tx update outstanding
+		 * then we need to send txpkts now.
+		 */
+send_txpkts:
+		MPASS(txp->npkt > 0);
+		for (i = 0; i < txp->npkt; i++)
+			ETHER_BPF_MTAP(ifp, txp->mb[i]);
+		if (txp->npkt > 1) {
+			MPASS(avail >= tx_len16_to_desc(txp->len16));
+			if (vi->flags & TX_USES_VM_WR)
+				n = write_txpkts_vm_wr(sc, txq);
+			else
+				n = write_txpkts_wr(sc, txq);
+		} else {
+			MPASS(avail >=
+			    tx_len16_to_desc(mbuf_len16(txp->mb[0])));
+			if (vi->flags & TX_USES_VM_WR)
+				n = write_txpkt_vm_wr(sc, txq, txp->mb[0]);
+			else
+				n = write_txpkt_wr(sc, txq, txp->mb[0], avail);
+		}
+		MPASS(n <= SGE_MAX_WR_NDESC);
+		wr = &eq->desc[eq->pidx];
+		IDXINCR(eq->pidx, n, eq->sidx);
+		txp->npkt = 0;	/* emptied */
+
+		MPASS(wr_can_update_eq(wr));
+		set_txupdate_flags(txq, avail - n, wr);
+		ring_eq_db(sc, eq, n);
+		reclaim_tx_descs(txq, 32);
+	}
+	*coalescing = txp->npkt > 0;
+
+	return (total);
 }
 
 static inline void
 init_iq(struct sge_iq *iq, struct adapter *sc, int tmr_idx, int pktc_idx,
-    int qsize, int esize)
+    int qsize, int intr_idx, int cong, int qtype)
 {
+
 	KASSERT(tmr_idx >= 0 && tmr_idx < SGE_NTIMERS,
 	    ("%s: bad tmr_idx %d", __func__, tmr_idx));
 	KASSERT(pktc_idx < SGE_NCOUNTERS,	/* -ve is ok, means don't use */
 	    ("%s: bad pktc_idx %d", __func__, pktc_idx));
+	KASSERT(intr_idx >= -1 && intr_idx < sc->intr_count,
+	    ("%s: bad intr_idx %d", __func__, intr_idx));
+	KASSERT(qtype == FW_IQ_IQTYPE_OTHER || qtype == FW_IQ_IQTYPE_NIC ||
+	    qtype == FW_IQ_IQTYPE_OFLD, ("%s: bad qtype %d", __func__, qtype));
 
 	iq->flags = 0;
+	iq->state = IQS_DISABLED;
 	iq->adapter = sc;
+	iq->qtype = qtype;
 	iq->intr_params = V_QINTR_TIMER_IDX(tmr_idx);
 	iq->intr_pktc_idx = SGE_NCOUNTERS - 1;
 	if (pktc_idx >= 0) {
@@ -1996,40 +3407,55 @@ init_iq(struct sge_iq *iq, struct adapter *sc, int tmr_idx, int pktc_idx,
 		iq->intr_pktc_idx = pktc_idx;
 	}
 	iq->qsize = roundup2(qsize, 16);	/* See FW_IQ_CMD/iqsize */
-	iq->esize = max(esize, 16);		/* See FW_IQ_CMD/iqesize */
+	iq->sidx = iq->qsize - sc->params.sge.spg_len / IQ_ESIZE;
+	iq->intr_idx = intr_idx;
+	iq->cong_drop = cong;
 }
 
 static inline void
-init_fl(struct adapter *sc, struct sge_fl *fl, int qsize, int maxp, int pack,
-    char *name)
+init_fl(struct adapter *sc, struct sge_fl *fl, int qsize, int maxp, char *name)
 {
+	struct sge_params *sp = &sc->params.sge;
 
 	fl->qsize = qsize;
+	fl->sidx = qsize - sc->params.sge.spg_len / EQ_ESIZE;
 	strlcpy(fl->lockname, name, sizeof(fl->lockname));
-	if (pack)
+	mtx_init(&fl->fl_lock, fl->lockname, NULL, MTX_DEF);
+	if (sc->flags & BUF_PACKING_OK &&
+	    ((!is_t4(sc) && buffer_packing) ||	/* T5+: enabled unless 0 */
+	    (is_t4(sc) && buffer_packing == 1)))/* T4: disabled unless 1 */
 		fl->flags |= FL_BUF_PACKING;
-	find_best_refill_source(sc, fl, maxp);
-	find_safe_refill_source(sc, fl);
+	fl->zidx = find_refill_source(sc, maxp, fl->flags & FL_BUF_PACKING);
+	fl->safe_zidx = sc->sge.safe_zidx;
+	if (fl->flags & FL_BUF_PACKING) {
+		fl->lowat = roundup2(sp->fl_starve_threshold2, 8);
+		fl->buf_boundary = sp->pack_boundary;
+	} else {
+		fl->lowat = roundup2(sp->fl_starve_threshold, 8);
+		fl->buf_boundary = 16;
+	}
+	if (fl_pad && fl->buf_boundary < sp->pad_boundary)
+		fl->buf_boundary = sp->pad_boundary;
 }
 
 static inline void
-init_eq(struct sge_eq *eq, int eqtype, int qsize, uint8_t tx_chan,
-    uint16_t iqid, char *name)
+init_eq(struct adapter *sc, struct sge_eq *eq, int eqtype, int qsize,
+    uint8_t port_id, struct sge_iq *iq, char *name)
 {
-	KASSERT(tx_chan < NCHAN, ("%s: bad tx channel %d", __func__, tx_chan));
-	KASSERT(eqtype <= EQ_TYPEMASK, ("%s: bad qtype %d", __func__, eqtype));
+	KASSERT(eqtype >= EQ_CTRL && eqtype <= EQ_OFLD,
+	    ("%s: bad qtype %d", __func__, eqtype));
 
-	eq->flags = eqtype & EQ_TYPEMASK;
-	eq->tx_chan = tx_chan;
-	eq->iqid = iqid;
-	eq->qsize = qsize;
+	eq->type = eqtype;
+	eq->port_id = port_id;
+	eq->tx_chan = sc->port[port_id]->tx_chan;
+	eq->hw_port = sc->port[port_id]->hw_port;
+	eq->iq = iq;
+	eq->sidx = qsize - sc->params.sge.spg_len / EQ_ESIZE;
 	strlcpy(eq->lockname, name, sizeof(eq->lockname));
-
-	TASK_INIT(&eq->tx_task, 0, t4_tx_task, eq);
-	callout_init(&eq->tx_callout, CALLOUT_MPSAFE);
+	mtx_init(&eq->eq_lock, eq->lockname, NULL, MTX_DEF);
 }
 
-static int
+int
 alloc_ring(struct adapter *sc, size_t len, bus_dma_tag_t *tag,
     bus_dmamap_t *map, bus_addr_t *pa, void **va)
 {
@@ -2038,20 +3464,20 @@ alloc_ring(struct adapter *sc, size_t len, bus_dma_tag_t *tag,
 	rc = bus_dma_tag_create(sc->dmat, 512, 0, BUS_SPACE_MAXADDR,
 	    BUS_SPACE_MAXADDR, NULL, NULL, len, 1, len, 0, NULL, NULL, tag);
 	if (rc != 0) {
-		device_printf(sc->dev, "cannot allocate DMA tag: %d\n", rc);
+		CH_ERR(sc, "cannot allocate DMA tag: %d\n", rc);
 		goto done;
 	}
 
 	rc = bus_dmamem_alloc(*tag, va,
 	    BUS_DMA_WAITOK | BUS_DMA_COHERENT | BUS_DMA_ZERO, map);
 	if (rc != 0) {
-		device_printf(sc->dev, "cannot allocate DMA memory: %d\n", rc);
+		CH_ERR(sc, "cannot allocate DMA memory: %d\n", rc);
 		goto done;
 	}
 
 	rc = bus_dmamap_load(*tag, *map, *va, len, oneseg_dma_callback, pa, 0);
 	if (rc != 0) {
-		device_printf(sc->dev, "cannot load DMA map: %d\n", rc);
+		CH_ERR(sc, "cannot load DMA map: %d\n", rc);
 		goto done;
 	}
 done:
@@ -2061,7 +3487,7 @@ done:
 	return (rc);
 }
 
-static int
+int
 free_ring(struct adapter *sc, bus_dma_tag_t tag, bus_dmamap_t map,
     bus_addr_t pa, void *va)
 {
@@ -2076,32 +3502,88 @@ free_ring(struct adapter *sc, bus_dma_tag_t tag, bus_dmamap_t map,
 }
 
 /*
- * Allocates the ring for an ingress queue and an optional freelist.  If the
- * freelist is specified it will be allocated and then associated with the
- * ingress queue.
+ * Allocates the software resources (mainly memory and sysctl nodes) for an
+ * ingress queue and an optional freelist.
  *
- * Returns errno on failure.  Resources allocated up to that point may still be
- * allocated.  Caller is responsible for cleanup in case this function fails.
- *
- * If the ingress queue will take interrupts directly (iq->flags & IQ_INTR) then
- * the intr_idx specifies the vector, starting from 0.  Otherwise it specifies
- * the abs_id of the ingress queue to which its interrupts should be forwarded.
+ * Sets IQ_SW_ALLOCATED and returns 0 on success.
  */
 static int
-alloc_iq_fl(struct port_info *pi, struct sge_iq *iq, struct sge_fl *fl,
-    int intr_idx, int cong)
+alloc_iq_fl(struct vi_info *vi, struct sge_iq *iq, struct sge_fl *fl,
+    struct sysctl_ctx_list *ctx, struct sysctl_oid *oid)
 {
-	int rc, i, cntxt_id;
+	int rc;
 	size_t len;
-	struct fw_iq_cmd c;
-	struct adapter *sc = iq->adapter;
-	__be32 v = 0;
+	struct adapter *sc = vi->adapter;
 
-	len = iq->qsize * iq->esize;
+	MPASS(!(iq->flags & IQ_SW_ALLOCATED));
+
+	len = iq->qsize * IQ_ESIZE;
 	rc = alloc_ring(sc, len, &iq->desc_tag, &iq->desc_map, &iq->ba,
 	    (void **)&iq->desc);
 	if (rc != 0)
 		return (rc);
+
+	if (fl) {
+		len = fl->qsize * EQ_ESIZE;
+		rc = alloc_ring(sc, len, &fl->desc_tag, &fl->desc_map,
+		    &fl->ba, (void **)&fl->desc);
+		if (rc) {
+			free_ring(sc, iq->desc_tag, iq->desc_map, iq->ba,
+			    iq->desc);
+			return (rc);
+		}
+
+		/* Allocate space for one software descriptor per buffer. */
+		fl->sdesc = malloc(fl->sidx * 8 * sizeof(struct fl_sdesc),
+		    M_CXGBE, M_ZERO | M_WAITOK);
+
+		add_fl_sysctls(sc, ctx, oid, fl);
+		iq->flags |= IQ_HAS_FL;
+	}
+	add_iq_sysctls(ctx, oid, iq);
+	iq->flags |= IQ_SW_ALLOCATED;
+
+	return (0);
+}
+
+/*
+ * Frees all software resources (memory and locks) associated with an ingress
+ * queue and an optional freelist.
+ */
+static void
+free_iq_fl(struct adapter *sc, struct sge_iq *iq, struct sge_fl *fl)
+{
+	MPASS(iq->flags & IQ_SW_ALLOCATED);
+
+	if (fl) {
+		MPASS(iq->flags & IQ_HAS_FL);
+		free_ring(sc, fl->desc_tag, fl->desc_map, fl->ba, fl->desc);
+		free_fl_buffers(sc, fl);
+		free(fl->sdesc, M_CXGBE);
+		mtx_destroy(&fl->fl_lock);
+		bzero(fl, sizeof(*fl));
+	}
+	free_ring(sc, iq->desc_tag, iq->desc_map, iq->ba, iq->desc);
+	bzero(iq, sizeof(*iq));
+}
+
+/*
+ * Allocates a hardware ingress queue and an optional freelist that will be
+ * associated with it.
+ *
+ * Returns errno on failure.  Resources allocated up to that point may still be
+ * allocated.  Caller is responsible for cleanup in case this function fails.
+ */
+static int
+alloc_iq_fl_hwq(struct vi_info *vi, struct sge_iq *iq, struct sge_fl *fl)
+{
+	int rc, cntxt_id, cong_map;
+	struct fw_iq_cmd c;
+	struct adapter *sc = vi->adapter;
+	struct port_info *pi = vi->pi;
+	__be32 v = 0;
+
+	MPASS (!(iq->flags & IQ_HW_ALLOCATED));
 
 	bzero(&c, sizeof(c));
 	c.op_to_vfn = htobe32(V_FW_CMD_OP(FW_IQ_CMD) | F_FW_CMD_REQUEST |
@@ -2115,199 +3597,204 @@ alloc_iq_fl(struct port_info *pi, struct sge_iq *iq, struct sge_fl *fl,
 	if (iq == &sc->sge.fwq)
 		v |= F_FW_IQ_CMD_IQASYNCH;
 
-	if (iq->flags & IQ_INTR) {
-		KASSERT(intr_idx < sc->intr_count,
-		    ("%s: invalid direct intr_idx %d", __func__, intr_idx));
-	} else
+	if (iq->intr_idx < 0) {
+		/* Forwarded interrupts, all headed to fwq */
 		v |= F_FW_IQ_CMD_IQANDST;
-	v |= V_FW_IQ_CMD_IQANDSTINDEX(intr_idx);
+		v |= V_FW_IQ_CMD_IQANDSTINDEX(sc->sge.fwq.cntxt_id);
+	} else {
+		KASSERT(iq->intr_idx < sc->intr_count,
+		    ("%s: invalid direct intr_idx %d", __func__, iq->intr_idx));
+		v |= V_FW_IQ_CMD_IQANDSTINDEX(iq->intr_idx);
+	}
 
+	bzero(iq->desc, iq->qsize * IQ_ESIZE);
 	c.type_to_iqandstindex = htobe32(v |
 	    V_FW_IQ_CMD_TYPE(FW_IQ_TYPE_FL_INT_CAP) |
-	    V_FW_IQ_CMD_VIID(pi->viid) |
+	    V_FW_IQ_CMD_VIID(vi->viid) |
 	    V_FW_IQ_CMD_IQANUD(X_UPDATEDELIVERY_INTERRUPT));
-	c.iqdroprss_to_iqesize = htobe16(V_FW_IQ_CMD_IQPCIECH(pi->tx_chan) |
+	c.iqdroprss_to_iqesize = htobe16(V_FW_IQ_CMD_IQPCIECH(pi->hw_port) |
 	    F_FW_IQ_CMD_IQGTSMODE |
 	    V_FW_IQ_CMD_IQINTCNTTHRESH(iq->intr_pktc_idx) |
-	    V_FW_IQ_CMD_IQESIZE(ilog2(iq->esize) - 4));
+	    V_FW_IQ_CMD_IQESIZE(ilog2(IQ_ESIZE) - 4));
 	c.iqsize = htobe16(iq->qsize);
 	c.iqaddr = htobe64(iq->ba);
-	if (cong >= 0)
-		c.iqns_to_fl0congen = htobe32(F_FW_IQ_CMD_IQFLINTCONGEN);
+	c.iqns_to_fl0congen = htobe32(V_FW_IQ_CMD_IQTYPE(iq->qtype));
+	if (iq->cong_drop != -1) {
+		if (iq->qtype == IQ_ETH) {
+			if (chip_id(sc) >= CHELSIO_T7)
+				cong_map = 1 << pi->hw_port;
+			else
+				cong_map = pi->rx_e_chan_map;
+		} else
+			cong_map = 0;
+		c.iqns_to_fl0congen |= htobe32(F_FW_IQ_CMD_IQFLINTCONGEN);
+	}
 
 	if (fl) {
-		mtx_init(&fl->fl_lock, fl->lockname, NULL, MTX_DEF);
-
-		len = fl->qsize * RX_FL_ESIZE;
-		rc = alloc_ring(sc, len, &fl->desc_tag, &fl->desc_map,
-		    &fl->ba, (void **)&fl->desc);
-		if (rc)
-			return (rc);
-
-		/* Allocate space for one software descriptor per buffer. */
-		fl->cap = (fl->qsize - spg_len / RX_FL_ESIZE) * 8;
-		rc = alloc_fl_sdesc(fl);
-		if (rc != 0) {
-			device_printf(sc->dev,
-			    "failed to setup fl software descriptors: %d\n",
-			    rc);
-			return (rc);
-		}
-		fl->needed = fl->cap;
-		fl->lowat = fl->flags & FL_BUF_PACKING ?
-		    roundup2(sc->sge.fl_starve_threshold2, 8) :
-		    roundup2(sc->sge.fl_starve_threshold, 8);
-
+		bzero(fl->desc, fl->sidx * EQ_ESIZE + sc->params.sge.spg_len);
 		c.iqns_to_fl0congen |=
 		    htobe32(V_FW_IQ_CMD_FL0HOSTFCMODE(X_HOSTFCMODE_NONE) |
 			F_FW_IQ_CMD_FL0FETCHRO | F_FW_IQ_CMD_FL0DATARO |
 			(fl_pad ? F_FW_IQ_CMD_FL0PADEN : 0) |
 			(fl->flags & FL_BUF_PACKING ? F_FW_IQ_CMD_FL0PACKEN :
 			    0));
-		if (cong >= 0) {
+		if (iq->cong_drop != -1) {
 			c.iqns_to_fl0congen |=
-				htobe32(V_FW_IQ_CMD_FL0CNGCHMAP(cong) |
+				htobe32(V_FW_IQ_CMD_FL0CNGCHMAP(cong_map) |
 				    F_FW_IQ_CMD_FL0CONGCIF |
 				    F_FW_IQ_CMD_FL0CONGEN);
 		}
 		c.fl0dcaen_to_fl0cidxfthresh =
-		    htobe16(V_FW_IQ_CMD_FL0FBMIN(X_FETCHBURSTMIN_64B) |
-			V_FW_IQ_CMD_FL0FBMAX(X_FETCHBURSTMAX_512B));
+		    htobe16(V_FW_IQ_CMD_FL0FBMIN(chip_id(sc) <= CHELSIO_T5 ?
+			X_FETCHBURSTMIN_128B : X_FETCHBURSTMIN_64B_T6) |
+			V_FW_IQ_CMD_FL0FBMAX(chip_id(sc) <= CHELSIO_T5 ?
+			X_FETCHBURSTMAX_512B : X_FETCHBURSTMAX_256B));
 		c.fl0size = htobe16(fl->qsize);
 		c.fl0addr = htobe64(fl->ba);
 	}
 
 	rc = -t4_wr_mbox(sc, sc->mbox, &c, sizeof(c), &c);
 	if (rc != 0) {
-		device_printf(sc->dev,
-		    "failed to create ingress queue: %d\n", rc);
+		CH_ERR(sc, "failed to create hw ingress queue: %d\n", rc);
 		return (rc);
 	}
 
-	iq->cdesc = iq->desc;
 	iq->cidx = 0;
-	iq->gen = 1;
-	iq->intr_next = iq->intr_params;
+	iq->gen = F_RSPD_GEN;
 	iq->cntxt_id = be16toh(c.iqid);
 	iq->abs_id = be16toh(c.physiqid);
-	iq->flags |= IQ_ALLOCATED;
 
 	cntxt_id = iq->cntxt_id - sc->sge.iq_start;
-	if (cntxt_id >= sc->sge.niq) {
+	if (cntxt_id >= sc->sge.iqmap_sz) {
 		panic ("%s: iq->cntxt_id (%d) more than the max (%d)", __func__,
-		    cntxt_id, sc->sge.niq - 1);
+		    cntxt_id, sc->sge.iqmap_sz - 1);
 	}
 	sc->sge.iqmap[cntxt_id] = iq;
 
 	if (fl) {
+		u_int qid;
+#ifdef INVARIANTS
+		int i;
+
+		MPASS(!(fl->flags & FL_BUF_RESUME));
+		for (i = 0; i < fl->sidx * 8; i++)
+			MPASS(fl->sdesc[i].cl == NULL);
+#endif
 		fl->cntxt_id = be16toh(c.fl0id);
-		fl->pidx = fl->cidx = 0;
+		fl->pidx = fl->cidx = fl->hw_cidx = fl->dbidx = 0;
+		fl->rx_offset = 0;
+		fl->flags &= ~(FL_STARVING | FL_DOOMED);
 
 		cntxt_id = fl->cntxt_id - sc->sge.eq_start;
-		if (cntxt_id >= sc->sge.neq) {
+		if (cntxt_id >= sc->sge.eqmap_sz) {
 			panic("%s: fl->cntxt_id (%d) more than the max (%d)",
-			    __func__, cntxt_id, sc->sge.neq - 1);
+			    __func__, cntxt_id, sc->sge.eqmap_sz - 1);
 		}
 		sc->sge.eqmap[cntxt_id] = (void *)fl;
+
+		qid = fl->cntxt_id;
+		if (isset(&sc->doorbells, DOORBELL_UDB)) {
+			uint32_t s_qpp = sc->params.sge.eq_s_qpp;
+			uint32_t mask = (1 << s_qpp) - 1;
+			volatile uint8_t *udb;
+
+			udb = sc->udbs_base + UDBS_DB_OFFSET;
+			udb += (qid >> s_qpp) << PAGE_SHIFT;
+			qid &= mask;
+			if (qid < PAGE_SIZE / UDBS_SEG_SIZE) {
+				udb += qid << UDBS_SEG_SHIFT;
+				qid = 0;
+			}
+			fl->udb = (volatile void *)udb;
+		}
+		fl->dbval = V_QID(qid) | sc->chip_params->sge_fl_db;
 
 		FL_LOCK(fl);
 		/* Enough to make sure the SGE doesn't think it's starved */
 		refill_fl(sc, fl, fl->lowat);
 		FL_UNLOCK(fl);
-
-		iq->flags |= IQ_HAS_FL;
 	}
 
-	if (is_t5(sc) && cong >= 0) {
-		uint32_t param, val;
-
-		param = V_FW_PARAMS_MNEM(FW_PARAMS_MNEM_DMAQ) |
-		    V_FW_PARAMS_PARAM_X(FW_PARAMS_PARAM_DMAQ_CONM_CTXT) |
-		    V_FW_PARAMS_PARAM_YZ(iq->cntxt_id);
-		if (cong == 0)
-			val = 1 << 19;
-		else {
-			val = 2 << 19;
-			for (i = 0; i < 4; i++) {
-				if (cong & (1 << i))
-					val |= 1 << (i << 2);
-			}
-		}
-
-		rc = -t4_set_params(sc, sc->mbox, sc->pf, 0, 1, &param, &val);
-		if (rc != 0) {
-			/* report error but carry on */
-			device_printf(sc->dev,
-			    "failed to set congestion manager context for "
-			    "ingress queue %d: %d\n", iq->cntxt_id, rc);
-		}
+	if (chip_id(sc) >= CHELSIO_T5 && !(sc->flags & IS_VF) &&
+	    iq->cong_drop != -1) {
+		t4_sge_set_conm_context(sc, iq->cntxt_id, iq->cong_drop,
+		    cong_map);
 	}
 
 	/* Enable IQ interrupts */
 	atomic_store_rel_int(&iq->state, IQS_IDLE);
-	t4_write_reg(sc, MYPF_REG(A_SGE_PF_GTS), V_SEINTARM(iq->intr_params) |
+	t4_write_reg(sc, sc->sge_gts_reg, V_SEINTARM(iq->intr_params) |
 	    V_INGRESSQID(iq->cntxt_id));
+
+	iq->flags |= IQ_HW_ALLOCATED;
 
 	return (0);
 }
 
 static int
-free_iq_fl(struct port_info *pi, struct sge_iq *iq, struct sge_fl *fl)
+free_iq_fl_hwq(struct adapter *sc, struct sge_iq *iq, struct sge_fl *fl)
 {
 	int rc;
-	struct adapter *sc = iq->adapter;
-	device_t dev;
 
-	if (sc == NULL)
-		return (0);	/* nothing to do */
-
-	dev = pi ? pi->dev : sc->dev;
-
-	if (iq->flags & IQ_ALLOCATED) {
-		rc = -t4_iq_free(sc, sc->mbox, sc->pf, 0,
-		    FW_IQ_TYPE_FL_INT_CAP, iq->cntxt_id,
-		    fl ? fl->cntxt_id : 0xffff, 0xffff);
-		if (rc != 0) {
-			device_printf(dev,
-			    "failed to free queue %p: %d\n", iq, rc);
-			return (rc);
-		}
-		iq->flags &= ~IQ_ALLOCATED;
+	MPASS(iq->flags & IQ_HW_ALLOCATED);
+	rc = -t4_iq_free(sc, sc->mbox, sc->pf, 0, FW_IQ_TYPE_FL_INT_CAP,
+	    iq->cntxt_id, fl ? fl->cntxt_id : 0xffff, 0xffff);
+	if (rc != 0) {
+		CH_ERR(sc, "failed to free iq %p: %d\n", iq, rc);
+		return (rc);
 	}
-
-	free_ring(sc, iq->desc_tag, iq->desc_map, iq->ba, iq->desc);
-
-	bzero(iq, sizeof(*iq));
-
-	if (fl) {
-		free_ring(sc, fl->desc_tag, fl->desc_map, fl->ba,
-		    fl->desc);
-
-		if (fl->sdesc)
-			free_fl_sdesc(sc, fl);
-
-		if (mtx_initialized(&fl->fl_lock))
-			mtx_destroy(&fl->fl_lock);
-
-		bzero(fl, sizeof(*fl));
-	}
+	iq->flags &= ~IQ_HW_ALLOCATED;
 
 	return (0);
 }
 
 static void
-add_fl_sysctls(struct sysctl_ctx_list *ctx, struct sysctl_oid *oid,
-    struct sge_fl *fl)
+add_iq_sysctls(struct sysctl_ctx_list *ctx, struct sysctl_oid *oid,
+    struct sge_iq *iq)
 {
-	struct sysctl_oid_list *children = SYSCTL_CHILDREN(oid);
+	struct sysctl_oid_list *children;
 
-	oid = SYSCTL_ADD_NODE(ctx, children, OID_AUTO, "fl", CTLFLAG_RD, NULL,
-	    "freelist");
+	if (ctx == NULL || oid == NULL)
+		return;
+
+	children = SYSCTL_CHILDREN(oid);
+	SYSCTL_ADD_UAUTO(ctx, children, OID_AUTO, "ba", CTLFLAG_RD, &iq->ba,
+	    "bus address of descriptor ring");
+	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "dmalen", CTLFLAG_RD, NULL,
+	    iq->qsize * IQ_ESIZE, "descriptor ring size in bytes");
+	SYSCTL_ADD_U16(ctx, children, OID_AUTO, "abs_id", CTLFLAG_RD,
+	    &iq->abs_id, 0, "absolute id of the queue");
+	SYSCTL_ADD_U16(ctx, children, OID_AUTO, "cntxt_id", CTLFLAG_RD,
+	    &iq->cntxt_id, 0, "SGE context id of the queue");
+	SYSCTL_ADD_U16(ctx, children, OID_AUTO, "cidx", CTLFLAG_RD, &iq->cidx,
+	    0, "consumer index");
+}
+
+static void
+add_fl_sysctls(struct adapter *sc, struct sysctl_ctx_list *ctx,
+    struct sysctl_oid *oid, struct sge_fl *fl)
+{
+	struct sysctl_oid_list *children;
+
+	if (ctx == NULL || oid == NULL)
+		return;
+
+	children = SYSCTL_CHILDREN(oid);
+	oid = SYSCTL_ADD_NODE(ctx, children, OID_AUTO, "fl",
+	    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "freelist");
 	children = SYSCTL_CHILDREN(oid);
 
-	SYSCTL_ADD_PROC(ctx, children, OID_AUTO, "cntxt_id",
-	    CTLTYPE_INT | CTLFLAG_RD, &fl->cntxt_id, 0, sysctl_uint16, "I",
-	    "SGE context id of the freelist");
+	SYSCTL_ADD_UAUTO(ctx, children, OID_AUTO, "ba", CTLFLAG_RD,
+	    &fl->ba, "bus address of descriptor ring");
+	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "dmalen", CTLFLAG_RD, NULL,
+	    fl->sidx * EQ_ESIZE + sc->params.sge.spg_len,
+	    "desc ring size in bytes");
+	SYSCTL_ADD_U16(ctx, children, OID_AUTO, "cntxt_id", CTLFLAG_RD,
+	    &fl->cntxt_id, 0, "SGE context id of the freelist");
+	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "padding", CTLFLAG_RD, NULL,
+	    fl_pad ? 1 : 0, "padding enabled");
+	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "packing", CTLFLAG_RD, NULL,
+	    fl->flags & FL_BUF_PACKING ? 1 : 0, "packing enabled");
 	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "cidx", CTLFLAG_RD, &fl->cidx,
 	    0, "consumer index");
 	if (fl->flags & FL_BUF_PACKING) {
@@ -2316,10 +3803,6 @@ add_fl_sysctls(struct sysctl_ctx_list *ctx, struct sysctl_oid *oid,
 	}
 	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "pidx", CTLFLAG_RD, &fl->pidx,
 	    0, "producer index");
-	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "mbuf_allocated",
-	    CTLFLAG_RD, &fl->mbuf_allocated, "# of mbuf allocated");
-	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "mbuf_inlined",
-	    CTLFLAG_RD, &fl->mbuf_inlined, "# of mbuf inlined in clusters");
 	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "cluster_allocated",
 	    CTLFLAG_RD, &fl->cl_allocated, "# of clusters allocated");
 	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "cluster_recycled",
@@ -2328,311 +3811,615 @@ add_fl_sysctls(struct sysctl_ctx_list *ctx, struct sysctl_oid *oid,
 	    CTLFLAG_RD, &fl->cl_fast_recycled, "# of clusters recycled (fast)");
 }
 
+/*
+ * Idempotent.
+ */
 static int
 alloc_fwq(struct adapter *sc)
 {
 	int rc, intr_idx;
 	struct sge_iq *fwq = &sc->sge.fwq;
-	struct sysctl_oid *oid = device_get_sysctl_tree(sc->dev);
-	struct sysctl_oid_list *children = SYSCTL_CHILDREN(oid);
+	struct vi_info *vi = &sc->port[0]->vi[0];
 
-	init_iq(fwq, sc, 0, 0, FW_IQ_QSIZE, FW_IQ_ESIZE);
-	fwq->flags |= IQ_INTR;	/* always */
-	intr_idx = sc->intr_count > 1 ? 1 : 0;
-	rc = alloc_iq_fl(sc->port[0], fwq, NULL, intr_idx, -1);
-	if (rc != 0) {
-		device_printf(sc->dev,
-		    "failed to create firmware event queue: %d\n", rc);
-		return (rc);
+	if (!(fwq->flags & IQ_SW_ALLOCATED)) {
+		MPASS(!(fwq->flags & IQ_HW_ALLOCATED));
+
+		if (sc->flags & IS_VF)
+			intr_idx = 0;
+		else
+			intr_idx = sc->intr_count > 1 ? 1 : 0;
+		init_iq(fwq, sc, 0, 0, FW_IQ_QSIZE, intr_idx, -1, IQ_OTHER);
+		rc = alloc_iq_fl(vi, fwq, NULL, &sc->ctx, sc->fwq_oid);
+		if (rc != 0) {
+			CH_ERR(sc, "failed to allocate fwq: %d\n", rc);
+			return (rc);
+		}
+		MPASS(fwq->flags & IQ_SW_ALLOCATED);
 	}
 
-	oid = SYSCTL_ADD_NODE(&sc->ctx, children, OID_AUTO, "fwq", CTLFLAG_RD,
-	    NULL, "firmware event queue");
-	children = SYSCTL_CHILDREN(oid);
+	if (!(fwq->flags & IQ_HW_ALLOCATED)) {
+		MPASS(fwq->flags & IQ_SW_ALLOCATED);
 
-	SYSCTL_ADD_PROC(&sc->ctx, children, OID_AUTO, "abs_id",
-	    CTLTYPE_INT | CTLFLAG_RD, &fwq->abs_id, 0, sysctl_uint16, "I",
-	    "absolute id of the queue");
-	SYSCTL_ADD_PROC(&sc->ctx, children, OID_AUTO, "cntxt_id",
-	    CTLTYPE_INT | CTLFLAG_RD, &fwq->cntxt_id, 0, sysctl_uint16, "I",
-	    "SGE context id of the queue");
-	SYSCTL_ADD_PROC(&sc->ctx, children, OID_AUTO, "cidx",
-	    CTLTYPE_INT | CTLFLAG_RD, &fwq->cidx, 0, sysctl_uint16, "I",
-	    "consumer index");
+		rc = alloc_iq_fl_hwq(vi, fwq, NULL);
+		if (rc != 0) {
+			CH_ERR(sc, "failed to create hw fwq: %d\n", rc);
+			return (rc);
+		}
+		MPASS(fwq->flags & IQ_HW_ALLOCATED);
+	}
 
 	return (0);
 }
 
-static int
+/*
+ * Idempotent.
+ */
+static void
 free_fwq(struct adapter *sc)
 {
-	return free_iq_fl(NULL, &sc->sge.fwq, NULL);
+	struct sge_iq *fwq = &sc->sge.fwq;
+
+	if (fwq->flags & IQ_HW_ALLOCATED) {
+		MPASS(fwq->flags & IQ_SW_ALLOCATED);
+		free_iq_fl_hwq(sc, fwq, NULL);
+		MPASS(!(fwq->flags & IQ_HW_ALLOCATED));
+	}
+
+	if (fwq->flags & IQ_SW_ALLOCATED) {
+		MPASS(!(fwq->flags & IQ_HW_ALLOCATED));
+		free_iq_fl(sc, fwq, NULL);
+		MPASS(!(fwq->flags & IQ_SW_ALLOCATED));
+	}
 }
 
+/*
+ * Idempotent.
+ */
 static int
-alloc_mgmtq(struct adapter *sc)
+alloc_ctrlq(struct adapter *sc, int idx)
 {
 	int rc;
-	struct sge_wrq *mgmtq = &sc->sge.mgmtq;
 	char name[16];
-	struct sysctl_oid *oid = device_get_sysctl_tree(sc->dev);
-	struct sysctl_oid_list *children = SYSCTL_CHILDREN(oid);
+	struct sysctl_oid *oid;
+	struct sge_wrq *ctrlq = &sc->sge.ctrlq[idx];
 
-	oid = SYSCTL_ADD_NODE(&sc->ctx, children, OID_AUTO, "mgmtq", CTLFLAG_RD,
-	    NULL, "management queue");
+	MPASS(idx < sc->sge.nctrlq);
 
-	snprintf(name, sizeof(name), "%s mgmtq", device_get_nameunit(sc->dev));
-	init_eq(&mgmtq->eq, EQ_CTRL, CTRL_EQ_QSIZE, sc->port[0]->tx_chan,
-	    sc->sge.fwq.cntxt_id, name);
-	rc = alloc_wrq(sc, NULL, mgmtq, oid);
-	if (rc != 0) {
-		device_printf(sc->dev,
-		    "failed to create management queue: %d\n", rc);
-		return (rc);
+	if (!(ctrlq->eq.flags & EQ_SW_ALLOCATED)) {
+		MPASS(!(ctrlq->eq.flags & EQ_HW_ALLOCATED));
+
+		snprintf(name, sizeof(name), "%d", idx);
+		oid = SYSCTL_ADD_NODE(&sc->ctx, SYSCTL_CHILDREN(sc->ctrlq_oid),
+		    OID_AUTO, name, CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+		    "ctrl queue");
+
+		snprintf(name, sizeof(name), "%s ctrlq%d",
+		    device_get_nameunit(sc->dev), idx);
+		init_eq(sc, &ctrlq->eq, EQ_CTRL, CTRL_EQ_QSIZE,
+		    idx % sc->params.nports, &sc->sge.fwq, name);
+		rc = alloc_wrq(sc, NULL, ctrlq, &sc->ctx, oid);
+		if (rc != 0) {
+			CH_ERR(sc, "failed to allocate ctrlq%d: %d\n", idx, rc);
+			sysctl_remove_oid(oid, 1, 1);
+			return (rc);
+		}
+		MPASS(ctrlq->eq.flags & EQ_SW_ALLOCATED);
+	}
+
+	if (!(ctrlq->eq.flags & EQ_HW_ALLOCATED)) {
+		MPASS(ctrlq->eq.flags & EQ_SW_ALLOCATED);
+		MPASS(ctrlq->nwr_pending == 0);
+		MPASS(ctrlq->ndesc_needed == 0);
+
+		rc = alloc_eq_hwq(sc, NULL, &ctrlq->eq, idx);
+		if (rc != 0) {
+			CH_ERR(sc, "failed to create hw ctrlq%d: %d\n", idx, rc);
+			return (rc);
+		}
+		MPASS(ctrlq->eq.flags & EQ_HW_ALLOCATED);
 	}
 
 	return (0);
 }
 
-static int
-free_mgmtq(struct adapter *sc)
+/*
+ * Idempotent.
+ */
+static void
+free_ctrlq(struct adapter *sc, int idx)
 {
+	struct sge_wrq *ctrlq = &sc->sge.ctrlq[idx];
 
-	return free_wrq(sc, &sc->sge.mgmtq);
+	if (ctrlq->eq.flags & EQ_HW_ALLOCATED) {
+		MPASS(ctrlq->eq.flags & EQ_SW_ALLOCATED);
+		free_eq_hwq(sc, NULL, &ctrlq->eq);
+		MPASS(!(ctrlq->eq.flags & EQ_HW_ALLOCATED));
+	}
+
+	if (ctrlq->eq.flags & EQ_SW_ALLOCATED) {
+		MPASS(!(ctrlq->eq.flags & EQ_HW_ALLOCATED));
+		free_wrq(sc, ctrlq);
+		MPASS(!(ctrlq->eq.flags & EQ_SW_ALLOCATED));
+	}
 }
 
-static inline int
-tnl_cong(struct port_info *pi)
+int
+t4_sge_set_conm_context(struct adapter *sc, int cntxt_id, int cong_drop,
+    int cong_map)
 {
+	const int cng_ch_bits_log = sc->chip_params->cng_ch_bits_log;
+	uint32_t param, val;
+	uint16_t ch_map;
+	int cong_mode, rc, i;
 
-	if (cong_drop == -1)
-		return (-1);
-	else if (cong_drop == 1)
-		return (0);
-	else
-		return (pi->rx_chan_map);
+	if (chip_id(sc) < CHELSIO_T5)
+		return (ENOTSUP);
+
+	/* Convert the driver knob to the mode understood by the firmware. */
+	switch (cong_drop) {
+	case -1:
+		cong_mode = X_CONMCTXT_CNGTPMODE_DISABLE;
+		break;
+	case 0:
+		cong_mode = X_CONMCTXT_CNGTPMODE_CHANNEL;
+		break;
+	case 1:
+		cong_mode = X_CONMCTXT_CNGTPMODE_QUEUE;
+		break;
+	case 2:
+		cong_mode = X_CONMCTXT_CNGTPMODE_BOTH;
+		break;
+	default:
+		MPASS(0);
+		CH_ERR(sc, "cong_drop = %d is invalid (ingress queue %d).\n",
+		    cong_drop, cntxt_id);
+		return (EINVAL);
+	}
+
+	param = V_FW_PARAMS_MNEM(FW_PARAMS_MNEM_DMAQ) |
+	    V_FW_PARAMS_PARAM_X(FW_PARAMS_PARAM_DMAQ_CONM_CTXT) |
+	    V_FW_PARAMS_PARAM_YZ(cntxt_id);
+	if (chip_id(sc) >= CHELSIO_T7) {
+		val = V_T7_DMAQ_CONM_CTXT_CNGTPMODE(cong_mode) |
+		    V_T7_DMAQ_CONM_CTXT_CH_VEC(cong_map);
+	} else {
+		val = V_CONMCTXT_CNGTPMODE(cong_mode);
+		if (cong_mode == X_CONMCTXT_CNGTPMODE_CHANNEL ||
+		    cong_mode == X_CONMCTXT_CNGTPMODE_BOTH) {
+			for (i = 0, ch_map = 0; i < 4; i++) {
+				if (cong_map & (1 << i))
+					ch_map |= 1 << (i << cng_ch_bits_log);
+			}
+			val |= V_CONMCTXT_CNGCHMAP(ch_map);
+		}
+	}
+	rc = -t4_set_params(sc, sc->mbox, sc->pf, 0, 1, &param, &val);
+	if (rc != 0) {
+		CH_ERR(sc, "failed to set congestion manager context "
+		    "for ingress queue %d: %d\n", cntxt_id, rc);
+	}
+
+	return (rc);
 }
 
+/*
+ * Idempotent.
+ */
 static int
-alloc_rxq(struct port_info *pi, struct sge_rxq *rxq, int intr_idx, int idx,
-    struct sysctl_oid *oid)
+alloc_rxq(struct vi_info *vi, struct sge_rxq *rxq, int idx, int intr_idx,
+    int maxp)
 {
 	int rc;
-	struct sysctl_oid_list *children;
+	struct adapter *sc = vi->adapter;
+	if_t ifp = vi->ifp;
+	struct sysctl_oid *oid;
 	char name[16];
 
-	rc = alloc_iq_fl(pi, &rxq->iq, &rxq->fl, intr_idx, tnl_cong(pi));
-	if (rc != 0)
-		return (rc);
-
-	FL_LOCK(&rxq->fl);
-	refill_fl(pi->adapter, &rxq->fl, rxq->fl.needed / 8);
-	FL_UNLOCK(&rxq->fl);
-
+	if (!(rxq->iq.flags & IQ_SW_ALLOCATED)) {
+		MPASS(!(rxq->iq.flags & IQ_HW_ALLOCATED));
 #if defined(INET) || defined(INET6)
-	rc = tcp_lro_init(&rxq->lro);
-	if (rc != 0)
-		return (rc);
-	rxq->lro.ifp = pi->ifp; /* also indicates LRO init'ed */
-
-	if (pi->ifp->if_capenable & IFCAP_LRO)
-		rxq->iq.flags |= IQ_LRO_ENABLED;
+		rc = tcp_lro_init_args(&rxq->lro, ifp, lro_entries, lro_mbufs);
+		if (rc != 0)
+			return (rc);
+		MPASS(rxq->lro.ifp == ifp);	/* also indicates LRO init'ed */
 #endif
-	rxq->ifp = pi->ifp;
+		rxq->ifp = ifp;
 
-	children = SYSCTL_CHILDREN(oid);
+		snprintf(name, sizeof(name), "%d", idx);
+		oid = SYSCTL_ADD_NODE(&vi->ctx, SYSCTL_CHILDREN(vi->rxq_oid),
+		    OID_AUTO, name, CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+		    "rx queue");
 
-	snprintf(name, sizeof(name), "%d", idx);
-	oid = SYSCTL_ADD_NODE(&pi->ctx, children, OID_AUTO, name, CTLFLAG_RD,
-	    NULL, "rx queue");
-	children = SYSCTL_CHILDREN(oid);
-
-	SYSCTL_ADD_PROC(&pi->ctx, children, OID_AUTO, "abs_id",
-	    CTLTYPE_INT | CTLFLAG_RD, &rxq->iq.abs_id, 0, sysctl_uint16, "I",
-	    "absolute id of the queue");
-	SYSCTL_ADD_PROC(&pi->ctx, children, OID_AUTO, "cntxt_id",
-	    CTLTYPE_INT | CTLFLAG_RD, &rxq->iq.cntxt_id, 0, sysctl_uint16, "I",
-	    "SGE context id of the queue");
-	SYSCTL_ADD_PROC(&pi->ctx, children, OID_AUTO, "cidx",
-	    CTLTYPE_INT | CTLFLAG_RD, &rxq->iq.cidx, 0, sysctl_uint16, "I",
-	    "consumer index");
+		init_iq(&rxq->iq, sc, vi->tmr_idx, vi->pktc_idx, vi->qsize_rxq,
+		    intr_idx, cong_drop, IQ_ETH);
 #if defined(INET) || defined(INET6)
-	SYSCTL_ADD_INT(&pi->ctx, children, OID_AUTO, "lro_queued", CTLFLAG_RD,
-	    &rxq->lro.lro_queued, 0, NULL);
-	SYSCTL_ADD_INT(&pi->ctx, children, OID_AUTO, "lro_flushed", CTLFLAG_RD,
-	    &rxq->lro.lro_flushed, 0, NULL);
+		if (if_getcapenable(ifp) & IFCAP_LRO)
+			rxq->iq.flags |= IQ_LRO_ENABLED;
 #endif
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "rxcsum", CTLFLAG_RD,
-	    &rxq->rxcsum, "# of times hardware assisted with checksum");
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "vlan_extraction",
-	    CTLFLAG_RD, &rxq->vlan_extraction,
-	    "# of times hardware extracted 802.1Q tag");
+		if (if_getcapenable(ifp) & IFCAP_HWRXTSTMP)
+			rxq->iq.flags |= IQ_RX_TIMESTAMP;
+		snprintf(name, sizeof(name), "%s rxq%d-fl",
+		    device_get_nameunit(vi->dev), idx);
+		init_fl(sc, &rxq->fl, vi->qsize_rxq / 8, maxp, name);
+		rc = alloc_iq_fl(vi, &rxq->iq, &rxq->fl, &vi->ctx, oid);
+		if (rc != 0) {
+			CH_ERR(vi, "failed to allocate rxq%d: %d\n", idx, rc);
+			sysctl_remove_oid(oid, 1, 1);
+#if defined(INET) || defined(INET6)
+			tcp_lro_free(&rxq->lro);
+			rxq->lro.ifp = NULL;
+#endif
+			return (rc);
+		}
+		MPASS(rxq->iq.flags & IQ_SW_ALLOCATED);
+		add_rxq_sysctls(&vi->ctx, oid, rxq);
+	}
 
-	add_fl_sysctls(&pi->ctx, oid, &rxq->fl);
+	if (!(rxq->iq.flags & IQ_HW_ALLOCATED)) {
+		MPASS(rxq->iq.flags & IQ_SW_ALLOCATED);
+		rc = alloc_iq_fl_hwq(vi, &rxq->iq, &rxq->fl);
+		if (rc != 0) {
+			CH_ERR(vi, "failed to create hw rxq%d: %d\n", idx, rc);
+			return (rc);
+		}
+		MPASS(rxq->iq.flags & IQ_HW_ALLOCATED);
 
-	return (rc);
+		if (idx == 0)
+			sc->sge.iq_base = rxq->iq.abs_id - rxq->iq.cntxt_id;
+		else
+			KASSERT(rxq->iq.cntxt_id + sc->sge.iq_base == rxq->iq.abs_id,
+			    ("iq_base mismatch"));
+		KASSERT(sc->sge.iq_base == 0 || sc->flags & IS_VF,
+		    ("PF with non-zero iq_base"));
+
+		/*
+		 * The freelist is just barely above the starvation threshold
+		 * right now, fill it up a bit more.
+		 */
+		FL_LOCK(&rxq->fl);
+		refill_fl(sc, &rxq->fl, 128);
+		FL_UNLOCK(&rxq->fl);
+	}
+
+	return (0);
 }
 
-static int
-free_rxq(struct port_info *pi, struct sge_rxq *rxq)
+/*
+ * Idempotent.
+ */
+static void
+free_rxq(struct vi_info *vi, struct sge_rxq *rxq)
 {
-	int rc;
-
-#if defined(INET) || defined(INET6)
-	if (rxq->lro.ifp) {
-		tcp_lro_free(&rxq->lro);
-		rxq->lro.ifp = NULL;
+	if (rxq->iq.flags & IQ_HW_ALLOCATED) {
+		MPASS(rxq->iq.flags & IQ_SW_ALLOCATED);
+		free_iq_fl_hwq(vi->adapter, &rxq->iq, &rxq->fl);
+		MPASS(!(rxq->iq.flags & IQ_HW_ALLOCATED));
 	}
+
+	if (rxq->iq.flags & IQ_SW_ALLOCATED) {
+		MPASS(!(rxq->iq.flags & IQ_HW_ALLOCATED));
+#if defined(INET) || defined(INET6)
+		tcp_lro_free(&rxq->lro);
 #endif
-
-	rc = free_iq_fl(pi, &rxq->iq, &rxq->fl);
-	if (rc == 0)
+		free_iq_fl(vi->adapter, &rxq->iq, &rxq->fl);
+		MPASS(!(rxq->iq.flags & IQ_SW_ALLOCATED));
 		bzero(rxq, sizeof(*rxq));
+	}
+}
 
-	return (rc);
+static void
+add_rxq_sysctls(struct sysctl_ctx_list *ctx, struct sysctl_oid *oid,
+    struct sge_rxq *rxq)
+{
+	struct sysctl_oid_list *children;
+
+	if (ctx == NULL || oid == NULL)
+		return;
+
+	children = SYSCTL_CHILDREN(oid);
+#if defined(INET) || defined(INET6)
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "lro_queued", CTLFLAG_RD,
+	    &rxq->lro.lro_queued, 0, NULL);
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "lro_flushed", CTLFLAG_RD,
+	    &rxq->lro.lro_flushed, 0, NULL);
+#endif
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "rxcsum", CTLFLAG_RD,
+	    &rxq->rxcsum, "# of times hardware assisted with checksum");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "vlan_extraction", CTLFLAG_RD,
+	    &rxq->vlan_extraction, "# of times hardware extracted 802.1Q tag");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "vxlan_rxcsum", CTLFLAG_RD,
+	    &rxq->vxlan_rxcsum,
+	    "# of times hardware assisted with inner checksum (VXLAN)");
 }
 
 #ifdef TCP_OFFLOAD
+/*
+ * Idempotent.
+ */
 static int
-alloc_ofld_rxq(struct port_info *pi, struct sge_ofld_rxq *ofld_rxq,
-    int intr_idx, int idx, struct sysctl_oid *oid)
+alloc_ofld_rxq(struct vi_info *vi, struct sge_ofld_rxq *ofld_rxq, int idx,
+    int intr_idx, int maxp)
 {
 	int rc;
-	struct sysctl_oid_list *children;
+	struct adapter *sc = vi->adapter;
+	struct sysctl_oid *oid;
 	char name[16];
 
-	rc = alloc_iq_fl(pi, &ofld_rxq->iq, &ofld_rxq->fl, intr_idx,
-	    pi->rx_chan_map);
-	if (rc != 0)
-		return (rc);
+	if (!(ofld_rxq->iq.flags & IQ_SW_ALLOCATED)) {
+		MPASS(!(ofld_rxq->iq.flags & IQ_HW_ALLOCATED));
 
-	children = SYSCTL_CHILDREN(oid);
+		snprintf(name, sizeof(name), "%d", idx);
+		oid = SYSCTL_ADD_NODE(&vi->ctx,
+		    SYSCTL_CHILDREN(vi->ofld_rxq_oid), OID_AUTO, name,
+		    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "offload rx queue");
 
-	snprintf(name, sizeof(name), "%d", idx);
-	oid = SYSCTL_ADD_NODE(&pi->ctx, children, OID_AUTO, name, CTLFLAG_RD,
-	    NULL, "rx queue");
-	children = SYSCTL_CHILDREN(oid);
+		init_iq(&ofld_rxq->iq, sc, vi->ofld_tmr_idx, vi->ofld_pktc_idx,
+		    vi->qsize_rxq, intr_idx, ofld_cong_drop, IQ_OFLD);
+		snprintf(name, sizeof(name), "%s ofld_rxq%d-fl",
+		    device_get_nameunit(vi->dev), idx);
+		init_fl(sc, &ofld_rxq->fl, vi->qsize_rxq / 8, maxp, name);
+		rc = alloc_iq_fl(vi, &ofld_rxq->iq, &ofld_rxq->fl, &vi->ctx,
+		    oid);
+		if (rc != 0) {
+			CH_ERR(vi, "failed to allocate ofld_rxq%d: %d\n", idx,
+			    rc);
+			sysctl_remove_oid(oid, 1, 1);
+			return (rc);
+		}
+		MPASS(ofld_rxq->iq.flags & IQ_SW_ALLOCATED);
+		ofld_rxq->rx_iscsi_ddp_setup_ok = counter_u64_alloc(M_WAITOK);
+		ofld_rxq->rx_iscsi_ddp_setup_error =
+		    counter_u64_alloc(M_WAITOK);
+		ofld_rxq->ddp_buffer_alloc = counter_u64_alloc(M_WAITOK);
+		ofld_rxq->ddp_buffer_reuse = counter_u64_alloc(M_WAITOK);
+		ofld_rxq->ddp_buffer_free = counter_u64_alloc(M_WAITOK);
+		add_ofld_rxq_sysctls(&vi->ctx, oid, ofld_rxq);
+	}
 
-	SYSCTL_ADD_PROC(&pi->ctx, children, OID_AUTO, "abs_id",
-	    CTLTYPE_INT | CTLFLAG_RD, &ofld_rxq->iq.abs_id, 0, sysctl_uint16,
-	    "I", "absolute id of the queue");
-	SYSCTL_ADD_PROC(&pi->ctx, children, OID_AUTO, "cntxt_id",
-	    CTLTYPE_INT | CTLFLAG_RD, &ofld_rxq->iq.cntxt_id, 0, sysctl_uint16,
-	    "I", "SGE context id of the queue");
-	SYSCTL_ADD_PROC(&pi->ctx, children, OID_AUTO, "cidx",
-	    CTLTYPE_INT | CTLFLAG_RD, &ofld_rxq->iq.cidx, 0, sysctl_uint16, "I",
-	    "consumer index");
-
-	add_fl_sysctls(&pi->ctx, oid, &ofld_rxq->fl);
-
+	if (!(ofld_rxq->iq.flags & IQ_HW_ALLOCATED)) {
+		MPASS(ofld_rxq->iq.flags & IQ_SW_ALLOCATED);
+		rc = alloc_iq_fl_hwq(vi, &ofld_rxq->iq, &ofld_rxq->fl);
+		if (rc != 0) {
+			CH_ERR(vi, "failed to create hw ofld_rxq%d: %d\n", idx,
+			    rc);
+			return (rc);
+		}
+		MPASS(ofld_rxq->iq.flags & IQ_HW_ALLOCATED);
+	}
 	return (rc);
 }
 
-static int
-free_ofld_rxq(struct port_info *pi, struct sge_ofld_rxq *ofld_rxq)
+/*
+ * Idempotent.
+ */
+static void
+free_ofld_rxq(struct vi_info *vi, struct sge_ofld_rxq *ofld_rxq)
 {
-	int rc;
+	if (ofld_rxq->iq.flags & IQ_HW_ALLOCATED) {
+		MPASS(ofld_rxq->iq.flags & IQ_SW_ALLOCATED);
+		free_iq_fl_hwq(vi->adapter, &ofld_rxq->iq, &ofld_rxq->fl);
+		MPASS(!(ofld_rxq->iq.flags & IQ_HW_ALLOCATED));
+	}
 
-	rc = free_iq_fl(pi, &ofld_rxq->iq, &ofld_rxq->fl);
-	if (rc == 0)
+	if (ofld_rxq->iq.flags & IQ_SW_ALLOCATED) {
+		MPASS(!(ofld_rxq->iq.flags & IQ_HW_ALLOCATED));
+		free_iq_fl(vi->adapter, &ofld_rxq->iq, &ofld_rxq->fl);
+		MPASS(!(ofld_rxq->iq.flags & IQ_SW_ALLOCATED));
+		counter_u64_free(ofld_rxq->rx_iscsi_ddp_setup_ok);
+		counter_u64_free(ofld_rxq->rx_iscsi_ddp_setup_error);
+		counter_u64_free(ofld_rxq->ddp_buffer_alloc);
+		counter_u64_free(ofld_rxq->ddp_buffer_reuse);
+		counter_u64_free(ofld_rxq->ddp_buffer_free);
 		bzero(ofld_rxq, sizeof(*ofld_rxq));
+	}
+}
 
-	return (rc);
+static void
+add_ofld_rxq_sysctls(struct sysctl_ctx_list *ctx, struct sysctl_oid *oid,
+    struct sge_ofld_rxq *ofld_rxq)
+{
+	struct sysctl_oid_list *children;
+
+	if (ctx == NULL || oid == NULL)
+		return;
+
+	children = SYSCTL_CHILDREN(oid);
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "rx_aio_ddp_jobs",
+	    CTLFLAG_RD, &ofld_rxq->rx_aio_ddp_jobs, 0,
+	    "# of aio_read(2) jobs completed via DDP");
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "rx_aio_ddp_octets",
+	    CTLFLAG_RD, &ofld_rxq->rx_aio_ddp_octets, 0,
+	    "# of octets placed directly for aio_read(2) jobs");
+	SYSCTL_ADD_ULONG(ctx, children, OID_AUTO,
+	    "rx_toe_tls_records", CTLFLAG_RD, &ofld_rxq->rx_toe_tls_records,
+	    "# of TOE TLS records received");
+	SYSCTL_ADD_ULONG(ctx, children, OID_AUTO,
+	    "rx_toe_tls_octets", CTLFLAG_RD, &ofld_rxq->rx_toe_tls_octets,
+	    "# of payload octets in received TOE TLS records");
+	SYSCTL_ADD_ULONG(ctx, children, OID_AUTO,
+	    "rx_toe_ddp_octets", CTLFLAG_RD, &ofld_rxq->rx_toe_ddp_octets,
+	    "# of payload octets received via TCP DDP");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO,
+	    "ddp_buffer_alloc", CTLFLAG_RD, &ofld_rxq->ddp_buffer_alloc,
+	    "# of DDP RCV buffers allocated");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO,
+	    "ddp_buffer_reuse", CTLFLAG_RD, &ofld_rxq->ddp_buffer_reuse,
+	    "# of DDP RCV buffers reused");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO,
+	    "ddp_buffer_free", CTLFLAG_RD, &ofld_rxq->ddp_buffer_free,
+	    "# of DDP RCV buffers freed");
+
+	oid = SYSCTL_ADD_NODE(ctx, children, OID_AUTO, "iscsi",
+	    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "TOE iSCSI statistics");
+	children = SYSCTL_CHILDREN(oid);
+
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "ddp_setup_ok",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_ddp_setup_ok,
+	    "# of times DDP buffer was setup successfully.");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "ddp_setup_error",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_ddp_setup_error,
+	    "# of times DDP buffer setup failed.");
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "ddp_octets",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_ddp_octets, 0,
+	    "# of octets placed directly");
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "ddp_pdus",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_ddp_pdus, 0,
+	    "# of PDUs with data placed directly.");
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "fl_octets",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_fl_octets, 0,
+	    "# of data octets delivered in freelist");
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "fl_pdus",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_fl_pdus, 0,
+	    "# of PDUs with data delivered in freelist");
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "padding_errors",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_padding_errors, 0,
+	    "# of PDUs with invalid padding");
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "header_digest_errors",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_header_digest_errors, 0,
+	    "# of PDUs with invalid header digests");
+	SYSCTL_ADD_U64(ctx, children, OID_AUTO, "data_digest_errors",
+	    CTLFLAG_RD, &ofld_rxq->rx_iscsi_data_digest_errors, 0,
+	    "# of PDUs with invalid data digests");
 }
 #endif
 
-static int
-ctrl_eq_alloc(struct adapter *sc, struct sge_eq *eq)
+/*
+ * Returns a reasonable automatic cidx flush threshold for a given queue size.
+ */
+static u_int
+qsize_to_fthresh(int qsize)
 {
-	int rc, cntxt_id;
-	struct fw_eq_ctrl_cmd c;
+	u_int fthresh;
 
+	fthresh = qsize == 0 ? 0 : order_base_2(qsize);
+	if (fthresh > X_CIDXFLUSHTHRESH_128)
+		fthresh = X_CIDXFLUSHTHRESH_128;
+
+	return (fthresh);
+}
+
+static int
+ctrl_eq_alloc(struct adapter *sc, struct sge_eq *eq, int idx)
+{
+	int rc, cntxt_id, core;
+	struct fw_eq_ctrl_cmd c;
+	int qsize = eq->sidx + sc->params.sge.spg_len / EQ_ESIZE;
+
+	core = sc->params.tid_qid_sel_mask != 0 ? idx % sc->params.ncores : 0;
 	bzero(&c, sizeof(c));
 
 	c.op_to_vfn = htobe32(V_FW_CMD_OP(FW_EQ_CTRL_CMD) | F_FW_CMD_REQUEST |
 	    F_FW_CMD_WRITE | F_FW_CMD_EXEC | V_FW_EQ_CTRL_CMD_PFN(sc->pf) |
 	    V_FW_EQ_CTRL_CMD_VFN(0));
 	c.alloc_to_len16 = htobe32(F_FW_EQ_CTRL_CMD_ALLOC |
+	    V_FW_EQ_CTRL_CMD_COREGROUP(core) |
 	    F_FW_EQ_CTRL_CMD_EQSTART | FW_LEN16(c));
-	c.cmpliqid_eqid = htonl(V_FW_EQ_CTRL_CMD_CMPLIQID(eq->iqid)); /* XXX */
+	c.cmpliqid_eqid = htonl(V_FW_EQ_CTRL_CMD_CMPLIQID(eq->iqid));
 	c.physeqid_pkd = htobe32(0);
 	c.fetchszm_to_iqid =
 	    htobe32(V_FW_EQ_CTRL_CMD_HOSTFCMODE(X_HOSTFCMODE_STATUS_PAGE) |
-		V_FW_EQ_CTRL_CMD_PCIECHN(eq->tx_chan) |
+		V_FW_EQ_CTRL_CMD_PCIECHN(eq->hw_port) |
 		F_FW_EQ_CTRL_CMD_FETCHRO | V_FW_EQ_CTRL_CMD_IQID(eq->iqid));
 	c.dcaen_to_eqsize =
-	    htobe32(V_FW_EQ_CTRL_CMD_FBMIN(X_FETCHBURSTMIN_64B) |
+	    htobe32(V_FW_EQ_CTRL_CMD_FBMIN(chip_id(sc) <= CHELSIO_T5 ?
+		X_FETCHBURSTMIN_64B : X_FETCHBURSTMIN_64B_T6) |
 		V_FW_EQ_CTRL_CMD_FBMAX(X_FETCHBURSTMAX_512B) |
-		V_FW_EQ_CTRL_CMD_CIDXFTHRESH(X_CIDXFLUSHTHRESH_32) |
-		V_FW_EQ_CTRL_CMD_EQSIZE(eq->qsize));
+		V_FW_EQ_CTRL_CMD_CIDXFTHRESH(qsize_to_fthresh(qsize)) |
+		V_FW_EQ_CTRL_CMD_EQSIZE(qsize));
 	c.eqaddr = htobe64(eq->ba);
 
 	rc = -t4_wr_mbox(sc, sc->mbox, &c, sizeof(c), &c);
 	if (rc != 0) {
-		device_printf(sc->dev,
-		    "failed to create control queue %d: %d\n", eq->tx_chan, rc);
+		CH_ERR(sc, "failed to create hw ctrlq for port %d: %d\n",
+		    eq->port_id, rc);
 		return (rc);
 	}
-	eq->flags |= EQ_ALLOCATED;
 
 	eq->cntxt_id = G_FW_EQ_CTRL_CMD_EQID(be32toh(c.cmpliqid_eqid));
+	eq->abs_id = G_FW_EQ_CTRL_CMD_PHYSEQID(be32toh(c.physeqid_pkd));
 	cntxt_id = eq->cntxt_id - sc->sge.eq_start;
-	if (cntxt_id >= sc->sge.neq)
+	if (cntxt_id >= sc->sge.eqmap_sz)
 	    panic("%s: eq->cntxt_id (%d) more than the max (%d)", __func__,
-		cntxt_id, sc->sge.neq - 1);
+		cntxt_id, sc->sge.eqmap_sz - 1);
 	sc->sge.eqmap[cntxt_id] = eq;
 
 	return (rc);
 }
 
 static int
-eth_eq_alloc(struct adapter *sc, struct port_info *pi, struct sge_eq *eq)
+eth_eq_alloc(struct adapter *sc, struct vi_info *vi, struct sge_eq *eq, int idx)
 {
-	int rc, cntxt_id;
+	int rc, cntxt_id, core;
 	struct fw_eq_eth_cmd c;
+	int qsize = eq->sidx + sc->params.sge.spg_len / EQ_ESIZE;
 
+	core = sc->params.ncores > 1 ? idx % sc->params.ncores : 0;
 	bzero(&c, sizeof(c));
 
 	c.op_to_vfn = htobe32(V_FW_CMD_OP(FW_EQ_ETH_CMD) | F_FW_CMD_REQUEST |
 	    F_FW_CMD_WRITE | F_FW_CMD_EXEC | V_FW_EQ_ETH_CMD_PFN(sc->pf) |
 	    V_FW_EQ_ETH_CMD_VFN(0));
 	c.alloc_to_len16 = htobe32(F_FW_EQ_ETH_CMD_ALLOC |
+	    V_FW_EQ_ETH_CMD_COREGROUP(core) |
 	    F_FW_EQ_ETH_CMD_EQSTART | FW_LEN16(c));
-	c.autoequiqe_to_viid = htobe32(V_FW_EQ_ETH_CMD_VIID(pi->viid));
+	c.autoequiqe_to_viid = htobe32(F_FW_EQ_ETH_CMD_AUTOEQUIQE |
+	    F_FW_EQ_ETH_CMD_AUTOEQUEQE | V_FW_EQ_ETH_CMD_VIID(vi->viid));
 	c.fetchszm_to_iqid =
-	    htobe32(V_FW_EQ_ETH_CMD_HOSTFCMODE(X_HOSTFCMODE_STATUS_PAGE) |
-		V_FW_EQ_ETH_CMD_PCIECHN(eq->tx_chan) | F_FW_EQ_ETH_CMD_FETCHRO |
+	    htobe32(V_FW_EQ_ETH_CMD_HOSTFCMODE(X_HOSTFCMODE_NONE) |
+		V_FW_EQ_ETH_CMD_PCIECHN(eq->hw_port) | F_FW_EQ_ETH_CMD_FETCHRO |
 		V_FW_EQ_ETH_CMD_IQID(eq->iqid));
-	c.dcaen_to_eqsize = htobe32(V_FW_EQ_ETH_CMD_FBMIN(X_FETCHBURSTMIN_64B) |
-		      V_FW_EQ_ETH_CMD_FBMAX(X_FETCHBURSTMAX_512B) |
-		      V_FW_EQ_ETH_CMD_CIDXFTHRESH(X_CIDXFLUSHTHRESH_32) |
-		      V_FW_EQ_ETH_CMD_EQSIZE(eq->qsize));
+	c.dcaen_to_eqsize =
+	    htobe32(V_FW_EQ_ETH_CMD_FBMIN(chip_id(sc) <= CHELSIO_T5 ?
+		X_FETCHBURSTMIN_64B : X_FETCHBURSTMIN_64B_T6) |
+		V_FW_EQ_ETH_CMD_FBMAX(X_FETCHBURSTMAX_512B) |
+		V_FW_EQ_ETH_CMD_EQSIZE(qsize));
 	c.eqaddr = htobe64(eq->ba);
 
 	rc = -t4_wr_mbox(sc, sc->mbox, &c, sizeof(c), &c);
 	if (rc != 0) {
-		device_printf(pi->dev,
+		device_printf(vi->dev,
 		    "failed to create Ethernet egress queue: %d\n", rc);
 		return (rc);
 	}
-	eq->flags |= EQ_ALLOCATED;
 
 	eq->cntxt_id = G_FW_EQ_ETH_CMD_EQID(be32toh(c.eqid_pkd));
+	eq->abs_id = G_FW_EQ_ETH_CMD_PHYSEQID(be32toh(c.physeqid_pkd));
 	cntxt_id = eq->cntxt_id - sc->sge.eq_start;
-	if (cntxt_id >= sc->sge.neq)
+	if (cntxt_id >= sc->sge.eqmap_sz)
 	    panic("%s: eq->cntxt_id (%d) more than the max (%d)", __func__,
-		cntxt_id, sc->sge.neq - 1);
+		cntxt_id, sc->sge.eqmap_sz - 1);
 	sc->sge.eqmap[cntxt_id] = eq;
 
 	return (rc);
 }
 
-#ifdef TCP_OFFLOAD
-static int
-ofld_eq_alloc(struct adapter *sc, struct port_info *pi, struct sge_eq *eq)
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+/*
+ * ncores	number of uP cores.
+ * nq		number of queues for this VI
+ * idx		queue index
+ */
+static inline int
+qidx_to_core(int ncores, int nq, int idx)
 {
-	int rc, cntxt_id;
+	MPASS(nq % ncores == 0);
+	MPASS(idx >= 0 && idx < nq);
+
+	return (idx * ncores / nq);
+}
+
+static int
+ofld_eq_alloc(struct adapter *sc, struct vi_info *vi, struct sge_eq *eq,
+    int idx)
+{
+	int rc, cntxt_id, core;
 	struct fw_eq_ofld_cmd c;
+	int qsize = eq->sidx + sc->params.sge.spg_len / EQ_ESIZE;
+
+	if (sc->params.tid_qid_sel_mask != 0)
+		core = qidx_to_core(sc->params.ncores, vi->nofldtxq, idx);
+	else
+		core = 0;
 
 	bzero(&c, sizeof(c));
 
@@ -2640,96 +4427,148 @@ ofld_eq_alloc(struct adapter *sc, struct port_info *pi, struct sge_eq *eq)
 	    F_FW_CMD_WRITE | F_FW_CMD_EXEC | V_FW_EQ_OFLD_CMD_PFN(sc->pf) |
 	    V_FW_EQ_OFLD_CMD_VFN(0));
 	c.alloc_to_len16 = htonl(F_FW_EQ_OFLD_CMD_ALLOC |
+	    V_FW_EQ_OFLD_CMD_COREGROUP(core) |
 	    F_FW_EQ_OFLD_CMD_EQSTART | FW_LEN16(c));
 	c.fetchszm_to_iqid =
 		htonl(V_FW_EQ_OFLD_CMD_HOSTFCMODE(X_HOSTFCMODE_STATUS_PAGE) |
-		    V_FW_EQ_OFLD_CMD_PCIECHN(eq->tx_chan) |
+		    V_FW_EQ_OFLD_CMD_PCIECHN(eq->hw_port) |
 		    F_FW_EQ_OFLD_CMD_FETCHRO | V_FW_EQ_OFLD_CMD_IQID(eq->iqid));
 	c.dcaen_to_eqsize =
-	    htobe32(V_FW_EQ_OFLD_CMD_FBMIN(X_FETCHBURSTMIN_64B) |
+	    htobe32(V_FW_EQ_OFLD_CMD_FBMIN(chip_id(sc) <= CHELSIO_T5 ?
+		X_FETCHBURSTMIN_64B : X_FETCHBURSTMIN_64B_T6) |
 		V_FW_EQ_OFLD_CMD_FBMAX(X_FETCHBURSTMAX_512B) |
-		V_FW_EQ_OFLD_CMD_CIDXFTHRESH(X_CIDXFLUSHTHRESH_32) |
-		V_FW_EQ_OFLD_CMD_EQSIZE(eq->qsize));
+		V_FW_EQ_OFLD_CMD_CIDXFTHRESH(qsize_to_fthresh(qsize)) |
+		V_FW_EQ_OFLD_CMD_EQSIZE(qsize));
 	c.eqaddr = htobe64(eq->ba);
 
 	rc = -t4_wr_mbox(sc, sc->mbox, &c, sizeof(c), &c);
 	if (rc != 0) {
-		device_printf(pi->dev,
+		device_printf(vi->dev,
 		    "failed to create egress queue for TCP offload: %d\n", rc);
 		return (rc);
 	}
-	eq->flags |= EQ_ALLOCATED;
 
 	eq->cntxt_id = G_FW_EQ_OFLD_CMD_EQID(be32toh(c.eqid_pkd));
+	eq->abs_id = G_FW_EQ_OFLD_CMD_PHYSEQID(be32toh(c.physeqid_pkd));
 	cntxt_id = eq->cntxt_id - sc->sge.eq_start;
-	if (cntxt_id >= sc->sge.neq)
+	if (cntxt_id >= sc->sge.eqmap_sz)
 	    panic("%s: eq->cntxt_id (%d) more than the max (%d)", __func__,
-		cntxt_id, sc->sge.neq - 1);
+		cntxt_id, sc->sge.eqmap_sz - 1);
 	sc->sge.eqmap[cntxt_id] = eq;
 
 	return (rc);
 }
 #endif
 
+/* SW only */
 static int
-alloc_eq(struct adapter *sc, struct port_info *pi, struct sge_eq *eq)
+alloc_eq(struct adapter *sc, struct sge_eq *eq, struct sysctl_ctx_list *ctx,
+    struct sysctl_oid *oid)
 {
-	int rc;
+	int rc, qsize;
 	size_t len;
 
-	mtx_init(&eq->eq_lock, eq->lockname, NULL, MTX_DEF);
+	MPASS(!(eq->flags & EQ_SW_ALLOCATED));
 
-	len = eq->qsize * EQ_ESIZE;
-	rc = alloc_ring(sc, len, &eq->desc_tag, &eq->desc_map,
-	    &eq->ba, (void **)&eq->desc);
+	qsize = eq->sidx + sc->params.sge.spg_len / EQ_ESIZE;
+	len = qsize * EQ_ESIZE;
+	rc = alloc_ring(sc, len, &eq->desc_tag, &eq->desc_map, &eq->ba,
+	    (void **)&eq->desc);
 	if (rc)
 		return (rc);
+	if (ctx != NULL && oid != NULL)
+		add_eq_sysctls(sc, ctx, oid, eq);
+	eq->flags |= EQ_SW_ALLOCATED;
 
-	eq->cap = eq->qsize - spg_len / EQ_ESIZE;
-	eq->spg = (void *)&eq->desc[eq->cap];
-	eq->avail = eq->cap - 1;	/* one less to avoid cidx = pidx */
-	eq->pidx = eq->cidx = 0;
+	return (0);
+}
+
+/* SW only */
+static void
+free_eq(struct adapter *sc, struct sge_eq *eq)
+{
+	MPASS(eq->flags & EQ_SW_ALLOCATED);
+	if (eq->type == EQ_ETH)
+		MPASS(eq->pidx == eq->cidx);
+
+	free_ring(sc, eq->desc_tag, eq->desc_map, eq->ba, eq->desc);
+	mtx_destroy(&eq->eq_lock);
+	bzero(eq, sizeof(*eq));
+}
+
+static void
+add_eq_sysctls(struct adapter *sc, struct sysctl_ctx_list *ctx,
+    struct sysctl_oid *oid, struct sge_eq *eq)
+{
+	struct sysctl_oid_list *children = SYSCTL_CHILDREN(oid);
+
+	SYSCTL_ADD_UAUTO(ctx, children, OID_AUTO, "ba", CTLFLAG_RD, &eq->ba,
+	    "bus address of descriptor ring");
+	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "dmalen", CTLFLAG_RD, NULL,
+	    eq->sidx * EQ_ESIZE + sc->params.sge.spg_len,
+	    "desc ring size in bytes");
+	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "abs_id", CTLFLAG_RD,
+	    &eq->abs_id, 0, "absolute id of the queue");
+	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "cntxt_id", CTLFLAG_RD,
+	    &eq->cntxt_id, 0, "SGE context id of the queue");
+	SYSCTL_ADD_U16(ctx, children, OID_AUTO, "cidx", CTLFLAG_RD, &eq->cidx,
+	    0, "consumer index");
+	SYSCTL_ADD_U16(ctx, children, OID_AUTO, "pidx", CTLFLAG_RD, &eq->pidx,
+	    0, "producer index");
+	SYSCTL_ADD_INT(ctx, children, OID_AUTO, "sidx", CTLFLAG_RD, NULL,
+	    eq->sidx, "status page index");
+}
+
+static int
+alloc_eq_hwq(struct adapter *sc, struct vi_info *vi, struct sge_eq *eq, int idx)
+{
+	int rc;
+
+	MPASS(!(eq->flags & EQ_HW_ALLOCATED));
+
+	eq->iqid = eq->iq->cntxt_id;
+	eq->pidx = eq->cidx = eq->dbidx = 0;
+	/* Note that equeqidx is not used with sge_wrq (OFLD/CTRL) queues. */
+	eq->equeqidx = 0;
 	eq->doorbells = sc->doorbells;
+	bzero(eq->desc, eq->sidx * EQ_ESIZE + sc->params.sge.spg_len);
 
-	switch (eq->flags & EQ_TYPEMASK) {
+	switch (eq->type) {
 	case EQ_CTRL:
-		rc = ctrl_eq_alloc(sc, eq);
+		rc = ctrl_eq_alloc(sc, eq, idx);
 		break;
 
 	case EQ_ETH:
-		rc = eth_eq_alloc(sc, pi, eq);
+		rc = eth_eq_alloc(sc, vi, eq, idx);
 		break;
 
-#ifdef TCP_OFFLOAD
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
 	case EQ_OFLD:
-		rc = ofld_eq_alloc(sc, pi, eq);
+		rc = ofld_eq_alloc(sc, vi, eq, idx);
 		break;
 #endif
 
 	default:
-		panic("%s: invalid eq type %d.", __func__,
-		    eq->flags & EQ_TYPEMASK);
+		panic("%s: invalid eq type %d.", __func__, eq->type);
 	}
 	if (rc != 0) {
-		device_printf(sc->dev,
-		    "failed to allocate egress queue(%d): %d\n",
-		    eq->flags & EQ_TYPEMASK, rc);
+		CH_ERR(sc, "failed to allocate egress queue(%d): %d\n",
+		    eq->type, rc);
+		return (rc);
 	}
-
-	eq->tx_callout.c_cpu = eq->cntxt_id % mp_ncpus;
 
 	if (isset(&eq->doorbells, DOORBELL_UDB) ||
 	    isset(&eq->doorbells, DOORBELL_UDBWC) ||
 	    isset(&eq->doorbells, DOORBELL_WCWR)) {
-		uint32_t s_qpp = sc->sge.eq_s_qpp;
+		uint32_t s_qpp = sc->params.sge.eq_s_qpp;
 		uint32_t mask = (1 << s_qpp) - 1;
 		volatile uint8_t *udb;
 
 		udb = sc->udbs_base + UDBS_DB_OFFSET;
 		udb += (eq->cntxt_id >> s_qpp) << PAGE_SHIFT;	/* pg offset */
 		eq->udb_qid = eq->cntxt_id & mask;		/* id in page */
-		if (eq->udb_qid > PAGE_SIZE / UDBS_SEG_SIZE)
-	    		clrbit(&eq->doorbells, DOORBELL_WCWR);
+		if (eq->udb_qid >= PAGE_SIZE / UDBS_SEG_SIZE)
+			clrbit(&eq->doorbells, DOORBELL_WCWR);
 		else {
 			udb += eq->udb_qid << UDBS_SEG_SHIFT;	/* seg offset */
 			eq->udb_qid = 0;
@@ -2737,213 +4576,481 @@ alloc_eq(struct adapter *sc, struct port_info *pi, struct sge_eq *eq)
 		eq->udb = (volatile void *)udb;
 	}
 
-	return (rc);
-}
-
-static int
-free_eq(struct adapter *sc, struct sge_eq *eq)
-{
-	int rc;
-
-	if (eq->flags & EQ_ALLOCATED) {
-		switch (eq->flags & EQ_TYPEMASK) {
-		case EQ_CTRL:
-			rc = -t4_ctrl_eq_free(sc, sc->mbox, sc->pf, 0,
-			    eq->cntxt_id);
-			break;
-
-		case EQ_ETH:
-			rc = -t4_eth_eq_free(sc, sc->mbox, sc->pf, 0,
-			    eq->cntxt_id);
-			break;
-
-#ifdef TCP_OFFLOAD
-		case EQ_OFLD:
-			rc = -t4_ofld_eq_free(sc, sc->mbox, sc->pf, 0,
-			    eq->cntxt_id);
-			break;
-#endif
-
-		default:
-			panic("%s: invalid eq type %d.", __func__,
-			    eq->flags & EQ_TYPEMASK);
-		}
-		if (rc != 0) {
-			device_printf(sc->dev,
-			    "failed to free egress queue (%d): %d\n",
-			    eq->flags & EQ_TYPEMASK, rc);
-			return (rc);
-		}
-		eq->flags &= ~EQ_ALLOCATED;
-	}
-
-	free_ring(sc, eq->desc_tag, eq->desc_map, eq->ba, eq->desc);
-
-	if (mtx_initialized(&eq->eq_lock))
-		mtx_destroy(&eq->eq_lock);
-
-	bzero(eq, sizeof(*eq));
+	eq->flags |= EQ_HW_ALLOCATED;
 	return (0);
 }
 
 static int
-alloc_wrq(struct adapter *sc, struct port_info *pi, struct sge_wrq *wrq,
-    struct sysctl_oid *oid)
+free_eq_hwq(struct adapter *sc, struct vi_info *vi __unused, struct sge_eq *eq)
 {
 	int rc;
-	struct sysctl_ctx_list *ctx = pi ? &pi->ctx : &sc->ctx;
-	struct sysctl_oid_list *children = SYSCTL_CHILDREN(oid);
 
-	rc = alloc_eq(sc, pi, &wrq->eq);
+	MPASS(eq->flags & EQ_HW_ALLOCATED);
+
+	switch (eq->type) {
+	case EQ_CTRL:
+		rc = -t4_ctrl_eq_free(sc, sc->mbox, sc->pf, 0, eq->cntxt_id);
+		break;
+	case EQ_ETH:
+		rc = -t4_eth_eq_free(sc, sc->mbox, sc->pf, 0, eq->cntxt_id);
+		break;
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+	case EQ_OFLD:
+		rc = -t4_ofld_eq_free(sc, sc->mbox, sc->pf, 0, eq->cntxt_id);
+		break;
+#endif
+	default:
+		panic("%s: invalid eq type %d.", __func__, eq->type);
+	}
+	if (rc != 0) {
+		CH_ERR(sc, "failed to free eq (type %d): %d\n", eq->type, rc);
+		return (rc);
+	}
+	eq->flags &= ~EQ_HW_ALLOCATED;
+
+	return (0);
+}
+
+static int
+alloc_wrq(struct adapter *sc, struct vi_info *vi, struct sge_wrq *wrq,
+    struct sysctl_ctx_list *ctx, struct sysctl_oid *oid)
+{
+	struct sge_eq *eq = &wrq->eq;
+	int rc;
+
+	MPASS(!(eq->flags & EQ_SW_ALLOCATED));
+
+	rc = alloc_eq(sc, eq, ctx, oid);
 	if (rc)
 		return (rc);
+	MPASS(eq->flags & EQ_SW_ALLOCATED);
+	/* Can't fail after this. */
 
 	wrq->adapter = sc;
+	TASK_INIT(&wrq->wrq_tx_task, 0, wrq_tx_drain, wrq);
+	TAILQ_INIT(&wrq->incomplete_wrs);
 	STAILQ_INIT(&wrq->wr_list);
+	wrq->nwr_pending = 0;
+	wrq->ndesc_needed = 0;
+	add_wrq_sysctls(ctx, oid, wrq);
 
-	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "cntxt_id", CTLFLAG_RD,
-	    &wrq->eq.cntxt_id, 0, "SGE context id of the queue");
-	SYSCTL_ADD_PROC(ctx, children, OID_AUTO, "cidx",
-	    CTLTYPE_INT | CTLFLAG_RD, &wrq->eq.cidx, 0, sysctl_uint16, "I",
-	    "consumer index");
-	SYSCTL_ADD_PROC(ctx, children, OID_AUTO, "pidx",
-	    CTLTYPE_INT | CTLFLAG_RD, &wrq->eq.pidx, 0, sysctl_uint16, "I",
-	    "producer index");
-	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "tx_wrs", CTLFLAG_RD,
-	    &wrq->tx_wrs, "# of work requests");
-	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "no_desc", CTLFLAG_RD,
-	    &wrq->no_desc, 0,
-	    "# of times queue ran out of hardware descriptors");
-	SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "unstalled", CTLFLAG_RD,
-	    &wrq->eq.unstalled, 0, "# of times queue recovered after stall");
-
-	return (rc);
+	return (0);
 }
 
-static int
+static void
 free_wrq(struct adapter *sc, struct sge_wrq *wrq)
 {
-	int rc;
-
-	rc = free_eq(sc, &wrq->eq);
-	if (rc)
-		return (rc);
-
+	free_eq(sc, &wrq->eq);
+	MPASS(wrq->nwr_pending == 0);
+	MPASS(wrq->ndesc_needed == 0);
+	MPASS(TAILQ_EMPTY(&wrq->incomplete_wrs));
+	MPASS(STAILQ_EMPTY(&wrq->wr_list));
 	bzero(wrq, sizeof(*wrq));
+}
+
+static void
+add_wrq_sysctls(struct sysctl_ctx_list *ctx, struct sysctl_oid *oid,
+    struct sge_wrq *wrq)
+{
+	struct sysctl_oid_list *children;
+
+	if (ctx == NULL || oid == NULL)
+		return;
+
+	children = SYSCTL_CHILDREN(oid);
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "tx_wrs_direct", CTLFLAG_RD,
+	    &wrq->tx_wrs_direct, "# of work requests (direct)");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "tx_wrs_copied", CTLFLAG_RD,
+	    &wrq->tx_wrs_copied, "# of work requests (copied)");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "tx_wrs_sspace", CTLFLAG_RD,
+	    &wrq->tx_wrs_ss, "# of work requests (copied from scratch space)");
+}
+
+/*
+ * Idempotent.
+ */
+static int
+alloc_txq(struct vi_info *vi, struct sge_txq *txq, int idx)
+{
+	int rc, iqidx;
+	struct port_info *pi = vi->pi;
+	struct adapter *sc = vi->adapter;
+	struct sge_eq *eq = &txq->eq;
+	struct txpkts *txp;
+	char name[16];
+	struct sysctl_oid *oid;
+
+	if (!(eq->flags & EQ_SW_ALLOCATED)) {
+		MPASS(!(eq->flags & EQ_HW_ALLOCATED));
+
+		snprintf(name, sizeof(name), "%d", idx);
+		oid = SYSCTL_ADD_NODE(&vi->ctx, SYSCTL_CHILDREN(vi->txq_oid),
+		    OID_AUTO, name, CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+		    "tx queue");
+
+		iqidx = vi->first_rxq + (idx % vi->nrxq);
+		snprintf(name, sizeof(name), "%s txq%d",
+		    device_get_nameunit(vi->dev), idx);
+		init_eq(sc, &txq->eq, EQ_ETH, vi->qsize_txq, pi->port_id,
+		    &sc->sge.rxq[iqidx].iq, name);
+
+		rc = mp_ring_alloc(&txq->r, eq->sidx, txq, eth_tx,
+		    can_resume_eth_tx, M_CXGBE, &eq->eq_lock, M_WAITOK);
+		if (rc != 0) {
+			CH_ERR(vi, "failed to allocate mp_ring for txq%d: %d\n",
+			    idx, rc);
+failed:
+			sysctl_remove_oid(oid, 1, 1);
+			return (rc);
+		}
+
+		rc = alloc_eq(sc, eq, &vi->ctx, oid);
+		if (rc) {
+			CH_ERR(vi, "failed to allocate txq%d: %d\n", idx, rc);
+			mp_ring_free(txq->r);
+			goto failed;
+		}
+		MPASS(eq->flags & EQ_SW_ALLOCATED);
+		/* Can't fail after this point. */
+
+		TASK_INIT(&txq->tx_reclaim_task, 0, tx_reclaim, eq);
+		txq->ifp = vi->ifp;
+		txq->gl = sglist_alloc(TX_SGL_SEGS, M_WAITOK);
+		txq->sdesc = malloc(eq->sidx * sizeof(struct tx_sdesc), M_CXGBE,
+		    M_ZERO | M_WAITOK);
+
+		add_txq_sysctls(vi, &vi->ctx, oid, txq);
+	}
+
+	if (!(eq->flags & EQ_HW_ALLOCATED)) {
+		MPASS(eq->flags & EQ_SW_ALLOCATED);
+		rc = alloc_eq_hwq(sc, vi, eq, idx);
+		if (rc != 0) {
+			CH_ERR(vi, "failed to create hw txq%d: %d\n", idx, rc);
+			return (rc);
+		}
+		MPASS(eq->flags & EQ_HW_ALLOCATED);
+		/* Can't fail after this point. */
+
+		if (idx == 0)
+			sc->sge.eq_base = eq->abs_id - eq->cntxt_id;
+		else
+			KASSERT(eq->cntxt_id + sc->sge.eq_base == eq->abs_id,
+			    ("eq_base mismatch"));
+		KASSERT(sc->sge.eq_base == 0 || sc->flags & IS_VF,
+		    ("PF with non-zero eq_base"));
+
+		txp = &txq->txp;
+		MPASS(nitems(txp->mb) >= sc->params.max_pkts_per_eth_tx_pkts_wr);
+		txq->txp.max_npkt = min(nitems(txp->mb),
+		    sc->params.max_pkts_per_eth_tx_pkts_wr);
+		if (vi->flags & TX_USES_VM_WR && !(sc->flags & IS_VF))
+			txq->txp.max_npkt--;
+
+		if (vi->flags & TX_USES_VM_WR)
+			txq->cpl_ctrl0 = htobe32(V_TXPKT_OPCODE(CPL_TX_PKT_XT) |
+			    V_TXPKT_INTF(pi->hw_port));
+		else
+			txq->cpl_ctrl0 = htobe32(V_TXPKT_OPCODE(CPL_TX_PKT_XT) |
+			    V_TXPKT_INTF(pi->hw_port) | V_TXPKT_PF(sc->pf) |
+			    V_TXPKT_VF(vi->vin) | V_TXPKT_VF_VLD(vi->vfvld));
+
+		txq->tc_idx = -1;
+	}
+
 	return (0);
 }
 
-static int
-alloc_txq(struct port_info *pi, struct sge_txq *txq, int idx,
-    struct sysctl_oid *oid)
+/*
+ * Idempotent.
+ */
+static void
+free_txq(struct vi_info *vi, struct sge_txq *txq)
 {
-	int rc;
-	struct adapter *sc = pi->adapter;
+	struct adapter *sc = vi->adapter;
 	struct sge_eq *eq = &txq->eq;
-	char name[16];
-	struct sysctl_oid_list *children = SYSCTL_CHILDREN(oid);
 
-	rc = alloc_eq(sc, pi, eq);
-	if (rc)
-		return (rc);
-
-	txq->ifp = pi->ifp;
-
-	txq->sdesc = malloc(eq->cap * sizeof(struct tx_sdesc), M_CXGBE,
-	    M_ZERO | M_WAITOK);
-	txq->br = buf_ring_alloc(eq->qsize, M_CXGBE, M_WAITOK, &eq->eq_lock);
-
-	rc = bus_dma_tag_create(sc->dmat, 1, 0, BUS_SPACE_MAXADDR,
-	    BUS_SPACE_MAXADDR, NULL, NULL, 64 * 1024, TX_SGL_SEGS,
-	    BUS_SPACE_MAXSIZE, BUS_DMA_ALLOCNOW, NULL, NULL, &txq->tx_tag);
-	if (rc != 0) {
-		device_printf(sc->dev,
-		    "failed to create tx DMA tag: %d\n", rc);
-		return (rc);
+	if (eq->flags & EQ_HW_ALLOCATED) {
+		MPASS(eq->flags & EQ_SW_ALLOCATED);
+		free_eq_hwq(sc, NULL, eq);
+		MPASS(!(eq->flags & EQ_HW_ALLOCATED));
 	}
 
-	/*
-	 * We can stuff ~10 frames in an 8-descriptor txpkts WR (8 is the SGE
-	 * limit for any WR).  txq->no_dmamap events shouldn't occur if maps is
-	 * sized for the worst case.
-	 */
-	rc = t4_alloc_tx_maps(&txq->txmaps, txq->tx_tag, eq->qsize * 10 / 8,
-	    M_WAITOK);
-	if (rc != 0) {
-		device_printf(sc->dev, "failed to setup tx DMA maps: %d\n", rc);
-		return (rc);
+	if (eq->flags & EQ_SW_ALLOCATED) {
+		MPASS(!(eq->flags & EQ_HW_ALLOCATED));
+		sglist_free(txq->gl);
+		free(txq->sdesc, M_CXGBE);
+		mp_ring_free(txq->r);
+		free_eq(sc, eq);
+		MPASS(!(eq->flags & EQ_SW_ALLOCATED));
+		bzero(txq, sizeof(*txq));
 	}
+}
 
-	snprintf(name, sizeof(name), "%d", idx);
-	oid = SYSCTL_ADD_NODE(&pi->ctx, children, OID_AUTO, name, CTLFLAG_RD,
-	    NULL, "tx queue");
+static void
+add_txq_sysctls(struct vi_info *vi, struct sysctl_ctx_list *ctx,
+    struct sysctl_oid *oid, struct sge_txq *txq)
+{
+	struct adapter *sc;
+	struct sysctl_oid_list *children;
+
+	if (ctx == NULL || oid == NULL)
+		return;
+
+	sc = vi->adapter;
 	children = SYSCTL_CHILDREN(oid);
 
-	SYSCTL_ADD_UINT(&pi->ctx, children, OID_AUTO, "cntxt_id", CTLFLAG_RD,
-	    &eq->cntxt_id, 0, "SGE context id of the queue");
-	SYSCTL_ADD_PROC(&pi->ctx, children, OID_AUTO, "cidx",
-	    CTLTYPE_INT | CTLFLAG_RD, &eq->cidx, 0, sysctl_uint16, "I",
-	    "consumer index");
-	SYSCTL_ADD_PROC(&pi->ctx, children, OID_AUTO, "pidx",
-	    CTLTYPE_INT | CTLFLAG_RD, &eq->pidx, 0, sysctl_uint16, "I",
-	    "producer index");
+	mp_ring_sysctls(txq->r, ctx, children);
 
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "txcsum", CTLFLAG_RD,
+	SYSCTL_ADD_PROC(ctx, children, OID_AUTO, "tc",
+	    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, vi, txq - sc->sge.txq,
+	    sysctl_tc, "I", "traffic class (-1 means none)");
+
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "txcsum", CTLFLAG_RD,
 	    &txq->txcsum, "# of times hardware assisted with checksum");
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "vlan_insertion",
-	    CTLFLAG_RD, &txq->vlan_insertion,
-	    "# of times hardware inserted 802.1Q tag");
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "tso_wrs", CTLFLAG_RD,
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "vlan_insertion", CTLFLAG_RD,
+	    &txq->vlan_insertion, "# of times hardware inserted 802.1Q tag");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "tso_wrs", CTLFLAG_RD,
 	    &txq->tso_wrs, "# of TSO work requests");
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "imm_wrs", CTLFLAG_RD,
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "imm_wrs", CTLFLAG_RD,
 	    &txq->imm_wrs, "# of work requests with immediate data");
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "sgl_wrs", CTLFLAG_RD,
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "sgl_wrs", CTLFLAG_RD,
 	    &txq->sgl_wrs, "# of work requests with direct SGL");
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "txpkt_wrs", CTLFLAG_RD,
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "txpkt_wrs", CTLFLAG_RD,
 	    &txq->txpkt_wrs, "# of txpkt work requests (one pkt/WR)");
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "txpkts_wrs", CTLFLAG_RD,
-	    &txq->txpkts_wrs, "# of txpkts work requests (multiple pkts/WR)");
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "txpkts_pkts", CTLFLAG_RD,
-	    &txq->txpkts_pkts, "# of frames tx'd using txpkts work requests");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "txpkts0_wrs", CTLFLAG_RD,
+	    &txq->txpkts0_wrs, "# of txpkts (type 0) work requests");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "txpkts1_wrs", CTLFLAG_RD,
+	    &txq->txpkts1_wrs, "# of txpkts (type 1) work requests");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "txpkts0_pkts", CTLFLAG_RD,
+	    &txq->txpkts0_pkts,
+	    "# of frames tx'd using type0 txpkts work requests");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "txpkts1_pkts", CTLFLAG_RD,
+	    &txq->txpkts1_pkts,
+	    "# of frames tx'd using type1 txpkts work requests");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "txpkts_flush", CTLFLAG_RD,
+	    &txq->txpkts_flush,
+	    "# of times txpkts had to be flushed out by an egress-update");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "raw_wrs", CTLFLAG_RD,
+	    &txq->raw_wrs, "# of raw work requests (non-packets)");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "vxlan_tso_wrs", CTLFLAG_RD,
+	    &txq->vxlan_tso_wrs, "# of VXLAN TSO work requests");
+	SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "vxlan_txcsum", CTLFLAG_RD,
+	    &txq->vxlan_txcsum,
+	    "# of times hardware assisted with inner checksums (VXLAN)");
 
-	SYSCTL_ADD_UQUAD(&pi->ctx, children, OID_AUTO, "br_drops", CTLFLAG_RD,
-	    &txq->br->br_drops, "# of drops in the buf_ring for this queue");
-	SYSCTL_ADD_UINT(&pi->ctx, children, OID_AUTO, "no_dmamap", CTLFLAG_RD,
-	    &txq->no_dmamap, 0, "# of times txq ran out of DMA maps");
-	SYSCTL_ADD_UINT(&pi->ctx, children, OID_AUTO, "no_desc", CTLFLAG_RD,
-	    &txq->no_desc, 0, "# of times txq ran out of hardware descriptors");
-	SYSCTL_ADD_UINT(&pi->ctx, children, OID_AUTO, "egr_update", CTLFLAG_RD,
-	    &eq->egr_update, 0, "egress update notifications from the SGE");
-	SYSCTL_ADD_UINT(&pi->ctx, children, OID_AUTO, "unstalled", CTLFLAG_RD,
-	    &eq->unstalled, 0, "# of times txq recovered after stall");
-
-	return (rc);
+#ifdef KERN_TLS
+	if (is_ktls(sc)) {
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_records",
+		    CTLFLAG_RD, &txq->kern_tls_records,
+		    "# of NIC TLS records transmitted");
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_short",
+		    CTLFLAG_RD, &txq->kern_tls_short,
+		    "# of short NIC TLS records transmitted");
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_partial",
+		    CTLFLAG_RD, &txq->kern_tls_partial,
+		    "# of partial NIC TLS records transmitted");
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_full",
+		    CTLFLAG_RD, &txq->kern_tls_full,
+		    "# of full NIC TLS records transmitted");
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_octets",
+		    CTLFLAG_RD, &txq->kern_tls_octets,
+		    "# of payload octets in transmitted NIC TLS records");
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_waste",
+		    CTLFLAG_RD, &txq->kern_tls_waste,
+		    "# of octets DMAd but not transmitted in NIC TLS records");
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_header",
+		    CTLFLAG_RD, &txq->kern_tls_header,
+		    "# of NIC TLS header-only packets transmitted");
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_fin_short",
+		    CTLFLAG_RD, &txq->kern_tls_fin_short,
+		    "# of NIC TLS padded FIN packets on short TLS records");
+		if (is_t6(sc)) {
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_options", CTLFLAG_RD,
+			    &txq->kern_tls_options,
+			    "# of NIC TLS options-only packets transmitted");
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_fin", CTLFLAG_RD, &txq->kern_tls_fin,
+			    "# of NIC TLS FIN-only packets transmitted");
+		} else {
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_ghash_received", CTLFLAG_RD,
+			    &txq->kern_tls_ghash_received,
+			    "# of NIC TLS GHASHes received");
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_ghash_requested", CTLFLAG_RD,
+			    &txq->kern_tls_ghash_requested,
+			    "# of NIC TLS GHASHes requested");
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_lso", CTLFLAG_RD,
+			    &txq->kern_tls_lso,
+			    "# of NIC TLS records transmitted using LSO");
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_partial_ghash", CTLFLAG_RD,
+			    &txq->kern_tls_partial_ghash,
+			    "# of NIC TLS records encrypted using a partial GHASH");
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_splitmode", CTLFLAG_RD,
+			    &txq->kern_tls_splitmode,
+			    "# of NIC TLS records using SplitMode");
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_trailer", CTLFLAG_RD,
+			    &txq->kern_tls_trailer,
+			    "# of NIC TLS trailer-only packets transmitted");
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_imm_only", CTLFLAG_RD,
+			    &txq->kern_tls_imm_only,
+			    "# of NIC TLS records with only immediate payload");
+			SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO,
+			    "kern_tls_imm_last16", CTLFLAG_RD,
+			    &txq->kern_tls_imm_last16,
+			    "# of NIC TLS records with last 16 bytes as immediate data");
+		}
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_cbc",
+		    CTLFLAG_RD, &txq->kern_tls_cbc,
+		    "# of NIC TLS sessions using AES-CBC");
+		SYSCTL_ADD_UQUAD(ctx, children, OID_AUTO, "kern_tls_gcm",
+		    CTLFLAG_RD, &txq->kern_tls_gcm,
+		    "# of NIC TLS sessions using AES-GCM");
+	}
+#endif
 }
 
+#if defined(TCP_OFFLOAD) || defined(RATELIMIT)
+/*
+ * Idempotent.
+ */
 static int
-free_txq(struct port_info *pi, struct sge_txq *txq)
+alloc_ofld_txq(struct vi_info *vi, struct sge_ofld_txq *ofld_txq, int idx)
 {
-	int rc;
-	struct adapter *sc = pi->adapter;
-	struct sge_eq *eq = &txq->eq;
+	struct sysctl_oid *oid;
+	struct port_info *pi = vi->pi;
+	struct adapter *sc = vi->adapter;
+	struct sge_eq *eq = &ofld_txq->wrq.eq;
+	int rc, iqidx;
+	char name[16];
 
-	rc = free_eq(sc, eq);
-	if (rc)
-		return (rc);
+	MPASS(idx >= 0);
+	MPASS(idx < vi->nofldtxq);
 
-	free(txq->sdesc, M_CXGBE);
+	if (!(eq->flags & EQ_SW_ALLOCATED)) {
+		snprintf(name, sizeof(name), "%d", idx);
+		oid = SYSCTL_ADD_NODE(&vi->ctx,
+		    SYSCTL_CHILDREN(vi->ofld_txq_oid), OID_AUTO, name,
+		    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "offload tx queue");
 
-	if (txq->txmaps.maps)
-		t4_free_tx_maps(&txq->txmaps, txq->tx_tag);
+		snprintf(name, sizeof(name), "%s ofld_txq%d",
+		    device_get_nameunit(vi->dev), idx);
+		if (vi->nofldrxq > 0) {
+			iqidx = vi->first_ofld_rxq + (idx % vi->nofldrxq);
+			init_eq(sc, eq, EQ_OFLD, vi->qsize_txq, pi->port_id,
+			    &sc->sge.ofld_rxq[iqidx].iq, name);
+		} else {
+			iqidx = vi->first_rxq + (idx % vi->nrxq);
+			init_eq(sc, eq, EQ_OFLD, vi->qsize_txq, pi->port_id,
+			    &sc->sge.rxq[iqidx].iq, name);
+		}
 
-	buf_ring_free(txq->br, M_CXGBE);
+		rc = alloc_wrq(sc, vi, &ofld_txq->wrq, &vi->ctx, oid);
+		if (rc != 0) {
+			CH_ERR(vi, "failed to allocate ofld_txq%d: %d\n", idx,
+			    rc);
+			sysctl_remove_oid(oid, 1, 1);
+			return (rc);
+		}
+		MPASS(eq->flags & EQ_SW_ALLOCATED);
+		/* Can't fail after this point. */
 
-	if (txq->tx_tag)
-		bus_dma_tag_destroy(txq->tx_tag);
+		ofld_txq->tx_iscsi_pdus = counter_u64_alloc(M_WAITOK);
+		ofld_txq->tx_iscsi_octets = counter_u64_alloc(M_WAITOK);
+		ofld_txq->tx_iscsi_iso_wrs = counter_u64_alloc(M_WAITOK);
+		ofld_txq->tx_aio_jobs = counter_u64_alloc(M_WAITOK);
+		ofld_txq->tx_aio_octets = counter_u64_alloc(M_WAITOK);
+		ofld_txq->tx_toe_tls_records = counter_u64_alloc(M_WAITOK);
+		ofld_txq->tx_toe_tls_octets = counter_u64_alloc(M_WAITOK);
+		add_ofld_txq_sysctls(&vi->ctx, oid, ofld_txq);
+	}
 
-	bzero(txq, sizeof(*txq));
+	if (!(eq->flags & EQ_HW_ALLOCATED)) {
+		MPASS(eq->flags & EQ_SW_ALLOCATED);
+		MPASS(ofld_txq->wrq.nwr_pending == 0);
+		MPASS(ofld_txq->wrq.ndesc_needed == 0);
+		rc = alloc_eq_hwq(sc, vi, eq, idx);
+		if (rc != 0) {
+			CH_ERR(vi, "failed to create hw ofld_txq%d: %d\n", idx,
+			    rc);
+			return (rc);
+		}
+		MPASS(eq->flags & EQ_HW_ALLOCATED);
+	}
+
 	return (0);
 }
+
+/*
+ * Idempotent.
+ */
+static void
+free_ofld_txq(struct vi_info *vi, struct sge_ofld_txq *ofld_txq)
+{
+	struct adapter *sc = vi->adapter;
+	struct sge_eq *eq = &ofld_txq->wrq.eq;
+
+	if (eq->flags & EQ_HW_ALLOCATED) {
+		MPASS(eq->flags & EQ_SW_ALLOCATED);
+		free_eq_hwq(sc, NULL, eq);
+		MPASS(!(eq->flags & EQ_HW_ALLOCATED));
+	}
+
+	if (eq->flags & EQ_SW_ALLOCATED) {
+		MPASS(!(eq->flags & EQ_HW_ALLOCATED));
+		counter_u64_free(ofld_txq->tx_iscsi_pdus);
+		counter_u64_free(ofld_txq->tx_iscsi_octets);
+		counter_u64_free(ofld_txq->tx_iscsi_iso_wrs);
+		counter_u64_free(ofld_txq->tx_aio_jobs);
+		counter_u64_free(ofld_txq->tx_aio_octets);
+		counter_u64_free(ofld_txq->tx_toe_tls_records);
+		counter_u64_free(ofld_txq->tx_toe_tls_octets);
+		free_wrq(sc, &ofld_txq->wrq);
+		MPASS(!(eq->flags & EQ_SW_ALLOCATED));
+		bzero(ofld_txq, sizeof(*ofld_txq));
+	}
+}
+
+static void
+add_ofld_txq_sysctls(struct sysctl_ctx_list *ctx, struct sysctl_oid *oid,
+    struct sge_ofld_txq *ofld_txq)
+{
+	struct sysctl_oid_list *children;
+
+	if (ctx == NULL || oid == NULL)
+		return;
+
+	children = SYSCTL_CHILDREN(oid);
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "tx_iscsi_pdus",
+	    CTLFLAG_RD, &ofld_txq->tx_iscsi_pdus,
+	    "# of iSCSI PDUs transmitted");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "tx_iscsi_octets",
+	    CTLFLAG_RD, &ofld_txq->tx_iscsi_octets,
+	    "# of payload octets in transmitted iSCSI PDUs");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "tx_iscsi_iso_wrs",
+	    CTLFLAG_RD, &ofld_txq->tx_iscsi_iso_wrs,
+	    "# of iSCSI segmentation offload work requests");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "tx_aio_jobs",
+	    CTLFLAG_RD, &ofld_txq->tx_aio_jobs,
+	    "# of zero-copy aio_write(2) jobs transmitted");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "tx_aio_octets",
+	    CTLFLAG_RD, &ofld_txq->tx_aio_octets,
+	    "# of payload octets in transmitted zero-copy aio_write(2) jobs");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "tx_toe_tls_records",
+	    CTLFLAG_RD, &ofld_txq->tx_toe_tls_records,
+	    "# of TOE TLS records transmitted");
+	SYSCTL_ADD_COUNTER_U64(ctx, children, OID_AUTO, "tx_toe_tls_octets",
+	    CTLFLAG_RD, &ofld_txq->tx_toe_tls_octets,
+	    "# of payload octets in transmitted TOE TLS records");
+}
+#endif
 
 static void
 oneseg_dma_callback(void *arg, bus_dma_segment_t *segs, int nseg, int error)
@@ -2956,73 +5063,58 @@ oneseg_dma_callback(void *arg, bus_dma_segment_t *segs, int nseg, int error)
 	*ba = error ? 0 : segs->ds_addr;
 }
 
-static inline bool
-is_new_response(const struct sge_iq *iq, struct rsp_ctrl **ctrl)
-{
-	*ctrl = (void *)((uintptr_t)iq->cdesc +
-	    (iq->esize - sizeof(struct rsp_ctrl)));
-
-	return (((*ctrl)->u.type_gen >> S_RSPD_GEN) == iq->gen);
-}
-
-static inline void
-iq_next(struct sge_iq *iq)
-{
-	iq->cdesc = (void *) ((uintptr_t)iq->cdesc + iq->esize);
-	if (__predict_false(++iq->cidx == iq->qsize - 1)) {
-		iq->cidx = 0;
-		iq->gen ^= 1;
-		iq->cdesc = iq->desc;
-	}
-}
-
-#define FL_HW_IDX(x) ((x) >> 3)
 static inline void
 ring_fl_db(struct adapter *sc, struct sge_fl *fl)
 {
-	int ndesc = fl->pending / 8;
-	uint32_t v;
+	uint32_t n, v;
 
-	if (FL_HW_IDX(fl->pidx) == FL_HW_IDX(fl->cidx))
-		ndesc--;	/* hold back one credit */
-
-	if (ndesc <= 0)
-		return;		/* nothing to do */
-
-	v = F_DBPRIO | V_QID(fl->cntxt_id) | V_PIDX(ndesc);
-	if (is_t5(sc))
-		v |= F_DBTYPE;
+	n = IDXDIFF(fl->pidx >> 3, fl->dbidx, fl->sidx);
+	MPASS(n > 0);
 
 	wmb();
-
-	t4_write_reg(sc, MYPF_REG(A_SGE_PF_KDOORBELL), v);
-	fl->pending -= ndesc * 8;
+	v = fl->dbval | V_PIDX(n);
+	if (fl->udb)
+		*fl->udb = htole32(v);
+	else
+		t4_write_reg(sc, sc->sge_kdoorbell_reg, v);
+	IDXINCR(fl->dbidx, n, fl->sidx);
 }
 
 /*
- * Fill up the freelist by upto nbufs and maybe ring its doorbell.
+ * Fills up the freelist by allocating up to 'n' buffers.  Buffers that are
+ * recycled do not count towards this allocation budget.
  *
- * Returns non-zero to indicate that it should be added to the list of starving
- * freelists.
+ * Returns non-zero to indicate that this freelist should be added to the list
+ * of starving freelists.
  */
 static int
-refill_fl(struct adapter *sc, struct sge_fl *fl, int nbufs)
+refill_fl(struct adapter *sc, struct sge_fl *fl, int n)
 {
-	__be64 *d = &fl->desc[fl->pidx];
-	struct fl_sdesc *sd = &fl->sdesc[fl->pidx];
+	__be64 *d;
+	struct fl_sdesc *sd;
 	uintptr_t pa;
 	caddr_t cl;
-	struct cluster_layout *cll = &fl->cll_def;	/* default layout */
-	struct sw_zone_info *swz = &sc->sge.sw_zone_info[cll->zidx];
+	struct rx_buf_info *rxb;
 	struct cluster_metadata *clm;
+	uint16_t max_pidx, zidx = fl->zidx;
+	uint16_t hw_cidx = fl->hw_cidx;		/* stable snapshot */
 
 	FL_LOCK_ASSERT_OWNED(fl);
 
-	if (nbufs > fl->needed)
-		nbufs = fl->needed;
-	nbufs -= (fl->pidx + nbufs) % 8;
+	/*
+	 * We always stop at the beginning of the hardware descriptor that's just
+	 * before the one with the hw cidx.  This is to avoid hw pidx = hw cidx,
+	 * which would mean an empty freelist to the chip.
+	 */
+	max_pidx = __predict_false(hw_cidx == 0) ? fl->sidx - 1 : hw_cidx - 1;
+	if (fl->pidx == max_pidx * 8)
+		return (0);
 
-	while (nbufs--) {
+	d = &fl->desc[fl->pidx];
+	sd = &fl->sdesc[fl->pidx];
+	rxb = &sc->sge.rx_buf_info[zidx];
+
+	while (n > 0) {
 
 		if (sd->cl != NULL) {
 
@@ -3035,12 +5127,7 @@ refill_fl(struct adapter *sc, struct sge_fl *fl, int nbufs)
 				 * fit within a single mbuf each.
 				 */
 				fl->cl_fast_recycled++;
-#ifdef INVARIANTS
-				clm = cl_metadata(sc, fl, &sd->cll, sd->cl);
-				if (clm != NULL)
-					MPASS(clm->refcount == 1);
-#endif
-				goto recycled_fast;
+				goto recycled;
 			}
 
 			/*
@@ -3048,57 +5135,63 @@ refill_fl(struct adapter *sc, struct sge_fl *fl, int nbufs)
 			 * without metadata always take the fast recycle path
 			 * when they're recycled.
 			 */
-			clm = cl_metadata(sc, fl, &sd->cll, sd->cl);
+			clm = cl_metadata(sd);
 			MPASS(clm != NULL);
 
 			if (atomic_fetchadd_int(&clm->refcount, -1) == 1) {
 				fl->cl_recycled++;
+				counter_u64_add(extfree_rels, 1);
 				goto recycled;
 			}
 			sd->cl = NULL;	/* gave up my reference */
 		}
 		MPASS(sd->cl == NULL);
-alloc:
-		cl = uma_zalloc(swz->zone, M_NOWAIT);
+		cl = uma_zalloc(rxb->zone, M_NOWAIT);
 		if (__predict_false(cl == NULL)) {
-			if (cll == &fl->cll_alt || fl->cll_alt.zidx == -1 ||
-			    fl->cll_def.zidx == fl->cll_alt.zidx)
+			if (zidx != fl->safe_zidx) {
+				zidx = fl->safe_zidx;
+				rxb = &sc->sge.rx_buf_info[zidx];
+				cl = uma_zalloc(rxb->zone, M_NOWAIT);
+			}
+			if (cl == NULL)
 				break;
-
-			/* fall back to the safe zone */
-			cll = &fl->cll_alt;
-			swz = &sc->sge.sw_zone_info[cll->zidx];
-			goto alloc;
 		}
 		fl->cl_allocated++;
+		n--;
 
 		pa = pmap_kextract((vm_offset_t)cl);
-		pa += cll->region1;
 		sd->cl = cl;
-		sd->cll = *cll;
-		*d = htobe64(pa | cll->hwidx);
-		clm = cl_metadata(sc, fl, cll, cl);
-		if (clm != NULL) {
-recycled:
-#ifdef INVARIANTS
-			clm->sd = sd;
-#endif
-			clm->refcount = 1;
+		sd->zidx = zidx;
+
+		if (fl->flags & FL_BUF_PACKING) {
+			*d = htobe64(pa | rxb->hwidx2);
+			sd->moff = rxb->size2;
+		} else {
+			*d = htobe64(pa | rxb->hwidx1);
+			sd->moff = 0;
 		}
+recycled:
 		sd->nmbuf = 0;
-recycled_fast:
-		fl->pending++;
-		fl->needed--;
 		d++;
 		sd++;
-		if (__predict_false(++fl->pidx == fl->cap)) {
-			fl->pidx = 0;
-			sd = fl->sdesc;
-			d = fl->desc;
+		if (__predict_false((++fl->pidx & 7) == 0)) {
+			uint16_t pidx = fl->pidx >> 3;
+
+			if (__predict_false(pidx == fl->sidx)) {
+				fl->pidx = 0;
+				pidx = 0;
+				sd = fl->sdesc;
+				d = fl->desc;
+			}
+			if (n < 8 || pidx == max_pidx)
+				break;
+
+			if (IDXDIFF(pidx, fl->dbidx, fl->sidx) >= 4)
+				ring_fl_db(sc, fl);
 		}
 	}
 
-	if (fl->pending >= 8)
+	if ((fl->pidx >> 3) != fl->dbidx)
 		ring_fl_db(sc, fl);
 
 	return (FL_RUNNING_LOW(fl) && !(fl->flags & FL_STARVING));
@@ -3113,7 +5206,7 @@ refill_sfl(void *arg)
 	struct adapter *sc = arg;
 	struct sge_fl *fl, *fl_temp;
 
-	mtx_lock(&sc->sfl_lock);
+	mtx_assert(&sc->sfl_lock, MA_OWNED);
 	TAILQ_FOREACH_SAFE(fl, &sc->sfl, link, fl_temp) {
 		FL_LOCK(fl);
 		refill_fl(sc, fl, 64);
@@ -3126,385 +5219,566 @@ refill_sfl(void *arg)
 
 	if (!TAILQ_EMPTY(&sc->sfl))
 		callout_schedule(&sc->sfl_callout, hz / 5);
-	mtx_unlock(&sc->sfl_lock);
 }
 
-static int
-alloc_fl_sdesc(struct sge_fl *fl)
-{
-
-	fl->sdesc = malloc(fl->cap * sizeof(struct fl_sdesc), M_CXGBE,
-	    M_ZERO | M_WAITOK);
-
-	return (0);
-}
-
-static void
-free_fl_sdesc(struct adapter *sc, struct sge_fl *fl)
+/*
+ * Release the driver's reference on all buffers in the given freelist.  Buffers
+ * with kernel references cannot be freed and will prevent the driver from being
+ * unloaded safely.
+ */
+void
+free_fl_buffers(struct adapter *sc, struct sge_fl *fl)
 {
 	struct fl_sdesc *sd;
 	struct cluster_metadata *clm;
-	struct cluster_layout *cll;
 	int i;
 
 	sd = fl->sdesc;
-	for (i = 0; i < fl->cap; i++, sd++) {
+	for (i = 0; i < fl->sidx * 8; i++, sd++) {
 		if (sd->cl == NULL)
 			continue;
 
-		cll = &sd->cll;
-		clm = cl_metadata(sc, fl, cll, sd->cl);
-		if (sd->nmbuf == 0 ||
-		    (clm && atomic_fetchadd_int(&clm->refcount, -1) == 1)) {
-			uma_zfree(sc->sge.sw_zone_info[cll->zidx].zone, sd->cl);
+		if (sd->nmbuf == 0)
+			uma_zfree(sc->sge.rx_buf_info[sd->zidx].zone, sd->cl);
+		else if (fl->flags & FL_BUF_PACKING) {
+			clm = cl_metadata(sd);
+			if (atomic_fetchadd_int(&clm->refcount, -1) == 1) {
+				uma_zfree(sc->sge.rx_buf_info[sd->zidx].zone,
+				    sd->cl);
+				counter_u64_add(extfree_rels, 1);
+			}
 		}
 		sd->cl = NULL;
 	}
 
-	free(fl->sdesc, M_CXGBE);
-	fl->sdesc = NULL;
+	if (fl->flags & FL_BUF_RESUME) {
+		m_freem(fl->m0);
+		fl->flags &= ~FL_BUF_RESUME;
+	}
 }
 
-int
-t4_alloc_tx_maps(struct tx_maps *txmaps, bus_dma_tag_t tx_tag, int count,
-    int flags)
+static inline void
+get_pkt_gl(struct mbuf *m, struct sglist *gl)
 {
-	struct tx_map *txm;
-	int i, rc;
+	int rc;
 
-	txmaps->map_total = txmaps->map_avail = count;
-	txmaps->map_cidx = txmaps->map_pidx = 0;
+	M_ASSERTPKTHDR(m);
 
-	txmaps->maps = malloc(count * sizeof(struct tx_map), M_CXGBE,
-	    M_ZERO | flags);
-
-	txm = txmaps->maps;
-	for (i = 0; i < count; i++, txm++) {
-		rc = bus_dmamap_create(tx_tag, 0, &txm->map);
-		if (rc != 0)
-			goto failed;
+	sglist_reset(gl);
+	rc = sglist_append_mbuf(gl, m);
+	if (__predict_false(rc != 0)) {
+		panic("%s: mbuf %p (%d segs) was vetted earlier but now fails "
+		    "with %d.", __func__, m, mbuf_nsegs(m), rc);
 	}
 
-	return (0);
-failed:
-	while (--i >= 0) {
-		txm--;
-		bus_dmamap_destroy(tx_tag, txm->map);
-	}
-	KASSERT(txm == txmaps->maps, ("%s: EDOOFUS", __func__));
-
-	free(txmaps->maps, M_CXGBE);
-	txmaps->maps = NULL;
-
-	return (rc);
-}
-
-void
-t4_free_tx_maps(struct tx_maps *txmaps, bus_dma_tag_t tx_tag)
-{
-	struct tx_map *txm;
-	int i;
-
-	txm = txmaps->maps;
-	for (i = 0; i < txmaps->map_total; i++, txm++) {
-
-		if (txm->m) {
-			bus_dmamap_unload(tx_tag, txm->map);
-			m_freem(txm->m);
-			txm->m = NULL;
-		}
-
-		bus_dmamap_destroy(tx_tag, txm->map);
-	}
-
-	free(txmaps->maps, M_CXGBE);
-	txmaps->maps = NULL;
+	KASSERT(gl->sg_nseg == mbuf_nsegs(m),
+	    ("%s: nsegs changed for mbuf %p from %d to %d", __func__, m,
+	    mbuf_nsegs(m), gl->sg_nseg));
+#if 0	/* vm_wr not readily available here. */
+	KASSERT(gl->sg_nseg > 0 && gl->sg_nseg <= max_nsegs_allowed(m, vm_wr),
+	    ("%s: %d segments, should have been 1 <= nsegs <= %d", __func__,
+		gl->sg_nseg, max_nsegs_allowed(m, vm_wr)));
+#endif
 }
 
 /*
- * We'll do immediate data tx for non-TSO, but only when not coalescing.  We're
- * willing to use upto 2 hardware descriptors which means a maximum of 96 bytes
- * of immediate data.
+ * len16 for a txpkt WR with a GL.  Includes the firmware work request header.
  */
-#define IMM_LEN ( \
-      2 * EQ_ESIZE \
-    - sizeof(struct fw_eth_tx_pkt_wr) \
-    - sizeof(struct cpl_tx_pkt_core))
-
-/*
- * Returns non-zero on failure, no need to cleanup anything in that case.
- *
- * Note 1: We always try to defrag the mbuf if required and return EFBIG only
- * if the resulting chain still won't fit in a tx descriptor.
- *
- * Note 2: We'll pullup the mbuf chain if TSO is requested and the first mbuf
- * does not have the TCP header in it.
- */
-static int
-get_pkt_sgl(struct sge_txq *txq, struct mbuf **fp, struct sgl *sgl,
-    int sgl_only)
+static inline u_int
+txpkt_len16(u_int nsegs, const u_int extra)
 {
-	struct mbuf *m = *fp;
-	struct tx_maps *txmaps;
-	struct tx_map *txm;
-	int rc, defragged = 0, n;
+	u_int n;
 
-	TXQ_LOCK_ASSERT_OWNED(txq);
+	MPASS(nsegs > 0);
 
-	if (m->m_pkthdr.tso_segsz)
-		sgl_only = 1;	/* Do not allow immediate data with LSO */
+	nsegs--; /* first segment is part of ulptx_sgl */
+	n = extra + sizeof(struct fw_eth_tx_pkt_wr) +
+	    sizeof(struct cpl_tx_pkt_core) +
+	    sizeof(struct ulptx_sgl) + 8 * ((3 * nsegs) / 2 + (nsegs & 1));
 
-start:	sgl->nsegs = 0;
-
-	if (m->m_pkthdr.len <= IMM_LEN && !sgl_only)
-		return (0);	/* nsegs = 0 tells caller to use imm. tx */
-
-	txmaps = &txq->txmaps;
-	if (txmaps->map_avail == 0) {
-		txq->no_dmamap++;
-		return (ENOMEM);
-	}
-	txm = &txmaps->maps[txmaps->map_pidx];
-
-	if (m->m_pkthdr.tso_segsz && m->m_len < 50) {
-		*fp = m_pullup(m, 50);
-		m = *fp;
-		if (m == NULL)
-			return (ENOBUFS);
-	}
-
-	rc = bus_dmamap_load_mbuf_sg(txq->tx_tag, txm->map, m, sgl->seg,
-	    &sgl->nsegs, BUS_DMA_NOWAIT);
-	if (rc == EFBIG && defragged == 0) {
-		m = m_defrag(m, M_NOWAIT);
-		if (m == NULL)
-			return (EFBIG);
-
-		defragged = 1;
-		*fp = m;
-		goto start;
-	}
-	if (rc != 0)
-		return (rc);
-
-	txm->m = m;
-	txmaps->map_avail--;
-	if (++txmaps->map_pidx == txmaps->map_total)
-		txmaps->map_pidx = 0;
-
-	KASSERT(sgl->nsegs > 0 && sgl->nsegs <= TX_SGL_SEGS,
-	    ("%s: bad DMA mapping (%d segments)", __func__, sgl->nsegs));
-
-	/*
-	 * Store the # of flits required to hold this frame's SGL in nflits.  An
-	 * SGL has a (ULPTX header + len0, addr0) tuple optionally followed by
-	 * multiple (len0 + len1, addr0, addr1) tuples.  If addr1 is not used
-	 * then len1 must be set to 0.
-	 */
-	n = sgl->nsegs - 1;
-	sgl->nflits = (3 * n) / 2 + (n & 1) + 2;
-
-	return (0);
+	return (howmany(n, 16));
 }
 
+/*
+ * len16 for a txpkt_vm WR with a GL.  Includes the firmware work
+ * request header.
+ */
+static inline u_int
+txpkt_vm_len16(u_int nsegs, const u_int extra)
+{
+	u_int n;
+
+	MPASS(nsegs > 0);
+
+	nsegs--; /* first segment is part of ulptx_sgl */
+	n = extra + sizeof(struct fw_eth_tx_pkt_vm_wr) +
+	    sizeof(struct cpl_tx_pkt_core) +
+	    sizeof(struct ulptx_sgl) + 8 * ((3 * nsegs) / 2 + (nsegs & 1));
+
+	return (howmany(n, 16));
+}
+
+static inline void
+calculate_mbuf_len16(struct mbuf *m, bool vm_wr)
+{
+	const int lso = sizeof(struct cpl_tx_pkt_lso_core);
+	const int tnl_lso = sizeof(struct cpl_tx_tnl_lso);
+
+	if (vm_wr) {
+		if (needs_tso(m))
+			set_mbuf_len16(m, txpkt_vm_len16(mbuf_nsegs(m), lso));
+		else
+			set_mbuf_len16(m, txpkt_vm_len16(mbuf_nsegs(m), 0));
+		return;
+	}
+
+	if (needs_tso(m)) {
+		if (needs_vxlan_tso(m))
+			set_mbuf_len16(m, txpkt_len16(mbuf_nsegs(m), tnl_lso));
+		else
+			set_mbuf_len16(m, txpkt_len16(mbuf_nsegs(m), lso));
+	} else
+		set_mbuf_len16(m, txpkt_len16(mbuf_nsegs(m), 0));
+}
 
 /*
- * Releases all the txq resources used up in the specified sgl.
+ * len16 for a txpkts type 0 WR with a GL.  Does not include the firmware work
+ * request header.
  */
-static int
-free_pkt_sgl(struct sge_txq *txq, struct sgl *sgl)
+static inline u_int
+txpkts0_len16(u_int nsegs)
 {
-	struct tx_maps *txmaps;
-	struct tx_map *txm;
+	u_int n;
 
-	TXQ_LOCK_ASSERT_OWNED(txq);
+	MPASS(nsegs > 0);
 
-	if (sgl->nsegs == 0)
-		return (0);	/* didn't use any map */
+	nsegs--; /* first segment is part of ulptx_sgl */
+	n = sizeof(struct ulp_txpkt) + sizeof(struct ulptx_idata) +
+	    sizeof(struct cpl_tx_pkt_core) + sizeof(struct ulptx_sgl) +
+	    8 * ((3 * nsegs) / 2 + (nsegs & 1));
 
-	txmaps = &txq->txmaps;
+	return (howmany(n, 16));
+}
 
-	/* 1 pkt uses exactly 1 map, back it out */
+/*
+ * len16 for a txpkts type 1 WR with a GL.  Does not include the firmware work
+ * request header.
+ */
+static inline u_int
+txpkts1_len16(void)
+{
+	u_int n;
 
-	txmaps->map_avail++;
-	if (txmaps->map_pidx > 0)
-		txmaps->map_pidx--;
+	n = sizeof(struct cpl_tx_pkt_core) + sizeof(struct ulptx_sgl);
+
+	return (howmany(n, 16));
+}
+
+static inline u_int
+imm_payload(u_int ndesc)
+{
+	u_int n;
+
+	n = ndesc * EQ_ESIZE - sizeof(struct fw_eth_tx_pkt_wr) -
+	    sizeof(struct cpl_tx_pkt_core);
+
+	return (n);
+}
+
+static inline uint64_t
+csum_to_ctrl(struct adapter *sc, struct mbuf *m)
+{
+	uint64_t ctrl;
+	int csum_type, l2hlen, l3hlen;
+	int x, y;
+	static const int csum_types[3][2] = {
+		{TX_CSUM_TCPIP, TX_CSUM_TCPIP6},
+		{TX_CSUM_UDPIP, TX_CSUM_UDPIP6},
+		{TX_CSUM_IP, 0}
+	};
+
+	M_ASSERTPKTHDR(m);
+
+	if (!needs_hwcsum(m))
+		return (F_TXPKT_IPCSUM_DIS | F_TXPKT_L4CSUM_DIS);
+
+	MPASS(m->m_pkthdr.l2hlen >= ETHER_HDR_LEN);
+	MPASS(m->m_pkthdr.l3hlen >= sizeof(struct ip));
+
+	if (needs_vxlan_csum(m)) {
+		MPASS(m->m_pkthdr.l4hlen > 0);
+		MPASS(m->m_pkthdr.l5hlen > 0);
+		MPASS(m->m_pkthdr.inner_l2hlen >= ETHER_HDR_LEN);
+		MPASS(m->m_pkthdr.inner_l3hlen >= sizeof(struct ip));
+
+		l2hlen = m->m_pkthdr.l2hlen + m->m_pkthdr.l3hlen +
+		    m->m_pkthdr.l4hlen + m->m_pkthdr.l5hlen +
+		    m->m_pkthdr.inner_l2hlen - ETHER_HDR_LEN;
+		l3hlen = m->m_pkthdr.inner_l3hlen;
+	} else {
+		l2hlen = m->m_pkthdr.l2hlen - ETHER_HDR_LEN;
+		l3hlen = m->m_pkthdr.l3hlen;
+	}
+
+	ctrl = 0;
+	if (!needs_l3_csum(m))
+		ctrl |= F_TXPKT_IPCSUM_DIS;
+
+	if (m->m_pkthdr.csum_flags & (CSUM_IP_TCP | CSUM_INNER_IP_TCP |
+	    CSUM_IP6_TCP | CSUM_INNER_IP6_TCP))
+		x = 0;	/* TCP */
+	else if (m->m_pkthdr.csum_flags & (CSUM_IP_UDP | CSUM_INNER_IP_UDP |
+	    CSUM_IP6_UDP | CSUM_INNER_IP6_UDP))
+		x = 1;	/* UDP */
 	else
-		txmaps->map_pidx = txmaps->map_total - 1;
+		x = 2;
 
-	txm = &txmaps->maps[txmaps->map_pidx];
-	bus_dmamap_unload(txq->tx_tag, txm->map);
-	txm->m = NULL;
+	if (m->m_pkthdr.csum_flags & (CSUM_IP | CSUM_IP_TCP | CSUM_IP_UDP |
+	    CSUM_INNER_IP | CSUM_INNER_IP_TCP | CSUM_INNER_IP_UDP))
+		y = 0;	/* IPv4 */
+	else {
+		MPASS(m->m_pkthdr.csum_flags & (CSUM_IP6_TCP | CSUM_IP6_UDP |
+		    CSUM_INNER_IP6_TCP | CSUM_INNER_IP6_UDP));
+		y = 1;	/* IPv6 */
+	}
+	/*
+	 * needs_hwcsum returned true earlier so there must be some kind of
+	 * checksum to calculate.
+	 */
+	csum_type = csum_types[x][y];
+	MPASS(csum_type != 0);
+	if (csum_type == TX_CSUM_IP)
+		ctrl |= F_TXPKT_L4CSUM_DIS;
+	ctrl |= V_TXPKT_CSUM_TYPE(csum_type) | V_TXPKT_IPHDR_LEN(l3hlen);
+	if (chip_id(sc) <= CHELSIO_T5)
+		ctrl |= V_TXPKT_ETHHDR_LEN(l2hlen);
+	else
+		ctrl |= V_T6_TXPKT_ETHHDR_LEN(l2hlen);
 
-	return (0);
+	return (ctrl);
 }
 
-static int
-write_txpkt_wr(struct port_info *pi, struct sge_txq *txq, struct mbuf *m,
-    struct sgl *sgl)
+static inline void *
+write_lso_cpl(void *cpl, struct mbuf *m0)
 {
-	struct sge_eq *eq = &txq->eq;
-	struct fw_eth_tx_pkt_wr *wr;
+	struct cpl_tx_pkt_lso_core *lso;
+	uint32_t ctrl;
+
+	KASSERT(m0->m_pkthdr.l2hlen > 0 && m0->m_pkthdr.l3hlen > 0 &&
+	    m0->m_pkthdr.l4hlen > 0,
+	    ("%s: mbuf %p needs TSO but missing header lengths",
+		__func__, m0));
+
+	ctrl = V_LSO_OPCODE(CPL_TX_PKT_LSO) |
+	    F_LSO_FIRST_SLICE | F_LSO_LAST_SLICE |
+	    V_LSO_ETHHDR_LEN((m0->m_pkthdr.l2hlen - ETHER_HDR_LEN) >> 2) |
+	    V_LSO_IPHDR_LEN(m0->m_pkthdr.l3hlen >> 2) |
+	    V_LSO_TCPHDR_LEN(m0->m_pkthdr.l4hlen >> 2);
+	if (m0->m_pkthdr.l3hlen == sizeof(struct ip6_hdr))
+		ctrl |= F_LSO_IPV6;
+
+	lso = cpl;
+	lso->lso_ctrl = htobe32(ctrl);
+	lso->ipid_ofst = htobe16(0);
+	lso->mss = htobe16(m0->m_pkthdr.tso_segsz);
+	lso->seqno_offset = htobe32(0);
+	lso->len = htobe32(m0->m_pkthdr.len);
+
+	return (lso + 1);
+}
+
+static void *
+write_tnl_lso_cpl(void *cpl, struct mbuf *m0)
+{
+	struct cpl_tx_tnl_lso *tnl_lso = cpl;
+	uint32_t ctrl;
+
+	KASSERT(m0->m_pkthdr.inner_l2hlen > 0 &&
+	    m0->m_pkthdr.inner_l3hlen > 0 && m0->m_pkthdr.inner_l4hlen > 0 &&
+	    m0->m_pkthdr.inner_l5hlen > 0,
+	    ("%s: mbuf %p needs VXLAN_TSO but missing inner header lengths",
+		__func__, m0));
+	KASSERT(m0->m_pkthdr.l2hlen > 0 && m0->m_pkthdr.l3hlen > 0 &&
+	    m0->m_pkthdr.l4hlen > 0 && m0->m_pkthdr.l5hlen > 0,
+	    ("%s: mbuf %p needs VXLAN_TSO but missing outer header lengths",
+		__func__, m0));
+
+	/* Outer headers. */
+	ctrl = V_CPL_TX_TNL_LSO_OPCODE(CPL_TX_TNL_LSO) |
+	    F_CPL_TX_TNL_LSO_FIRST | F_CPL_TX_TNL_LSO_LAST |
+	    V_CPL_TX_TNL_LSO_ETHHDRLENOUT(
+		(m0->m_pkthdr.l2hlen - ETHER_HDR_LEN) >> 2) |
+	    V_CPL_TX_TNL_LSO_IPHDRLENOUT(m0->m_pkthdr.l3hlen >> 2) |
+	    F_CPL_TX_TNL_LSO_IPLENSETOUT;
+	if (m0->m_pkthdr.l3hlen == sizeof(struct ip6_hdr))
+		ctrl |= F_CPL_TX_TNL_LSO_IPV6OUT;
+	else {
+		ctrl |= F_CPL_TX_TNL_LSO_IPHDRCHKOUT |
+		    F_CPL_TX_TNL_LSO_IPIDINCOUT;
+	}
+	tnl_lso->op_to_IpIdSplitOut = htobe32(ctrl);
+	tnl_lso->IpIdOffsetOut = 0;
+	tnl_lso->UdpLenSetOut_to_TnlHdrLen =
+		htobe16(F_CPL_TX_TNL_LSO_UDPCHKCLROUT |
+		    F_CPL_TX_TNL_LSO_UDPLENSETOUT |
+		    V_CPL_TX_TNL_LSO_TNLHDRLEN(m0->m_pkthdr.l2hlen +
+			m0->m_pkthdr.l3hlen + m0->m_pkthdr.l4hlen +
+			m0->m_pkthdr.l5hlen) |
+		    V_CPL_TX_TNL_LSO_TNLTYPE(TX_TNL_TYPE_VXLAN));
+	tnl_lso->ipsecen_to_rocev2 = 0;
+	tnl_lso->roce_eth = 0;
+
+	/* Inner headers. */
+	ctrl = V_CPL_TX_TNL_LSO_ETHHDRLEN(
+	    (m0->m_pkthdr.inner_l2hlen - ETHER_HDR_LEN) >> 2) |
+	    V_CPL_TX_TNL_LSO_IPHDRLEN(m0->m_pkthdr.inner_l3hlen >> 2) |
+	    V_CPL_TX_TNL_LSO_TCPHDRLEN(m0->m_pkthdr.inner_l4hlen >> 2);
+	if (m0->m_pkthdr.inner_l3hlen == sizeof(struct ip6_hdr))
+		ctrl |= F_CPL_TX_TNL_LSO_IPV6;
+	tnl_lso->Flow_to_TcpHdrLen = htobe32(ctrl);
+	tnl_lso->IpIdOffset = 0;
+	tnl_lso->IpIdSplit_to_Mss =
+	    htobe16(V_CPL_TX_TNL_LSO_MSS(m0->m_pkthdr.tso_segsz));
+	tnl_lso->TCPSeqOffset = 0;
+	tnl_lso->EthLenOffset_Size =
+	    htobe32(V_CPL_TX_TNL_LSO_SIZE(m0->m_pkthdr.len));
+
+	return (tnl_lso + 1);
+}
+
+#define VM_TX_L2HDR_LEN	16	/* ethmacdst to vlantci */
+
+/*
+ * Write a VM txpkt WR for this packet to the hardware descriptors, update the
+ * software descriptor, and advance the pidx.  It is guaranteed that enough
+ * descriptors are available.
+ *
+ * The return value is the # of hardware descriptors used.
+ */
+static u_int
+write_txpkt_vm_wr(struct adapter *sc, struct sge_txq *txq, struct mbuf *m0)
+{
+	struct sge_eq *eq;
+	struct fw_eth_tx_pkt_vm_wr *wr;
+	struct tx_sdesc *txsd;
 	struct cpl_tx_pkt_core *cpl;
 	uint32_t ctrl;	/* used in many unrelated places */
 	uint64_t ctrl1;
-	int nflits, ndesc, pktlen;
-	struct tx_sdesc *txsd;
+	int len16, ndesc, pktlen;
 	caddr_t dst;
 
 	TXQ_LOCK_ASSERT_OWNED(txq);
+	M_ASSERTPKTHDR(m0);
 
-	pktlen = m->m_pkthdr.len;
-
-	/*
-	 * Do we have enough flits to send this frame out?
-	 */
+	len16 = mbuf_len16(m0);
+	pktlen = m0->m_pkthdr.len;
 	ctrl = sizeof(struct cpl_tx_pkt_core);
-	if (m->m_pkthdr.tso_segsz) {
-		nflits = TXPKT_LSO_WR_HDR;
+	if (needs_tso(m0))
 		ctrl += sizeof(struct cpl_tx_pkt_lso_core);
-	} else
-		nflits = TXPKT_WR_HDR;
-	if (sgl->nsegs > 0)
-		nflits += sgl->nflits;
-	else {
-		nflits += howmany(pktlen, 8);
-		ctrl += pktlen;
-	}
-	ndesc = howmany(nflits, 8);
-	if (ndesc > eq->avail)
-		return (ENOMEM);
+	ndesc = tx_len16_to_desc(len16);
 
 	/* Firmware work request header */
+	eq = &txq->eq;
 	wr = (void *)&eq->desc[eq->pidx];
-	wr->op_immdlen = htobe32(V_FW_WR_OP(FW_ETH_TX_PKT_WR) |
+	wr->op_immdlen = htobe32(V_FW_WR_OP(FW_ETH_TX_PKT_VM_WR) |
 	    V_FW_ETH_TX_PKT_WR_IMMDLEN(ctrl));
-	ctrl = V_FW_WR_LEN16(howmany(nflits, 2));
-	if (eq->avail == ndesc) {
-		if (!(eq->flags & EQ_CRFLUSHED)) {
-			ctrl |= F_FW_WR_EQUEQ | F_FW_WR_EQUIQ;
-			eq->flags |= EQ_CRFLUSHED;
-		}
-		eq->flags |= EQ_STALLED;
-	}
 
+	ctrl = V_FW_WR_LEN16(len16);
 	wr->equiq_to_len16 = htobe32(ctrl);
-	wr->r3 = 0;
+	wr->r3[0] = 0;
+	wr->r3[1] = 0;
 
-	if (m->m_pkthdr.tso_segsz) {
-		struct cpl_tx_pkt_lso_core *lso = (void *)(wr + 1);
-		struct ether_header *eh;
-		void *l3hdr;
-#if defined(INET) || defined(INET6)
-		struct tcphdr *tcp;
-#endif
-		uint16_t eh_type;
+	/*
+	 * Copy over ethmacdst, ethmacsrc, ethtype, and vlantci.
+	 * vlantci is ignored unless the ethtype is 0x8100, so it's
+	 * simpler to always copy it rather than making it
+	 * conditional.  Also, it seems that we do not have to set
+	 * vlantci or fake the ethtype when doing VLAN tag insertion.
+	 */
+	m_copydata(m0, 0, VM_TX_L2HDR_LEN, wr->ethmacdst);
 
-		ctrl = V_LSO_OPCODE(CPL_TX_PKT_LSO) | F_LSO_FIRST_SLICE |
-		    F_LSO_LAST_SLICE;
-
-		eh = mtod(m, struct ether_header *);
-		eh_type = ntohs(eh->ether_type);
-		if (eh_type == ETHERTYPE_VLAN) {
-			struct ether_vlan_header *evh = (void *)eh;
-
-			ctrl |= V_LSO_ETHHDR_LEN(1);
-			l3hdr = evh + 1;
-			eh_type = ntohs(evh->evl_proto);
-		} else
-			l3hdr = eh + 1;
-
-		switch (eh_type) {
-#ifdef INET6
-		case ETHERTYPE_IPV6:
-		{
-			struct ip6_hdr *ip6 = l3hdr;
-
-			/*
-			 * XXX-BZ For now we do not pretend to support
-			 * IPv6 extension headers.
-			 */
-			KASSERT(ip6->ip6_nxt == IPPROTO_TCP, ("%s: CSUM_TSO "
-			    "with ip6_nxt != TCP: %u", __func__, ip6->ip6_nxt));
-			tcp = (struct tcphdr *)(ip6 + 1);
-			ctrl |= F_LSO_IPV6;
-			ctrl |= V_LSO_IPHDR_LEN(sizeof(*ip6) >> 2) |
-			    V_LSO_TCPHDR_LEN(tcp->th_off);
-			break;
-		}
-#endif
-#ifdef INET
-		case ETHERTYPE_IP:
-		{
-			struct ip *ip = l3hdr;
-
-			tcp = (void *)((uintptr_t)ip + ip->ip_hl * 4);
-			ctrl |= V_LSO_IPHDR_LEN(ip->ip_hl) |
-			    V_LSO_TCPHDR_LEN(tcp->th_off);
-			break;
-		}
-#endif
-		default:
-			panic("%s: CSUM_TSO but no supported IP version "
-			    "(0x%04x)", __func__, eh_type);
-		}
-
-		lso->lso_ctrl = htobe32(ctrl);
-		lso->ipid_ofst = htobe16(0);
-		lso->mss = htobe16(m->m_pkthdr.tso_segsz);
-		lso->seqno_offset = htobe32(0);
-		lso->len = htobe32(pktlen);
-
-		cpl = (void *)(lso + 1);
-
+	if (needs_tso(m0)) {
+		cpl = write_lso_cpl(wr + 1, m0);
 		txq->tso_wrs++;
 	} else
 		cpl = (void *)(wr + 1);
 
 	/* Checksum offload */
-	ctrl1 = 0;
-	if (!(m->m_pkthdr.csum_flags & (CSUM_IP | CSUM_TSO)))
-		ctrl1 |= F_TXPKT_IPCSUM_DIS;
-	if (!(m->m_pkthdr.csum_flags & (CSUM_TCP | CSUM_UDP | CSUM_UDP_IPV6 |
-	    CSUM_TCP_IPV6 | CSUM_TSO)))
-		ctrl1 |= F_TXPKT_L4CSUM_DIS;
-	if (m->m_pkthdr.csum_flags & (CSUM_IP | CSUM_TCP | CSUM_UDP |
-	    CSUM_UDP_IPV6 | CSUM_TCP_IPV6 | CSUM_TSO))
+	ctrl1 = csum_to_ctrl(sc, m0);
+	if (ctrl1 != (F_TXPKT_IPCSUM_DIS | F_TXPKT_L4CSUM_DIS))
 		txq->txcsum++;	/* some hardware assistance provided */
 
 	/* VLAN tag insertion */
-	if (m->m_flags & M_VLANTAG) {
-		ctrl1 |= F_TXPKT_VLAN_VLD | V_TXPKT_VLAN(m->m_pkthdr.ether_vtag);
+	if (needs_vlan_insertion(m0)) {
+		ctrl1 |= F_TXPKT_VLAN_VLD |
+		    V_TXPKT_VLAN(m0->m_pkthdr.ether_vtag);
 		txq->vlan_insertion++;
-	}
+	} else if (sc->vlan_id)
+		ctrl1 |= F_TXPKT_VLAN_VLD | V_TXPKT_VLAN(sc->vlan_id);
 
 	/* CPL header */
-	cpl->ctrl0 = htobe32(V_TXPKT_OPCODE(CPL_TX_PKT) |
-	    V_TXPKT_INTF(pi->tx_chan) | V_TXPKT_PF(pi->adapter->pf));
+	cpl->ctrl0 = txq->cpl_ctrl0;
 	cpl->pack = 0;
 	cpl->len = htobe16(pktlen);
 	cpl->ctrl1 = htobe64(ctrl1);
 
-	/* Software descriptor */
+	/* SGL */
+	dst = (void *)(cpl + 1);
+
+	/*
+	 * A packet using TSO will use up an entire descriptor for the
+	 * firmware work request header, LSO CPL, and TX_PKT_XT CPL.
+	 * If this descriptor is the last descriptor in the ring, wrap
+	 * around to the front of the ring explicitly for the start of
+	 * the sgl.
+	 */
+	if (dst == (void *)&eq->desc[eq->sidx]) {
+		dst = (void *)&eq->desc[0];
+		write_gl_to_txd(txq, m0, &dst, 0);
+	} else
+		write_gl_to_txd(txq, m0, &dst, eq->sidx - ndesc < eq->pidx);
+	txq->sgl_wrs++;
+	txq->txpkt_wrs++;
+
 	txsd = &txq->sdesc[eq->pidx];
+	txsd->m = m0;
 	txsd->desc_used = ndesc;
 
-	eq->pending += ndesc;
-	eq->avail -= ndesc;
-	eq->pidx += ndesc;
-	if (eq->pidx >= eq->cap)
-		eq->pidx -= eq->cap;
+	return (ndesc);
+}
+
+/*
+ * Write a raw WR to the hardware descriptors, update the software
+ * descriptor, and advance the pidx.  It is guaranteed that enough
+ * descriptors are available.
+ *
+ * The return value is the # of hardware descriptors used.
+ */
+static u_int
+write_raw_wr(struct sge_txq *txq, void *wr, struct mbuf *m0, u_int available)
+{
+	struct sge_eq *eq = &txq->eq;
+	struct tx_sdesc *txsd;
+	struct mbuf *m;
+	caddr_t dst;
+	int len16, ndesc;
+
+	len16 = mbuf_len16(m0);
+	ndesc = tx_len16_to_desc(len16);
+	MPASS(ndesc <= available);
+
+	dst = wr;
+	for (m = m0; m != NULL; m = m->m_next)
+		copy_to_txd(eq, mtod(m, caddr_t), &dst, m->m_len);
+
+	txq->raw_wrs++;
+
+	txsd = &txq->sdesc[eq->pidx];
+	txsd->m = m0;
+	txsd->desc_used = ndesc;
+
+	return (ndesc);
+}
+
+/*
+ * Write a txpkt WR for this packet to the hardware descriptors, update the
+ * software descriptor, and advance the pidx.  It is guaranteed that enough
+ * descriptors are available.
+ *
+ * The return value is the # of hardware descriptors used.
+ */
+static u_int
+write_txpkt_wr(struct adapter *sc, struct sge_txq *txq, struct mbuf *m0,
+    u_int available)
+{
+	struct sge_eq *eq;
+	struct fw_eth_tx_pkt_wr *wr;
+	struct tx_sdesc *txsd;
+	struct cpl_tx_pkt_core *cpl;
+	uint32_t ctrl;	/* used in many unrelated places */
+	uint64_t ctrl1;
+	int len16, ndesc, pktlen, nsegs;
+	caddr_t dst;
+
+	TXQ_LOCK_ASSERT_OWNED(txq);
+	M_ASSERTPKTHDR(m0);
+
+	len16 = mbuf_len16(m0);
+	nsegs = mbuf_nsegs(m0);
+	pktlen = m0->m_pkthdr.len;
+	ctrl = sizeof(struct cpl_tx_pkt_core);
+	if (needs_tso(m0)) {
+		if (needs_vxlan_tso(m0))
+			ctrl += sizeof(struct cpl_tx_tnl_lso);
+		else
+			ctrl += sizeof(struct cpl_tx_pkt_lso_core);
+	} else if (!(mbuf_cflags(m0) & MC_NOMAP) && pktlen <= imm_payload(2) &&
+	    available >= 2) {
+		/* Immediate data.  Recalculate len16 and set nsegs to 0. */
+		ctrl += pktlen;
+		len16 = howmany(sizeof(struct fw_eth_tx_pkt_wr) +
+		    sizeof(struct cpl_tx_pkt_core) + pktlen, 16);
+		nsegs = 0;
+	}
+	ndesc = tx_len16_to_desc(len16);
+	MPASS(ndesc <= available);
+
+	/* Firmware work request header */
+	eq = &txq->eq;
+	wr = (void *)&eq->desc[eq->pidx];
+	wr->op_immdlen = htobe32(V_FW_WR_OP(FW_ETH_TX_PKT_WR) |
+	    V_FW_ETH_TX_PKT_WR_IMMDLEN(ctrl));
+
+	ctrl = V_FW_WR_LEN16(len16);
+	wr->equiq_to_len16 = htobe32(ctrl);
+	wr->r3 = 0;
+
+	if (needs_tso(m0)) {
+		if (needs_vxlan_tso(m0)) {
+			cpl = write_tnl_lso_cpl(wr + 1, m0);
+			txq->vxlan_tso_wrs++;
+		} else {
+			cpl = write_lso_cpl(wr + 1, m0);
+			txq->tso_wrs++;
+		}
+	} else
+		cpl = (void *)(wr + 1);
+
+	/* Checksum offload */
+	ctrl1 = csum_to_ctrl(sc, m0);
+	if (ctrl1 != (F_TXPKT_IPCSUM_DIS | F_TXPKT_L4CSUM_DIS)) {
+		/* some hardware assistance provided */
+		if (needs_vxlan_csum(m0))
+			txq->vxlan_txcsum++;
+		else
+			txq->txcsum++;
+	}
+
+	/* VLAN tag insertion */
+	if (needs_vlan_insertion(m0)) {
+		ctrl1 |= F_TXPKT_VLAN_VLD |
+		    V_TXPKT_VLAN(m0->m_pkthdr.ether_vtag);
+		txq->vlan_insertion++;
+	}
+
+	/* CPL header */
+	cpl->ctrl0 = txq->cpl_ctrl0;
+	cpl->pack = 0;
+	cpl->len = htobe16(pktlen);
+	cpl->ctrl1 = htobe64(ctrl1);
 
 	/* SGL */
 	dst = (void *)(cpl + 1);
-	if (sgl->nsegs > 0) {
-		txsd->credits = 1;
+	if (__predict_false((uintptr_t)dst == (uintptr_t)&eq->desc[eq->sidx]))
+		dst = (caddr_t)&eq->desc[0];
+	if (nsegs > 0) {
+
+		write_gl_to_txd(txq, m0, &dst, eq->sidx - ndesc < eq->pidx);
 		txq->sgl_wrs++;
-		write_sgl_to_txd(eq, sgl, &dst);
 	} else {
-		txsd->credits = 0;
-		txq->imm_wrs++;
-		for (; m; m = m->m_next) {
+		struct mbuf *m;
+
+		for (m = m0; m != NULL; m = m->m_next) {
 			copy_to_txd(eq, mtod(m, caddr_t), &dst, m->m_len);
 #ifdef INVARIANTS
 			pktlen -= m->m_len;
@@ -3513,245 +5787,390 @@ write_txpkt_wr(struct port_info *pi, struct sge_txq *txq, struct mbuf *m,
 #ifdef INVARIANTS
 		KASSERT(pktlen == 0, ("%s: %d bytes left.", __func__, pktlen));
 #endif
-
+		txq->imm_wrs++;
 	}
 
 	txq->txpkt_wrs++;
-	return (0);
-}
-
-/*
- * Returns 0 to indicate that m has been accepted into a coalesced tx work
- * request.  It has either been folded into txpkts or txpkts was flushed and m
- * has started a new coalesced work request (as the first frame in a fresh
- * txpkts).
- *
- * Returns non-zero to indicate a failure - caller is responsible for
- * transmitting m, if there was anything in txpkts it has been flushed.
- */
-static int
-add_to_txpkts(struct port_info *pi, struct sge_txq *txq, struct txpkts *txpkts,
-    struct mbuf *m, struct sgl *sgl)
-{
-	struct sge_eq *eq = &txq->eq;
-	int can_coalesce;
-	struct tx_sdesc *txsd;
-	int flits;
-
-	TXQ_LOCK_ASSERT_OWNED(txq);
-
-	KASSERT(sgl->nsegs, ("%s: can't coalesce imm data", __func__));
-
-	if (txpkts->npkt > 0) {
-		flits = TXPKTS_PKT_HDR + sgl->nflits;
-		can_coalesce = m->m_pkthdr.tso_segsz == 0 &&
-		    txpkts->nflits + flits <= TX_WR_FLITS &&
-		    txpkts->nflits + flits <= eq->avail * 8 &&
-		    txpkts->plen + m->m_pkthdr.len < 65536;
-
-		if (can_coalesce) {
-			txpkts->npkt++;
-			txpkts->nflits += flits;
-			txpkts->plen += m->m_pkthdr.len;
-
-			txsd = &txq->sdesc[eq->pidx];
-			txsd->credits++;
-
-			return (0);
-		}
-
-		/*
-		 * Couldn't coalesce m into txpkts.  The first order of business
-		 * is to send txpkts on its way.  Then we'll revisit m.
-		 */
-		write_txpkts_wr(txq, txpkts);
-	}
-
-	/*
-	 * Check if we can start a new coalesced tx work request with m as
-	 * the first packet in it.
-	 */
-
-	KASSERT(txpkts->npkt == 0, ("%s: txpkts not empty", __func__));
-
-	flits = TXPKTS_WR_HDR + sgl->nflits;
-	can_coalesce = m->m_pkthdr.tso_segsz == 0 &&
-	    flits <= eq->avail * 8 && flits <= TX_WR_FLITS;
-
-	if (can_coalesce == 0)
-		return (EINVAL);
-
-	/*
-	 * Start a fresh coalesced tx WR with m as the first frame in it.
-	 */
-	txpkts->npkt = 1;
-	txpkts->nflits = flits;
-	txpkts->flitp = &eq->desc[eq->pidx].flit[2];
-	txpkts->plen = m->m_pkthdr.len;
 
 	txsd = &txq->sdesc[eq->pidx];
-	txsd->credits = 1;
-
-	return (0);
-}
-
-/*
- * Note that write_txpkts_wr can never run out of hardware descriptors (but
- * write_txpkt_wr can).  add_to_txpkts ensures that a frame is accepted for
- * coalescing only if sufficient hardware descriptors are available.
- */
-static void
-write_txpkts_wr(struct sge_txq *txq, struct txpkts *txpkts)
-{
-	struct sge_eq *eq = &txq->eq;
-	struct fw_eth_tx_pkts_wr *wr;
-	struct tx_sdesc *txsd;
-	uint32_t ctrl;
-	int ndesc;
-
-	TXQ_LOCK_ASSERT_OWNED(txq);
-
-	ndesc = howmany(txpkts->nflits, 8);
-
-	wr = (void *)&eq->desc[eq->pidx];
-	wr->op_pkd = htobe32(V_FW_WR_OP(FW_ETH_TX_PKTS_WR));
-	ctrl = V_FW_WR_LEN16(howmany(txpkts->nflits, 2));
-	if (eq->avail == ndesc) {
-		if (!(eq->flags & EQ_CRFLUSHED)) {
-			ctrl |= F_FW_WR_EQUEQ | F_FW_WR_EQUIQ;
-			eq->flags |= EQ_CRFLUSHED;
-		}
-		eq->flags |= EQ_STALLED;
-	}
-	wr->equiq_to_len16 = htobe32(ctrl);
-	wr->plen = htobe16(txpkts->plen);
-	wr->npkt = txpkts->npkt;
-	wr->r3 = wr->type = 0;
-
-	/* Everything else already written */
-
-	txsd = &txq->sdesc[eq->pidx];
+	txsd->m = m0;
 	txsd->desc_used = ndesc;
 
-	KASSERT(eq->avail >= ndesc, ("%s: out of descriptors", __func__));
+	return (ndesc);
+}
 
-	eq->pending += ndesc;
-	eq->avail -= ndesc;
-	eq->pidx += ndesc;
-	if (eq->pidx >= eq->cap)
-		eq->pidx -= eq->cap;
+static inline bool
+cmp_l2hdr(struct txpkts *txp, struct mbuf *m)
+{
+	int len;
 
-	txq->txpkts_pkts += txpkts->npkt;
-	txq->txpkts_wrs++;
-	txpkts->npkt = 0;	/* emptied */
+	MPASS(txp->npkt > 0);
+	MPASS(m->m_len >= VM_TX_L2HDR_LEN);
+
+	if (txp->ethtype == be16toh(ETHERTYPE_VLAN))
+		len = VM_TX_L2HDR_LEN;
+	else
+		len = sizeof(struct ether_header);
+
+	return (memcmp(m->m_data, &txp->ethmacdst[0], len) != 0);
 }
 
 static inline void
-write_ulp_cpl_sgl(struct port_info *pi, struct sge_txq *txq,
-    struct txpkts *txpkts, struct mbuf *m, struct sgl *sgl)
+save_l2hdr(struct txpkts *txp, struct mbuf *m)
 {
-	struct ulp_txpkt *ulpmc;
-	struct ulptx_idata *ulpsc;
-	struct cpl_tx_pkt_core *cpl;
-	struct sge_eq *eq = &txq->eq;
-	uintptr_t flitp, start, end;
-	uint64_t ctrl;
-	caddr_t dst;
+	MPASS(m->m_len >= VM_TX_L2HDR_LEN);
 
-	KASSERT(txpkts->npkt > 0, ("%s: txpkts is empty", __func__));
+	memcpy(&txp->ethmacdst[0], mtod(m, const void *), VM_TX_L2HDR_LEN);
+}
 
-	start = (uintptr_t)eq->desc;
-	end = (uintptr_t)eq->spg;
+static int
+add_to_txpkts_vf(struct adapter *sc, struct sge_txq *txq, struct mbuf *m,
+    int avail, bool *send)
+{
+	struct txpkts *txp = &txq->txp;
 
-	/* Checksum offload */
-	ctrl = 0;
-	if (!(m->m_pkthdr.csum_flags & (CSUM_IP | CSUM_TSO)))
-		ctrl |= F_TXPKT_IPCSUM_DIS;
-	if (!(m->m_pkthdr.csum_flags & (CSUM_TCP | CSUM_UDP | CSUM_UDP_IPV6 |
-	    CSUM_TCP_IPV6 | CSUM_TSO)))
-		ctrl |= F_TXPKT_L4CSUM_DIS;
-	if (m->m_pkthdr.csum_flags & (CSUM_IP | CSUM_TCP | CSUM_UDP |
-	    CSUM_UDP_IPV6 | CSUM_TCP_IPV6 | CSUM_TSO))
-		txq->txcsum++;	/* some hardware assistance provided */
-
-	/* VLAN tag insertion */
-	if (m->m_flags & M_VLANTAG) {
-		ctrl |= F_TXPKT_VLAN_VLD | V_TXPKT_VLAN(m->m_pkthdr.ether_vtag);
-		txq->vlan_insertion++;
+	/* Cannot have TSO and coalesce at the same time. */
+	if (cannot_use_txpkts(m)) {
+cannot_coalesce:
+		*send = txp->npkt > 0;
+		return (EINVAL);
 	}
 
+	/* VF allows coalescing of type 1 (1 GL) only */
+	if (mbuf_nsegs(m) > 1)
+		goto cannot_coalesce;
+
+	*send = false;
+	if (txp->npkt > 0) {
+		MPASS(tx_len16_to_desc(txp->len16) <= avail);
+		MPASS(txp->npkt < txp->max_npkt);
+		MPASS(txp->wr_type == 1);	/* VF supports type 1 only */
+
+		if (tx_len16_to_desc(txp->len16 + txpkts1_len16()) > avail) {
+retry_after_send:
+			*send = true;
+			return (EAGAIN);
+		}
+		if (m->m_pkthdr.len + txp->plen > 65535)
+			goto retry_after_send;
+		if (cmp_l2hdr(txp, m))
+			goto retry_after_send;
+
+		txp->len16 += txpkts1_len16();
+		txp->plen += m->m_pkthdr.len;
+		txp->mb[txp->npkt++] = m;
+		if (txp->npkt == txp->max_npkt)
+			*send = true;
+	} else {
+		txp->len16 = howmany(sizeof(struct fw_eth_tx_pkts_vm_wr), 16) +
+		    txpkts1_len16();
+		if (tx_len16_to_desc(txp->len16) > avail)
+			goto cannot_coalesce;
+		txp->npkt = 1;
+		txp->wr_type = 1;
+		txp->plen = m->m_pkthdr.len;
+		txp->mb[0] = m;
+		save_l2hdr(txp, m);
+	}
+	return (0);
+}
+
+static int
+add_to_txpkts_pf(struct adapter *sc, struct sge_txq *txq, struct mbuf *m,
+    int avail, bool *send)
+{
+	struct txpkts *txp = &txq->txp;
+	int nsegs;
+
+	MPASS(!(sc->flags & IS_VF));
+
+	/* Cannot have TSO and coalesce at the same time. */
+	if (cannot_use_txpkts(m)) {
+cannot_coalesce:
+		*send = txp->npkt > 0;
+		return (EINVAL);
+	}
+
+	*send = false;
+	nsegs = mbuf_nsegs(m);
+	if (txp->npkt == 0) {
+		if (m->m_pkthdr.len > 65535)
+			goto cannot_coalesce;
+		if (nsegs > 1) {
+			txp->wr_type = 0;
+			txp->len16 =
+			    howmany(sizeof(struct fw_eth_tx_pkts_wr), 16) +
+			    txpkts0_len16(nsegs);
+		} else {
+			txp->wr_type = 1;
+			txp->len16 =
+			    howmany(sizeof(struct fw_eth_tx_pkts_wr), 16) +
+			    txpkts1_len16();
+		}
+		if (tx_len16_to_desc(txp->len16) > avail)
+			goto cannot_coalesce;
+		txp->npkt = 1;
+		txp->plen = m->m_pkthdr.len;
+		txp->mb[0] = m;
+	} else {
+		MPASS(tx_len16_to_desc(txp->len16) <= avail);
+		MPASS(txp->npkt < txp->max_npkt);
+
+		if (m->m_pkthdr.len + txp->plen > 65535) {
+retry_after_send:
+			*send = true;
+			return (EAGAIN);
+		}
+
+		MPASS(txp->wr_type == 0 || txp->wr_type == 1);
+		if (txp->wr_type == 0) {
+			if (tx_len16_to_desc(txp->len16 +
+			    txpkts0_len16(nsegs)) > min(avail, SGE_MAX_WR_NDESC))
+				goto retry_after_send;
+			txp->len16 += txpkts0_len16(nsegs);
+		} else {
+			if (nsegs != 1)
+				goto retry_after_send;
+			if (tx_len16_to_desc(txp->len16 + txpkts1_len16()) >
+			    avail)
+				goto retry_after_send;
+			txp->len16 += txpkts1_len16();
+		}
+
+		txp->plen += m->m_pkthdr.len;
+		txp->mb[txp->npkt++] = m;
+		if (txp->npkt == txp->max_npkt)
+			*send = true;
+	}
+	return (0);
+}
+
+/*
+ * Write a txpkts WR for the packets in txp to the hardware descriptors, update
+ * the software descriptor, and advance the pidx.  It is guaranteed that enough
+ * descriptors are available.
+ *
+ * The return value is the # of hardware descriptors used.
+ */
+static u_int
+write_txpkts_wr(struct adapter *sc, struct sge_txq *txq)
+{
+	const struct txpkts *txp = &txq->txp;
+	struct sge_eq *eq = &txq->eq;
+	struct fw_eth_tx_pkts_wr *wr;
+	struct tx_sdesc *txsd;
+	struct cpl_tx_pkt_core *cpl;
+	uint64_t ctrl1;
+	int ndesc, i, checkwrap;
+	struct mbuf *m, *last;
+	void *flitp;
+
+	TXQ_LOCK_ASSERT_OWNED(txq);
+	MPASS(txp->npkt > 0);
+	MPASS(txp->len16 <= howmany(SGE_MAX_WR_LEN, 16));
+
+	wr = (void *)&eq->desc[eq->pidx];
+	wr->op_pkd = htobe32(V_FW_WR_OP(FW_ETH_TX_PKTS_WR));
+	wr->equiq_to_len16 = htobe32(V_FW_WR_LEN16(txp->len16));
+	wr->plen = htobe16(txp->plen);
+	wr->npkt = txp->npkt;
+	wr->r3 = 0;
+	wr->type = txp->wr_type;
+	flitp = wr + 1;
+
 	/*
-	 * The previous packet's SGL must have ended at a 16 byte boundary (this
-	 * is required by the firmware/hardware).  It follows that flitp cannot
-	 * wrap around between the ULPTX master command and ULPTX subcommand (8
-	 * bytes each), and that it can not wrap around in the middle of the
-	 * cpl_tx_pkt_core either.
+	 * At this point we are 16B into a hardware descriptor.  If checkwrap is
+	 * set then we know the WR is going to wrap around somewhere.  We'll
+	 * check for that at appropriate points.
 	 */
-	flitp = (uintptr_t)txpkts->flitp;
-	KASSERT((flitp & 0xf) == 0,
-	    ("%s: last SGL did not end at 16 byte boundary: %p",
-	    __func__, txpkts->flitp));
+	ndesc = tx_len16_to_desc(txp->len16);
+	last = NULL;
+	checkwrap = eq->sidx - ndesc < eq->pidx;
+	for (i = 0; i < txp->npkt; i++) {
+		m = txp->mb[i];
+		if (txp->wr_type == 0) {
+			struct ulp_txpkt *ulpmc;
+			struct ulptx_idata *ulpsc;
 
-	/* ULP master command */
-	ulpmc = (void *)flitp;
-	ulpmc->cmd_dest = htonl(V_ULPTX_CMD(ULP_TX_PKT) | V_ULP_TXPKT_DEST(0) |
-	    V_ULP_TXPKT_FID(eq->iqid));
-	ulpmc->len = htonl(howmany(sizeof(*ulpmc) + sizeof(*ulpsc) +
-	    sizeof(*cpl) + 8 * sgl->nflits, 16));
+			/* ULP master command */
+			ulpmc = flitp;
+			ulpmc->cmd_dest = htobe32(V_ULPTX_CMD(ULP_TX_PKT) |
+			    V_ULP_TXPKT_DEST(0) | V_ULP_TXPKT_FID(eq->iqid));
+			ulpmc->len = htobe32(txpkts0_len16(mbuf_nsegs(m)));
 
-	/* ULP subcommand */
-	ulpsc = (void *)(ulpmc + 1);
-	ulpsc->cmd_more = htobe32(V_ULPTX_CMD((u32)ULP_TX_SC_IMM) |
-	    F_ULP_TX_SC_MORE);
-	ulpsc->len = htobe32(sizeof(struct cpl_tx_pkt_core));
+			/* ULP subcommand */
+			ulpsc = (void *)(ulpmc + 1);
+			ulpsc->cmd_more = htobe32(V_ULPTX_CMD(ULP_TX_SC_IMM) |
+			    F_ULP_TX_SC_MORE);
+			ulpsc->len = htobe32(sizeof(struct cpl_tx_pkt_core));
 
-	flitp += sizeof(*ulpmc) + sizeof(*ulpsc);
-	if (flitp == end)
-		flitp = start;
+			cpl = (void *)(ulpsc + 1);
+			if (checkwrap &&
+			    (uintptr_t)cpl == (uintptr_t)&eq->desc[eq->sidx])
+				cpl = (void *)&eq->desc[0];
+		} else {
+			cpl = flitp;
+		}
 
-	/* CPL_TX_PKT */
-	cpl = (void *)flitp;
-	cpl->ctrl0 = htobe32(V_TXPKT_OPCODE(CPL_TX_PKT) |
-	    V_TXPKT_INTF(pi->tx_chan) | V_TXPKT_PF(pi->adapter->pf));
-	cpl->pack = 0;
-	cpl->len = htobe16(m->m_pkthdr.len);
-	cpl->ctrl1 = htobe64(ctrl);
+		/* Checksum offload */
+		ctrl1 = csum_to_ctrl(sc, m);
+		if (ctrl1 != (F_TXPKT_IPCSUM_DIS | F_TXPKT_L4CSUM_DIS)) {
+			/* some hardware assistance provided */
+			if (needs_vxlan_csum(m))
+				txq->vxlan_txcsum++;
+			else
+				txq->txcsum++;
+		}
 
-	flitp += sizeof(*cpl);
-	if (flitp == end)
-		flitp = start;
+		/* VLAN tag insertion */
+		if (needs_vlan_insertion(m)) {
+			ctrl1 |= F_TXPKT_VLAN_VLD |
+			    V_TXPKT_VLAN(m->m_pkthdr.ether_vtag);
+			txq->vlan_insertion++;
+		}
 
-	/* SGL for this frame */
-	dst = (caddr_t)flitp;
-	txpkts->nflits += write_sgl_to_txd(eq, sgl, &dst);
-	txpkts->flitp = (void *)dst;
+		/* CPL header */
+		cpl->ctrl0 = txq->cpl_ctrl0;
+		cpl->pack = 0;
+		cpl->len = htobe16(m->m_pkthdr.len);
+		cpl->ctrl1 = htobe64(ctrl1);
 
-	KASSERT(((uintptr_t)dst & 0xf) == 0,
-	    ("%s: SGL ends at %p (not a 16 byte boundary)", __func__, dst));
+		flitp = cpl + 1;
+		if (checkwrap &&
+		    (uintptr_t)flitp == (uintptr_t)&eq->desc[eq->sidx])
+			flitp = (void *)&eq->desc[0];
+
+		write_gl_to_txd(txq, m, (caddr_t *)(&flitp), checkwrap);
+
+		if (last != NULL)
+			last->m_nextpkt = m;
+		last = m;
+	}
+
+	txq->sgl_wrs++;
+	if (txp->wr_type == 0) {
+		txq->txpkts0_pkts += txp->npkt;
+		txq->txpkts0_wrs++;
+	} else {
+		txq->txpkts1_pkts += txp->npkt;
+		txq->txpkts1_wrs++;
+	}
+
+	txsd = &txq->sdesc[eq->pidx];
+	txsd->m = txp->mb[0];
+	txsd->desc_used = ndesc;
+
+	return (ndesc);
+}
+
+static u_int
+write_txpkts_vm_wr(struct adapter *sc, struct sge_txq *txq)
+{
+	const struct txpkts *txp = &txq->txp;
+	struct sge_eq *eq = &txq->eq;
+	struct fw_eth_tx_pkts_vm_wr *wr;
+	struct tx_sdesc *txsd;
+	struct cpl_tx_pkt_core *cpl;
+	uint64_t ctrl1;
+	int ndesc, i;
+	struct mbuf *m, *last;
+	void *flitp;
+
+	TXQ_LOCK_ASSERT_OWNED(txq);
+	MPASS(txp->npkt > 0);
+	MPASS(txp->wr_type == 1);	/* VF supports type 1 only */
+	MPASS(txp->mb[0] != NULL);
+	MPASS(txp->len16 <= howmany(SGE_MAX_WR_LEN, 16));
+
+	wr = (void *)&eq->desc[eq->pidx];
+	wr->op_pkd = htobe32(V_FW_WR_OP(FW_ETH_TX_PKTS_VM_WR));
+	wr->equiq_to_len16 = htobe32(V_FW_WR_LEN16(txp->len16));
+	wr->r3 = 0;
+	wr->plen = htobe16(txp->plen);
+	wr->npkt = txp->npkt;
+	wr->r4 = 0;
+	memcpy(&wr->ethmacdst[0], &txp->ethmacdst[0], 16);
+	flitp = wr + 1;
+
+	/*
+	 * At this point we are 32B into a hardware descriptor.  Each mbuf in
+	 * the WR will take 32B so we check for the end of the descriptor ring
+	 * before writing odd mbufs (mb[1], 3, 5, ..)
+	 */
+	ndesc = tx_len16_to_desc(txp->len16);
+	last = NULL;
+	for (i = 0; i < txp->npkt; i++) {
+		m = txp->mb[i];
+		if (i & 1 && (uintptr_t)flitp == (uintptr_t)&eq->desc[eq->sidx])
+			flitp = &eq->desc[0];
+		cpl = flitp;
+
+		/* Checksum offload */
+		ctrl1 = csum_to_ctrl(sc, m);
+		if (ctrl1 != (F_TXPKT_IPCSUM_DIS | F_TXPKT_L4CSUM_DIS))
+			txq->txcsum++;	/* some hardware assistance provided */
+
+		/* VLAN tag insertion */
+		if (needs_vlan_insertion(m)) {
+			ctrl1 |= F_TXPKT_VLAN_VLD |
+			    V_TXPKT_VLAN(m->m_pkthdr.ether_vtag);
+			txq->vlan_insertion++;
+		} else if (sc->vlan_id)
+			ctrl1 |= F_TXPKT_VLAN_VLD | V_TXPKT_VLAN(sc->vlan_id);
+
+		/* CPL header */
+		cpl->ctrl0 = txq->cpl_ctrl0;
+		cpl->pack = 0;
+		cpl->len = htobe16(m->m_pkthdr.len);
+		cpl->ctrl1 = htobe64(ctrl1);
+
+		flitp = cpl + 1;
+		MPASS(mbuf_nsegs(m) == 1);
+		write_gl_to_txd(txq, m, (caddr_t *)(&flitp), 0);
+
+		if (last != NULL)
+			last->m_nextpkt = m;
+		last = m;
+	}
+
+	txq->sgl_wrs++;
+	txq->txpkts1_pkts += txp->npkt;
+	txq->txpkts1_wrs++;
+
+	txsd = &txq->sdesc[eq->pidx];
+	txsd->m = txp->mb[0];
+	txsd->desc_used = ndesc;
+
+	return (ndesc);
 }
 
 /*
  * If the SGL ends on an address that is not 16 byte aligned, this function will
- * add a 0 filled flit at the end.  It returns 1 in that case.
+ * add a 0 filled flit at the end.
  */
-static int
-write_sgl_to_txd(struct sge_eq *eq, struct sgl *sgl, caddr_t *to)
+static void
+write_gl_to_txd(struct sge_txq *txq, struct mbuf *m, caddr_t *to, int checkwrap)
 {
-	__be64 *flitp, *end;
+	struct sge_eq *eq = &txq->eq;
+	struct sglist *gl = txq->gl;
+	struct sglist_seg *seg;
+	__be64 *flitp, *wrap;
 	struct ulptx_sgl *usgl;
-	bus_dma_segment_t *seg;
-	int i, padded;
-
-	KASSERT(sgl->nsegs > 0 && sgl->nflits > 0,
-	    ("%s: bad SGL - nsegs=%d, nflits=%d",
-	    __func__, sgl->nsegs, sgl->nflits));
+	int i, nflits, nsegs;
 
 	KASSERT(((uintptr_t)(*to) & 0xf) == 0,
 	    ("%s: SGL must start at a 16 byte boundary: %p", __func__, *to));
+	MPASS((uintptr_t)(*to) >= (uintptr_t)&eq->desc[0]);
+	MPASS((uintptr_t)(*to) < (uintptr_t)&eq->desc[eq->sidx]);
 
+	get_pkt_gl(m, gl);
+	nsegs = gl->sg_nseg;
+	MPASS(nsegs > 0);
+
+	nflits = (3 * (nsegs - 1)) / 2 + ((nsegs - 1) & 1) + 2;
 	flitp = (__be64 *)(*to);
-	end = flitp + sgl->nflits;
-	seg = &sgl->seg[0];
+	wrap = (__be64 *)(&eq->desc[eq->sidx]);
+	seg = &gl->sg_segs[0];
 	usgl = (void *)flitp;
 
 	/*
@@ -3761,58 +6180,60 @@ write_sgl_to_txd(struct sge_eq *eq, struct sgl *sgl, caddr_t *to)
 	 */
 
 	usgl->cmd_nsge = htobe32(V_ULPTX_CMD(ULP_TX_SC_DSGL) |
-	    V_ULPTX_NSGE(sgl->nsegs));
-	usgl->len0 = htobe32(seg->ds_len);
-	usgl->addr0 = htobe64(seg->ds_addr);
+	    V_ULPTX_NSGE(nsegs));
+	usgl->len0 = htobe32(seg->ss_len);
+	usgl->addr0 = htobe64(seg->ss_paddr);
 	seg++;
 
-	if ((uintptr_t)end <= (uintptr_t)eq->spg) {
+	if (checkwrap == 0 || (uintptr_t)(flitp + nflits) <= (uintptr_t)wrap) {
 
 		/* Won't wrap around at all */
 
-		for (i = 0; i < sgl->nsegs - 1; i++, seg++) {
-			usgl->sge[i / 2].len[i & 1] = htobe32(seg->ds_len);
-			usgl->sge[i / 2].addr[i & 1] = htobe64(seg->ds_addr);
+		for (i = 0; i < nsegs - 1; i++, seg++) {
+			usgl->sge[i / 2].len[i & 1] = htobe32(seg->ss_len);
+			usgl->sge[i / 2].addr[i & 1] = htobe64(seg->ss_paddr);
 		}
 		if (i & 1)
 			usgl->sge[i / 2].len[1] = htobe32(0);
+		flitp += nflits;
 	} else {
 
 		/* Will wrap somewhere in the rest of the SGL */
 
 		/* 2 flits already written, write the rest flit by flit */
 		flitp = (void *)(usgl + 1);
-		for (i = 0; i < sgl->nflits - 2; i++) {
-			if ((uintptr_t)flitp == (uintptr_t)eq->spg)
+		for (i = 0; i < nflits - 2; i++) {
+			if (flitp == wrap)
 				flitp = (void *)eq->desc;
-			*flitp++ = get_flit(seg, sgl->nsegs - 1, i);
+			*flitp++ = get_flit(seg, nsegs - 1, i);
 		}
-		end = flitp;
 	}
 
-	if ((uintptr_t)end & 0xf) {
-		*(uint64_t *)end = 0;
-		end++;
-		padded = 1;
-	} else
-		padded = 0;
+	if (nflits & 1) {
+		MPASS(((uintptr_t)flitp) & 0xf);
+		*flitp++ = 0;
+	}
 
-	if ((uintptr_t)end == (uintptr_t)eq->spg)
+	MPASS((((uintptr_t)flitp) & 0xf) == 0);
+	if (__predict_false(flitp == wrap))
 		*to = (void *)eq->desc;
 	else
-		*to = (void *)end;
-
-	return (padded);
+		*to = (void *)flitp;
 }
 
 static inline void
 copy_to_txd(struct sge_eq *eq, caddr_t from, caddr_t *to, int len)
 {
-	if (__predict_true((uintptr_t)(*to) + len <= (uintptr_t)eq->spg)) {
+
+	MPASS((uintptr_t)(*to) >= (uintptr_t)&eq->desc[0]);
+	MPASS((uintptr_t)(*to) < (uintptr_t)&eq->desc[eq->sidx]);
+
+	if (__predict_true((uintptr_t)(*to) + len <=
+	    (uintptr_t)&eq->desc[eq->sidx])) {
 		bcopy(from, *to, len);
 		(*to) += len;
 	} else {
-		int portion = (uintptr_t)eq->spg - (uintptr_t)(*to);
+		int portion = (uintptr_t)&eq->desc[eq->sidx] - (uintptr_t)(*to);
 
 		bcopy(from, *to, portion);
 		from += portion;
@@ -3823,21 +6244,21 @@ copy_to_txd(struct sge_eq *eq, caddr_t from, caddr_t *to, int len)
 }
 
 static inline void
-ring_eq_db(struct adapter *sc, struct sge_eq *eq)
+ring_eq_db(struct adapter *sc, struct sge_eq *eq, u_int n)
 {
-	u_int db, pending;
+	u_int db;
+
+	MPASS(n > 0);
 
 	db = eq->doorbells;
-	pending = eq->pending;
-	if (pending > 1)
+	if (n > 1)
 		clrbit(&db, DOORBELL_WCWR);
-	eq->pending = 0;
 	wmb();
 
 	switch (ffs(db) - 1) {
 	case DOORBELL_UDB:
-		*eq->udb = htole32(V_QID(eq->udb_qid) | V_PIDX(pending));
-		return;
+		*eq->udb = htole32(V_QID(eq->udb_qid) | V_PIDX(n));
+		break;
 
 	case DOORBELL_WCWR: {
 		volatile uint64_t *dst, *src;
@@ -3848,69 +6269,84 @@ ring_eq_db(struct adapter *sc, struct sge_eq *eq)
 		 * use relative qid (udb_qid is always 0).  Only queues with
 		 * doorbell segments can do WCWR.
 		 */
-		KASSERT(eq->udb_qid == 0 && pending == 1,
+		KASSERT(eq->udb_qid == 0 && n == 1,
 		    ("%s: inappropriate doorbell (0x%x, %d, %d) for eq %p",
-		    __func__, eq->doorbells, pending, eq->pidx, eq));
+		    __func__, eq->doorbells, n, eq->dbidx, eq));
 
 		dst = (volatile void *)((uintptr_t)eq->udb + UDBS_WR_OFFSET -
 		    UDBS_DB_OFFSET);
-		i = eq->pidx ? eq->pidx - 1 : eq->cap - 1;
+		i = eq->dbidx;
 		src = (void *)&eq->desc[i];
 		while (src != (void *)&eq->desc[i + 1])
 			*dst++ = *src++;
 		wmb();
-		return;
+		break;
 	}
 
 	case DOORBELL_UDBWC:
-		*eq->udb = htole32(V_QID(eq->udb_qid) | V_PIDX(pending));
+		*eq->udb = htole32(V_QID(eq->udb_qid) | V_PIDX(n));
 		wmb();
-		return;
+		break;
 
 	case DOORBELL_KDB:
-		t4_write_reg(sc, MYPF_REG(A_SGE_PF_KDOORBELL),
-		    V_QID(eq->cntxt_id) | V_PIDX(pending));
-		return;
+		t4_write_reg(sc, sc->sge_kdoorbell_reg,
+		    V_QID(eq->cntxt_id) | V_PIDX(n));
+		break;
 	}
+
+	IDXINCR(eq->dbidx, n, eq->sidx);
 }
 
-static inline int
-reclaimable(struct sge_eq *eq)
+static inline u_int
+reclaimable_tx_desc(struct sge_eq *eq)
 {
-	unsigned int cidx;
+	uint16_t hw_cidx;
 
-	cidx = eq->spg->cidx;	/* stable snapshot */
-	cidx = be16toh(cidx);
+	hw_cidx = read_hw_cidx(eq);
+	return (IDXDIFF(hw_cidx, eq->cidx, eq->sidx));
+}
 
-	if (cidx >= eq->cidx)
-		return (cidx - eq->cidx);
+static inline u_int
+total_available_tx_desc(struct sge_eq *eq)
+{
+	uint16_t hw_cidx, pidx;
+
+	hw_cidx = read_hw_cidx(eq);
+	pidx = eq->pidx;
+
+	if (pidx == hw_cidx)
+		return (eq->sidx - 1);
 	else
-		return (cidx + eq->cap - eq->cidx);
+		return (IDXDIFF(hw_cidx, pidx, eq->sidx) - 1);
+}
+
+static inline uint16_t
+read_hw_cidx(struct sge_eq *eq)
+{
+	struct sge_qstat *spg = (void *)&eq->desc[eq->sidx];
+	uint16_t cidx = spg->cidx;	/* stable snapshot */
+
+	return (be16toh(cidx));
 }
 
 /*
- * There are "can_reclaim" tx descriptors ready to be reclaimed.  Reclaim as
- * many as possible but stop when there are around "n" mbufs to free.
- *
- * The actual number reclaimed is provided as the return value.
+ * Reclaim 'n' descriptors approximately.
  */
-static int
-reclaim_tx_descs(struct sge_txq *txq, int can_reclaim, int n)
+static u_int
+reclaim_tx_descs(struct sge_txq *txq, u_int n)
 {
 	struct tx_sdesc *txsd;
-	struct tx_maps *txmaps;
-	struct tx_map *txm;
-	unsigned int reclaimed, maps;
 	struct sge_eq *eq = &txq->eq;
+	u_int can_reclaim, reclaimed;
 
 	TXQ_LOCK_ASSERT_OWNED(txq);
+	MPASS(n > 0);
 
-	if (can_reclaim == 0)
-		can_reclaim = reclaimable(eq);
-
-	maps = reclaimed = 0;
-	while (can_reclaim && maps < n) {
+	reclaimed = 0;
+	can_reclaim = reclaimable_tx_desc(eq);
+	while (can_reclaim && reclaimed < n) {
 		int ndesc;
+		struct mbuf *m, *nextpkt;
 
 		txsd = &txq->sdesc[eq->cidx];
 		ndesc = txsd->desc_used;
@@ -3919,257 +6355,96 @@ reclaim_tx_descs(struct sge_txq *txq, int can_reclaim, int n)
 		KASSERT(can_reclaim >= ndesc,
 		    ("%s: unexpected number of credits: %d, %d",
 		    __func__, can_reclaim, ndesc));
+		KASSERT(ndesc != 0,
+		    ("%s: descriptor with no credits: cidx %d",
+		    __func__, eq->cidx));
 
-		maps += txsd->credits;
-
+		for (m = txsd->m; m != NULL; m = nextpkt) {
+			nextpkt = m->m_nextpkt;
+			m->m_nextpkt = NULL;
+			m_freem(m);
+		}
 		reclaimed += ndesc;
 		can_reclaim -= ndesc;
-
-		eq->cidx += ndesc;
-		if (__predict_false(eq->cidx >= eq->cap))
-			eq->cidx -= eq->cap;
-	}
-
-	txmaps = &txq->txmaps;
-	txm = &txmaps->maps[txmaps->map_cidx];
-	if (maps)
-		prefetch(txm->m);
-
-	eq->avail += reclaimed;
-	KASSERT(eq->avail < eq->cap,	/* avail tops out at (cap - 1) */
-	    ("%s: too many descriptors available", __func__));
-
-	txmaps->map_avail += maps;
-	KASSERT(txmaps->map_avail <= txmaps->map_total,
-	    ("%s: too many maps available", __func__));
-
-	while (maps--) {
-		struct tx_map *next;
-
-		next = txm + 1;
-		if (__predict_false(txmaps->map_cidx + 1 == txmaps->map_total))
-			next = txmaps->maps;
-		prefetch(next->m);
-
-		bus_dmamap_unload(txq->tx_tag, txm->map);
-		m_freem(txm->m);
-		txm->m = NULL;
-
-		txm = next;
-		if (__predict_false(++txmaps->map_cidx == txmaps->map_total))
-			txmaps->map_cidx = 0;
+		IDXINCR(eq->cidx, ndesc, eq->sidx);
 	}
 
 	return (reclaimed);
 }
 
 static void
-write_eqflush_wr(struct sge_eq *eq)
+tx_reclaim(void *arg, int n)
 {
-	struct fw_eq_flush_wr *wr;
+	struct sge_txq *txq = arg;
+	struct sge_eq *eq = &txq->eq;
 
-	EQ_LOCK_ASSERT_OWNED(eq);
-	KASSERT(eq->avail > 0, ("%s: no descriptors left.", __func__));
-	KASSERT(!(eq->flags & EQ_CRFLUSHED), ("%s: flushed already", __func__));
-
-	wr = (void *)&eq->desc[eq->pidx];
-	bzero(wr, sizeof(*wr));
-	wr->opcode = FW_EQ_FLUSH_WR;
-	wr->equiq_to_len16 = htobe32(V_FW_WR_LEN16(sizeof(*wr) / 16) |
-	    F_FW_WR_EQUEQ | F_FW_WR_EQUIQ);
-
-	eq->flags |= (EQ_CRFLUSHED | EQ_STALLED);
-	eq->pending++;
-	eq->avail--;
-	if (++eq->pidx == eq->cap)
-		eq->pidx = 0;
+	do {
+		if (TXQ_TRYLOCK(txq) == 0)
+			break;
+		n = reclaim_tx_descs(txq, 32);
+		if (eq->cidx == eq->pidx)
+			eq->equeqidx = eq->pidx;
+		TXQ_UNLOCK(txq);
+	} while (n > 0);
 }
 
 static __be64
-get_flit(bus_dma_segment_t *sgl, int nsegs, int idx)
+get_flit(struct sglist_seg *segs, int nsegs, int idx)
 {
 	int i = (idx / 3) * 2;
 
 	switch (idx % 3) {
 	case 0: {
-		__be64 rc;
+		uint64_t rc;
 
-		rc = htobe32(sgl[i].ds_len);
+		rc = (uint64_t)segs[i].ss_len << 32;
 		if (i + 1 < nsegs)
-			rc |= (uint64_t)htobe32(sgl[i + 1].ds_len) << 32;
+			rc |= (uint64_t)(segs[i + 1].ss_len);
 
-		return (rc);
+		return (htobe64(rc));
 	}
 	case 1:
-		return htobe64(sgl[i].ds_addr);
+		return (htobe64(segs[i].ss_paddr));
 	case 2:
-		return htobe64(sgl[i + 1].ds_addr);
+		return (htobe64(segs[i + 1].ss_paddr));
 	}
 
 	return (0);
 }
 
-static void
-find_best_refill_source(struct adapter *sc, struct sge_fl *fl, int maxp)
+static int
+find_refill_source(struct adapter *sc, int maxp, bool packing)
 {
-	int8_t zidx, hwidx, idx;
-	uint16_t region1, region3;
-	int spare, spare_needed, n;
-	struct sw_zone_info *swz;
-	struct hw_buf_info *hwb, *hwb_list = &sc->sge.hw_buf_info[0];
+	int i, zidx = -1;
+	struct rx_buf_info *rxb = &sc->sge.rx_buf_info[0];
 
-	/*
-	 * Buffer Packing: Look for PAGE_SIZE or larger zone which has a bufsize
-	 * large enough for the max payload and cluster metadata.  Otherwise
-	 * settle for the largest bufsize that leaves enough room in the cluster
-	 * for metadata.
-	 *
-	 * Without buffer packing: Look for the smallest zone which has a
-	 * bufsize large enough for the max payload.  Settle for the largest
-	 * bufsize available if there's nothing big enough for max payload.
-	 */
-	spare_needed = fl->flags & FL_BUF_PACKING ? CL_METADATA_SIZE : 0;
-	swz = &sc->sge.sw_zone_info[0];
-	hwidx = -1;
-	for (zidx = 0; zidx < SW_ZONE_SIZES; zidx++, swz++) {
-		if (swz->size > largest_rx_cluster) {
-			if (__predict_true(hwidx != -1))
-				break;
-
-			/*
-			 * This is a misconfiguration.  largest_rx_cluster is
-			 * preventing us from finding a refill source.  See
-			 * dev.t5nex.<n>.buffer_sizes to figure out why.
-			 */
-			device_printf(sc->dev, "largest_rx_cluster=%u leaves no"
-			    " refill source for fl %p (dma %u).  Ignored.\n",
-			    largest_rx_cluster, fl, maxp);
-		}
-		for (idx = swz->head_hwidx; idx != -1; idx = hwb->next) {
-			hwb = &hwb_list[idx];
-			spare = swz->size - hwb->size;
-			if (spare < spare_needed)
+	if (packing) {
+		for (i = 0; i < SW_ZONE_SIZES; i++, rxb++) {
+			if (rxb->hwidx2 == -1)
 				continue;
-
-			hwidx = idx;		/* best option so far */
-			if (hwb->size >= maxp) {
-
-				if ((fl->flags & FL_BUF_PACKING) == 0)
-					goto done; /* stop looking (not packing) */
-
-				if (swz->size >= safest_rx_cluster)
-					goto done; /* stop looking (packing) */
-			}
-			break;		/* keep looking, next zone */
+			if (rxb->size1 < PAGE_SIZE &&
+			    rxb->size1 < largest_rx_cluster)
+				continue;
+			if (rxb->size1 > largest_rx_cluster)
+				break;
+			MPASS(rxb->size1 - rxb->size2 >= CL_METADATA_SIZE);
+			if (rxb->size2 >= maxp)
+				return (i);
+			zidx = i;
 		}
-	}
-done:
-	/* A usable hwidx has been located. */
-	MPASS(hwidx != -1);
-	hwb = &hwb_list[hwidx];
-	zidx = hwb->zidx;
-	swz = &sc->sge.sw_zone_info[zidx];
-	region1 = 0;
-	region3 = swz->size - hwb->size;
-
-	/*
-	 * Stay within this zone and see if there is a better match when mbuf
-	 * inlining is allowed.  Remember that the hwidx's are sorted in
-	 * decreasing order of size (so in increasing order of spare area).
-	 */
-	for (idx = hwidx; idx != -1; idx = hwb->next) {
-		hwb = &hwb_list[idx];
-		spare = swz->size - hwb->size;
-
-		if (allow_mbufs_in_cluster == 0 || hwb->size < maxp)
-			break;
-		if (spare < CL_METADATA_SIZE + MSIZE)
-			continue;
-		n = (spare - CL_METADATA_SIZE) / MSIZE;
-		if (n > howmany(hwb->size, maxp))
-			break;
-
-		hwidx = idx;
-		if (fl->flags & FL_BUF_PACKING) {
-			region1 = n * MSIZE;
-			region3 = spare - region1;
-		} else {
-			region1 = MSIZE;
-			region3 = spare - region1;
-			break;
+	} else {
+		for (i = 0; i < SW_ZONE_SIZES; i++, rxb++) {
+			if (rxb->hwidx1 == -1)
+				continue;
+			if (rxb->size1 > largest_rx_cluster)
+				break;
+			if (rxb->size1 >= maxp)
+				return (i);
+			zidx = i;
 		}
 	}
 
-	KASSERT(zidx >= 0 && zidx < SW_ZONE_SIZES,
-	    ("%s: bad zone %d for fl %p, maxp %d", __func__, zidx, fl, maxp));
-	KASSERT(hwidx >= 0 && hwidx <= SGE_FLBUF_SIZES,
-	    ("%s: bad hwidx %d for fl %p, maxp %d", __func__, hwidx, fl, maxp));
-	KASSERT(region1 + sc->sge.hw_buf_info[hwidx].size + region3 ==
-	    sc->sge.sw_zone_info[zidx].size,
-	    ("%s: bad buffer layout for fl %p, maxp %d. "
-		"cl %d; r1 %d, payload %d, r3 %d", __func__, fl, maxp,
-		sc->sge.sw_zone_info[zidx].size, region1,
-		sc->sge.hw_buf_info[hwidx].size, region3));
-	if (fl->flags & FL_BUF_PACKING || region1 > 0) {
-		KASSERT(region3 >= CL_METADATA_SIZE,
-		    ("%s: no room for metadata.  fl %p, maxp %d; "
-		    "cl %d; r1 %d, payload %d, r3 %d", __func__, fl, maxp,
-		    sc->sge.sw_zone_info[zidx].size, region1,
-		    sc->sge.hw_buf_info[hwidx].size, region3));
-		KASSERT(region1 % MSIZE == 0,
-		    ("%s: bad mbuf region for fl %p, maxp %d. "
-		    "cl %d; r1 %d, payload %d, r3 %d", __func__, fl, maxp,
-		    sc->sge.sw_zone_info[zidx].size, region1,
-		    sc->sge.hw_buf_info[hwidx].size, region3));
-	}
-
-	fl->cll_def.zidx = zidx;
-	fl->cll_def.hwidx = hwidx;
-	fl->cll_def.region1 = region1;
-	fl->cll_def.region3 = region3;
-}
-
-static void
-find_safe_refill_source(struct adapter *sc, struct sge_fl *fl)
-{
-	struct sge *s = &sc->sge;
-	struct hw_buf_info *hwb;
-	struct sw_zone_info *swz;
-	int spare;
-	int8_t hwidx;
-
-	if (fl->flags & FL_BUF_PACKING)
-		hwidx = s->safe_hwidx2;	/* with room for metadata */
-	else if (allow_mbufs_in_cluster && s->safe_hwidx2 != -1) {
-		hwidx = s->safe_hwidx2;
-		hwb = &s->hw_buf_info[hwidx];
-		swz = &s->sw_zone_info[hwb->zidx];
-		spare = swz->size - hwb->size;
-
-		/* no good if there isn't room for an mbuf as well */
-		if (spare < CL_METADATA_SIZE + MSIZE)
-			hwidx = s->safe_hwidx1;
-	} else
-		hwidx = s->safe_hwidx1;
-
-	if (hwidx == -1) {
-		/* No fallback source */
-		fl->cll_alt.hwidx = -1;
-		fl->cll_alt.zidx = -1;
-
-		return;
-	}
-
-	hwb = &s->hw_buf_info[hwidx];
-	swz = &s->sw_zone_info[hwb->zidx];
-	spare = swz->size - hwb->size;
-	fl->cll_alt.hwidx = hwidx;
-	fl->cll_alt.zidx = hwb->zidx;
-	if (allow_mbufs_in_cluster)
-		fl->cll_alt.region1 = ((spare - CL_METADATA_SIZE) / MSIZE) * MSIZE;
-	else
-		fl->cll_alt.region1 = 0;
-	fl->cll_alt.region3 = spare - fl->cll_alt.region1;
+	return (zidx);
 }
 
 static void
@@ -4186,6 +6461,29 @@ add_fl_to_sfl(struct adapter *sc, struct sge_fl *fl)
 	mtx_unlock(&sc->sfl_lock);
 }
 
+static void
+handle_wrq_egr_update(struct adapter *sc, struct sge_eq *eq)
+{
+	struct sge_wrq *wrq = (void *)eq;
+
+	atomic_readandclear_int(&eq->equiq);
+	taskqueue_enqueue(sc->tq[eq->port_id], &wrq->wrq_tx_task);
+}
+
+static void
+handle_eth_egr_update(struct adapter *sc, struct sge_eq *eq)
+{
+	struct sge_txq *txq = (void *)eq;
+
+	MPASS(eq->type == EQ_ETH);
+
+	atomic_readandclear_int(&eq->equiq);
+	if (mp_ring_is_idle(txq->r))
+		taskqueue_enqueue(sc->tq[eq->port_id], &txq->tx_reclaim_task);
+	else
+		mp_ring_check_drainage(txq->r, 64);
+}
+
 static int
 handle_sge_egr_update(struct sge_iq *iq, const struct rss_header *rss,
     struct mbuf *m)
@@ -4195,22 +6493,15 @@ handle_sge_egr_update(struct sge_iq *iq, const struct rss_header *rss,
 	struct adapter *sc = iq->adapter;
 	struct sge *s = &sc->sge;
 	struct sge_eq *eq;
+	static void (*h[])(struct adapter *, struct sge_eq *) = {NULL,
+		&handle_wrq_egr_update, &handle_eth_egr_update,
+		&handle_wrq_egr_update};
 
 	KASSERT(m == NULL, ("%s: payload with opcode %02x", __func__,
 	    rss->opcode));
 
-	eq = s->eqmap[qid - s->eq_start];
-	EQ_LOCK(eq);
-	KASSERT(eq->flags & EQ_CRFLUSHED,
-	    ("%s: unsolicited egress update", __func__));
-	eq->flags &= ~EQ_CRFLUSHED;
-	eq->egr_update++;
-
-	if (__predict_false(eq->flags & EQ_DOOMED))
-		wakeup_one(eq);
-	else if (eq->flags & EQ_STALLED && can_resume_tx(eq))
-		taskqueue_enqueue(sc->tq[eq->tx_chan], &eq->tx_task);
-	EQ_UNLOCK(eq);
+	eq = s->eqmap[qid - s->eq_start - s->eq_base];
+	(*h[eq->type])(sc, eq);
 
 	return (0);
 }
@@ -4232,39 +6523,110 @@ handle_fw_msg(struct sge_iq *iq, const struct rss_header *rss, struct mbuf *m)
 		const struct rss_header *rss2;
 
 		rss2 = (const struct rss_header *)&cpl->data[0];
-		return (sc->cpl_handler[rss2->opcode](iq, rss2, m));
+		return (t4_cpl_handler[rss2->opcode](iq, rss2, m));
 	}
 
-	return (sc->fw_msg_handler[cpl->type](sc, &cpl->data[0]));
+	return (t4_fw_msg_handler[cpl->type](sc, &cpl->data[0]));
 }
 
+/**
+ *	t4_handle_wrerr_rpl - process a FW work request error message
+ *	@adap: the adapter
+ *	@rpl: start of the FW message
+ */
 static int
-sysctl_uint16(SYSCTL_HANDLER_ARGS)
+t4_handle_wrerr_rpl(struct adapter *adap, const __be64 *rpl)
 {
-	uint16_t *id = arg1;
-	int i = *id;
+	u8 opcode = *(const u8 *)rpl;
+	const struct fw_error_cmd *e = (const void *)rpl;
+	unsigned int i;
 
-	return sysctl_handle_int(oidp, &i, 0, req);
+	if (opcode != FW_ERROR_CMD) {
+		log(LOG_ERR,
+		    "%s: Received WRERR_RPL message with opcode %#x\n",
+		    device_get_nameunit(adap->dev), opcode);
+		return (EINVAL);
+	}
+	log(LOG_ERR, "%s: FW_ERROR (%s) ", device_get_nameunit(adap->dev),
+	    G_FW_ERROR_CMD_FATAL(be32toh(e->op_to_type)) ? "fatal" :
+	    "non-fatal");
+	switch (G_FW_ERROR_CMD_TYPE(be32toh(e->op_to_type))) {
+	case FW_ERROR_TYPE_EXCEPTION:
+		log(LOG_ERR, "exception info:\n");
+		for (i = 0; i < nitems(e->u.exception.info); i++)
+			log(LOG_ERR, "%s%08x", i == 0 ? "\t" : " ",
+			    be32toh(e->u.exception.info[i]));
+		log(LOG_ERR, "\n");
+		break;
+	case FW_ERROR_TYPE_HWMODULE:
+		log(LOG_ERR, "HW module regaddr %08x regval %08x\n",
+		    be32toh(e->u.hwmodule.regaddr),
+		    be32toh(e->u.hwmodule.regval));
+		break;
+	case FW_ERROR_TYPE_WR:
+		log(LOG_ERR, "WR cidx %d PF %d VF %d eqid %d hdr:\n",
+		    be16toh(e->u.wr.cidx),
+		    G_FW_ERROR_CMD_PFN(be16toh(e->u.wr.pfn_vfn)),
+		    G_FW_ERROR_CMD_VFN(be16toh(e->u.wr.pfn_vfn)),
+		    be32toh(e->u.wr.eqid));
+		for (i = 0; i < nitems(e->u.wr.wrhdr); i++)
+			log(LOG_ERR, "%s%02x", i == 0 ? "\t" : " ",
+			    e->u.wr.wrhdr[i]);
+		log(LOG_ERR, "\n");
+		break;
+	case FW_ERROR_TYPE_ACL:
+		log(LOG_ERR, "ACL cidx %d PF %d VF %d eqid %d %s",
+		    be16toh(e->u.acl.cidx),
+		    G_FW_ERROR_CMD_PFN(be16toh(e->u.acl.pfn_vfn)),
+		    G_FW_ERROR_CMD_VFN(be16toh(e->u.acl.pfn_vfn)),
+		    be32toh(e->u.acl.eqid),
+		    G_FW_ERROR_CMD_MV(be16toh(e->u.acl.mv_pkd)) ? "vlanid" :
+		    "MAC");
+		for (i = 0; i < nitems(e->u.acl.val); i++)
+			log(LOG_ERR, " %02x", e->u.acl.val[i]);
+		log(LOG_ERR, "\n");
+		break;
+	default:
+		log(LOG_ERR, "type %#x\n",
+		    G_FW_ERROR_CMD_TYPE(be32toh(e->op_to_type)));
+		return (EINVAL);
+	}
+	return (0);
+}
+
+static inline bool
+bufidx_used(struct adapter *sc, int idx)
+{
+	struct rx_buf_info *rxb = &sc->sge.rx_buf_info[0];
+	int i;
+
+	for (i = 0; i < SW_ZONE_SIZES; i++, rxb++) {
+		if (rxb->size1 > largest_rx_cluster)
+			continue;
+		if (rxb->hwidx1 == idx || rxb->hwidx2 == idx)
+			return (true);
+	}
+
+	return (false);
 }
 
 static int
 sysctl_bufsizes(SYSCTL_HANDLER_ARGS)
 {
-	struct sge *s = arg1;
-	struct hw_buf_info *hwb = &s->hw_buf_info[0];
-	struct sw_zone_info *swz = &s->sw_zone_info[0];
+	struct adapter *sc = arg1;
+	struct sge_params *sp = &sc->params.sge;
 	int i, rc;
 	struct sbuf sb;
 	char c;
 
-	sbuf_new(&sb, NULL, 32, SBUF_AUTOEXTEND);
-	for (i = 0; i < SGE_FLBUF_SIZES; i++, hwb++) {
-		if (hwb->zidx >= 0 && swz[hwb->zidx].size <= largest_rx_cluster)
+	sbuf_new(&sb, NULL, 128, SBUF_AUTOEXTEND);
+	for (i = 0; i < SGE_FLBUF_SIZES; i++) {
+		if (bufidx_used(sc, i))
 			c = '*';
 		else
 			c = '\0';
 
-		sbuf_printf(&sb, "%u%c ", hwb->size, c);
+		sbuf_printf(&sb, "%u%c ", sp->sge_fl_buffer_size[i], c);
 	}
 	sbuf_trim(&sb);
 	sbuf_finish(&sb);
@@ -4272,3 +6634,463 @@ sysctl_bufsizes(SYSCTL_HANDLER_ARGS)
 	sbuf_delete(&sb);
 	return (rc);
 }
+
+#ifdef RATELIMIT
+#if defined(INET) || defined(INET6)
+/*
+ * len16 for a txpkt WR with a GL.  Includes the firmware work request header.
+ */
+static inline u_int
+txpkt_eo_len16(u_int nsegs, u_int immhdrs, u_int tso)
+{
+	u_int n;
+
+	MPASS(immhdrs > 0);
+
+	n = roundup2(sizeof(struct fw_eth_tx_eo_wr) +
+	    sizeof(struct cpl_tx_pkt_core) + immhdrs, 16);
+	if (__predict_false(nsegs == 0))
+		goto done;
+
+	nsegs--; /* first segment is part of ulptx_sgl */
+	n += sizeof(struct ulptx_sgl) + 8 * ((3 * nsegs) / 2 + (nsegs & 1));
+	if (tso)
+		n += sizeof(struct cpl_tx_pkt_lso_core);
+
+done:
+	return (howmany(n, 16));
+}
+#endif
+
+#define ETID_FLOWC_NPARAMS 6
+#define ETID_FLOWC_LEN (roundup2((sizeof(struct fw_flowc_wr) + \
+    ETID_FLOWC_NPARAMS * sizeof(struct fw_flowc_mnemval)), 16))
+#define ETID_FLOWC_LEN16 (howmany(ETID_FLOWC_LEN, 16))
+
+#if defined(INET) || defined(INET6)
+static int
+send_etid_flowc_wr(struct cxgbe_rate_tag *cst, struct port_info *pi,
+    struct vi_info *vi)
+{
+	struct wrq_cookie cookie;
+	u_int pfvf = pi->adapter->pf << S_FW_VIID_PFN;
+	struct fw_flowc_wr *flowc;
+
+	mtx_assert(&cst->lock, MA_OWNED);
+	MPASS((cst->flags & (EO_FLOWC_PENDING | EO_FLOWC_RPL_PENDING)) ==
+	    EO_FLOWC_PENDING);
+
+	flowc = start_wrq_wr(&cst->eo_txq->wrq, ETID_FLOWC_LEN16, &cookie);
+	if (__predict_false(flowc == NULL))
+		return (ENOMEM);
+
+	bzero(flowc, ETID_FLOWC_LEN);
+	flowc->op_to_nparams = htobe32(V_FW_WR_OP(FW_FLOWC_WR) |
+	    V_FW_FLOWC_WR_NPARAMS(ETID_FLOWC_NPARAMS) | V_FW_WR_COMPL(0));
+	flowc->flowid_len16 = htonl(V_FW_WR_LEN16(ETID_FLOWC_LEN16) |
+	    V_FW_WR_FLOWID(cst->etid));
+	flowc->mnemval[0].mnemonic = FW_FLOWC_MNEM_PFNVFN;
+	flowc->mnemval[0].val = htobe32(pfvf);
+	/* Firmware expects hw port and will translate to channel itself. */
+	flowc->mnemval[1].mnemonic = FW_FLOWC_MNEM_CH;
+	flowc->mnemval[1].val = htobe32(pi->hw_port);
+	flowc->mnemval[2].mnemonic = FW_FLOWC_MNEM_PORT;
+	flowc->mnemval[2].val = htobe32(pi->hw_port);
+	flowc->mnemval[3].mnemonic = FW_FLOWC_MNEM_IQID;
+	flowc->mnemval[3].val = htobe32(cst->iqid);
+	flowc->mnemval[4].mnemonic = FW_FLOWC_MNEM_EOSTATE;
+	flowc->mnemval[4].val = htobe32(FW_FLOWC_MNEM_EOSTATE_ESTABLISHED);
+	flowc->mnemval[5].mnemonic = FW_FLOWC_MNEM_SCHEDCLASS;
+	flowc->mnemval[5].val = htobe32(cst->schedcl);
+
+	commit_wrq_wr(&cst->eo_txq->wrq, flowc, &cookie);
+
+	cst->flags &= ~EO_FLOWC_PENDING;
+	cst->flags |= EO_FLOWC_RPL_PENDING;
+	MPASS(cst->tx_credits >= ETID_FLOWC_LEN16);	/* flowc is first WR. */
+	cst->tx_credits -= ETID_FLOWC_LEN16;
+
+	return (0);
+}
+#endif
+
+#define ETID_FLUSH_LEN16 (howmany(sizeof (struct fw_flowc_wr), 16))
+
+void
+send_etid_flush_wr(struct cxgbe_rate_tag *cst)
+{
+	struct fw_flowc_wr *flowc;
+	struct wrq_cookie cookie;
+
+	mtx_assert(&cst->lock, MA_OWNED);
+
+	flowc = start_wrq_wr(&cst->eo_txq->wrq, ETID_FLUSH_LEN16, &cookie);
+	if (__predict_false(flowc == NULL))
+		CXGBE_UNIMPLEMENTED(__func__);
+
+	bzero(flowc, ETID_FLUSH_LEN16 * 16);
+	flowc->op_to_nparams = htobe32(V_FW_WR_OP(FW_FLOWC_WR) |
+	    V_FW_FLOWC_WR_NPARAMS(0) | F_FW_WR_COMPL);
+	flowc->flowid_len16 = htobe32(V_FW_WR_LEN16(ETID_FLUSH_LEN16) |
+	    V_FW_WR_FLOWID(cst->etid));
+
+	commit_wrq_wr(&cst->eo_txq->wrq, flowc, &cookie);
+
+	cst->flags |= EO_FLUSH_RPL_PENDING;
+	MPASS(cst->tx_credits >= ETID_FLUSH_LEN16);
+	cst->tx_credits -= ETID_FLUSH_LEN16;
+	cst->ncompl++;
+}
+
+static void
+write_ethofld_wr(struct cxgbe_rate_tag *cst, struct fw_eth_tx_eo_wr *wr,
+    struct mbuf *m0, int compl)
+{
+	struct cpl_tx_pkt_core *cpl;
+	uint64_t ctrl1;
+	uint32_t ctrl;	/* used in many unrelated places */
+	int len16, pktlen, nsegs, immhdrs;
+	uintptr_t p;
+	struct ulptx_sgl *usgl;
+	struct sglist sg;
+	struct sglist_seg segs[38];	/* XXX: find real limit.  XXX: get off the stack */
+
+	mtx_assert(&cst->lock, MA_OWNED);
+	M_ASSERTPKTHDR(m0);
+	KASSERT(m0->m_pkthdr.l2hlen > 0 && m0->m_pkthdr.l3hlen > 0 &&
+	    m0->m_pkthdr.l4hlen > 0,
+	    ("%s: ethofld mbuf %p is missing header lengths", __func__, m0));
+
+	len16 = mbuf_eo_len16(m0);
+	nsegs = mbuf_eo_nsegs(m0);
+	pktlen = m0->m_pkthdr.len;
+	ctrl = sizeof(struct cpl_tx_pkt_core);
+	if (needs_tso(m0))
+		ctrl += sizeof(struct cpl_tx_pkt_lso_core);
+	immhdrs = m0->m_pkthdr.l2hlen + m0->m_pkthdr.l3hlen + m0->m_pkthdr.l4hlen;
+	ctrl += immhdrs;
+
+	wr->op_immdlen = htobe32(V_FW_WR_OP(FW_ETH_TX_EO_WR) |
+	    V_FW_ETH_TX_EO_WR_IMMDLEN(ctrl) | V_FW_WR_COMPL(!!compl));
+	wr->equiq_to_len16 = htobe32(V_FW_WR_LEN16(len16) |
+	    V_FW_WR_FLOWID(cst->etid));
+	wr->r3 = 0;
+	if (needs_outer_udp_csum(m0)) {
+		wr->u.udpseg.type = FW_ETH_TX_EO_TYPE_UDPSEG;
+		wr->u.udpseg.ethlen = m0->m_pkthdr.l2hlen;
+		wr->u.udpseg.iplen = htobe16(m0->m_pkthdr.l3hlen);
+		wr->u.udpseg.udplen = m0->m_pkthdr.l4hlen;
+		wr->u.udpseg.rtplen = 0;
+		wr->u.udpseg.r4 = 0;
+		wr->u.udpseg.mss = htobe16(pktlen - immhdrs);
+		wr->u.udpseg.schedpktsize = wr->u.udpseg.mss;
+		wr->u.udpseg.plen = htobe32(pktlen - immhdrs);
+		cpl = (void *)(wr + 1);
+	} else {
+		MPASS(needs_outer_tcp_csum(m0));
+		wr->u.tcpseg.type = FW_ETH_TX_EO_TYPE_TCPSEG;
+		wr->u.tcpseg.ethlen = m0->m_pkthdr.l2hlen;
+		wr->u.tcpseg.iplen = htobe16(m0->m_pkthdr.l3hlen);
+		wr->u.tcpseg.tcplen = m0->m_pkthdr.l4hlen;
+		wr->u.tcpseg.tsclk_tsoff = mbuf_eo_tsclk_tsoff(m0);
+		wr->u.tcpseg.r4 = 0;
+		wr->u.tcpseg.r5 = 0;
+		wr->u.tcpseg.plen = htobe32(pktlen - immhdrs);
+
+		if (needs_tso(m0)) {
+			struct cpl_tx_pkt_lso_core *lso = (void *)(wr + 1);
+
+			wr->u.tcpseg.mss = htobe16(m0->m_pkthdr.tso_segsz);
+
+			ctrl = V_LSO_OPCODE(CPL_TX_PKT_LSO) |
+			    F_LSO_FIRST_SLICE | F_LSO_LAST_SLICE |
+			    V_LSO_ETHHDR_LEN((m0->m_pkthdr.l2hlen -
+				ETHER_HDR_LEN) >> 2) |
+			    V_LSO_IPHDR_LEN(m0->m_pkthdr.l3hlen >> 2) |
+			    V_LSO_TCPHDR_LEN(m0->m_pkthdr.l4hlen >> 2);
+			if (m0->m_pkthdr.l3hlen == sizeof(struct ip6_hdr))
+				ctrl |= F_LSO_IPV6;
+			lso->lso_ctrl = htobe32(ctrl);
+			lso->ipid_ofst = htobe16(0);
+			lso->mss = htobe16(m0->m_pkthdr.tso_segsz);
+			lso->seqno_offset = htobe32(0);
+			lso->len = htobe32(pktlen);
+
+			cpl = (void *)(lso + 1);
+		} else {
+			wr->u.tcpseg.mss = htobe16(0xffff);
+			cpl = (void *)(wr + 1);
+		}
+	}
+
+	/* Checksum offload must be requested for ethofld. */
+	MPASS(needs_outer_l4_csum(m0));
+	ctrl1 = csum_to_ctrl(cst->adapter, m0);
+
+	/* VLAN tag insertion */
+	if (needs_vlan_insertion(m0)) {
+		ctrl1 |= F_TXPKT_VLAN_VLD |
+		    V_TXPKT_VLAN(m0->m_pkthdr.ether_vtag);
+	}
+
+	/* CPL header */
+	cpl->ctrl0 = cst->ctrl0;
+	cpl->pack = 0;
+	cpl->len = htobe16(pktlen);
+	cpl->ctrl1 = htobe64(ctrl1);
+
+	/* Copy Ethernet, IP & TCP/UDP hdrs as immediate data */
+	p = (uintptr_t)(cpl + 1);
+	m_copydata(m0, 0, immhdrs, (void *)p);
+
+	/* SGL */
+	if (nsegs > 0) {
+		int i, pad;
+
+		/* zero-pad upto next 16Byte boundary, if not 16Byte aligned */
+		p += immhdrs;
+		pad = 16 - (immhdrs & 0xf);
+		bzero((void *)p, pad);
+
+		usgl = (void *)(p + pad);
+		usgl->cmd_nsge = htobe32(V_ULPTX_CMD(ULP_TX_SC_DSGL) |
+		    V_ULPTX_NSGE(nsegs));
+
+		sglist_init(&sg, nitems(segs), segs);
+		for (; m0 != NULL; m0 = m0->m_next) {
+			if (__predict_false(m0->m_len == 0))
+				continue;
+			if (immhdrs >= m0->m_len) {
+				immhdrs -= m0->m_len;
+				continue;
+			}
+			if (m0->m_flags & M_EXTPG)
+				sglist_append_mbuf_epg(&sg, m0,
+				    mtod(m0, vm_offset_t), m0->m_len);
+                        else
+				sglist_append(&sg, mtod(m0, char *) + immhdrs,
+				    m0->m_len - immhdrs);
+			immhdrs = 0;
+		}
+		MPASS(sg.sg_nseg == nsegs);
+
+		/*
+		 * Zero pad last 8B in case the WR doesn't end on a 16B
+		 * boundary.
+		 */
+		*(uint64_t *)((char *)wr + len16 * 16 - 8) = 0;
+
+		usgl->len0 = htobe32(segs[0].ss_len);
+		usgl->addr0 = htobe64(segs[0].ss_paddr);
+		for (i = 0; i < nsegs - 1; i++) {
+			usgl->sge[i / 2].len[i & 1] = htobe32(segs[i + 1].ss_len);
+			usgl->sge[i / 2].addr[i & 1] = htobe64(segs[i + 1].ss_paddr);
+		}
+		if (i & 1)
+			usgl->sge[i / 2].len[1] = htobe32(0);
+	}
+
+}
+
+static void
+ethofld_tx(struct cxgbe_rate_tag *cst)
+{
+	struct mbuf *m;
+	struct wrq_cookie cookie;
+	int next_credits, compl;
+	struct fw_eth_tx_eo_wr *wr;
+
+	mtx_assert(&cst->lock, MA_OWNED);
+
+	while ((m = mbufq_first(&cst->pending_tx)) != NULL) {
+		M_ASSERTPKTHDR(m);
+
+		/* How many len16 credits do we need to send this mbuf. */
+		next_credits = mbuf_eo_len16(m);
+		MPASS(next_credits > 0);
+		if (next_credits > cst->tx_credits) {
+			/*
+			 * Tx will make progress eventually because there is at
+			 * least one outstanding fw4_ack that will return
+			 * credits and kick the tx.
+			 */
+			MPASS(cst->ncompl > 0);
+			return;
+		}
+		wr = start_wrq_wr(&cst->eo_txq->wrq, next_credits, &cookie);
+		if (__predict_false(wr == NULL)) {
+			/* XXX: wishful thinking, not a real assertion. */
+			MPASS(cst->ncompl > 0);
+			return;
+		}
+		cst->tx_credits -= next_credits;
+		cst->tx_nocompl += next_credits;
+		compl = cst->ncompl == 0 || cst->tx_nocompl >= cst->tx_total / 2;
+		ETHER_BPF_MTAP(cst->com.ifp, m);
+		write_ethofld_wr(cst, wr, m, compl);
+		commit_wrq_wr(&cst->eo_txq->wrq, wr, &cookie);
+		if (compl) {
+			cst->ncompl++;
+			cst->tx_nocompl	= 0;
+		}
+		(void) mbufq_dequeue(&cst->pending_tx);
+
+		/*
+		 * Drop the mbuf's reference on the tag now rather
+		 * than waiting until m_freem().  This ensures that
+		 * cxgbe_rate_tag_free gets called when the inp drops
+		 * its reference on the tag and there are no more
+		 * mbufs in the pending_tx queue and can flush any
+		 * pending requests.  Otherwise if the last mbuf
+		 * doesn't request a completion the etid will never be
+		 * released.
+		 */
+		m->m_pkthdr.snd_tag = NULL;
+		m->m_pkthdr.csum_flags &= ~CSUM_SND_TAG;
+		m_snd_tag_rele(&cst->com);
+
+		mbufq_enqueue(&cst->pending_fwack, m);
+	}
+}
+
+#if defined(INET) || defined(INET6)
+static int
+ethofld_transmit(if_t ifp, struct mbuf *m0)
+{
+	struct cxgbe_rate_tag *cst;
+	int rc;
+
+	MPASS(m0->m_nextpkt == NULL);
+	MPASS(m0->m_pkthdr.csum_flags & CSUM_SND_TAG);
+	MPASS(m0->m_pkthdr.snd_tag != NULL);
+	cst = mst_to_crt(m0->m_pkthdr.snd_tag);
+
+	mtx_lock(&cst->lock);
+	MPASS(cst->flags & EO_SND_TAG_REF);
+
+	if (__predict_false(cst->flags & EO_FLOWC_PENDING)) {
+		struct vi_info *vi = if_getsoftc(ifp);
+		struct port_info *pi = vi->pi;
+		struct adapter *sc = pi->adapter;
+		const uint32_t rss_mask = vi->rss_size - 1;
+		uint32_t rss_hash;
+
+		cst->eo_txq = &sc->sge.ofld_txq[vi->first_ofld_txq];
+		if (M_HASHTYPE_ISHASH(m0))
+			rss_hash = m0->m_pkthdr.flowid;
+		else
+			rss_hash = arc4random();
+		/* We assume RSS hashing */
+		cst->iqid = vi->rss[rss_hash & rss_mask];
+		cst->eo_txq += rss_hash % vi->nofldtxq;
+		rc = send_etid_flowc_wr(cst, pi, vi);
+		if (rc != 0)
+			goto done;
+	}
+
+	if (__predict_false(cst->plen + m0->m_pkthdr.len > eo_max_backlog)) {
+		rc = ENOBUFS;
+		goto done;
+	}
+
+	mbufq_enqueue(&cst->pending_tx, m0);
+	cst->plen += m0->m_pkthdr.len;
+
+	/*
+	 * Hold an extra reference on the tag while generating work
+	 * requests to ensure that we don't try to free the tag during
+	 * ethofld_tx() in case we are sending the final mbuf after
+	 * the inp was freed.
+	 */
+	m_snd_tag_ref(&cst->com);
+	ethofld_tx(cst);
+	mtx_unlock(&cst->lock);
+	m_snd_tag_rele(&cst->com);
+	return (0);
+
+done:
+	mtx_unlock(&cst->lock);
+	return (rc);
+}
+#endif
+
+static int
+ethofld_fw4_ack(struct sge_iq *iq, const struct rss_header *rss, struct mbuf *m0)
+{
+	struct adapter *sc = iq->adapter;
+	const struct cpl_fw4_ack *cpl = (const void *)(rss + 1);
+	struct mbuf *m;
+	u_int etid = G_CPL_FW4_ACK_FLOWID(be32toh(OPCODE_TID(cpl)));
+	struct cxgbe_rate_tag *cst;
+	uint8_t credits = cpl->credits;
+
+	cst = lookup_etid(sc, etid);
+	mtx_lock(&cst->lock);
+	if (__predict_false(cst->flags & EO_FLOWC_RPL_PENDING)) {
+		MPASS(credits >= ETID_FLOWC_LEN16);
+		credits -= ETID_FLOWC_LEN16;
+		cst->flags &= ~EO_FLOWC_RPL_PENDING;
+	}
+
+	KASSERT(cst->ncompl > 0,
+	    ("%s: etid %u (%p) wasn't expecting completion.",
+	    __func__, etid, cst));
+	cst->ncompl--;
+
+	while (credits > 0) {
+		m = mbufq_dequeue(&cst->pending_fwack);
+		if (__predict_false(m == NULL)) {
+			/*
+			 * The remaining credits are for the final flush that
+			 * was issued when the tag was freed by the kernel.
+			 */
+			MPASS((cst->flags &
+			    (EO_FLUSH_RPL_PENDING | EO_SND_TAG_REF)) ==
+			    EO_FLUSH_RPL_PENDING);
+			MPASS(credits == ETID_FLUSH_LEN16);
+			MPASS(cst->tx_credits + cpl->credits == cst->tx_total);
+			MPASS(cst->ncompl == 0);
+
+			cst->flags &= ~EO_FLUSH_RPL_PENDING;
+			cst->tx_credits += cpl->credits;
+			cxgbe_rate_tag_free_locked(cst);
+			return (0);	/* cst is gone. */
+		}
+		KASSERT(m != NULL,
+		    ("%s: too many credits (%u, %u)", __func__, cpl->credits,
+		    credits));
+		KASSERT(credits >= mbuf_eo_len16(m),
+		    ("%s: too few credits (%u, %u, %u)", __func__,
+		    cpl->credits, credits, mbuf_eo_len16(m)));
+		credits -= mbuf_eo_len16(m);
+		cst->plen -= m->m_pkthdr.len;
+		m_freem(m);
+	}
+
+	cst->tx_credits += cpl->credits;
+	MPASS(cst->tx_credits <= cst->tx_total);
+
+	if (cst->flags & EO_SND_TAG_REF) {
+		/*
+		 * As with ethofld_transmit(), hold an extra reference
+		 * so that the tag is stable across ethold_tx().
+		 */
+		m_snd_tag_ref(&cst->com);
+		m = mbufq_first(&cst->pending_tx);
+		if (m != NULL && cst->tx_credits >= mbuf_eo_len16(m))
+			ethofld_tx(cst);
+		mtx_unlock(&cst->lock);
+		m_snd_tag_rele(&cst->com);
+	} else {
+		/*
+		 * There shouldn't be any pending packets if the tag
+		 * was freed by the kernel since any pending packet
+		 * should hold a reference to the tag.
+		 */
+		MPASS(mbufq_first(&cst->pending_tx) == NULL);
+		mtx_unlock(&cst->lock);
+	}
+
+	return (0);
+}
+#endif

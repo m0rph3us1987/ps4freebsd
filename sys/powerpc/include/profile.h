@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: MIT-CMU
+ *
  * Copyright (c) 1994, 1995, 1996 Carnegie-Mellon University.
  * All rights reserved.
  *
@@ -26,7 +28,6 @@
  *
  *	from: NetBSD: profile.h,v 1.9 1997/04/06 08:47:37 cgd Exp
  *	from: FreeBSD: src/sys/alpha/include/profile.h,v 1.4 1999/12/29
- * $FreeBSD$
  */
 
 #ifndef _MACHINE_PROFILE_H_
@@ -75,9 +76,10 @@ typedef __ptrdiff_t	fptrdiff_t;
  * to be restored to what it was on entry to the profiled routine.
  */
 
-#ifdef __powerpc64__
-#define	MCOUNT					\
-__asm(	"	.text				\n" \
+#if defined(__powerpc64__)
+
+#if !defined(_CALL_ELF) || _CALL_ELF == 1
+#define MCOUNT_PREAMBLE \
 	"	.align	2			\n" \
 	"	.globl	_mcount			\n" \
 	"	.section \".opd\",\"aw\"	\n" \
@@ -88,7 +90,17 @@ __asm(	"	.text				\n" \
 	"	.size   _mcount,24		\n" \
 	"	.type	_mcount,@function	\n" \
 	"	.align	4			\n" \
-	".L._mcount:				\n" \
+	".L._mcount:				\n" 
+#else
+#define MCOUNT_PREAMBLE \
+	"	.globl	_mcount			\n" \
+	"	.type	_mcount,@function	\n" \
+	"	.align	4			\n" \
+	"_mcount:				\n"
+#endif
+
+#define	MCOUNT					\
+__asm(	MCOUNT_PREAMBLE \
 	"	stdu	%r1,-(288+128)(%r1)	\n" \
 	"	std	%r3,48(%r1)		\n" \
 	"	std	%r4,56(%r1)		\n" \
@@ -172,12 +184,13 @@ __asm(	"	.globl	_mcount			\n" \
 #define	__PROFILE_VECTOR_BASE	EXC_RST
 #define	__PROFILE_VECTOR_TOP	(EXC_LAST + 0x100)
 #endif	/* AIM */
-#ifdef E500
+#if defined(BOOKE)
 extern char interrupt_vector_base[];
 extern char interrupt_vector_top[];
 #define	__PROFILE_VECTOR_BASE	(uintfptr_t)interrupt_vector_base
 #define	__PROFILE_VECTOR_TOP	(uintfptr_t)interrupt_vector_top
-#endif	/* E500 */
+#endif	/* BOOKE_E500 */
+
 #endif	/* !COMPILING_LINT */
 
 #ifndef __PROFILE_VECTOR_BASE

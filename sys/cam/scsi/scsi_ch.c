@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: (BSD-2-Clause AND BSD-4-Clause)
+ *
  * Copyright (c) 1997 Justin T. Gibbs.
  * Copyright (c) 1997, 1998, 1999 Kenneth D. Merry.
  * All rights reserved.
@@ -25,12 +27,6 @@
  * SUCH DAMAGE.
  */
 
-/*
- * Derived from the NetBSD SCSI changer driver.
- *
- *	$NetBSD: ch.c,v 1.32 1998/01/12 09:49:12 thorpej Exp $
- *
- */
 /*-
  * Copyright (c) 1996, 1997 Jason R. Thorpe <thorpej@and.com>
  * All rights reserved.
@@ -65,10 +61,9 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
+ *
+ * $NetBSD: ch.c,v 1.34 1998/08/31 22:28:06 cgd Exp $
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/queue.h>
@@ -98,13 +93,13 @@ __FBSDID("$FreeBSD$");
  * ELEMENT STATUS).
  */
 
-static const u_int32_t	CH_TIMEOUT_MODE_SENSE                = 6000;
-static const u_int32_t	CH_TIMEOUT_MOVE_MEDIUM               = 15 * 60 * 1000;
-static const u_int32_t	CH_TIMEOUT_EXCHANGE_MEDIUM           = 15 * 60 * 1000;
-static const u_int32_t	CH_TIMEOUT_POSITION_TO_ELEMENT       = 15 * 60 * 1000;
-static const u_int32_t	CH_TIMEOUT_READ_ELEMENT_STATUS       = 5 * 60 * 1000;
-static const u_int32_t	CH_TIMEOUT_SEND_VOLTAG		     = 10000;
-static const u_int32_t	CH_TIMEOUT_INITIALIZE_ELEMENT_STATUS = 500000;
+static const uint32_t	CH_TIMEOUT_MODE_SENSE                = 6000;
+static const uint32_t	CH_TIMEOUT_MOVE_MEDIUM               = 15 * 60 * 1000;
+static const uint32_t	CH_TIMEOUT_EXCHANGE_MEDIUM           = 15 * 60 * 1000;
+static const uint32_t	CH_TIMEOUT_POSITION_TO_ELEMENT       = 15 * 60 * 1000;
+static const uint32_t	CH_TIMEOUT_READ_ELEMENT_STATUS       = 5 * 60 * 1000;
+static const uint32_t	CH_TIMEOUT_SEND_VOLTAG		     = 10000;
+static const uint32_t	CH_TIMEOUT_INITIALIZE_ELEMENT_STATUS = 500000;
 
 typedef enum {
 	CH_FLAG_INVALID		= 0x001
@@ -116,8 +111,7 @@ typedef enum {
 } ch_state;
 
 typedef enum {
-	CH_CCB_PROBE,
-	CH_CCB_WAITING
+	CH_CCB_PROBE
 } ch_ccb_types;
 
 typedef enum {
@@ -148,7 +142,6 @@ struct ch_softc {
 	ch_flags	flags;
 	ch_state	state;
 	ch_quirks	quirks;
-	union ccb	saved_ccb;
 	struct devstat	*device_stats;
 	struct cdev     *dev;
 	int		open_count;
@@ -166,12 +159,12 @@ struct ch_softc {
 	 * The following mask defines the legal combinations
 	 * of elements for the MOVE MEDIUM command.
 	 */
-	u_int8_t	sc_movemask[CHET_MAX + 1];
+	uint8_t	sc_movemask[CHET_MAX + 1];
 
 	/*
 	 * As above, but for EXCHANGE MEDIUM.
 	 */
-	u_int8_t	sc_exchangemask[CHET_MAX + 1];
+	uint8_t	sc_exchangemask[CHET_MAX + 1];
 
 	/*
 	 * Quirks; see below.  XXX KDM not implemented yet
@@ -187,12 +180,12 @@ static  periph_ctor_t	chregister;
 static	periph_oninv_t	choninvalidate;
 static  periph_dtor_t   chcleanup;
 static  periph_start_t  chstart;
-static	void		chasync(void *callback_arg, u_int32_t code,
+static	void		chasync(void *callback_arg, uint32_t code,
 				struct cam_path *path, void *arg);
 static	void		chdone(struct cam_periph *periph,
 			       union ccb *done_ccb);
-static	int		cherror(union ccb *ccb, u_int32_t cam_flags,
-				u_int32_t sense_flags);
+static	int		cherror(union ccb *ccb, uint32_t cam_flags,
+				uint32_t sense_flags);
 static	int		chmove(struct cam_periph *periph,
 			       struct changer_move *cm);
 static	int		chexchange(struct cam_periph *periph,
@@ -248,19 +241,18 @@ chinit(void)
 static void
 chdevgonecb(void *arg)
 {
-	struct cam_sim	  *sim;
 	struct ch_softc   *softc;
 	struct cam_periph *periph;
+	struct mtx *mtx;
 	int i;
 
 	periph = (struct cam_periph *)arg;
-	sim = periph->sim;
-	softc = (struct ch_softc *)periph->softc;
+	mtx = cam_periph_mtx(periph);
+	mtx_lock(mtx);
 
+	softc = (struct ch_softc *)periph->softc;
 	KASSERT(softc->open_count >= 0, ("Negative open count %d",
 		softc->open_count));
-
-	mtx_lock(sim->mtx);
 
 	/*
 	 * When we get this callback, we will get no more close calls from
@@ -278,13 +270,13 @@ chdevgonecb(void *arg)
 	cam_periph_release_locked(periph);
 
 	/*
-	 * We reference the SIM lock directly here, instead of using
+	 * We reference the lock directly here, instead of using
 	 * cam_periph_unlock().  The reason is that the final call to
 	 * cam_periph_release_locked() above could result in the periph
 	 * getting freed.  If that is the case, dereferencing the periph
 	 * with a cam_periph_unlock() call would cause a page fault.
 	 */
-	mtx_unlock(sim->mtx);
+	mtx_unlock(mtx);
 }
 
 static void
@@ -321,7 +313,7 @@ chcleanup(struct cam_periph *periph)
 }
 
 static void
-chasync(void *callback_arg, u_int32_t code, struct cam_path *path, void *arg)
+chasync(void *callback_arg, uint32_t code, struct cam_path *path, void *arg)
 {
 	struct cam_periph *periph;
 
@@ -339,7 +331,8 @@ chasync(void *callback_arg, u_int32_t code, struct cam_path *path, void *arg)
 
 		if (cgd->protocol != PROTO_SCSI)
 			break;
-
+		if (SID_QUAL(&cgd->inq_data) != SID_QUAL_LU_CONNECTED)
+			break;
 		if (SID_TYPE(&cgd->inq_data)!= T_CHANGER)
 			break;
 
@@ -350,7 +343,7 @@ chasync(void *callback_arg, u_int32_t code, struct cam_path *path, void *arg)
 		 */
 		status = cam_periph_alloc(chregister, choninvalidate,
 					  chcleanup, chstart, "ch",
-					  CAM_PERIPH_BIO, cgd->ccb_h.path,
+					  CAM_PERIPH_BIO, path,
 					  chasync, AC_FOUND_DEVICE, cgd);
 
 		if (status != CAM_REQ_CMP
@@ -359,7 +352,6 @@ chasync(void *callback_arg, u_int32_t code, struct cam_path *path, void *arg)
 			       "due to status 0x%x\n", status);
 
 		break;
-
 	}
 	default:
 		cam_periph_async(periph, code, path, arg);
@@ -373,6 +365,8 @@ chregister(struct cam_periph *periph, void *arg)
 	struct ch_softc *softc;
 	struct ccb_getdev *cgd;
 	struct ccb_pathinq cpi;
+	struct make_dev_args args;
+	int error;
 
 	cgd = (struct ccb_getdev *)arg;
 	if (cgd == NULL) {
@@ -401,10 +395,7 @@ chregister(struct cam_periph *periph, void *arg)
 	if (cgd->inq_data.version <= SCSI_REV_2)
 		softc->quirks |= CH_Q_NO_DVCID;
 
-	bzero(&cpi, sizeof(cpi));
-	xpt_setup_ccb(&cpi.ccb_h, periph->path, CAM_PRIORITY_NORMAL);
-	cpi.ccb_h.func_code = XPT_PATH_INQ;
-	xpt_action((union ccb *)&cpi);
+	xpt_path_inq(&cpi, periph->path);
 
 	/*
 	 * Changers don't have a blocksize, and obviously don't support
@@ -423,20 +414,28 @@ chregister(struct cam_periph *periph, void *arg)
 	 * instance for it.  We'll release this reference once the devfs
 	 * instance has been freed.
 	 */
-	if (cam_periph_acquire(periph) != CAM_REQ_CMP) {
+	if (cam_periph_acquire(periph) != 0) {
 		xpt_print(periph->path, "%s: lost periph during "
 			  "registration!\n", __func__);
 		cam_periph_lock(periph);
 		return (CAM_REQ_CMP_ERR);
 	}
 
-
 	/* Register the device */
-	softc->dev = make_dev(&ch_cdevsw, periph->unit_number, UID_ROOT,
-			      GID_OPERATOR, 0600, "%s%d", periph->periph_name,
-			      periph->unit_number);
+	make_dev_args_init(&args);
+	args.mda_devsw = &ch_cdevsw;
+	args.mda_unit = periph->unit_number;
+	args.mda_uid = UID_ROOT;
+	args.mda_gid = GID_OPERATOR;
+	args.mda_mode = 0600;
+	args.mda_si_drv1 = periph;
+	error = make_dev_s(&args, &softc->dev, "%s%d", periph->periph_name,
+	    periph->unit_number);
 	cam_periph_lock(periph);
-	softc->dev->si_drv1 = periph;
+	if (error != 0) {
+		cam_periph_release_locked(periph);
+		return (CAM_REQ_CMP_ERR);
+	}
 
 	/*
 	 * Add an async callback so that we get
@@ -462,13 +461,13 @@ chopen(struct cdev *dev, int flags, int fmt, struct thread *td)
 	int error;
 
 	periph = (struct cam_periph *)dev->si_drv1;
-	if (cam_periph_acquire(periph) != CAM_REQ_CMP)
+	if (cam_periph_acquire(periph) != 0)
 		return (ENXIO);
 
 	softc = (struct ch_softc *)periph->softc;
 
 	cam_periph_lock(periph);
-	
+
 	if (softc->flags & CH_FLAG_INVALID) {
 		cam_periph_release_locked(periph);
 		cam_periph_unlock(periph);
@@ -503,25 +502,21 @@ chopen(struct cdev *dev, int flags, int fmt, struct thread *td)
 static int
 chclose(struct cdev *dev, int flag, int fmt, struct thread *td)
 {
-	struct	cam_sim *sim;
 	struct	cam_periph *periph;
 	struct  ch_softc *softc;
+	struct mtx *mtx;
 
 	periph = (struct cam_periph *)dev->si_drv1;
-	if (periph == NULL)
-		return(ENXIO);
+	mtx = cam_periph_mtx(periph);
+	mtx_lock(mtx);
 
-	sim = periph->sim;
 	softc = (struct ch_softc *)periph->softc;
-
-	mtx_lock(sim->mtx);
-
 	softc->open_count--;
 
 	cam_periph_release_locked(periph);
 
 	/*
-	 * We reference the SIM lock directly here, instead of using
+	 * We reference the lock directly here, instead of using
 	 * cam_periph_unlock().  The reason is that the call to
 	 * cam_periph_release_locked() above could result in the periph
 	 * getting freed.  If that is the case, dereferencing the periph
@@ -532,7 +527,7 @@ chclose(struct cdev *dev, int flag, int fmt, struct thread *td)
 	 * protect the open count and avoid another lock acquisition and
 	 * release.
 	 */
-	mtx_unlock(sim->mtx);
+	mtx_unlock(mtx);
 
 	return(0);
 }
@@ -547,14 +542,7 @@ chstart(struct cam_periph *periph, union ccb *start_ccb)
 	switch (softc->state) {
 	case CH_STATE_NORMAL:
 	{
-		if (periph->immediate_priority <= periph->pinfo.priority){
-			start_ccb->ccb_h.ccb_state = CH_CCB_WAITING;
-
-			SLIST_INSERT_HEAD(&periph->ccb_list, &start_ccb->ccb_h,
-					  periph_links.sle);
-			periph->immediate_priority = CAM_PRIORITY_NONE;
-			wakeup(&periph->ccb_list);
-		}
+		xpt_release_ccb(start_ccb);
 		break;
 	}
 	case CH_STATE_PROBE:
@@ -587,9 +575,9 @@ chstart(struct cam_periph *periph, union ccb *start_ccb)
 				/* tag_action */ MSG_SIMPLE_Q_TAG,
 				/* dbd */ (softc->quirks & CH_Q_NO_DBD) ?
 					FALSE : TRUE,
-				/* page_code */ SMS_PAGE_CTRL_CURRENT,
+				/* pc */ SMS_PAGE_CTRL_CURRENT,
 				/* page */ CH_ELEMENT_ADDR_ASSIGN_PAGE,
-				/* param_buf */ (u_int8_t *)mode_buffer,
+				/* param_buf */ (uint8_t *)mode_buffer,
 				/* param_len */ mode_buffer_len,
 				/* sense_len */ SSD_FULL_SIZE,
 				/* timeout */ CH_TIMEOUT_MODE_SENSE);
@@ -617,7 +605,6 @@ chdone(struct cam_periph *periph, union ccb *done_ccb)
 		struct scsi_mode_header_6 *mode_header;
 		struct page_element_address_assignment *ea;
 		char announce_buf[80];
-
 
 		mode_header = (struct scsi_mode_header_6 *)csio->data_ptr;
 
@@ -665,16 +652,18 @@ chdone(struct cam_periph *periph, union ccb *done_ccb)
 			 */
 			if (error == ERESTART) {
 				/*
-				 * A retry was scheuled, so
+				 * A retry was scheduled, so
 				 * just return.
 				 */
 				return;
 			} else if (error != 0) {
-				int retry_scheduled;
 				struct scsi_mode_sense_6 *sms;
+				int frozen, retry_scheduled;
 
 				sms = (struct scsi_mode_sense_6 *)
 					done_ccb->csio.cdb_io.cdb_bytes;
+				frozen = (done_ccb->ccb_h.status &
+				    CAM_DEV_QFRZN) != 0;
 
 				/*
 				 * Check to see if block descriptors were
@@ -685,7 +674,8 @@ chdone(struct cam_periph *periph, union ccb *done_ccb)
 				 * block descriptors were disabled, enable
 				 * them and re-send the command.
 				 */
-				if (sms->byte2 & SMS_DBD) {
+				if ((sms->byte2 & SMS_DBD) != 0 &&
+				    (periph->flags & CAM_PERIPH_INVALID) == 0) {
 					sms->byte2 &= ~SMS_DBD;
 					xpt_action(done_ccb);
 					softc->quirks |= CH_Q_NO_DBD;
@@ -694,7 +684,7 @@ chdone(struct cam_periph *periph, union ccb *done_ccb)
 					retry_scheduled = 0;
 
 				/* Don't wedge this device's queue */
-				if ((done_ccb->ccb_h.status & CAM_DEV_QFRZN) != 0)
+				if (frozen)
 					cam_release_devq(done_ccb->ccb_h.path,
 						 /*relsim_flags*/0,
 						 /*reduction*/0,
@@ -716,7 +706,6 @@ chdone(struct cam_periph *periph, union ccb *done_ccb)
 				    "to attach to device\n");
 
 				cam_periph_invalidate(periph);
-
 			}
 		}
 		softc->state = CH_STATE_NORMAL;
@@ -733,12 +722,6 @@ chdone(struct cam_periph *periph, union ccb *done_ccb)
 		cam_periph_unhold(periph);
 		return;
 	}
-	case CH_CCB_WAITING:
-	{
-		/* Caller will release the CCB */
-		wakeup(&done_ccb->ccb_h.cbfcnp);
-		return;
-	}
 	default:
 		break;
 	}
@@ -746,16 +729,10 @@ chdone(struct cam_periph *periph, union ccb *done_ccb)
 }
 
 static int
-cherror(union ccb *ccb, u_int32_t cam_flags, u_int32_t sense_flags)
+cherror(union ccb *ccb, uint32_t cam_flags, uint32_t sense_flags)
 {
-	struct ch_softc *softc;
-	struct cam_periph *periph;
 
-	periph = xpt_path_periph(ccb->ccb_h.path);
-	softc = (struct ch_softc *)periph->softc;
-
-	return (cam_periph_error(ccb, cam_flags, sense_flags,
-				 &softc->saved_ccb));
+	return (cam_periph_error(ccb, cam_flags, sense_flags));
 }
 
 static int
@@ -766,9 +743,6 @@ chioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flag, struct thread *td)
 	int error;
 
 	periph = (struct cam_periph *)dev->si_drv1;
-	if (periph == NULL)
-		return(ENXIO);
-
 	cam_periph_lock(periph);
 	CAM_DEBUG(periph->path, CAM_DEBUG_TRACE, ("entering chioctl\n"));
 
@@ -884,7 +858,7 @@ static int
 chmove(struct cam_periph *periph, struct changer_move *cm)
 {
 	struct ch_softc *softc;
-	u_int16_t fromelem, toelem;
+	uint16_t fromelem, toelem;
 	union ccb *ccb;
 	int error;
 
@@ -938,7 +912,7 @@ static int
 chexchange(struct cam_periph *periph, struct changer_exchange *ce)
 {
 	struct ch_softc *softc;
-	u_int16_t src, dst1, dst2;
+	uint16_t src, dst1, dst2;
 	union ccb *ccb;
 	int error;
 
@@ -1001,7 +975,7 @@ static int
 chposition(struct cam_periph *periph, struct changer_position *cp)
 {
 	struct ch_softc *softc;
-	u_int16_t dst;
+	uint16_t dst;
 	union ccb *ccb;
 	int error;
 
@@ -1070,13 +1044,13 @@ copy_voltag(struct changer_voltag *uvoltag, struct volume_tag *voltag)
  */
 static void
 copy_element_status(struct ch_softc *softc,
-		    u_int16_t flags,
+		    uint16_t flags,
 		    struct read_element_status_descriptor *desc,
 		    struct changer_element_status *ces,
 		    int scsi_version)
 {
-	u_int16_t eaddr = scsi_2btoul(desc->eaddr);
-	u_int16_t et;
+	uint16_t eaddr = scsi_2btoul(desc->eaddr);
+	uint16_t et;
 	struct volume_tag *pvol_tag = NULL, *avol_tag = NULL;
 	struct read_element_status_device_id *devid = NULL;
 
@@ -1101,7 +1075,6 @@ copy_element_status(struct ch_softc *softc,
 		ces->ces_flags |= CES_INVERT;
 
 	if (desc->flags2 & READ_ELEMENT_STATUS_SVALID) {
-
 		eaddr = scsi_2btoul(desc->ssea);
 
 		/* convert source address to logical format */
@@ -1211,13 +1184,14 @@ chgetelemstatus(struct cam_periph *periph, int scsi_version, u_long cmd,
 	struct read_element_status_descriptor *desc;
 	caddr_t data = NULL;
 	size_t size, desclen;
-	int avail, i, error = 0;
+	u_int avail, i;
 	int curdata, dvcid, sense_flags;
 	int try_no_dvcid = 0;
 	struct changer_element_status *user_data = NULL;
 	struct ch_softc *softc;
 	union ccb *ccb;
 	int chet = cesr->cesr_element_type;
+	int error = 0;
 	int want_voltags = (cesr->cesr_flags & CESR_VOLTAGS) ? 1 : 0;
 
 	softc = (struct ch_softc *)periph->softc;
@@ -1465,8 +1439,8 @@ chsetvoltag(struct cam_periph *periph,
 {
 	union ccb *ccb;
 	struct ch_softc *softc;
-	u_int16_t ea;
-	u_int8_t sac;
+	uint16_t ea;
+	uint8_t sac;
 	struct scsi_send_volume_tag_parameters ssvtp;
 	int error;
 	int i;
@@ -1536,7 +1510,7 @@ chsetvoltag(struct cam_periph *periph,
 			     /* parameters */ &ssvtp,
 			     /* sense_len */ SSD_FULL_SIZE,
 			     /* timeout */ CH_TIMEOUT_SEND_VOLTAG);
-	
+
 	error = cam_periph_runccb(ccb, cherror, /*cam_flags*/ CAM_RETRY_SELTO,
 				  /*sense_flags*/ SF_RETRY_UA,
 				  softc->device_stats);
@@ -1557,7 +1531,7 @@ chgetparams(struct cam_periph *periph)
 	struct page_element_address_assignment *ea;
 	struct page_device_capabilities *cap;
 	int error, from, dbd;
-	u_int8_t *moves, *exchanges;
+	uint8_t *moves, *exchanges;
 
 	error = 0;
 
@@ -1576,6 +1550,7 @@ chgetparams(struct cam_periph *periph)
 
 	if (mode_buffer == NULL) {
 		printf("chgetparams: couldn't malloc mode sense data\n");
+		xpt_release_ccb(ccb);
 		return(ENOSPC);
 	}
 
@@ -1594,9 +1569,9 @@ chgetparams(struct cam_periph *periph)
 			/* cbfcnp */ chdone,
 			/* tag_action */ MSG_SIMPLE_Q_TAG,
 			/* dbd */ dbd,
-			/* page_code */ SMS_PAGE_CTRL_CURRENT,
+			/* pc */ SMS_PAGE_CTRL_CURRENT,
 			/* page */ CH_ELEMENT_ADDR_ASSIGN_PAGE,
-			/* param_buf */ (u_int8_t *)mode_buffer,
+			/* param_buf */ (uint8_t *)mode_buffer,
 			/* param_len */ mode_buffer_len,
 			/* sense_len */ SSD_FULL_SIZE,
 			/* timeout */ CH_TIMEOUT_MODE_SENSE);
@@ -1657,13 +1632,13 @@ chgetparams(struct cam_periph *periph)
 			/* cbfcnp */ chdone,
 			/* tag_action */ MSG_SIMPLE_Q_TAG,
 			/* dbd */ dbd,
-			/* page_code */ SMS_PAGE_CTRL_CURRENT,
+			/* pc */ SMS_PAGE_CTRL_CURRENT,
 			/* page */ CH_DEVICE_CAP_PAGE,
-			/* param_buf */ (u_int8_t *)mode_buffer,
+			/* param_buf */ (uint8_t *)mode_buffer,
 			/* param_len */ mode_buffer_len,
 			/* sense_len */ SSD_FULL_SIZE,
 			/* timeout */ CH_TIMEOUT_MODE_SENSE);
-	
+
 	error = cam_periph_runccb(ccb, cherror, /*cam_flags*/ CAM_RETRY_SELTO,
 				  /* sense_flags */ SF_RETRY_UA | SF_NO_PRINT,
 				  softc->device_stats);
@@ -1723,20 +1698,14 @@ chscsiversion(struct cam_periph *periph)
 	struct scsi_inquiry_data *inq_data;
 	struct ccb_getdev *cgd;
 	int dev_scsi_version;
-	struct cam_sim *sim;
 
-	sim = xpt_path_sim(periph->path);
-	mtx_assert(sim->mtx, MA_OWNED);
+	cam_periph_assert(periph, MA_OWNED);
 	if ((cgd = (struct ccb_getdev *)xpt_alloc_ccb_nowait()) == NULL)
 		return (-1);
 	/*
 	 * Get the device information.
 	 */
-	xpt_setup_ccb(&cgd->ccb_h,
-		      periph->path,
-		      CAM_PRIORITY_NORMAL);
-	cgd->ccb_h.func_code = XPT_GDEV_TYPE;
-	xpt_action((union ccb *)cgd);
+	xpt_gdev_type(cgd, periph->path);
 
 	if (cgd->ccb_h.status != CAM_REQ_CMP) {
 		xpt_free_ccb((union ccb *)cgd);
@@ -1751,11 +1720,11 @@ chscsiversion(struct cam_periph *periph)
 }
 
 void
-scsi_move_medium(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_move_medium(struct ccb_scsiio *csio, uint32_t retries,
 		 void (*cbfcnp)(struct cam_periph *, union ccb *),
-		 u_int8_t tag_action, u_int32_t tea, u_int32_t src,
-		 u_int32_t dst, int invert, u_int8_t sense_len,
-		 u_int32_t timeout)
+		 uint8_t tag_action, uint32_t tea, uint32_t src,
+		 uint32_t dst, int invert, uint8_t sense_len,
+		 uint32_t timeout)
 {
 	struct scsi_move_medium *scsi_cmd;
 
@@ -1784,11 +1753,11 @@ scsi_move_medium(struct ccb_scsiio *csio, u_int32_t retries,
 }
 
 void
-scsi_exchange_medium(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_exchange_medium(struct ccb_scsiio *csio, uint32_t retries,
 		     void (*cbfcnp)(struct cam_periph *, union ccb *),
-		     u_int8_t tag_action, u_int32_t tea, u_int32_t src,
-		     u_int32_t dst1, u_int32_t dst2, int invert1,
-		     int invert2, u_int8_t sense_len, u_int32_t timeout)
+		     uint8_t tag_action, uint32_t tea, uint32_t src,
+		     uint32_t dst1, uint32_t dst2, int invert1,
+		     int invert2, uint8_t sense_len, uint32_t timeout)
 {
 	struct scsi_exchange_medium *scsi_cmd;
 
@@ -1821,10 +1790,10 @@ scsi_exchange_medium(struct ccb_scsiio *csio, u_int32_t retries,
 }
 
 void
-scsi_position_to_element(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_position_to_element(struct ccb_scsiio *csio, uint32_t retries,
 			 void (*cbfcnp)(struct cam_periph *, union ccb *),
-			 u_int8_t tag_action, u_int32_t tea, u_int32_t dst,
-			 int invert, u_int8_t sense_len, u_int32_t timeout)
+			 uint8_t tag_action, uint32_t tea, uint32_t dst,
+			 int invert, uint8_t sense_len, uint32_t timeout)
 {
 	struct scsi_position_to_element *scsi_cmd;
 
@@ -1852,13 +1821,13 @@ scsi_position_to_element(struct ccb_scsiio *csio, u_int32_t retries,
 }
 
 void
-scsi_read_element_status(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_read_element_status(struct ccb_scsiio *csio, uint32_t retries,
 			 void (*cbfcnp)(struct cam_periph *, union ccb *),
-			 u_int8_t tag_action, int voltag, u_int32_t sea,
+			 uint8_t tag_action, int voltag, uint32_t sea,
 			 int curdata, int dvcid,
-			 u_int32_t count, u_int8_t *data_ptr,
-			 u_int32_t dxfer_len, u_int8_t sense_len,
-			 u_int32_t timeout)
+			 uint32_t count, uint8_t *data_ptr,
+			 uint32_t dxfer_len, uint8_t sense_len,
+			 uint32_t timeout)
 {
 	struct scsi_read_element_status *scsi_cmd;
 
@@ -1891,10 +1860,10 @@ scsi_read_element_status(struct ccb_scsiio *csio, u_int32_t retries,
 }
 
 void
-scsi_initialize_element_status(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_initialize_element_status(struct ccb_scsiio *csio, uint32_t retries,
 			       void (*cbfcnp)(struct cam_periph *, union ccb *),
-			       u_int8_t tag_action, u_int8_t sense_len,
-			       u_int32_t timeout)
+			       uint8_t tag_action, uint8_t sense_len,
+			       uint32_t timeout)
 {
 	struct scsi_initialize_element_status *scsi_cmd;
 
@@ -1917,13 +1886,13 @@ scsi_initialize_element_status(struct ccb_scsiio *csio, u_int32_t retries,
 }
 
 void
-scsi_send_volume_tag(struct ccb_scsiio *csio, u_int32_t retries,
+scsi_send_volume_tag(struct ccb_scsiio *csio, uint32_t retries,
 		     void (*cbfcnp)(struct cam_periph *, union ccb *),
-		     u_int8_t tag_action, 
-		     u_int16_t element_address,
-		     u_int8_t send_action_code,
+		     uint8_t tag_action, 
+		     uint16_t element_address,
+		     uint8_t send_action_code,
 		     struct scsi_send_volume_tag_parameters *parameters,
-		     u_int8_t sense_len, u_int32_t timeout)
+		     uint8_t sense_len, uint32_t timeout)
 {
 	struct scsi_send_volume_tag *scsi_cmd;
 
@@ -1940,7 +1909,7 @@ scsi_send_volume_tag(struct ccb_scsiio *csio, u_int32_t retries,
 		      cbfcnp,
 		      /*flags*/ CAM_DIR_OUT,
 		      tag_action,
-		      /* data_ptr */ (u_int8_t *) parameters,
+		      /* data_ptr */ (uint8_t *) parameters,
 		      sizeof(*parameters),
 		      sense_len,
 		      sizeof(*scsi_cmd),

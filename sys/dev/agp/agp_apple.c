@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Nathan Whitehorn
  * All rights reserved.
  *
@@ -23,11 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_bus.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -155,7 +152,7 @@ agp_apple_attach(device_t dev)
 	AGP_SET_APERTURE(dev, sc->aperture);
 
 	/* XXX: U3 scratch page? */
-	
+
 	/* Enable the aperture and TLB. */
 	AGP_FLUSH_TLB(dev);
 
@@ -213,7 +210,7 @@ agp_apple_set_aperture(device_t dev, uint32_t aperture)
 
 	pci_write_config(dev, UNIN_AGP_GART_BASE,
 	    (sc->gatt->ag_physical & 0xfffff000) | aperture, 4);
-	
+
 	return (0);
 }
 
@@ -226,8 +223,6 @@ agp_apple_bind_page(device_t dev, vm_offset_t offset, vm_offset_t physical)
 		return EINVAL;
 
 	sc->gatt->ag_virtual[offset >> AGP_PAGE_SHIFT] = physical;
-	__asm __volatile("dcbst 0,%0; sync" ::
-	    "r"(&sc->gatt->ag_virtual[offset >> AGP_PAGE_SHIFT]) : "memory");
 	return (0);
 }
 
@@ -240,8 +235,6 @@ agp_apple_unbind_page(device_t dev, vm_offset_t offset)
 		return EINVAL;
 
 	sc->gatt->ag_virtual[offset >> AGP_PAGE_SHIFT] = 0;
-	__asm __volatile("dcbst 0,%0; sync" ::
-	    "r"(&sc->gatt->ag_virtual[offset >> AGP_PAGE_SHIFT]) : "memory");
 	return (0);
 }
 
@@ -285,8 +278,7 @@ static device_method_t agp_apple_methods[] = {
 	DEVMETHOD(agp_free_memory,	agp_generic_free_memory),
 	DEVMETHOD(agp_bind_memory,	agp_generic_bind_memory),
 	DEVMETHOD(agp_unbind_memory,	agp_generic_unbind_memory),
-
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t agp_apple_driver = {
@@ -295,8 +287,6 @@ static driver_t agp_apple_driver = {
 	sizeof(struct agp_apple_softc),
 };
 
-static devclass_t agp_devclass;
-
-DRIVER_MODULE(agp_apple, hostb, agp_apple_driver, agp_devclass, 0, 0);
+DRIVER_MODULE(agp_apple, hostb, agp_apple_driver, 0, 0);
 MODULE_DEPEND(agp_apple, agp, 1, 1, 1);
 MODULE_DEPEND(agp_apple, pci, 1, 1, 1);

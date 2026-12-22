@@ -1,4 +1,3 @@
-# $FreeBSD$
 #
 # Common rules for building firmware.  Note this gets auto-included
 # by the subdir Makefile's as a consequence of included bsd.kmod.mk.
@@ -14,5 +13,5 @@ FIRMWS=	${_FIRM}:${KMOD}
 #
 #FIRMWARE_LICENSE=
 
-${_FIRM}: ${.CURDIR}/../../../contrib/dev/iwn/${_FIRM}.uu
-	uudecode -p $? > ${.TARGET}
+${_FIRM}: ${SRCTOP}/sys/contrib/dev/iwn/${_FIRM}.uu
+	uudecode -p ${.ALLSRC} > ${.TARGET}

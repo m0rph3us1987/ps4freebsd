@@ -31,16 +31,14 @@
 .\" OF SUCH DAMAGE.
 .\"
 .\" Author: Archie Cobbs <archie@FreeBSD.org>
-.\"
-.\" $FreeBSD$
 .\" $Whistle: ng_UI.8,v 1.4 1999/01/25 02:37:56 archie Exp $
 .\"
-.Dd January 19, 1999
+.Dd September 15, 2026
 .Dt NG_UI 4
 .Os
 .Sh NAME
 .Nm ng_UI
-.Nd UI netgraph node type
+.Nd HDLC UI header stripping/prepending netgraph node
 .Sh SYNOPSIS
 .In netgraph/ng_UI.h
 .Sh DESCRIPTION
@@ -65,12 +63,12 @@ will have a 0x03 byte prepended to them before being forwarded out on the
 hook.
 .Sh HOOKS
 This node type supports the following hooks:
-.Bl -tag -width foobar
-.It Dv downstream
+.Bl -tag -width ".Va downstream"
+.It Va downstream
 Downstream connection.
 Packets on this side of the node have a 0x03 as
 their first byte.
-.It Dv upstream
+.It Va upstream
 Upstream connection.
 Packets on this side of the node have the
 initial 0x03 byte stripped off.
@@ -90,4 +88,4 @@ The
 node type was implemented in
 .Fx 4.0 .
 .Sh AUTHORS
-.An Julian Elischer Aq julian@FreeBSD.org
+.An Julian Elischer Aq Mt julian@FreeBSD.org

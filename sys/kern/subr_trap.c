@@ -1,8 +1,10 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (C) 1994, David Greenman
  * Copyright (c) 1990, 1993
  *	The Regents of the University of California.  All rights reserved.
- * Copyright (c) 2007 The FreeBSD Foundation
+ * Copyright (c) 2007, 2022 The FreeBSD Foundation
  *
  * This code is derived from software contributed to Berkeley by
  * the University of Utah, and William Jolitz.
@@ -37,43 +39,26 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- *	from: @(#)trap.c	7.4 (Berkeley) 5/13/91
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_capsicum.h"
 #include "opt_hwpmc_hooks.h"
-#include "opt_ktrace.h"
-#include "opt_kdtrace.h"
-#include "opt_sched.h"
 
 #include <sys/param.h>
-#include <sys/bus.h>
-#include <sys/capability.h>
 #include <sys/kernel.h>
+#include <sys/limits.h>
 #include <sys/lock.h>
+#include <sys/msan.h>
 #include <sys/mutex.h>
-#include <sys/pmckern.h>
 #include <sys/proc.h>
 #include <sys/ktr.h>
-#include <sys/pioctl.h>
-#include <sys/ptrace.h>
 #include <sys/resourcevar.h>
 #include <sys/sched.h>
-#include <sys/signalvar.h>
 #include <sys/syscall.h>
 #include <sys/syscallsubr.h>
 #include <sys/sysent.h>
 #include <sys/systm.h>
 #include <sys/vmmeter.h>
-#ifdef KTRACE
-#include <sys/uio.h>
-#include <sys/ktrace.h>
-#endif
-#include <security/audit/audit.h>
 
 #include <machine/cpu.h>
 
@@ -81,17 +66,17 @@ __FBSDID("$FreeBSD$");
 #include <net/vnet.h>
 #endif
 
-#ifdef XEN
-#include <vm/vm.h>
-#include <vm/vm_param.h>
-#include <vm/pmap.h>
-#endif
-
 #ifdef	HWPMC_HOOKS
 #include <sys/pmckern.h>
 #endif
 
-#include <security/mac/mac_framework.h>
+#ifdef EPOCH_TRACE
+#include <sys/epoch.h>
+#endif
+
+volatile uint32_t __read_frequently hpts_that_need_softclock = 0;
+
+void	(*tcp_hpts_softclock)(void);
 
 /*
  * Define the code needed before returning to user mode, for trap and
@@ -106,45 +91,99 @@ userret(struct thread *td, struct trapframe *frame)
             td->td_name);
 	KASSERT((p->p_flag & P_WEXIT) == 0,
 	    ("Exiting process returns to usermode"));
-#if 0
 #ifdef DIAGNOSTIC
-	/* Check that we called signotify() enough. */
-	PROC_LOCK(p);
-	thread_lock(td);
-	if (SIGPENDING(td) && ((td->td_flags & TDF_NEEDSIGCHK) == 0 ||
-	    (td->td_flags & TDF_ASTPENDING) == 0))
-		printf("failed to set signal flags properly for ast()\n");
-	thread_unlock(td);
-	PROC_UNLOCK(p);
-#endif
-#endif
-#ifdef KTRACE
-	KTRUSERRET(td);
-#endif
 	/*
-	 * If this thread tickled GEOM, we need to wait for the giggling to
-	 * stop before we return to userland
+	 * Check that we called signotify() enough.  For
+	 * multi-threaded processes, where signal distribution might
+	 * change due to other threads changing sigmask, the check is
+	 * racy and cannot be performed reliably.
+	 * If current process is vfork child, indicated by P_PPWAIT, then
+	 * issignal() ignores stops, so we block the check to avoid
+	 * classifying pending signals.
 	 */
-	if (td->td_pflags & TDP_GEOM)
-		g_waitidle();
+	if (p->p_numthreads == 1) {
+		PROC_LOCK(p);
+		thread_lock(td);
+		if ((p->p_flag & P_PPWAIT) == 0 &&
+		    (td->td_pflags & TDP_SIGFASTBLOCK) == 0 &&
+		    SIGPENDING(td) && !td_ast_pending(td, TDA_AST) &&
+		    !td_ast_pending(td, TDA_SIG)) {
+			thread_unlock(td);
+			panic(
+			    "failed to set signal flags for ast p %p "
+			    "td %p td_ast %#x fl %#x",
+			    p, td, td->td_ast, td->td_flags);
+		}
+		thread_unlock(td);
+		PROC_UNLOCK(p);
+	}
+#endif
 
 	/*
 	 * Charge system time if profiling.
 	 */
-	if (p->p_flag & P_PROFIL)
+	if (__predict_false(p->p_flag & P_PROFIL))
 		addupc_task(td, TRAPF_PC(frame), td->td_pticks * psratio);
+
+#ifdef HWPMC_HOOKS
+	if (PMC_THREAD_HAS_SAMPLES(td))
+		PMC_CALL_HOOK(td, PMC_FN_THR_USERRET, NULL);
+#endif
+	/*
+	 * Calling tcp_hpts_softclock() here allows us to avoid frequent,
+	 * expensive callouts that trash the cache and lead to a much higher
+	 * number of interrupts and context switches.  Testing on busy web
+	 * servers at Netflix has shown that this improves CPU use by 7% over
+	 * relying only on callouts to drive HPTS, and also results in idle
+	 * power savings on mostly idle servers.
+	 * This was inspired by the paper "Soft Timers: Efficient Microsecond
+	 * Software Timer Support for Network Processing"
+	 * by Mohit Aron and Peter Druschel.
+	 */
+	tcp_hpts_softclock();
 	/*
 	 * Let the scheduler adjust our priority etc.
 	 */
 	sched_userret(td);
+
+	/*
+	 * Check for misbehavior.
+	 *
+	 * In case there is a callchain tracing ongoing because of
+	 * hwpmc(4), skip the scheduler pinning check.
+	 * hwpmc(4) subsystem, infact, will collect callchain informations
+	 * at ast() checkpoint, which is past userret().
+	 */
+	WITNESS_WARN(WARN_PANIC, NULL, "userret: returning");
+	KASSERT(td->td_critnest == 0,
+	    ("userret: Returning in a critical section"));
 	KASSERT(td->td_locks == 0,
-	    ("userret: Returning with %d locks held.", td->td_locks));
-	KASSERT((td->td_pflags & TDP_DEVMEMIO) == 0,
-	    ("userret: Returning with /dev/mem i/o leaked"));
-	KASSERT(td->td_vp_reserv == 0,
-	    ("userret: Returning while holding vnode reservation"));
-	KASSERT((td->td_flags & TDF_SBDRY) == 0,
+	    ("userret: Returning with %d locks held", td->td_locks));
+	KASSERT(td->td_rw_rlocks == 0,
+	    ("userret: Returning with %d rwlocks held in read mode",
+	    td->td_rw_rlocks));
+	KASSERT(td->td_sx_slocks == 0,
+	    ("userret: Returning with %d sx locks held in shared mode",
+	    td->td_sx_slocks));
+	KASSERT(td->td_lk_slocks == 0,
+	    ("userret: Returning with %d lockmanager locks held in shared mode",
+	    td->td_lk_slocks));
+	KASSERT((td->td_pflags & TDP_NOFAULTING) == 0,
+	    ("userret: Returning with pagefaults disabled"));
+	if (__predict_false(!THREAD_CAN_SLEEP())) {
+#ifdef EPOCH_TRACE
+		epoch_trace_list(curthread);
+#endif
+		KASSERT(0, ("userret: Returning with sleep disabled"));
+	}
+	KASSERT(td->td_pinned == 0 || (td->td_pflags & TDP_CALLCHAIN) != 0,
+	    ("userret: Returning with pinned thread"));
+	KASSERT(td->td_vp_reserved == NULL,
+	    ("userret: Returning with preallocated vnode"));
+	KASSERT((td->td_flags & (TDF_SBDRY | TDF_SEINTR | TDF_SERESTART)) == 0,
 	    ("userret: Returning with stop signals deferred"));
+	KASSERT(td->td_vslock_sz == 0,
+	    ("userret: Returning with vslock-wired space"));
 #ifdef VIMAGE
 	/* Unfortunately td_vnet_lpush needs VNET_DEBUG. */
 	VNET_ASSERT(curvnet == NULL,
@@ -152,128 +191,196 @@ userret(struct thread *td, struct trapframe *frame)
 	    __func__, td, p->p_pid, td->td_name, curvnet,
 	    (td->td_vnet_lpush != NULL) ? td->td_vnet_lpush : "N/A"));
 #endif
-#ifdef XEN
-	PT_UPDATES_FLUSH();
-#endif
-#ifdef	RACCT
-	PROC_LOCK(p);
-	while (p->p_throttled == 1)
-		msleep(p->p_racct, &p->p_mtx, 0, "racct", 0);
-	PROC_UNLOCK(p);
-#endif
+}
+
+static void
+ast_prep(struct thread *td, int tda __unused)
+{
+	VM_CNT_INC(v_trap);
+	td->td_pticks = 0;
+	if (td->td_cowgen != atomic_load_int(&td->td_proc->p_cowgen))
+		thread_cow_update(td);
+
+}
+
+struct ast_entry {
+	int	ae_flags;
+	int	ae_tdp;
+	void	(*ae_f)(struct thread *td, int ast);
+};
+
+_Static_assert(TDAI(TDA_MAX) <= UINT_MAX, "Too many ASTs");
+
+static struct ast_entry ast_entries[TDA_MAX] __read_mostly = {
+	[TDA_AST] = { .ae_f = ast_prep, .ae_flags = ASTR_UNCOND},
+};
+
+void
+ast_register(int ast, int flags, int tdp,
+    void (*f)(struct thread *, int asts))
+{
+	struct ast_entry *ae;
+
+	MPASS(ast < TDA_MAX);
+	MPASS((flags & ASTR_TDP) == 0 || ((flags & ASTR_ASTF_REQUIRED) != 0
+	    && __bitcount(tdp) == 1));
+	ae = &ast_entries[ast];
+	MPASS(ae->ae_f == NULL);
+	ae->ae_flags = flags;
+	ae->ae_tdp = tdp;
+	atomic_interrupt_fence();
+	ae->ae_f = f;
+}
+
+/*
+ * XXXKIB Note that the deregistration of an AST handler does not
+ * drain threads possibly executing it, which affects unloadable
+ * modules.  The issue is either handled by the subsystem using
+ * handlers, or simply ignored.  Fixing the problem is considered not
+ * worth the overhead.
+ */
+void
+ast_deregister(int ast)
+{
+	struct ast_entry *ae;
+
+	MPASS(ast < TDA_MAX);
+	ae = &ast_entries[ast];
+	MPASS(ae->ae_f != NULL);
+	ae->ae_f = NULL;
+	atomic_interrupt_fence();
+	ae->ae_flags = 0;
+	ae->ae_tdp = 0;
+}
+
+void
+ast_sched_locked(struct thread *td, int tda)
+{
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+	MPASS(tda < TDA_MAX);
+
+	td->td_ast |= TDAI(tda);
+}
+
+void
+ast_unsched_locked(struct thread *td, int tda)
+{
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+	MPASS(tda < TDA_MAX);
+
+	td->td_ast &= ~TDAI(tda);
+}
+
+void
+ast_sched(struct thread *td, int tda)
+{
+	thread_lock(td);
+	ast_sched_locked(td, tda);
+	thread_unlock(td);
+}
+
+void
+ast_sched_mask(struct thread *td, int ast)
+{
+	thread_lock(td);
+	td->td_ast |= ast;
+	thread_unlock(td);
+}
+
+static bool
+ast_handler_calc_tdp_run(struct thread *td, const struct ast_entry *ae)
+{
+	return ((ae->ae_flags & ASTR_TDP) == 0 ||
+	    (td->td_pflags & ae->ae_tdp) != 0);
 }
 
 /*
  * Process an asynchronous software trap.
- * This is relatively easy.
- * This function will return with preemption disabled.
  */
+static void
+ast_handler(struct thread *td, struct trapframe *framep, bool dtor)
+{
+	struct ast_entry *ae;
+	void (*f)(struct thread *td, int asts);
+	int a, td_ast;
+	bool run;
+
+	if (framep != NULL) {
+		kmsan_mark(framep, sizeof(*framep), KMSAN_STATE_INITED);
+		td->td_frame = framep;
+	}
+
+	if (__predict_true(!dtor)) {
+		WITNESS_WARN(WARN_PANIC, NULL, "Returning to user mode");
+		mtx_assert(&Giant, MA_NOTOWNED);
+		THREAD_LOCK_ASSERT(td, MA_NOTOWNED);
+
+		/*
+		 * This updates the td_ast for the checks below in one
+		 * atomic operation with turning off all scheduled AST's.
+		 * If another AST is triggered while we are handling the
+		 * AST's saved in td_ast, the td_ast is again non-zero and
+		 * ast() will be called again.
+		 */
+		thread_lock(td);
+		td_ast = td->td_ast;
+		td->td_ast = 0;
+		thread_unlock(td);
+	} else {
+		/*
+		 * The td thread's td_lock is not guaranteed to exist,
+		 * the thread might be not initialized enough when it's
+		 * destructor is called.  It is safe to read and
+		 * update td_ast without locking since the thread is
+		 * not runnable or visible to other threads.
+		 */
+		td_ast = td->td_ast;
+		td->td_ast = 0;
+	}
+
+	CTR3(KTR_SYSC, "ast: thread %p (pid %d, %s)", td,
+	     td->td_proc == NULL ? -1 : td->td_proc->p_pid,
+	     td->td_proc == NULL ? "" : td->td_proc->p_comm);
+	KASSERT(framep == NULL || TRAPF_USERMODE(framep),
+	    ("ast in kernel mode"));
+
+	for (a = 0; a < nitems(ast_entries); a++) {
+		ae = &ast_entries[a];
+		f = ae->ae_f;
+		if (f == NULL)
+			continue;
+		atomic_interrupt_fence();
+
+		run = false;
+		if (__predict_false(framep == NULL)) {
+			if ((ae->ae_flags & ASTR_KCLEAR) != 0)
+				run = ast_handler_calc_tdp_run(td, ae);
+		} else {
+			if ((ae->ae_flags & ASTR_UNCOND) != 0)
+				run = true;
+			else if ((ae->ae_flags & ASTR_ASTF_REQUIRED) != 0 &&
+			    (td_ast & TDAI(a)) != 0)
+				run = ast_handler_calc_tdp_run(td, ae);
+		}
+		if (run)
+			f(td, td_ast);
+	}
+}
+
 void
 ast(struct trapframe *framep)
 {
 	struct thread *td;
-	struct proc *p;
-	int flags;
-	int sig;
 
 	td = curthread;
-	p = td->td_proc;
-
-	CTR3(KTR_SYSC, "ast: thread %p (pid %d, %s)", td, p->p_pid,
-            p->p_comm);
-	KASSERT(TRAPF_USERMODE(framep), ("ast in kernel mode"));
-	WITNESS_WARN(WARN_PANIC, NULL, "Returning to user mode");
-	mtx_assert(&Giant, MA_NOTOWNED);
-	THREAD_LOCK_ASSERT(td, MA_NOTOWNED);
-	td->td_frame = framep;
-	td->td_pticks = 0;
-
-	/*
-	 * This updates the td_flag's for the checks below in one
-	 * "atomic" operation with turning off the astpending flag.
-	 * If another AST is triggered while we are handling the
-	 * AST's saved in flags, the astpending flag will be set and
-	 * ast() will be called again.
-	 */
-	thread_lock(td);
-	flags = td->td_flags;
-	td->td_flags &= ~(TDF_ASTPENDING | TDF_NEEDSIGCHK | TDF_NEEDSUSPCHK |
-	    TDF_NEEDRESCHED | TDF_ALRMPEND | TDF_PROFPEND | TDF_MACPEND);
-	thread_unlock(td);
-	PCPU_INC(cnt.v_trap);
-
-	if (td->td_ucred != p->p_ucred) 
-		cred_update_thread(td);
-	if (td->td_pflags & TDP_OWEUPC && p->p_flag & P_PROFIL) {
-		addupc_task(td, td->td_profil_addr, td->td_profil_ticks);
-		td->td_profil_ticks = 0;
-		td->td_pflags &= ~TDP_OWEUPC;
-	}
-#ifdef HWPMC_HOOKS
-	/* Handle Software PMC callchain capture. */
-	if (PMC_IS_PENDING_CALLCHAIN(td))
-		PMC_CALL_HOOK_UNLOCKED(td, PMC_FN_USER_CALLCHAIN_SOFT, (void *) framep);
-#endif
-	if (flags & TDF_ALRMPEND) {
-		PROC_LOCK(p);
-		kern_psignal(p, SIGVTALRM);
-		PROC_UNLOCK(p);
-	}
-	if (flags & TDF_PROFPEND) {
-		PROC_LOCK(p);
-		kern_psignal(p, SIGPROF);
-		PROC_UNLOCK(p);
-	}
-#ifdef MAC
-	if (flags & TDF_MACPEND)
-		mac_thread_userret(td);
-#endif
-	if (flags & TDF_NEEDRESCHED) {
-#ifdef KTRACE
-		if (KTRPOINT(td, KTR_CSW))
-			ktrcsw(1, 1, __func__);
-#endif
-		thread_lock(td);
-		sched_prio(td, td->td_user_pri);
-		mi_switch(SW_INVOL | SWT_NEEDRESCHED, NULL);
-		thread_unlock(td);
-#ifdef KTRACE
-		if (KTRPOINT(td, KTR_CSW))
-			ktrcsw(0, 1, __func__);
-#endif
-	}
-
-	/*
-	 * Check for signals. Unlocked reads of p_pendingcnt or
-	 * p_siglist might cause process-directed signal to be handled
-	 * later.
-	 */
-	if (flags & TDF_NEEDSIGCHK || p->p_pendingcnt > 0 ||
-	    !SIGISEMPTY(p->p_siglist)) {
-		PROC_LOCK(p);
-		mtx_lock(&p->p_sigacts->ps_mtx);
-		while ((sig = cursig(td, SIG_STOP_ALLOWED)) != 0)
-			postsig(sig);
-		mtx_unlock(&p->p_sigacts->ps_mtx);
-		PROC_UNLOCK(p);
-	}
-	/*
-	 * We need to check to see if we have to exit or wait due to a
-	 * single threading requirement or some other STOP condition.
-	 */
-	if (flags & TDF_NEEDSUSPCHK) {
-		PROC_LOCK(p);
-		thread_suspend_check(0);
-		PROC_UNLOCK(p);
-	}
-
-	if (td->td_pflags & TDP_OLDMASK) {
-		td->td_pflags &= ~TDP_OLDMASK;
-		kern_sigprocmask(td, SIG_SETMASK, &td->td_oldsigmask, NULL, 0);
-	}
-
+	ast_handler(td, framep, false);
 	userret(td, framep);
-	mtx_assert(&Giant, MA_NOTOWNED);
+}
+
+void
+ast_kclear(struct thread *td)
+{
+	ast_handler(td, NULL, td != curthread);
 }
 
 const char *

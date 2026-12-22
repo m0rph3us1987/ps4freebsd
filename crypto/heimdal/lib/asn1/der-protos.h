@@ -48,14 +48,29 @@ der_copy_general_string (
 	heim_general_string */*to*/);
 
 int
+der_copy_generalized_time (
+	const time_t */*from*/,
+	time_t */*to*/);
+
+int
 der_copy_heim_integer (
 	const heim_integer */*from*/,
 	heim_integer */*to*/);
 
 int
 der_copy_ia5_string (
-	const heim_printable_string */*from*/,
-	heim_printable_string */*to*/);
+	const heim_ia5_string */*from*/,
+	heim_ia5_string */*to*/);
+
+int
+der_copy_integer (
+	const int */*from*/,
+	int */*to*/);
+
+int
+der_copy_integer64 (
+	const int64_t */*from*/,
+	int64_t */*to*/);
 
 int
 der_copy_octet_string (
@@ -78,6 +93,21 @@ der_copy_universal_string (
 	heim_universal_string */*to*/);
 
 int
+der_copy_unsigned (
+	const unsigned */*from*/,
+	unsigned */*to*/);
+
+int
+der_copy_unsigned64 (
+	const uint64_t */*from*/,
+	uint64_t */*to*/);
+
+int
+der_copy_utctime (
+	const time_t */*from*/,
+	time_t */*to*/);
+
+int
 der_copy_utf8string (
 	const heim_utf8_string */*from*/,
 	heim_utf8_string */*to*/);
@@ -97,10 +127,19 @@ void
 der_free_general_string (heim_general_string */*str*/);
 
 void
+der_free_generalized_time (time_t */*t*/);
+
+void
 der_free_heim_integer (heim_integer */*k*/);
 
 void
 der_free_ia5_string (heim_ia5_string */*str*/);
+
+void
+der_free_integer (int */*i*/);
+
+void
+der_free_integer64 (int64_t */*i*/);
 
 void
 der_free_octet_string (heim_octet_string */*k*/);
@@ -113,6 +152,15 @@ der_free_printable_string (heim_printable_string */*str*/);
 
 void
 der_free_universal_string (heim_universal_string */*k*/);
+
+void
+der_free_unsigned (unsigned */*u*/);
+
+void
+der_free_unsigned64 (uint64_t */*u*/);
+
+void
+der_free_utctime (time_t */*t*/);
 
 void
 der_free_utf8string (heim_utf8_string */*str*/);
@@ -183,6 +231,13 @@ der_get_integer (
 	size_t */*size*/);
 
 int
+der_get_integer64 (
+	const unsigned char */*p*/,
+	size_t /*len*/,
+	int64_t */*ret*/,
+	size_t */*size*/);
+
+int
 der_get_length (
 	const unsigned char */*p*/,
 	size_t /*len*/,
@@ -191,6 +246,13 @@ der_get_length (
 
 int
 der_get_octet_string (
+	const unsigned char */*p*/,
+	size_t /*len*/,
+	heim_octet_string */*data*/,
+	size_t */*size*/);
+
+int
+der_get_octet_string_ber (
 	const unsigned char */*p*/,
 	size_t /*len*/,
 	heim_octet_string */*data*/,
@@ -246,6 +308,13 @@ der_get_unsigned (
 	size_t */*size*/);
 
 int
+der_get_unsigned64 (
+	const unsigned char */*p*/,
+	size_t /*len*/,
+	uint64_t */*ret*/,
+	size_t */*size*/);
+
+int
 der_get_utctime (
 	const unsigned char */*p*/,
 	size_t /*len*/,
@@ -296,6 +365,11 @@ der_heim_universal_string_cmp (
 	const heim_universal_string */*p*/,
 	const heim_universal_string */*q*/);
 
+int
+der_ia5_string_cmp (
+	const heim_ia5_string */*p*/,
+	const heim_ia5_string */*q*/);
+
 size_t
 der_length_bit_string (const heim_bit_string */*k*/);
 
@@ -324,6 +398,9 @@ size_t
 der_length_integer (const int */*data*/);
 
 size_t
+der_length_integer64 (const int64_t */*data*/);
+
+size_t
 der_length_len (size_t /*len*/);
 
 size_t
@@ -336,10 +413,16 @@ size_t
 der_length_printable_string (const heim_printable_string */*data*/);
 
 size_t
+der_length_tag (unsigned int /*tag*/);
+
+size_t
 der_length_universal_string (const heim_universal_string */*data*/);
 
 size_t
 der_length_unsigned (const unsigned */*data*/);
+
+size_t
+der_length_unsigned64 (const uint64_t */*data*/);
 
 size_t
 der_length_utctime (const time_t */*t*/);
@@ -360,11 +443,20 @@ der_match_tag (
 	size_t */*size*/);
 
 int
+der_match_tag2 (
+	const unsigned char */*p*/,
+	size_t /*len*/,
+	Der_class /*class*/,
+	Der_type */*type*/,
+	unsigned int /*tag*/,
+	size_t */*size*/);
+
+int
 der_match_tag_and_length (
 	const unsigned char */*p*/,
 	size_t /*len*/,
 	Der_class /*class*/,
-	Der_type /*type*/,
+	Der_type */*type*/,
 	unsigned int /*tag*/,
 	size_t */*length_ret*/,
 	size_t */*size*/);
@@ -390,6 +482,11 @@ int
 der_print_hex_heim_integer (
 	const heim_integer */*data*/,
 	char **/*p*/);
+
+int
+der_printable_string_cmp (
+	const heim_printable_string */*p*/,
+	const heim_printable_string */*q*/);
 
 int
 der_put_bit_string (
@@ -445,6 +542,13 @@ der_put_integer (
 	unsigned char */*p*/,
 	size_t /*len*/,
 	const int */*v*/,
+	size_t */*size*/);
+
+int
+der_put_integer64 (
+	unsigned char */*p*/,
+	size_t /*len*/,
+	const int64_t */*v*/,
 	size_t */*size*/);
 
 int
@@ -506,6 +610,13 @@ der_put_unsigned (
 	unsigned char */*p*/,
 	size_t /*len*/,
 	const unsigned */*v*/,
+	size_t */*size*/);
+
+int
+der_put_unsigned64 (
+	unsigned char */*p*/,
+	size_t /*len*/,
+	const uint64_t */*v*/,
 	size_t */*size*/);
 
 int

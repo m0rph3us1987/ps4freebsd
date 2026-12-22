@@ -22,12 +22,9 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  *
- * $FreeBSD$
- *
  */
 
-#include <sys/cdefs.h>
-#include <sys/types.h>
+#include <sys/param.h>
 #include <sys/conf.h>
 #include <sys/cpuvar.h>
 #include <sys/errno.h>
@@ -36,6 +33,8 @@
 #include <sys/misc.h>
 #include <sys/module.h>
 #include <sys/mutex.h>
+
+extern struct opensolaris_utsname utsname;
 
 cpu_core_t	cpu_core[MAXCPU];
 kmutex_t	cpu_lock;
@@ -68,7 +67,7 @@ opensolaris_load(void *dummy)
 SYSINIT(opensolaris_register, SI_SUB_OPENSOLARIS, SI_ORDER_FIRST, opensolaris_load, NULL);
 
 static void
-opensolaris_unload(void)
+opensolaris_unload(void *dummy __unused)
 {
 	mutex_destroy(&cpu_lock);
 }
@@ -82,7 +81,6 @@ opensolaris_modevent(module_t mod __unused, int type, void *data __unused)
 
 	switch (type) {
 	case MOD_LOAD:
-		utsname.nodename = prison0.pr_hostname;
 		break;
 
 	case MOD_UNLOAD:

@@ -1,6 +1,11 @@
 /*-
+ * Copyright (c) 2013, 2025, David E. O'Brien <deo@NUXI.org>
+ * Copyright (c) 2013 The FreeBSD Foundation
  * Copyright (c) 2012 Konstantin Belousov <kib@FreeBSD.org>
  * All rights reserved.
+ *
+ * Portions of this software were developed by Konstantin Belousov
+ * under sponsorship from the FreeBSD Foundation.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -25,93 +30,135 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_cpu.h"
-
-#ifdef RDRAND_RNG
-
 #include <sys/param.h>
-#include <sys/time.h>
+#include <sys/kernel.h>
+#include <sys/conf.h>
 #include <sys/lock.h>
-#include <sys/mutex.h>
-#include <sys/selinfo.h>
+#include <sys/malloc.h>
+#include <sys/module.h>
+#include <sys/random.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
+
+#include <machine/md_var.h>
+#include <machine/specialreg.h>
+
 #include <dev/random/randomdev.h>
 
 #define	RETRY_COUNT	10
 
-static void random_ivy_init(void);
-static void random_ivy_deinit(void);
-static int random_ivy_read(void *, int);
+static u_int random_ivy_read(void *, u_int);
 
-struct random_systat random_ivy = {
-	.ident = "Hardware, Intel IvyBridge+ RNG",
-	.init = random_ivy_init,
-	.deinit = random_ivy_deinit,
-	.read = random_ivy_read,
-	.write = (random_write_func_t *)random_null_func,
-	.reseed = (random_reseed_func_t *)random_null_func,
-	.seeded = 1,
+static const struct random_source random_ivy = {
+	.rs_ident = "Intel Secure Key RNG",
+	.rs_source = RANDOM_PURE_RDRAND,
+	.rs_read = random_ivy_read
 };
 
-static inline int
-ivy_rng_store(long *tmp)
-{
-#ifdef __GNUCLIKE_ASM
-	uint32_t count;
+static bool acquire_independent_seed_samples = false;
 
-	__asm __volatile(
-#ifdef __amd64__
-	    "rdrand\t%%rax\n\t"
-	    "jnc\t1f\n\t"
-	    "movq\t%%rax,%1\n\t"
-	    "movl\t$8,%%eax\n"
-#else /* i386 */
-	    "rdrand\t%%eax\n\t"
-	    "jnc\t1f\n\t"
-	    "movl\t%%eax,%1\n\t"
-	    "movl\t$4,%%eax\n"
-#endif
-	    "1:\n"	/* %eax is cleared by processor on failure */
-	    : "=a" (count), "=g" (*tmp) : "a" (0) : "cc");
-	return (count);
-#else /* __GNUCLIKE_ASM */
-	return (0);
-#endif
+static bool
+x86_rdrand_store(u_long *buf)
+{
+	u_long rndval, seed_iterations, i;
+	int retry;
+
+	/* Per [1], "§ 5.2.6 Generating Seeds from RDRAND,"
+	 * machines lacking RDSEED will guarantee RDRAND is reseeded every 8kB
+	 * of generated output.
+	 *
+	 * [1]: https://software.intel.com/en-us/articles/intel-digital-random-number-generator-drng-software-implementation-guide#inpage-nav-6-8
+	 */
+	if (acquire_independent_seed_samples)
+		seed_iterations = 8 * 1024 / sizeof(*buf);
+	else
+		seed_iterations = 1;
+
+	for (i = 0; i < seed_iterations; i++) {
+		retry = RETRY_COUNT;
+		__asm __volatile(
+		    "1:\n\t"
+		    "rdrand	%1\n\t"	/* read randomness into rndval */
+		    "jc		2f\n\t" /* CF is set on success, exit retry loop */
+		    "dec	%0\n\t" /* otherwise, retry-- */
+		    "jne	1b\n\t" /* and loop if retries are not exhausted */
+		    "2:"
+		    : "+r" (retry), "=r" (rndval) : : "cc");
+		if (retry == 0)
+			return (false);
+	}
+	*buf = rndval;
+	return (true);
 }
 
-static void
-random_ivy_init(void)
+/* It is required that buf length is a multiple of sizeof(u_long). */
+static u_int
+random_ivy_read(void *buf, u_int c)
 {
-}
+	u_long *b, rndval;
+	u_int count;
 
-void
-random_ivy_deinit(void)
-{
-}
-
-static int
-random_ivy_read(void *buf, int c)
-{
-	char *b;
-	long tmp;
-	int count, res, retry;
-
-	for (count = c, b = buf; count > 0; count -= res, b += res) {
-		for (retry = 0; retry < RETRY_COUNT; retry++) {
-			res = ivy_rng_store(&tmp);
-			if (res != 0)
-				break;
-		}
-		if (res == 0)
+	KASSERT(c % sizeof(*b) == 0, ("partial read %d", c));
+	b = buf;
+	for (count = c; count > 0; count -= sizeof(*b)) {
+		if (!x86_rdrand_store(&rndval))
 			break;
-		if (res > count)
-			res = count;
-		memcpy(b, &tmp, res);
+		*b++ = rndval;
 	}
 	return (c - count);
 }
 
-#endif
+static int
+rdrand_modevent(module_t mod, int type, void *unused)
+{
+	struct sysctl_ctx_list ctx;
+	struct sysctl_oid *o;
+	bool has_rdrand, has_rdseed;
+	int error = 0;
+
+	has_rdrand = (cpu_feature2 & CPUID2_RDRAND);
+	has_rdseed = (cpu_stdext_feature & CPUID_STDEXT_RDSEED);
+
+	switch (type) {
+	case MOD_LOAD:
+		if (has_rdrand && !has_rdseed) {
+			sysctl_ctx_init(&ctx);
+			o = SYSCTL_ADD_NODE(&ctx, SYSCTL_STATIC_CHILDREN(_kern_random),
+			    OID_AUTO, "rdrand", CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+			    "rdrand (ivy) entropy source");
+			SYSCTL_ADD_BOOL(&ctx, SYSCTL_CHILDREN(o), OID_AUTO,
+			    "rdrand_independent_seed", CTLFLAG_RDTUN,
+			    &acquire_independent_seed_samples, 0,
+	"If non-zero, use more expensive and slow, but safer, seeded samples "
+	"where RDSEED is not present.");
+			random_source_register(&random_ivy);
+			printf("random: fast provider: \"%s\"\n", random_ivy.rs_ident);
+		}
+		break;
+
+	case MOD_UNLOAD:
+		if (has_rdrand && !has_rdseed)
+			random_source_deregister(&random_ivy);
+		break;
+
+	case MOD_SHUTDOWN:
+		break;
+
+	default:
+		error = EOPNOTSUPP;
+		break;
+
+	}
+
+	return (error);
+}
+
+static moduledata_t rdrand_mod = {
+	"rdrand",
+	rdrand_modevent,
+	0
+};
+
+DECLARE_MODULE(rdrand, rdrand_mod, SI_SUB_RANDOM, SI_ORDER_FOURTH);
+MODULE_VERSION(rdrand, 1);
+MODULE_DEPEND(rdrand, random_harvestq, 1, 1, 1);

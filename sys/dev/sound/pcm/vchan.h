@@ -1,7 +1,13 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005-2009 Ariff Abdullah <ariff@FreeBSD.org>
  * Copyright (c) 2001 Cameron Grant <cg@FreeBSD.org>
  * All rights reserved.
+ * Copyright (c) 2024-2025 The FreeBSD Foundation
+ *
+ * Portions of this software were developed by Christos Margiolis
+ * <christos@FreeBSD.org> under sponsorship from the FreeBSD Foundation.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -23,27 +29,22 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #ifndef _SND_VCHAN_H_
 #define _SND_VCHAN_H_
 
-int vchan_create(struct pcm_channel *, int);
+extern bool snd_vchans_enable;
+
+int vchan_create(struct pcm_channel *, struct pcm_channel **);
 int vchan_destroy(struct pcm_channel *);
 
-#ifdef SND_DEBUG
-int vchan_passthrough(struct pcm_channel *, const char *);
-#define vchan_sync(c)		vchan_passthrough(c, __func__)
-#else
 int vchan_sync(struct pcm_channel *);
-#endif
 
 #define VCHAN_SYNC_REQUIRED(c)						\
 	(((c)->flags & CHN_F_VIRTUAL) && (((c)->flags & CHN_F_DIRTY) ||	\
-	sndbuf_getfmt((c)->bufhard) != (c)->parentchannel->format ||	\
-	sndbuf_getspd((c)->bufhard) != (c)->parentchannel->speed))
+	(c)->bufhard->fmt != (c)->parentchannel->format ||		\
+	(c)->bufhard->spd != (c)->parentchannel->speed))
 
 void vchan_initsys(device_t);
 

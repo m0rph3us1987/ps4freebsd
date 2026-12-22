@@ -1,5 +1,4 @@
 /*
- * $FreeBSD$
  */
 /*
  * Sun RPC is a product of Sun Microsystems, Inc. and is provided for
@@ -29,8 +28,6 @@
  * 2550 Garcia Avenue
  * Mountain View, California  94043
  */
-/* #pragma ident   "@(#)rpc_util.h 1.16     94/05/15 SMI" */
-
 /*	Copyright (c) 1984, 1986, 1987, 1988, 1989 AT&T	*/
 /*	  All Rights Reserved  	*/
 
@@ -59,8 +56,6 @@
 *	(c) 1983,1984,1985,1986,1987,1988,1989  AT&T.
 *          All rights reserved.
 */
-
-/*      @(#)rpc_util.h  1.5  90/08/29  (C) 1987 SMI   */
 
 /*
  * rpc_util.h, Useful definitions for the RPC protocol compiler
@@ -152,7 +147,7 @@ extern pid_t childpid;
  * rpc_util routines
  */
 void reinitialize(void);
-void crash(void);
+void crash(void) __dead2;
 void add_type(int len, const char *type);
 void storeval(list **lstp, definition *val);
 void *xmalloc(size_t size);

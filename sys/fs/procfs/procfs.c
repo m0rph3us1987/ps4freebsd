@@ -1,5 +1,7 @@
 /*-
- * Copyright (c) 2001 Dag-Erling Smørgrav
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
+ * Copyright (c) 2001 Dag-Erling SmÃ¸rgrav
  * Copyright (c) 1993 Jan-Simon Pendry
  * Copyright (c) 1993
  *	The Regents of the University of California.  All rights reserved.
@@ -34,10 +36,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- *	@(#)procfs_vfsops.c	8.7 (Berkeley) 5/10/95
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -62,27 +60,22 @@
 #include <fs/procfs/procfs.h>
 
 /*
- * Filler function for proc/pid/self
+ * Filler function for proc/pid/file
  */
 int
 procfs_doprocfile(PFS_FILL_ARGS)
 {
-	char *fullpath;
-	char *freepath;
-	struct vnode *textvp;
+	char *fullpath, *freepath, *binpath;
 	int error;
 
 	freepath = NULL;
+	binpath = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
 	PROC_LOCK(p);
-	textvp = p->p_textvp;
-	vhold(textvp);
-	PROC_UNLOCK(p);
-	error = vn_fullpath(td, textvp, &fullpath, &freepath);
-	vdrop(textvp);
+	error = proc_get_binpath(p, binpath, &fullpath, &freepath);
 	if (error == 0)
-		sbuf_printf(sb, "%s", fullpath);
-	if (freepath != NULL)
-		free(freepath, M_TEMP);
+		sbuf_cat(sb, fullpath);
+	free(binpath, M_TEMP);
+	free(freepath, M_TEMP);
 	return (error);
 }
 
@@ -96,25 +89,9 @@ procfs_docurproc(PFS_FILL_ARGS)
 	return (0);
 }
 
-/*
- * Adjust mode for some nodes that need it
- */
-int
-procfs_attr(PFS_ATTR_ARGS)
-{
-
-	/* XXX inefficient, split into separate functions */
-	if (strcmp(pn->pn_name, "ctl") == 0 ||
-	    strcmp(pn->pn_name, "note") == 0 ||
-	    strcmp(pn->pn_name, "notepg") == 0)
-		vap->va_mode = 0200;
-	else if (strcmp(pn->pn_name, "mem") == 0 ||
-	    strcmp(pn->pn_name, "regs") == 0 ||
-	    strcmp(pn->pn_name, "dbregs") == 0 ||
-	    strcmp(pn->pn_name, "fpregs") == 0 ||
-	    strcmp(pn->pn_name, "osrel") == 0)
-		vap->va_mode = 0600;
-
+static int
+procfs_attr(PFS_ATTR_ARGS, int mode) {
+	vap->va_mode = mode;
 	if (p != NULL) {
 		PROC_LOCK_ASSERT(p, MA_OWNED);
 
@@ -123,6 +100,27 @@ procfs_attr(PFS_ATTR_ARGS)
 	}
 
 	return (0);
+}
+
+int
+procfs_attr_all_rx(PFS_ATTR_ARGS)
+{
+
+	return (procfs_attr(td, p, pn, vap, 0555));
+}
+
+int
+procfs_attr_rw(PFS_ATTR_ARGS)
+{
+
+	return (procfs_attr(td, p, pn, vap, 0600));
+}
+
+int
+procfs_attr_w(PFS_ATTR_ARGS)
+{
+
+	return (procfs_attr(td, p, pn, vap, 0200));
 }
 
 /*
@@ -155,46 +153,45 @@ procfs_init(PFS_INIT_ARGS)
 {
 	struct pfs_node *root;
 	struct pfs_node *dir;
-	struct pfs_node *node;
 
 	root = pi->pi_root;
 
-	pfs_create_link(root, "curproc", procfs_docurproc,
-	    NULL, NULL, NULL, 0);
+	pfs_create_link(root, NULL, "curproc", procfs_docurproc, NULL, NULL,
+	    NULL, 0);
+	pfs_create_link(root, NULL, "self", procfs_docurproc, NULL, NULL, NULL,
+	    0);
 
-	dir = pfs_create_dir(root, "pid",
-	    procfs_attr, NULL, NULL, PFS_PROCDEP);
-	pfs_create_file(dir, "cmdline", procfs_doproccmdline,
-	    NULL, NULL, NULL, PFS_RD);
-	pfs_create_file(dir, "ctl", procfs_doprocctl,
-	    procfs_attr, NULL, NULL, PFS_WR);
-	pfs_create_file(dir, "dbregs", procfs_doprocdbregs,
-	    procfs_attr, procfs_candebug, NULL, PFS_RDWR|PFS_RAW);
-	pfs_create_file(dir, "etype", procfs_doproctype,
-	    NULL, NULL, NULL, PFS_RD);
-	pfs_create_file(dir, "fpregs", procfs_doprocfpregs,
-	    procfs_attr, procfs_candebug, NULL, PFS_RDWR|PFS_RAW);
-	pfs_create_file(dir, "map", procfs_doprocmap,
-	    NULL, procfs_notsystem, NULL, PFS_RD);
-	node = pfs_create_file(dir, "mem", procfs_doprocmem,
-	    procfs_attr, procfs_candebug, NULL, PFS_RDWR|PFS_RAW);
-	node->pn_ioctl = procfs_ioctl;
-	node->pn_close = procfs_close;
-	pfs_create_file(dir, "note", procfs_doprocnote,
-	    procfs_attr, procfs_candebug, NULL, PFS_WR);
-	pfs_create_file(dir, "notepg", procfs_doprocnote,
-	    procfs_attr, procfs_candebug, NULL, PFS_WR);
-	pfs_create_file(dir, "regs", procfs_doprocregs,
-	    procfs_attr, procfs_candebug, NULL, PFS_RDWR|PFS_RAW);
-	pfs_create_file(dir, "rlimit", procfs_doprocrlimit,
-	    NULL, NULL, NULL, PFS_RD);
-	pfs_create_file(dir, "status", procfs_doprocstatus,
-	    NULL, NULL, NULL, PFS_RD);
-	pfs_create_file(dir, "osrel", procfs_doosrel,
-	    procfs_attr, procfs_candebug, NULL, PFS_RDWR);
+	pfs_create_dir(root, &dir, "pid", procfs_attr_all_rx, NULL, NULL,
+	    PFS_PROCDEP);
+	pfs_create_file(dir, NULL, "cmdline", procfs_doproccmdline, NULL, NULL,
+	    NULL, PFS_RD);
+	pfs_create_file(dir, NULL, "dbregs", procfs_doprocdbregs,
+	    procfs_attr_rw, procfs_candebug, NULL, PFS_RDWR | PFS_RAW);
+	pfs_create_file(dir, NULL, "etype", procfs_doproctype, NULL, NULL, NULL,
+	    PFS_RD);
+	pfs_create_file(dir, NULL, "fpregs", procfs_doprocfpregs,
+	    procfs_attr_rw, procfs_candebug, NULL, PFS_RDWR | PFS_RAW);
+	pfs_create_file(dir, NULL, "map", procfs_doprocmap, NULL,
+	    procfs_notsystem, NULL, PFS_RD);
+	pfs_create_file(dir, NULL, "mem", procfs_doprocmem, procfs_attr_rw,
+	    procfs_candebug, NULL, PFS_RDWR | PFS_RAW);
+	pfs_create_file(dir, NULL, "note", procfs_doprocnote, procfs_attr_w,
+	    procfs_candebug, NULL, PFS_WR);
+	pfs_create_file(dir, NULL, "notepg", procfs_doprocnote, procfs_attr_w,
+	    procfs_candebug, NULL, PFS_WR);
+	pfs_create_file(dir, NULL, "regs", procfs_doprocregs, procfs_attr_rw,
+	    procfs_candebug, NULL, PFS_RDWR | PFS_RAW);
+	pfs_create_file(dir, NULL, "rlimit", procfs_doprocrlimit, NULL, NULL,
+	    NULL, PFS_RD);
+	pfs_create_file(dir, NULL, "status", procfs_doprocstatus, NULL, NULL,
+	    NULL, PFS_RD);
+	pfs_create_file(dir, NULL, "osrel", procfs_doosrel, procfs_attr_rw,
+	    procfs_candebug, NULL, PFS_RDWR);
 
-	pfs_create_link(dir, "file", procfs_doprocfile,
-	    NULL, procfs_notsystem, NULL, 0);
+	pfs_create_link(dir, NULL, "file", procfs_doprocfile, NULL,
+	    procfs_notsystem, NULL, 0);
+	pfs_create_link(dir, NULL, "exe", procfs_doprocfile, NULL,
+	    procfs_notsystem, NULL, 0);
 
 	return (0);
 }
@@ -209,4 +206,4 @@ procfs_uninit(PFS_INIT_ARGS)
 	return (0);
 }
 
-PSEUDOFS(procfs, 1, PR_ALLOW_MOUNT_PROCFS);
+PSEUDOFS(procfs, 1, VFCF_JAIL);

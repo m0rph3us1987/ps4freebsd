@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/tc.prompt.c,v 3.70 2011/10/27 22:41:06 christos Exp $ */
 /*
  * tc.prompt.c: Prompt printing stuff
  */
@@ -31,9 +30,6 @@
  * SUCH DAMAGE.
  */
 #include "sh.h"
-
-RCSID("$tcsh: tc.prompt.c,v 3.70 2011/10/27 22:41:06 christos Exp $")
-
 #include "ed.h"
 #include "tw.h"
 
@@ -131,7 +127,7 @@ printprompt(int promptno, const char *str)
 	    cp = ocp;
 	    str = ostr;
 	}
-	else 
+	else
 	    cp = varval(STRprompt);
 	break;
     }
@@ -213,7 +209,22 @@ tprintf(int what, const Char *fmt, const char *str, time_t tim, ptr_t info)
 		}
 		break;
 	    case '#':
+#ifdef __CYGWIN__
+		/* Check for being member of the Administrators group */
+		{
+			gid_t grps[NGROUPS_MAX];
+			int grp, gcnt;
+
+			gcnt = getgroups(NGROUPS_MAX, grps);
+# define DOMAIN_GROUP_RID_ADMINS 544
+			for (grp = 0; grp < gcnt; ++grp)
+				if (grps[grp] == DOMAIN_GROUP_RID_ADMINS)
+					break;
+			Scp = (grp < gcnt) ? PRCHROOT : PRCH;
+		}
+#else
 		Scp = (uid == 0 || euid == 0) ? PRCHROOT : PRCH;
+#endif
 		if (Scp != '\0')
 		    Strbuf_append1(&buf, attributes | Scp);
 		break;
@@ -255,7 +266,7 @@ tprintf(int what, const Char *fmt, const char *str, time_t tim, ptr_t info)
 		    }		/* else do a 24 hour clock */
 
 		    /* "DING!" stuff by Hans also */
-		    if (t->tm_min || print_prompt_did_ding || 
+		    if (t->tm_min || print_prompt_did_ding ||
 			what != FMT_PROMPT || adrof(STRnoding)) {
 			if (t->tm_min)
 			    print_prompt_did_ding = 0;
@@ -295,7 +306,7 @@ tprintf(int what, const Char *fmt, const char *str, time_t tim, ptr_t info)
 #ifndef HAVENOUTMP
 		if (what == FMT_WHO)
 		    cz = who_info(info, 'M');
-		else 
+		else
 #endif /* HAVENOUTMP */
 		    cz = getenv("HOST");
 		/*
@@ -368,7 +379,7 @@ tprintf(int what, const Char *fmt, const char *str, time_t tim, ptr_t info)
 			Strbuf_append1(&buf, attributes | *z++);
 			do {
 			    Strbuf_append1(&buf, attributes | *z++);
-			} while(*z != '/');
+			} while (*z != '/');
 		    }
 #endif /* WINNT_NATIVE */
 		    q = z;
@@ -451,7 +462,7 @@ tprintf(int what, const Char *fmt, const char *str, time_t tim, ptr_t info)
 		    tprintf_append_mbs(&buf, cz, attributes);
 		    xfree(cz);
 		}
-		else  
+		else
 #endif /* HAVENOUTMP */
 		{
 		    if ((z = varval(STRuser)) != STRNULL)
@@ -471,7 +482,7 @@ tprintf(int what, const Char *fmt, const char *str, time_t tim, ptr_t info)
 		    tprintf_append_mbs(&buf, cz, attributes);
 		    xfree(cz);
 		}
-		else  
+		else
 #endif /* HAVENOUTMP */
 		{
 		    if ((z = varval(STRtty)) != STRNULL)

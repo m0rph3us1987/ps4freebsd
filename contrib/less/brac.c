@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 1984-2015  Mark Nudelman
+ * Copyright (C) 1984-2026  Mark Nudelman
  *
  * You may distribute under the terms of either the GNU General Public
  * License or the Less License, as specified in the README file.
@@ -23,17 +23,12 @@
  * The characters which serve as "open bracket" and 
  * "close bracket" are given.
  */
-	public void
-match_brac(obrac, cbrac, forwdir, n)
-	register int obrac;
-	register int cbrac;
-	int forwdir;
-	int n;
+public void match_brac(char obrac, char cbrac, lbool forwdir, int n)
 {
-	register int c;
-	register int nest;
+	int c;
+	int nest;
 	POSITION pos;
-	int (*chget)();
+	int (*chget)(void);
 
 	extern int ch_forw_get(), ch_back_get();
 
@@ -46,9 +41,9 @@ match_brac(obrac, cbrac, forwdir, n)
 	if (pos == NULL_POSITION || ch_seek(pos))
 	{
 		if (forwdir)
-			error("Nothing in top line", NULL_PARG);
+			error(LM(Nothing_in_top_line), NULL_PARG);
 		else
-			error("Nothing in bottom line", NULL_PARG);
+			error(LM(Nothing_in_bottom_line), NULL_PARG);
 		return;
 	}
 
@@ -60,9 +55,9 @@ match_brac(obrac, cbrac, forwdir, n)
 		if ((c = ch_forw_get()) == '\n' || c == EOI)
 		{
 			if (forwdir)
-				error("No bracket in top line", NULL_PARG);
+				error(LM(No_bracket_in_top_line), NULL_PARG);
 			else
-				error("No bracket in bottom line", NULL_PARG);
+				error(LM(No_bracket_in_bottom_line), NULL_PARG);
 			return;
 		}
 	} while (c != obrac || --n > 0);
@@ -84,8 +79,11 @@ match_brac(obrac, cbrac, forwdir, n)
 	while ((c = (*chget)()) != EOI)
 	{
 		if (c == obrac)
+		{
+			if (nest == INT_MAX)
+				break;
 			nest++;
-		else if (c == cbrac && --nest < 0)
+		} else if (c == cbrac && --nest < 0)
 		{
 			/*
 			 * Found the matching bracket.
@@ -96,5 +94,5 @@ match_brac(obrac, cbrac, forwdir, n)
 			return;
 		}
 	}
-	error("No matching bracket", NULL_PARG);
+	error(LM(No_matching_bracket), NULL_PARG);
 }

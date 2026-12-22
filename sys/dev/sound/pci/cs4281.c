@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Orion Hodson <O.Hodson@cs.ucl.ac.uk>
  * All rights reserved.
  *
@@ -43,8 +45,6 @@
 
 #include <dev/sound/pci/cs4281.h>
 
-SND_DECLARE_FILE("$FreeBSD$");
-
 #define CS4281_DEFAULT_BUFSZ 16384
 
 /* Max fifo size for full duplex is 64 */
@@ -74,7 +74,7 @@ struct sc_chinfo {
     struct snd_dbuf *buffer;
     struct pcm_channel *channel;
 
-    u_int32_t spd, fmt, bps, blksz;
+    uint32_t spd, fmt, bps, blksz;
 
     int dma_setup, dma_active, dma_chan;
 };
@@ -82,7 +82,7 @@ struct sc_chinfo {
 /* device private data */
 struct sc_info {
     device_t dev;
-    u_int32_t type;
+    uint32_t type;
 
     bus_space_tag_t st;
     bus_space_handle_t sh;
@@ -102,7 +102,7 @@ struct sc_info {
 /* prototypes */
 
 /* ADC/DAC control */
-static u_int32_t adcdac_go(struct sc_chinfo *ch, u_int32_t go);
+static uint32_t adcdac_go(struct sc_chinfo *ch, uint32_t go);
 static void      adcdac_prog(struct sc_chinfo *ch);
 
 /* power management and interrupt control */
@@ -111,18 +111,18 @@ static int       cs4281_power(struct sc_info *, int);
 static int       cs4281_init(struct sc_info *);
 
 /* talk to the card */
-static u_int32_t cs4281_rd(struct sc_info *, int);
-static void 	 cs4281_wr(struct sc_info *, int, u_int32_t);
+static uint32_t cs4281_rd(struct sc_info *, int);
+static void 	 cs4281_wr(struct sc_info *, int, uint32_t);
 
 /* misc */
-static u_int8_t  cs4281_rate_to_rv(u_int32_t);
-static u_int32_t cs4281_format_to_dmr(u_int32_t);
-static u_int32_t cs4281_format_to_bps(u_int32_t);
+static uint8_t  cs4281_rate_to_rv(uint32_t);
+static uint32_t cs4281_format_to_dmr(uint32_t);
+static uint32_t cs4281_format_to_bps(uint32_t);
 
 /* -------------------------------------------------------------------- */
 /* formats (do not add formats without editing cs_fmt_tab)              */
 
-static u_int32_t cs4281_fmts[] = {
+static uint32_t cs4281_fmts[] = {
     SND_FORMAT(AFMT_U8, 1, 0),
     SND_FORMAT(AFMT_U8, 2, 0),
     SND_FORMAT(AFMT_S8, 1, 0),
@@ -143,39 +143,39 @@ static struct pcmchan_caps cs4281_caps = {6024, 48000, cs4281_fmts, 0};
 /* -------------------------------------------------------------------- */
 /* Hardware */
 
-static inline u_int32_t
+static inline uint32_t
 cs4281_rd(struct sc_info *sc, int regno)
 {
     return bus_space_read_4(sc->st, sc->sh, regno);
 }
 
 static inline void
-cs4281_wr(struct sc_info *sc, int regno, u_int32_t data)
+cs4281_wr(struct sc_info *sc, int regno, uint32_t data)
 {
     bus_space_write_4(sc->st, sc->sh, regno, data);
     DELAY(100);
 }
 
 static inline void
-cs4281_clr4(struct sc_info *sc, int regno, u_int32_t mask)
+cs4281_clr4(struct sc_info *sc, int regno, uint32_t mask)
 {
-    u_int32_t r;
+    uint32_t r;
     r = cs4281_rd(sc, regno);
     cs4281_wr(sc, regno, r & ~mask);
 }
 
 static inline void
-cs4281_set4(struct sc_info *sc, int regno, u_int32_t mask)
+cs4281_set4(struct sc_info *sc, int regno, uint32_t mask)
 {
-    u_int32_t v;
+    uint32_t v;
     v = cs4281_rd(sc, regno);
     cs4281_wr(sc, regno, v | mask);
 }
 
 static int
-cs4281_waitset(struct sc_info *sc, int regno, u_int32_t mask, int tries)
+cs4281_waitset(struct sc_info *sc, int regno, uint32_t mask, int tries)
 {
-    u_int32_t v;
+    uint32_t v;
 
     while (tries > 0) {
 	DELAY(100);
@@ -187,9 +187,9 @@ cs4281_waitset(struct sc_info *sc, int regno, u_int32_t mask, int tries)
 }
 
 static int
-cs4281_waitclr(struct sc_info *sc, int regno, u_int32_t mask, int tries)
+cs4281_waitclr(struct sc_info *sc, int regno, uint32_t mask, int tries)
 {
-    u_int32_t v;
+    uint32_t v;
 
     while (tries > 0) {
 	DELAY(100);
@@ -203,13 +203,13 @@ cs4281_waitclr(struct sc_info *sc, int regno, u_int32_t mask, int tries)
 /* ------------------------------------------------------------------------- */
 /* Register value mapping functions */
 
-static u_int32_t cs4281_rates[] = {48000, 44100, 22050, 16000, 11025, 8000};
+static uint32_t cs4281_rates[] = {48000, 44100, 22050, 16000, 11025, 8000};
 #define CS4281_NUM_RATES sizeof(cs4281_rates)/sizeof(cs4281_rates[0])
 
-static u_int8_t
-cs4281_rate_to_rv(u_int32_t rate)
+static uint8_t
+cs4281_rate_to_rv(uint32_t rate)
 {
-    u_int32_t v;
+    uint32_t v;
 
     for (v = 0; v < CS4281_NUM_RATES; v++) {
 	if (rate == cs4281_rates[v]) return v;
@@ -220,20 +220,20 @@ cs4281_rate_to_rv(u_int32_t rate)
     return v;
 }
 
-static u_int32_t
-cs4281_rv_to_rate(u_int8_t rv)
+static uint32_t
+cs4281_rv_to_rate(uint8_t rv)
 {
-    u_int32_t r;
+    uint32_t r;
 
     if (rv < CS4281_NUM_RATES) return cs4281_rates[rv];
     r = 1536000 / rv;
     return r;
 }
 
-static inline u_int32_t
-cs4281_format_to_dmr(u_int32_t format)
+static inline uint32_t
+cs4281_format_to_dmr(uint32_t format)
 {
-    u_int32_t dmr = 0;
+    uint32_t dmr = 0;
     if (AFMT_8BIT & format)      dmr |= CS4281PCI_DMR_SIZE8;
     if (AFMT_CHANNEL(format) < 2) dmr |= CS4281PCI_DMR_MONO;
     if (AFMT_BIGENDIAN & format) dmr |= CS4281PCI_DMR_BEND;
@@ -241,8 +241,8 @@ cs4281_format_to_dmr(u_int32_t format)
     return dmr;
 }
 
-static inline u_int32_t
-cs4281_format_to_bps(u_int32_t format)
+static inline uint32_t
+cs4281_format_to_bps(uint32_t format)
 {
     return ((AFMT_8BIT & format) ? 1 : 2) *
 	((AFMT_CHANNEL(format) > 1) ? 2 : 1);
@@ -255,9 +255,7 @@ static int
 cs4281_rdcd(kobj_t obj, void *devinfo, int regno)
 {
     struct sc_info *sc = (struct sc_info *)devinfo;
-    int codecno;
 
-    codecno = regno >> 8;
     regno &= 0xff;
 
     /* Remove old state */
@@ -286,12 +284,10 @@ cs4281_rdcd(kobj_t obj, void *devinfo, int regno)
 }
 
 static int
-cs4281_wrcd(kobj_t obj, void *devinfo, int regno, u_int32_t data)
+cs4281_wrcd(kobj_t obj, void *devinfo, int regno, uint32_t data)
 {
     struct sc_info *sc = (struct sc_info *)devinfo;
-    int codecno;
 
-    codecno = regno >> 8;
     regno &= 0xff;
 
     cs4281_wr(sc, CS4281PCI_ACCAD, regno);
@@ -330,9 +326,9 @@ cs4281chan_init(kobj_t obj, void *devinfo, struct snd_dbuf *b, struct pcm_channe
     ch->channel = c;
 
     ch->fmt = SND_FORMAT(AFMT_U8, 1, 0);
-    ch->spd = DSP_DEFAULT_SPEED;
+    ch->spd = 8000;
     ch->bps = 1;
-    ch->blksz = sndbuf_getsize(ch->buffer);
+    ch->blksz = ch->buffer->bufsize;
 
     ch->dma_chan = (dir == PCMDIR_PLAY) ? CS4281_DMA_PLAY : CS4281_DMA_REC;
     ch->dma_setup = 0;
@@ -343,19 +339,21 @@ cs4281chan_init(kobj_t obj, void *devinfo, struct snd_dbuf *b, struct pcm_channe
     return ch;
 }
 
-static u_int32_t
-cs4281chan_setblocksize(kobj_t obj, void *data, u_int32_t blocksize)
+static uint32_t
+cs4281chan_setblocksize(kobj_t obj, void *data, uint32_t blocksize)
 {
     struct sc_chinfo *ch = data;
     struct sc_info *sc = ch->parent;
-    u_int32_t go;
-
-    go = adcdac_go(ch, 0);
+    uint32_t go;
 
     /* 2 interrupts are possible and used in buffer (half-empty,empty),
      * hence factor of 2. */
-    ch->blksz = MIN(blocksize, sc->bufsz / 2);
-    sndbuf_resize(ch->buffer, 2, ch->blksz);
+    blocksize = min(blocksize, sc->bufsz / 2);
+    if (sndbuf_resize(ch->buffer, 2, blocksize) != 0)
+	return 0;
+    ch->blksz = blocksize;
+
+    go = adcdac_go(ch, 0);
     ch->dma_setup = 0;
     adcdac_prog(ch);
     adcdac_go(ch, go);
@@ -365,12 +363,12 @@ cs4281chan_setblocksize(kobj_t obj, void *data, u_int32_t blocksize)
     return ch->blksz;
 }
 
-static u_int32_t
-cs4281chan_setspeed(kobj_t obj, void *data, u_int32_t speed)
+static uint32_t
+cs4281chan_setspeed(kobj_t obj, void *data, uint32_t speed)
 {
     struct sc_chinfo *ch = data;
     struct sc_info *sc = ch->parent;
-    u_int32_t go, v, r;
+    uint32_t go, v, r;
 
     go = adcdac_go(ch, 0); /* pause */
     r = (ch->dma_chan == CS4281_DMA_PLAY) ? CS4281PCI_DACSR : CS4281PCI_ADCSR;
@@ -383,11 +381,11 @@ cs4281chan_setspeed(kobj_t obj, void *data, u_int32_t speed)
 }
 
 static int
-cs4281chan_setformat(kobj_t obj, void *data, u_int32_t format)
+cs4281chan_setformat(kobj_t obj, void *data, uint32_t format)
 {
     struct sc_chinfo *ch = data;
     struct sc_info *sc = ch->parent;
-    u_int32_t v, go;
+    uint32_t v, go;
 
     go = adcdac_go(ch, 0); /* pause */
 
@@ -408,15 +406,15 @@ cs4281chan_setformat(kobj_t obj, void *data, u_int32_t format)
     return 0;
 }
 
-static u_int32_t
+static uint32_t
 cs4281chan_getptr(kobj_t obj, void *data)
 {
     struct sc_chinfo *ch = data;
     struct sc_info *sc = ch->parent;
-    u_int32_t  dba, dca, ptr;
+    uint32_t  dba, dca, ptr;
     int sz;
 
-    sz  = sndbuf_getsize(ch->buffer);
+    sz  = ch->buffer->bufsize;
     dba = cs4281_rd(sc, CS4281PCI_DBA(ch->dma_chan));
     dca = cs4281_rd(sc, CS4281PCI_DCA(ch->dma_chan));
     ptr = (dca - dba + sz) % sz;
@@ -470,11 +468,11 @@ CHANNEL_DECLARE(cs4281chan);
 /* adcdac_go enables/disable DMA channel, returns non-zero if DMA was
  * active before call */
 
-static u_int32_t
-adcdac_go(struct sc_chinfo *ch, u_int32_t go)
+static uint32_t
+adcdac_go(struct sc_chinfo *ch, uint32_t go)
 {
     struct sc_info *sc = ch->parent;
-    u_int32_t going;
+    uint32_t going;
 
     going = !(cs4281_rd(sc, CS4281PCI_DCR(ch->dma_chan)) & CS4281PCI_DCR_MSK);
 
@@ -492,14 +490,14 @@ static void
 adcdac_prog(struct sc_chinfo *ch)
 {
     struct sc_info *sc = ch->parent;
-    u_int32_t go;
+    uint32_t go;
 
     if (!ch->dma_setup) {
 	go = adcdac_go(ch, 0);
 	cs4281_wr(sc, CS4281PCI_DBA(ch->dma_chan),
-		  sndbuf_getbufaddr(ch->buffer));
+		  ch->buffer->buf_addr);
 	cs4281_wr(sc, CS4281PCI_DBC(ch->dma_chan),
-		  sndbuf_getsize(ch->buffer) / ch->bps - 1);
+		  ch->buffer->bufsize / ch->bps - 1);
 	ch->dma_setup = 1;
 	adcdac_go(ch, go);
     }
@@ -512,7 +510,7 @@ static void
 cs4281_intr(void *p)
 {
     struct sc_info *sc = (struct sc_info *)p;
-    u_int32_t hisr;
+    uint32_t hisr;
 
     hisr = cs4281_rd(sc, CS4281PCI_HISR);
 
@@ -562,7 +560,7 @@ cs4281_power(struct sc_info *sc, int state)
 static int
 cs4281_init(struct sc_info *sc)
 {
-    u_int32_t i, v;
+    uint32_t i, v;
 
     /* (0) Blast clock register and serial port */
     cs4281_wr(sc, CS4281PCI_CLKCR1, 0);
@@ -768,7 +766,6 @@ cs4281_pci_attach(device_t dev)
 
     pci_enable_busmaster(dev);
 
-#if __FreeBSD_version > 500000
     if (pci_get_powerstate(dev) != PCI_POWERSTATE_D0) {
 	/* Reset the power state. */
 	device_printf(dev, "chip is in D%d power mode "
@@ -776,26 +773,14 @@ cs4281_pci_attach(device_t dev)
 
 	pci_set_powerstate(dev, PCI_POWERSTATE_D0);
     }
-#else
-    data = pci_read_config(dev, CS4281PCI_PMCS_OFFSET, 4);
-    if (data & CS4281PCI_PMCS_PS_MASK) {
-	    /* Reset the power state. */
-	    device_printf(dev, "chip is in D%d power mode "
-			  "-- setting to D0\n",
-			  data & CS4281PCI_PMCS_PS_MASK);
-	    pci_write_config(dev, CS4281PCI_PMCS_OFFSET,
-			     data & ~CS4281PCI_PMCS_PS_MASK, 4);
-    }
-#endif
 
     sc->regid   = PCIR_BAR(0);
     sc->regtype = SYS_RES_MEMORY;
-    sc->reg = bus_alloc_resource(dev, sc->regtype, &sc->regid,
-				 0, ~0, CS4281PCI_BA0_SIZE, RF_ACTIVE);
+    sc->reg = bus_alloc_resource_any(dev, sc->regtype, &sc->regid, RF_ACTIVE);
     if (!sc->reg) {
 	sc->regtype = SYS_RES_IOPORT;
-	sc->reg = bus_alloc_resource(dev, sc->regtype, &sc->regid,
-				     0, ~0, CS4281PCI_BA0_SIZE, RF_ACTIVE);
+	sc->reg = bus_alloc_resource_any(dev, sc->regtype, &sc->regid,
+					 RF_ACTIVE);
 	if (!sc->reg) {
 	    device_printf(dev, "unable to allocate register space\n");
 	    goto bad;
@@ -805,8 +790,8 @@ cs4281_pci_attach(device_t dev)
     sc->sh = rman_get_bushandle(sc->reg);
 
     sc->memid = PCIR_BAR(1);
-    sc->mem = bus_alloc_resource(dev, SYS_RES_MEMORY, &sc->memid, 0,
-				 ~0, CS4281PCI_BA1_SIZE, RF_ACTIVE);
+    sc->mem = bus_alloc_resource_any(dev, SYS_RES_MEMORY, &sc->memid,
+				     RF_ACTIVE);
     if (sc->mem == NULL) {
 	device_printf(dev, "unable to allocate fifo space\n");
 	goto bad;
@@ -834,8 +819,8 @@ cs4281_pci_attach(device_t dev)
 			   /*filter*/NULL, /*filterarg*/NULL,
 			   /*maxsize*/sc->bufsz, /*nsegments*/1,
 			   /*maxsegz*/0x3ffff,
-			   /*flags*/0, /*lockfunc*/busdma_lock_mutex,
-			   /*lockarg*/&Giant, &sc->parent_dmat) != 0) {
+			   /*flags*/0, /*lockfunc*/NULL, /*lockarg*/NULL,
+			   &sc->parent_dmat) != 0) {
 	device_printf(dev, "unable to create dma tag\n");
 	goto bad;
     }
@@ -854,18 +839,19 @@ cs4281_pci_attach(device_t dev)
     if (codec == NULL)
         goto bad;
 
-    mixer_init(dev, ac97_getmixerclass(), codec);
+    pcm_init(dev, sc);
 
-    if (pcm_register(dev, sc, 1, 1))
-	goto bad;
+    mixer_init(dev, ac97_getmixerclass(), codec);
 
     pcm_addchan(dev, PCMDIR_PLAY, &cs4281chan_class, sc);
     pcm_addchan(dev, PCMDIR_REC, &cs4281chan_class, sc);
 
-    snprintf(status, SND_STATUSLEN, "at %s 0x%lx irq %ld %s",
-	     (sc->regtype == SYS_RES_IOPORT)? "io" : "memory",
-	     rman_get_start(sc->reg), rman_get_start(sc->irq),PCM_KLDSTRING(snd_cs4281));
-    pcm_setstatus(dev, status);
+    snprintf(status, SND_STATUSLEN, "%s 0x%jx irq %jd on %s",
+	     (sc->regtype == SYS_RES_IOPORT)? "port" : "mem",
+	     rman_get_start(sc->reg), rman_get_start(sc->irq),
+	     device_get_nameunit(device_get_parent(dev)));
+    if (pcm_register(dev, status))
+	goto bad;
 
     return 0;
 
@@ -970,7 +956,7 @@ static device_method_t cs4281_methods[] = {
     DEVMETHOD(device_detach,		cs4281_pci_detach),
     DEVMETHOD(device_suspend,		cs4281_pci_suspend),
     DEVMETHOD(device_resume,		cs4281_pci_resume),
-    { 0, 0 }
+    DEVMETHOD_END
 };
 
 static driver_t cs4281_driver = {
@@ -979,6 +965,6 @@ static driver_t cs4281_driver = {
     PCM_SOFTC_SIZE,
 };
 
-DRIVER_MODULE(snd_cs4281, pci, cs4281_driver, pcm_devclass, 0, 0);
+DRIVER_MODULE(snd_cs4281, pci, cs4281_driver, 0, 0);
 MODULE_DEPEND(snd_cs4281, sound, SOUND_MINVER, SOUND_PREFVER, SOUND_MAXVER);
 MODULE_VERSION(snd_cs4281, 1);

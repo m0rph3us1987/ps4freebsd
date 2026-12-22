@@ -23,7 +23,6 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-# $FreeBSD$
 #
 
 #include <sys/bus.h>
@@ -32,25 +31,12 @@
 INTERFACE gpiobus;
 
 #
-# Lock the gpio bus
-#
-METHOD void lock_bus {
-	device_t busdev;
-};
-
-#
-# Unlock the gpio bus
-#
-METHOD void unlock_bus {
-	device_t busdev;
-};
-
-#
 # Dedicate the gpio bus control for a child
 #
-METHOD void acquire_bus {
+METHOD int acquire_bus {
 	device_t busdev;
 	device_t dev;
+	int how;
 };
 
 #
@@ -62,7 +48,7 @@ METHOD void release_bus {
 };
 
 #
-# Set value of pin specifed by pin_num 
+# Set value of pin specified by pin_num 
 #
 METHOD int pin_set {
 	device_t dev;
@@ -72,7 +58,7 @@ METHOD int pin_set {
 };
 
 #
-# Get value of pin specifed by pin_num 
+# Get value of pin specified by pin_num 
 #
 METHOD int pin_get {
 	device_t dev;
@@ -82,7 +68,7 @@ METHOD int pin_get {
 };
 
 #
-# Toggle value of pin specifed by pin_num 
+# Toggle value of pin specified by pin_num 
 #
 METHOD int pin_toggle {
 	device_t dev;
@@ -118,4 +104,52 @@ METHOD int pin_setflags {
 	device_t child;
 	uint32_t pin_num;
 	uint32_t flags;
+};
+
+#
+# Simultaneously read and/or change up to 32 adjacent pins.
+# If the device cannot change the pins simultaneously, returns EOPNOTSUPP.
+#
+# More details about using this interface can be found in sys/gpio.h
+#
+METHOD int pin_access_32 {
+	device_t dev;
+	device_t child;
+	uint32_t first_pin;
+	uint32_t clear_pins;
+	uint32_t change_pins;
+	uint32_t *orig_pins;
+};
+
+#
+# Simultaneously configure up to 32 adjacent pins.
+# This is intended to change the configuration of all the pins simultaneously,
+# but unlike pin_access_32, this will not fail if the hardware can't do so.
+#
+# More details about using this interface can be found in sys/gpio.h
+#
+METHOD int pin_config_32 {
+	device_t dev;
+	device_t child;
+	uint32_t first_pin;
+	uint32_t num_pins;
+	uint32_t *pin_flags;
+};
+
+#
+# Get the pin name
+#
+METHOD int pin_getname {
+	device_t dev;
+	uint32_t pin_num;
+	char *name;
+};
+
+#
+# Set the pin name
+#
+METHOD int pin_setname {
+	device_t dev;
+	uint32_t pin_num;
+	const char *name;
 };

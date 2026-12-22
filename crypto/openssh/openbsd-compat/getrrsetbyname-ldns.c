@@ -69,7 +69,7 @@ getrrsetbyname(const char *hostname, unsigned int rdclass,
 	struct rrsetinfo *rrset = NULL;
 	struct rdatainfo *rdata;
 	size_t len;
-	ldns_resolver *ldns_res;
+	ldns_resolver *ldns_res = NULL;
 	ldns_rdf *domain = NULL;
 	ldns_pkt *pkt = NULL;
 	ldns_rr_list *rrsigs = NULL, *rrdata = NULL;
@@ -235,10 +235,11 @@ getrrsetbyname(const char *hostname, unsigned int rdclass,
 	}
 
 	*res = rrset;
+	rrset = NULL; /* transferred */
 	result = ERRSET_SUCCESS;
 
 fail:
-	/* freerrset(rrset); */
+	freerrset(rrset);
 	ldns_rdf_deep_free(domain);
 	ldns_pkt_free(pkt);
 	ldns_rr_list_deep_free(rrsigs);

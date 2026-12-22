@@ -1,4 +1,3 @@
-/*	$FreeBSD$	*/
 
 /*-
  * Copyright (c) 2005, 2006
@@ -98,7 +97,6 @@
  */
 #define RAL_STA_CSR0	0x04e0	/* FCS error */
 
-
 #define RAL_DISABLE_RX		(1 << 0)
 #define RAL_DROP_CRC		(1 << 1)
 #define RAL_DROP_PHY		(1 << 2)
@@ -197,7 +195,7 @@ struct ural_rx_desc {
 } __packed;
 
 #define RAL_RF_LOBUSY	(1 << 15)
-#define RAL_RF_BUSY	(1 << 31)
+#define RAL_RF_BUSY	(1U << 31)
 #define RAL_RF_20BIT	(20 << 24)
 
 #define RAL_RF1	0

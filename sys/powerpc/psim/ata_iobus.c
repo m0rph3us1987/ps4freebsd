@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright 2002 by Peter Grehan. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -26,12 +28,9 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * PSIM local bus ATA controller
  */
-#include "opt_ata.h"
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -39,8 +38,8 @@ __FBSDID("$FreeBSD$");
 #include <sys/bus.h>
 #include <sys/malloc.h>
 #include <sys/sema.h>
+#include <sys/stdarg.h>
 #include <sys/taskqueue.h>
-#include <machine/stdarg.h>
 #include <vm/uma.h>
 #include <machine/resource.h>
 #include <machine/bus.h>
@@ -60,9 +59,9 @@ static  int  ata_iobus_attach(device_t dev);
 static  int  ata_iobus_probe(device_t dev);
 static  int  ata_iobus_print_child(device_t dev, device_t child);
 struct resource *ata_iobus_alloc_resource(device_t, device_t, int, int *,
-					  u_long, u_long, u_long, u_int);
-static int ata_iobus_release_resource(device_t, device_t, int, int,
-				      struct resource *);
+					  rman_res_t, rman_res_t, rman_res_t,
+					  u_int);
+static int ata_iobus_release_resource(device_t, device_t, struct resource *);
 
 static device_method_t ata_iobus_methods[] = {
         /* Device interface */
@@ -90,10 +89,7 @@ static driver_t ata_iobus_driver = {
 	0,
 };
 
-static devclass_t ata_iobus_devclass;
-
-DRIVER_MODULE(ataiobus, iobus, ata_iobus_driver, ata_iobus_devclass, NULL,
-    NULL);
+DRIVER_MODULE(ataiobus, iobus, ata_iobus_driver, NULL, NULL);
 MODULE_DEPEND(ata, ata, 1, 1, 1);
 
 static int
@@ -108,7 +104,6 @@ ata_iobus_probe(device_t dev)
 	return (0);
 }
 
-
 static int
 ata_iobus_attach(device_t dev)
 {
@@ -116,10 +111,10 @@ ata_iobus_attach(device_t dev)
 	 * Add a single child per controller. Should be able
 	 * to add two
 	 */
-	device_add_child(dev, "ata", -1);
-	return (bus_generic_attach(dev));
+	device_add_child(dev, "ata", DEVICE_UNIT_ANY);
+	bus_attach_children(dev);
+	return (0);
 }
-
 
 static int
 ata_iobus_print_child(device_t dev, device_t child)
@@ -133,10 +128,10 @@ ata_iobus_print_child(device_t dev, device_t child)
 	return (retval);
 }
 
-
 struct resource *
 ata_iobus_alloc_resource(device_t dev, device_t child, int type, int *rid,
-			 u_long start, u_long end, u_long count, u_int flags)
+			 rman_res_t start, rman_res_t end, rman_res_t count,
+			 u_int flags)
 {
 	struct resource *res = NULL;
 	int myrid;
@@ -196,15 +191,12 @@ ata_iobus_alloc_resource(device_t dev, device_t child, int type, int *rid,
 	}
 }
 
-
 static int
-ata_iobus_release_resource(device_t dev, device_t child, int type, int rid,
-			   struct resource *r)
+ata_iobus_release_resource(device_t dev, device_t child, struct resource *r)
 {
 	/* no hotplug... */
 	return (0);
 }
-
 
 /*
  * Define the actual ATA device. This is a sub-bus to the ata-iobus layer
@@ -232,7 +224,7 @@ static driver_t ata_iobus_sub_driver = {
 	sizeof(struct ata_channel),
 };
 
-DRIVER_MODULE(ata, ataiobus, ata_iobus_sub_driver, ata_devclass, NULL, NULL);
+DRIVER_MODULE(ata, ataiobus, ata_iobus_sub_driver, NULL, NULL);
 
 static int
 ata_iobus_sub_probe(device_t dev)

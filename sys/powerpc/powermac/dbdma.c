@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2008 Nathan Whitehorn
  * All rights reserved
  *
@@ -23,9 +25,6 @@
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -95,7 +94,7 @@ dbdma_resize_channel(dbdma_channel_t *chan, int newslots)
 
 	if (newslots > (PAGE_SIZE / sizeof(struct dbdma_command)))
 		return (-1);
-	
+
 	chan->sc_nslots = newslots;
 	return (0);
 }
@@ -232,7 +231,7 @@ void
 dbdma_set_device_status(dbdma_channel_t *chan, uint8_t mask, uint8_t value)
 {
 	uint32_t control_reg;
-	
+
 	control_reg = mask;
 	control_reg <<= DBDMA_REG_MASK_SHIFT;
 	control_reg |= value;
@@ -341,6 +340,31 @@ dbdma_sync_commands(dbdma_channel_t *chan, bus_dmasync_op_t op)
 {
 
 	bus_dmamap_sync(chan->sc_dmatag, chan->sc_dmamap, op);
+}
+
+void
+dbdma_save_state(dbdma_channel_t *chan)
+{
+
+	chan->sc_saved_regs[0] = dbdma_read_reg(chan, CHAN_CMDPTR);
+	chan->sc_saved_regs[1] = dbdma_read_reg(chan, CHAN_CMDPTR_HI);
+	chan->sc_saved_regs[2] = dbdma_read_reg(chan, CHAN_INTR_SELECT);
+	chan->sc_saved_regs[3] = dbdma_read_reg(chan, CHAN_BRANCH_SELECT);
+	chan->sc_saved_regs[4] = dbdma_read_reg(chan, CHAN_WAIT_SELECT);
+
+	dbdma_stop(chan);
+}
+
+void
+dbdma_restore_state(dbdma_channel_t *chan)
+{
+
+	dbdma_wake(chan);
+	dbdma_write_reg(chan, CHAN_CMDPTR, chan->sc_saved_regs[0]);
+	dbdma_write_reg(chan, CHAN_CMDPTR_HI, chan->sc_saved_regs[1]);
+	dbdma_write_reg(chan, CHAN_INTR_SELECT, chan->sc_saved_regs[2]);
+	dbdma_write_reg(chan, CHAN_BRANCH_SELECT, chan->sc_saved_regs[3]);
+	dbdma_write_reg(chan, CHAN_WAIT_SELECT, chan->sc_saved_regs[4]);
 }
 
 static uint32_t

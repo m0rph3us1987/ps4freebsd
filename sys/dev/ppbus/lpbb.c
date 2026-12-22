@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1998, 2001 Nicolas Souchu, Marc Bouget
  * All rights reserved.
  *
@@ -27,8 +29,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * I2C Bit-Banging over parallel port
  *
@@ -43,7 +43,6 @@ __FBSDID("$FreeBSD$");
 #include <sys/mutex.h>
 #include <sys/systm.h>
 #include <sys/uio.h>
-
 
 #include <dev/ppbus/ppbconf.h>
 #include "ppbus_if.h"
@@ -62,9 +61,9 @@ lpbb_identify(driver_t *driver, device_t parent)
 
 	device_t dev;
 
-	dev = device_find_child(parent, "lpbb", -1);
+	dev = device_find_child(parent, "lpbb", DEVICE_UNIT_ANY);
 	if (!dev)
-		BUS_ADD_CHILD(parent, 0, "lpbb", -1);
+		BUS_ADD_CHILD(parent, 0, "lpbb", DEVICE_UNIT_ANY);
 }
 
 static int
@@ -86,7 +85,7 @@ lpbb_attach(device_t dev)
 	device_t bitbang;
 
 	/* add generic bit-banging code */
-	bitbang = device_add_child(dev, "iicbb", -1);
+	bitbang = device_add_child(dev, "iicbb", DEVICE_UNIT_ANY);
 	device_probe_and_attach(bitbang);
 
 	return (0);
@@ -237,8 +236,6 @@ lpbb_reset(device_t dev, u_char speed, u_char addr, u_char * oldaddr)
 	return (IIC_ENOADDR);
 }
 
-static devclass_t lpbb_devclass;
-
 static device_method_t lpbb_methods[] = {
 	/* device interface */
 	DEVMETHOD(device_identify,	lpbb_identify),
@@ -262,8 +259,8 @@ static driver_t lpbb_driver = {
 	1,
 };
 
-DRIVER_MODULE(lpbb, ppbus, lpbb_driver, lpbb_devclass, 0, 0);
-DRIVER_MODULE(iicbb, lpbb, iicbb_driver, iicbb_devclass, 0, 0);
+DRIVER_MODULE(lpbb, ppbus, lpbb_driver, 0, 0);
+DRIVER_MODULE(iicbb, lpbb, iicbb_driver, 0, 0);
 MODULE_DEPEND(lpbb, ppbus, 1, 1, 1);
 MODULE_DEPEND(lpbb, iicbb, IICBB_MINVER, IICBB_PREFVER, IICBB_MAXVER);
 MODULE_VERSION(lpbb, 1);

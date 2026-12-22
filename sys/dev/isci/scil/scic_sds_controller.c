@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0
+ *
  * This file is provided under a dual BSD/GPLv2 license.  When using or
  * redistributing this file, you may do so under either license.
  *
@@ -51,8 +53,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /**
  * @file
  *
@@ -1077,7 +1077,7 @@ void scic_sds_controller_afe_initialization(
       scu_afe_register_write(this_controller, afe_bias_control, 0x00005F00);
    else if (this_controller->pci_revision == SCIC_SDS_PCI_REVISION_C1)
       scu_afe_register_write(this_controller, afe_bias_control, 0x00005500);
-   // For C0 the AFE BIAS Controll is unchanged
+   // For C0 the AFE BIAS Control is unchanged
 
    scic_cb_stall_execution(AFE_REGISTER_WRITE_DELAY);
 
@@ -2429,7 +2429,7 @@ void scic_sds_controller_process_completions(
    SCIC_LOG_TRACE((
       sci_base_object_get_logger(this_controller),
       SCIC_LOG_OBJECT_COMPLETION_QUEUE,
-      "completion queue begining get : 0x%08x\n",
+      "completion queue beginning get : 0x%08x\n",
       this_controller->completion_queue_get
    ));
 
@@ -2544,7 +2544,7 @@ void scic_sds_controller_transitioned_process_completions(
    SCIC_LOG_TRACE((
       sci_base_object_get_logger(this_controller),
       SCIC_LOG_OBJECT_COMPLETION_QUEUE,
-      "completion queue begining get : 0x%08x\n",
+      "completion queue beginning get : 0x%08x\n",
       this_controller->completion_queue_get
    ));
 
@@ -3513,7 +3513,7 @@ SCIC_SDS_REQUEST_T *scic_sds_controller_get_io_request_from_tag(
  *            the set of free remote node ids
  * @param[in] the_devce This is the device object which is requesting the a
  *            remote node id
- * @param[out] node_id This is the remote node id that is assinged to the
+ * @param[out] node_id This is the remote node id that is assigned to the
  *             device if one is available
  *
  * @return SCI_STATUS

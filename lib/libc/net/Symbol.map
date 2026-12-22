@@ -1,7 +1,3 @@
-/*
- * $FreeBSD$
- */
-
 FBSD_1.0 {
 	__b64_ntop;
 	__b64_pton;
@@ -58,16 +54,10 @@ FBSD_1.0 {
 	endservent;
 	getservent;
 	getservent_r;
-	hesiod_init;
-	hesiod_end;
-	hesiod_to_bind;
-	hesiod_resolve;
-	hesiod_free_list;
-	hes_init;
-	hes_to_bind;
-	hes_resolve;
-	hes_error;
-	hes_free;
+	htonl;
+	htons;
+	ntohl;
+	ntohs;
 	if_indextoname;
 	if_nameindex;
 	if_freenameindex;
@@ -92,7 +82,6 @@ FBSD_1.0 {
 	freehostent;
 	__nsdefaultsrc;
 	_nsdbtaddsrc;
-	_nsdbtdump;
 	_nsdbtput;
 	nsdispatch;
 	rcmd;
@@ -124,6 +113,7 @@ FBSD_1.0 {
 	in6addr_nodelocal_allnodes;
 	in6addr_linklocal_allnodes;
 	sctp_getaddrlen;
+	sctp_getassocid;
 	sctp_bindx;
 	sctp_connectx;
 	sctp_peeloff;
@@ -148,6 +138,10 @@ FBSD_1.3 {
 	sctp_sendv;
 };
 
+FBSD_1.8 {
+	link_ntoa_r;
+};
+
 FBSDprivate_1.0 {
 	_nsdispatch;
 	_nsyyerror;	/* generated from nslexer.l */
@@ -160,14 +154,14 @@ FBSDprivate_1.0 {
 	__ivaliduser_sa;
 	__check_rhosts_file;
 	__rcmd_errstr;
- 	__nss_compat_getgrnam_r;
- 	__nss_compat_getgrgid_r;
- 	__nss_compat_getgrent_r;
- 	__nss_compat_setgrent;
- 	__nss_compat_endgrent;
- 	__nss_compat_getpwnam_r;
- 	__nss_compat_getpwuid_r;
- 	__nss_compat_getpwent_r;
- 	__nss_compat_setpwent;
- 	__nss_compat_endpwent;
+	__nss_compat_getgrnam_r;
+	__nss_compat_getgrgid_r;
+	__nss_compat_getgrent_r;
+	__nss_compat_setgrent;
+	__nss_compat_endgrent;
+	__nss_compat_getpwnam_r;
+	__nss_compat_getpwuid_r;
+	__nss_compat_getpwent_r;
+	__nss_compat_setpwent;
+	__nss_compat_endpwent;
 };

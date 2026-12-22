@@ -1,4 +1,3 @@
-/* $Header: /p/tcsh/cvsroot/tcsh/tw.comp.c,v 1.42 2007/10/01 21:52:00 christos Exp $ */
 /*
  * tw.comp.c: File completion builtin
  */
@@ -31,9 +30,6 @@
  * SUCH DAMAGE.
  */
 #include "sh.h"
-
-RCSID("$tcsh: tw.comp.c,v 1.42 2007/10/01 21:52:00 christos Exp $")
-
 #include "tw.h"
 #include "ed.h"
 #include "tc.h"
@@ -46,7 +42,7 @@ static Char		**tw_find	(Char *, struct varent *, int);
 static Char 		 *tw_tok	(Char *);
 static int	 	  tw_pos	(Char *, int);
 static void	  	  tw_pr		(Char **);
-static int	  	  tw_match	(const Char *, const Char *);
+static int	  	  tw_match	(const Char *, const Char *, int);
 static void	 	  tw_prlist	(struct varent *);
 static const Char	 *tw_dollar	(const Char *,Char **, size_t, Char **,
 					 Char, const char *);
@@ -136,7 +132,7 @@ x:
 
 
 /* tw_pr():
- *	Pretty print a completion, adding single quotes around 
+ *	Pretty print a completion, adding single quotes around
  *	a completion argument and collapsing multiple spaces to one.
  */
 static void
@@ -162,7 +158,7 @@ tw_pr(Char **cmp)
 
 
 /* tw_find():
- *	Find the first matching completion. 
+ *	Find the first matching completion.
  *	For commands we only look at names that start with -
  */
 static Char **
@@ -203,7 +199,7 @@ tw_pos(Char *ran, int wno)
 
     if (*p == '\0')			/* range == <number> */
 	return wno == getn(ran);
-    
+
     if (ran == p)			/* range = - <number> */
 	return wno <= getn(&ran[1]);
     *p++ = '\0';
@@ -225,7 +221,7 @@ tw_tok(Char *str)
 
     if (str != NULL)
 	bf = str;
-    
+
     /* skip leading spaces */
     for (; *bf && Isspace(*bf); bf++)
 	continue;
@@ -248,14 +244,15 @@ tw_tok(Char *str)
  *	in a prefix of the string.
  */
 static int
-tw_match(const Char *str, const Char *pat)
+tw_match(const Char *str, const Char *pat, int exact)
 {
     const Char *estr;
-    int rv = Gnmatch(str, pat, &estr);
+    int rv = exact ? Gmatch(estr = str, pat) : Gnmatch(str, pat, &estr);
 #ifdef TDEBUG
-    xprintf("Gnmatch(%s, ", short2str(str));
+    xprintf("G%smatch(%s, ", exact ? "" : "n", short2str(str));
     xprintf("%s, ", short2str(pat));
-    xprintf("%s) = %d [%d]\n", short2str(estr), rv, estr - str);
+    xprintf("%s) = %d [%" TCSH_PTRDIFF_T_FMT "d]\n", short2str(estr), rv,
+	estr - str);
 #endif /* TDEBUG */
     return (int) (rv ? estr - str : -1);
 }
@@ -359,7 +356,7 @@ tw_result(const Char *act, Char **pat)
 	res = Strsave(act);
 	if ((p = Strchr(&res[1], '`')) != NULL)
 	    *++p = '\0';
-	
+
 	if (didfds == 0) {
 	    /*
 	     * Make sure that we have some file descriptors to
@@ -507,7 +504,7 @@ tw_complete(const Char *line, Char **word, Char **pat, int looking, eChar *suf)
 	wordno++;
     }
     wl[wordno] = NULL;
-	
+
 
 #ifdef TDEBUG
     xprintf("\r\n");
@@ -518,13 +515,14 @@ tw_complete(const Char *line, Char **word, Char **pat, int looking, eChar *suf)
     xprintf("last: %s\n", wordno >= 2 ? short2str(wl[wordno-2]) : "n/a");
     xprintf("this: %s\n", wordno >= 1 ? short2str(wl[wordno-1]) : "n/a");
 #endif /* TDEBUG */
-    
+
     for (;vec != NULL && (ptr = vec[0]) != NULL; vec++) {
 	Char  *ran,	        /* The pattern or range X/<range>/XXXX/ */
 	      *com,	        /* The completion X/XXXXX/<completion>/ */
 	     *pos = NULL;	/* scratch pointer 			*/
 	int   cmd, res;
         Char  sep;		/* the command and separator characters */
+	int   exact;
 
 	if (ptr[0] == '\0')
 	    continue;
@@ -599,6 +597,7 @@ tw_complete(const Char *line, Char **word, Char **pat, int looking, eChar *suf)
 	}
 #endif /* TDEBUG */
 
+	exact = 0;
 	switch (cmd) {
 	case 'p':			/* positional completion */
 #ifdef TDEBUG
@@ -614,12 +613,14 @@ tw_complete(const Char *line, Char **word, Char **pat, int looking, eChar *suf)
 
 	case 'N':			/* match with the next-next word */
 	case 'n':			/* match with the next word */
+	    exact = 1;
+	    /*FALLTHROUGH*/
 	case 'c':			/* match with the current word */
 	case 'C':
 #ifdef TDEBUG
 	    xprintf("%c: ", cmd);
 #endif /* TDEBUG */
-	    if ((n = tw_match(pos, ran)) < 0) {
+	    if ((n = tw_match(pos, ran, exact)) < 0) {
 		cleanup_until(ran);
 		continue;
 	    }

@@ -1,7 +1,4 @@
-# $FreeBSD$
-
 PROG=	pr_atomic
-NO_MAN=
-WARNS?=	3
+MAN=
 
 .include <bsd.prog.mk>

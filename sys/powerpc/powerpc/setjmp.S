@@ -1,4 +1,3 @@
-/*	$FreeBSD$  */
 /*	from:	NetBSD: setjmp.S,v 1.1 1998/01/27 15:13:12 sakamoto Exp $  */
 /*	from:	OpenBSD: setjmp.S,v 1.2 1996/12/28 06:22:18 rahnds Exp 	*/
 /* kernel version of this file, does not have signal goop */
@@ -40,7 +39,6 @@
 #define JMP_cr	22*REGWIDTH
 #define JMP_ctr	23*REGWIDTH
 #define JMP_xer	24*REGWIDTH
-#define JMP_sig	25*REGWIDTH
 
 ASENTRY_NOPROF(setjmp)
 	ST_REG 31, JMP_r31(3)
@@ -76,6 +74,7 @@ ASENTRY_NOPROF(setjmp)
 	/* f14-f31, fpscr */
 	li 3, 0
 	blr
+ASEND(setjmp)
 
 
 .extern sigsetmask
@@ -113,3 +112,4 @@ ASENTRY_NOPROF(longjmp)
 	/* f14-f31, fpscr */
 	mr 3, 4
 	blr
+ASEND(longjmp)

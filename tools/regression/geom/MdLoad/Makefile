@@ -1,10 +1,8 @@
-# $FreeBSD$
-
 PROG=	MdLoad
-DPADD=	${LIBSBUF} ${LIBBSDXML}
-LDADD=	-lsbuf -lbsdxml
+LIBADD=	sbuf bsdxml
+NO_OBJ=	t
 
-NO_MAN=
+MAN=
 
 
 WARNS?=	4

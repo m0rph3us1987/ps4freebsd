@@ -1,15 +1,16 @@
-# $FreeBSD$
+.include "../Makefile.inc"
 
-.include "${.CURDIR}/../Makefile.inc"
+.include "../Makefile.crypto"
 
 .PATH.c:${WPA_SUPPLICANT_DISTDIR}
 
+PACKAGE=	wpa
 PROG=	wpa_passphrase
-SRCS=	wpa_passphrase.c sha1.c sha1-internal.c sha1-pbkdf2.c \
-	md5.c md5-internal.c
+SRCS=	wpa_passphrase.c
 
-CFLAGS+= -DINTERNAL_SHA1
-CFLAGS+= -DINTERNAL_MD5
+CFLAGS+= -DCONFIG_CRYPTO_INTERNAL -DINTERNAL_SHA1 -DINTERNAL_MD5
+
+LIBADD+=	util wpacrypto wpautils
 
 MAN=	wpa_passphrase.8
 

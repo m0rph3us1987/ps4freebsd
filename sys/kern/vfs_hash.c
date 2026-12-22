@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2005 Poul-Henning Kamp
  * All rights reserved.
  *
@@ -25,14 +27,12 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/mount.h>
+#include <sys/rwlock.h>
 #include <sys/vnode.h>
 
 static MALLOC_DEFINE(M_VFS_HASH, "vfs_hash", "VFS hash table");
@@ -40,14 +40,14 @@ static MALLOC_DEFINE(M_VFS_HASH, "vfs_hash", "VFS hash table");
 static LIST_HEAD(vfs_hash_head, vnode)	*vfs_hash_tbl;
 static LIST_HEAD(,vnode)		vfs_hash_side;
 static u_long				vfs_hash_mask;
-static struct mtx			vfs_hash_mtx;
+static struct rwlock __exclusive_cache_line vfs_hash_lock;
 
 static void
 vfs_hashinit(void *dummy __unused)
 {
 
 	vfs_hash_tbl = hashinit(desiredvnodes, M_VFS_HASH, &vfs_hash_mask);
-	mtx_init(&vfs_hash_mtx, "vfs hash", NULL, MTX_DEF);
+	rw_init(&vfs_hash_lock, "vfs hash");
 	LIST_INIT(&vfs_hash_side);
 }
 
@@ -69,13 +69,15 @@ vfs_hash_bucket(const struct mount *mp, u_int hash)
 }
 
 int
-vfs_hash_get(const struct mount *mp, u_int hash, int flags, struct thread *td, struct vnode **vpp, vfs_hash_cmp_t *fn, void *arg)
+vfs_hash_get(const struct mount *mp, u_int hash, int flags, struct thread *td,
+    struct vnode **vpp, vfs_hash_cmp_t *fn, void *arg)
 {
 	struct vnode *vp;
+	enum vgetstate vs;
 	int error;
 
 	while (1) {
-		mtx_lock(&vfs_hash_mtx);
+		rw_rlock(&vfs_hash_lock);
 		LIST_FOREACH(vp, vfs_hash_bucket(mp, hash), v_hashlist) {
 			if (vp->v_hash != hash)
 				continue;
@@ -83,20 +85,56 @@ vfs_hash_get(const struct mount *mp, u_int hash, int flags, struct thread *td, s
 				continue;
 			if (fn != NULL && fn(vp, arg))
 				continue;
-			VI_LOCK(vp);
-			mtx_unlock(&vfs_hash_mtx);
-			error = vget(vp, flags | LK_INTERLOCK, td);
+			vs = vget_prep(vp);
+			rw_runlock(&vfs_hash_lock);
+			error = vget_finish(vp, flags, vs);
 			if (error == ENOENT && (flags & LK_NOWAIT) == 0)
 				break;
-			if (error)
+			if (error != 0)
 				return (error);
+			if (vp->v_hash != hash ||
+			    (fn != NULL && fn(vp, arg))) {
+				vput(vp);
+				/* Restart the bucket walk. */
+				break;
+			}
 			*vpp = vp;
 			return (0);
 		}
 		if (vp == NULL) {
-			mtx_unlock(&vfs_hash_mtx);
+			rw_runlock(&vfs_hash_lock);
 			*vpp = NULL;
 			return (0);
+		}
+	}
+}
+
+void
+vfs_hash_ref(const struct mount *mp, u_int hash, struct thread *td,
+    struct vnode **vpp, vfs_hash_cmp_t *fn, void *arg)
+{
+	struct vnode *vp;
+
+	while (1) {
+		rw_rlock(&vfs_hash_lock);
+		LIST_FOREACH(vp, vfs_hash_bucket(mp, hash), v_hashlist) {
+			if (vp->v_hash != hash)
+				continue;
+			if (vp->v_mount != mp)
+				continue;
+			if (fn != NULL && fn(vp, arg))
+				continue;
+			vhold(vp);
+			rw_runlock(&vfs_hash_lock);
+			vref(vp);
+			vdrop(vp);
+			*vpp = vp;
+			return;
+		}
+		if (vp == NULL) {
+			rw_runlock(&vfs_hash_lock);
+			*vpp = NULL;
+			return;
 		}
 	}
 }
@@ -105,20 +143,22 @@ void
 vfs_hash_remove(struct vnode *vp)
 {
 
-	mtx_lock(&vfs_hash_mtx);
+	rw_wlock(&vfs_hash_lock);
 	LIST_REMOVE(vp, v_hashlist);
-	mtx_unlock(&vfs_hash_mtx);
+	rw_wunlock(&vfs_hash_lock);
 }
 
 int
-vfs_hash_insert(struct vnode *vp, u_int hash, int flags, struct thread *td, struct vnode **vpp, vfs_hash_cmp_t *fn, void *arg)
+vfs_hash_insert(struct vnode *vp, u_int hash, int flags, struct thread *td,
+    struct vnode **vpp, vfs_hash_cmp_t *fn, void *arg)
 {
 	struct vnode *vp2;
+	enum vgetstate vs;
 	int error;
 
 	*vpp = NULL;
 	while (1) {
-		mtx_lock(&vfs_hash_mtx);
+		rw_wlock(&vfs_hash_lock);
 		LIST_FOREACH(vp2,
 		    vfs_hash_bucket(vp->v_mount, hash), v_hashlist) {
 			if (vp2->v_hash != hash)
@@ -127,14 +167,15 @@ vfs_hash_insert(struct vnode *vp, u_int hash, int flags, struct thread *td, stru
 				continue;
 			if (fn != NULL && fn(vp2, arg))
 				continue;
-			VI_LOCK(vp2);
-			mtx_unlock(&vfs_hash_mtx);
-			error = vget(vp2, flags | LK_INTERLOCK, td);
+			vs = vget_prep(vp2);
+			rw_wunlock(&vfs_hash_lock);
+			error = vget_finish(vp2, flags, vs);
 			if (error == ENOENT && (flags & LK_NOWAIT) == 0)
 				break;
-			mtx_lock(&vfs_hash_mtx);
+			rw_wlock(&vfs_hash_lock);
 			LIST_INSERT_HEAD(&vfs_hash_side, vp, v_hashlist);
-			mtx_unlock(&vfs_hash_mtx);
+			rw_wunlock(&vfs_hash_lock);
+			vgone(vp);
 			vput(vp);
 			if (!error)
 				*vpp = vp2;
@@ -142,21 +183,58 @@ vfs_hash_insert(struct vnode *vp, u_int hash, int flags, struct thread *td, stru
 		}
 		if (vp2 == NULL)
 			break;
-			
 	}
 	vp->v_hash = hash;
 	LIST_INSERT_HEAD(vfs_hash_bucket(vp->v_mount, hash), vp, v_hashlist);
-	mtx_unlock(&vfs_hash_mtx);
+	rw_wunlock(&vfs_hash_lock);
 	return (0);
 }
 
 void
 vfs_hash_rehash(struct vnode *vp, u_int hash)
 {
+	ASSERT_VOP_ELOCKED(vp, "rehash requires excl lock");
 
-	mtx_lock(&vfs_hash_mtx);
+	rw_wlock(&vfs_hash_lock);
 	LIST_REMOVE(vp, v_hashlist);
 	LIST_INSERT_HEAD(vfs_hash_bucket(vp->v_mount, hash), vp, v_hashlist);
 	vp->v_hash = hash;
-	mtx_unlock(&vfs_hash_mtx);
+	rw_wunlock(&vfs_hash_lock);
+}
+
+void
+vfs_hash_changesize(u_long newmaxvnodes)
+{
+	struct vfs_hash_head *vfs_hash_newtbl, *vfs_hash_oldtbl;
+	u_long vfs_hash_newmask, vfs_hash_oldmask;
+	struct vnode *vp;
+	int i;
+
+	vfs_hash_newtbl = hashinit(newmaxvnodes, M_VFS_HASH,
+		&vfs_hash_newmask);
+	/* If same hash table size, nothing to do */
+	if (vfs_hash_mask == vfs_hash_newmask) {
+		free(vfs_hash_newtbl, M_VFS_HASH);
+		return;
+	}
+	/*
+	 * Move everything from the old hash table to the new table.
+	 * None of the vnodes in the table can be recycled because to
+	 * do so, they have to be removed from the hash table.
+	 */
+	rw_wlock(&vfs_hash_lock);
+	vfs_hash_oldtbl = vfs_hash_tbl;
+	vfs_hash_oldmask = vfs_hash_mask;
+	vfs_hash_tbl = vfs_hash_newtbl;
+	vfs_hash_mask = vfs_hash_newmask;
+	for (i = 0; i <= vfs_hash_oldmask; i++) {
+		while ((vp = LIST_FIRST(&vfs_hash_oldtbl[i])) != NULL) {
+			LIST_REMOVE(vp, v_hashlist);
+			LIST_INSERT_HEAD(
+			    vfs_hash_bucket(vp->v_mount, vp->v_hash),
+			    vp, v_hashlist);
+		}
+	}
+	rw_wunlock(&vfs_hash_lock);
+	free(vfs_hash_oldtbl, M_VFS_HASH);
 }

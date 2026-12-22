@@ -36,15 +36,13 @@
  * OF SUCH DAMAGE.
  *
  * Author: Archie Cobbs <archie@freebsd.org>
- *
- * $FreeBSD$
  */
 
 /*
  * ng_one2many(4) netgraph node type
  *
  * Packets received on the "one" hook are sent out each of the
- * "many" hooks accoring to an algorithm. Packets received on any
+ * "many" hooks according to an algorithm. Packets received on any
  * "many" hook are always delivered to the "one" hook.
  */
 
@@ -220,7 +218,7 @@ ng_one2many_newhook(node_p node, hook_p hook, const char *name)
 		if (!isdigit(*cp) || (cp[0] == '0' && cp[1] != '\0'))
 			return (EINVAL);
 		i = strtoul(cp, &eptr, 10);
-		if (*eptr != '\0' || i < 0 || i >= NG_ONE2MANY_MAX_LINKS)
+		if (*eptr != '\0' || i >= NG_ONE2MANY_MAX_LINKS)
 			return (EINVAL);
 		linkNum = (int)i;
 		link = &priv->many[linkNum];
@@ -451,15 +449,15 @@ ng_one2many_rcvdata(hook_p hook, item_p item)
 			/* no need to copy data for the 1st one */
 			dst = &priv->many[priv->activeMany[0]];
 
-			/* make copies of data and send for all links
-			 * except the first one, which we'll do last 
+			/* make modifiable copies of data and send for all
+			 * links except the first one, which we'll do last
 			 */
 			for (i = 1; i < priv->numActiveMany; i++) {
 				struct mbuf *m2;
 				struct ng_one2many_link *mdst;
 
 				mdst = &priv->many[priv->activeMany[i]];
-				m2 = m_dup(m, M_DONTWAIT);        /* XXX m_copypacket() */
+				m2 = m_dup(m, M_NOWAIT);
 				if (m2 == NULL) {
 					mdst->stats.memoryFailures++;
 					NG_FREE_ITEM(item);

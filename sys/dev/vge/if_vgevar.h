@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 2004
  *	Bill Paul <wpaul@windriver.com>.  All rights reserved.
  *
@@ -28,8 +30,6 @@
  * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
  * THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #define VGE_JUMBO_MTU	9000
@@ -175,7 +175,7 @@ struct vge_hw_stats {
 };
 
 struct vge_softc {
-	struct ifnet		*vge_ifp;	/* interface info */
+	if_t			vge_ifp;	/* interface info */
 	device_t		vge_dev;
 	struct resource		*vge_res;
 	struct resource		*vge_irq;
@@ -191,7 +191,6 @@ struct vge_softc {
 #define	VGE_FLAG_SUSPENDED	0x4000
 #define	VGE_FLAG_LINK		0x8000
 	int			vge_expcap;
-	int			vge_pmcap;
 	int			vge_camidx;
 	int			vge_int_holdoff;
 	int			vge_rx_coal_pkt;
@@ -244,4 +243,3 @@ struct vge_softc {
 
 #define VGE_RXCHUNK		4
 #define VGE_TIMEOUT		10000
-

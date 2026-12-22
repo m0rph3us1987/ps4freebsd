@@ -1,7 +1,9 @@
 /*	$OpenBSD: mailwrapper.c,v 1.18 2007/11/06 14:39:19 otto Exp $	*/
 /*	$NetBSD: mailwrapper.c,v 1.9 2003/03/09 08:10:43 mjl Exp $	*/
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 1998
  * 	Perry E. Metzger.  All rights reserved.
  *
@@ -32,16 +34,15 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 
 #include <err.h>
+#include <paths.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <libutil.h>
 #include <sysexits.h>
 #include <syslog.h>
@@ -103,20 +104,30 @@ main(int argc, char *argv[], char *envp[])
 	addarg(&al, argv[0]);
 
 	snprintf(localmailerconf, MAXPATHLEN, "%s/etc/mail/mailer.conf",
-	    getenv("LOCALBASE") ? getenv("LOCALBASE") : "/usr/local");
+	    getlocalbase());
 
 	mailerconf = localmailerconf;
 	if ((config = fopen(localmailerconf, "r")) == NULL)
 		mailerconf = _PATH_MAILERCONF;
 
 	if (config == NULL && ((config = fopen(mailerconf, "r")) == NULL)) {
-		addarg(&al, NULL);
+		int serrno = errno;
 		openlog(getprogname(), LOG_PID, LOG_MAIL);
-		syslog(LOG_INFO, "cannot open %s, using %s as default MTA",
-		    mailerconf, _PATH_DEFAULTMTA);
-		closelog();
-		execve(_PATH_DEFAULTMTA, al.argv, envp);
-		err(EX_OSERR, "cannot exec %s", _PATH_DEFAULTMTA);
+
+		if (serrno == ENOENT) {
+			addarg(&al, NULL);
+			syslog(LOG_INFO, "%s does not exist, using %s as default MTA",
+			    mailerconf, _PATH_DEFAULTMTA);
+			closelog();
+			execve(_PATH_DEFAULTMTA, al.argv, envp);
+			err(EX_OSERR, "cannot exec %s", _PATH_DEFAULTMTA);
+		} else {
+			syslog(LOG_INFO, "cannot open %s: %s",
+			    mailerconf, strerror(serrno));
+			closelog();
+			errno = serrno;
+			err(EX_OSERR, "cannot open %s", mailerconf);
+		}
 		/*NOTREACHED*/
 	}
 

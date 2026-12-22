@@ -22,8 +22,6 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd February 13, 2009
 .Dt SOURCEFILTER 3
 .Os
@@ -158,7 +156,7 @@ For the protocol-independent functions
 .Fn getsourcefilter
 and
 .Fn setsourcefilter ,
-the argument
+the
 .Fa grouplen
 argument specifies the size of the structure pointed to by
 .Fa group .
@@ -220,7 +218,7 @@ operation.
 .Sh SEE ALSO
 .Xr ip 4 ,
 .Xr ip6 4 ,
-.Xr multicast 4,
+.Xr multicast 4 ,
 .Xr ifmcstat 8
 .Rs
 .%A D. Thaler
@@ -236,5 +234,4 @@ The
 functions first appeared in
 .Fx 7.0 .
 .Sh AUTHORS
-Bruce M. Simpson
-.Aq bms@FreeBSD.org
+.An Bruce M. Simpson Aq Mt bms@FreeBSD.org

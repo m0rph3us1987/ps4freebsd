@@ -1,7 +1,5 @@
 .\"
-.\" $FreeBSD$
-.\"
-.Dd November 5, 2008
+.Dd September 24, 2022
 .Dt SNP 4
 .Os
 .Sh NAME
@@ -58,8 +56,6 @@ ioctl returns a positive value equal to the number of characters
 in a read buffer.
 Special values defined are:
 .Bl -tag -width ".Dv SNP_TTYCLOSE"
-.It Dv SNP_OFLOW
-device overflow occurred, device detached.
 .It Dv SNP_TTYCLOSE
 tty not attached.
 .It Dv SNP_DETACH
@@ -69,7 +65,6 @@ and detached.
 .El
 .Sh SEE ALSO
 .Xr pty 4 ,
-.Xr sio 4 ,
 .Xr kldload 8 ,
 .Xr watch 8
 .Sh HISTORY
@@ -83,17 +78,10 @@ the
 .Nm
 driver was rewritten to work with the replaced TTY subsystem.
 .Sh AUTHORS
+.An -nosplit
 The author of the current implementation is
-.An Ed Schouten Aq ed@FreeBSD.org .
+.An \&Ed Schouten Aq Mt ed@FreeBSD.org .
 Previous versions of
 .Nm
 were based on code written by
-.An Ugen J.S. Antsilevich Aq ugen@NetVision.net.il .
-.Sh BUGS
-This version of
-.Nm
-does not return proper error codes when calling
-.Dv FIONREAD .
-It also does not allow
-.Dv SNPSTTY
-to detach itself from the TTY.
+.An Ugen J.S. Antsilevich Aq Mt ugen@NetVision.net.il .

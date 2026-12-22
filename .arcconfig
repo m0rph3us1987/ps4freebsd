@@ -1,6 +1,6 @@
 {
-	"project.name": "S",
-	"repository.callsign" : "S",
+	"repository.callsign" : "G",
 	"phabricator.uri" : "https://reviews.freebsd.org/",
-	"history.immutable" : true
+	"arc.land.onto.default": "main",
+	"arc.land.onto": ["main"]
 }

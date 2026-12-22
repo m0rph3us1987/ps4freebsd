@@ -1,5 +1,7 @@
-/*
+/*-
  * link_control.c
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
  *
  * Copyright (c) 2001-2002 Maksim Yevmenkin <m_evmenkin@yahoo.com>
  * All rights reserved.
@@ -26,9 +28,9 @@
  * SUCH DAMAGE.
  *
  * $Id: link_control.c,v 1.4 2003/08/18 19:19:54 max Exp $
- * $FreeBSD$
  */
 
+#define L2CAP_SOCKET_CHECKED
 #include <bluetooth.h>
 #include <errno.h>
 #include <stdio.h>
@@ -357,7 +359,7 @@ again:
 		goto again;
 
 	return (OK);
-} /* hci_diconnect */
+} /* hci_disconnect */
 
 /* Send Add_SCO_Connection command to the unit */
 static int
@@ -609,7 +611,7 @@ hci_read_remote_supported_features(int s, int argc, char **argv)
 	char				 b[512];
 	ng_hci_read_remote_features_cp	 cp;
 	ng_hci_event_pkt_t		*e = (ng_hci_event_pkt_t *) b; 
-	char				 buffer[1024];
+	char				 buffer[2048];
 
 	/* parse command parameters */
 	switch (argc) {

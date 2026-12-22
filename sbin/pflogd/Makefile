@@ -1,15 +1,14 @@
-# $FreeBSD$
+.PATH:	${SRCTOP}/contrib/pf/pflogd
 
-.PATH:	${.CURDIR}/../../contrib/pf/pflogd
-
+PACKAGE=pf
 PROG=	pflogd
 SRCS= 	pflogd.c pidfile.c privsep.c privsep_fdpass.c
 MAN=	pflogd.8
 
-CFLAGS+=-include ${.CURDIR}/../../lib/libpcap/config.h
+CFLAGS+=-include ${SRCTOP}/lib/libpcap/config.h
+CFLAGS+=-I${SRCTOP}/contrib/libpcap
 
-LDADD=	-lpcap
-DPADD=	${LIBPCAP} ${LIBUTIL}
+LIBADD=	pcap
 
 WARNS?=	2
 

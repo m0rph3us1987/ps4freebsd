@@ -1,6 +1,5 @@
 /*
- * $FreeBSD$
- */	
+ */
 
 FBSD_1.2 {
 	ulog_login;

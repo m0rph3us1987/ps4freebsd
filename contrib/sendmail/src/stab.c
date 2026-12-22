@@ -15,6 +15,14 @@
 
 SM_RCSID("@(#)$Id: stab.c,v 8.92 2013-11-22 20:51:56 ca Exp $")
 
+#include <sm/sendmail.h>
+#if USE_EAI
+# include <sm/ixlen.h>
+#endif
+#if DANE
+# include <tls.h>
+#endif
+
 /*
 **  STAB -- manage the symbol table
 **
@@ -58,8 +66,23 @@ stab(name, type, op)
 	*/
 
 	hfunc = type;
-	for (p = name; *p != '\0'; p++)
-		hfunc = ((hfunc << 1) ^ (SM_LOWER(*p) & 0377)) % STABSIZE;
+#if USE_EAI
+	if (!addr_is_ascii(name))
+	{
+		char *lower, *cstr;
+
+		lower = sm_lowercase(name);
+		for (cstr = lower; *cstr != '\0'; cstr++)
+			hfunc = ((hfunc << 1) ^ ((*cstr) & 0377)) % STABSIZE;
+	}
+	else
+#endif
+	/* "else" in #if code above */
+	{
+		for (p = name; *p != '\0'; p++)
+			hfunc = ((hfunc << 1) ^ (SM_LOWER(*p) & 0377)) %
+				STABSIZE;
+	}
 
 	if (tTd(36, 9))
 		sm_dprintf("(hfunc=%d) ", hfunc);
@@ -74,7 +97,7 @@ stab(name, type, op)
 	else
 	{
 		while ((s = *ps) != NULL &&
-		       (s->s_symtype != type || sm_strcasecmp(name, s->s_name)))
+		       (s->s_symtype != type || !SM_STRCASEEQ(name, s->s_name)))
 			ps = &s->s_next;
 	}
 
@@ -157,13 +180,13 @@ stab(name, type, op)
 	  case ST_LMAP:
 		len = sizeof(s->s_lmap);
 		break;
-#endif /* LDAPMAP */
+#endif
 
 #if MILTER
 	  case ST_MILTER:
 		len = sizeof(s->s_milter);
 		break;
-#endif /* MILTER */
+#endif
 
 	  case ST_QUEUE:
 		len = sizeof(s->s_quegrp);
@@ -173,7 +196,19 @@ stab(name, type, op)
 	  case ST_SOCKETMAP:
 		len = sizeof(s->s_socketmap);
 		break;
-#endif /* SOCKETMAP */
+#endif
+
+#if DANE
+	  case ST_TLSA_RR:
+		len = sizeof(s->s_tlsa);
+		break;
+#endif
+
+#if _FFR_DYN_CLASS
+	  case ST_DYNMAP:
+		len = sizeof(s->s_dynclass);
+		break;
+#endif
 
 	  default:
 		/*
@@ -381,6 +416,15 @@ rmexpstab()
 				SM_STAB_FREE(s->s_namecanon.nc_cname); /* XXX */
 				break;
 
+#if DANE
+			  case ST_TLSA_RR:
+				if (s->s_tlsa->dane_tlsa_exp >= now)
+					goto next;	/* not expired */
+				(void) dane_tlsa_free(s->s_tlsa);
+				s->s_tlsa = NULL;
+				break;
+#endif /* DANE */
+
 			  default:
 				if (s->s_symtype >= ST_MCI)
 				{
@@ -396,7 +440,7 @@ rmexpstab()
 #if SASL
 					/* should always by NULL */
 					SM_STAB_FREE(s->s_mci.mci_sasl_string);
-#endif /* SASL */
+#endif
 					if (s->s_mci.mci_rpool != NULL)
 					{
 						sm_rpool_free(s->s_mci.mci_rpool);

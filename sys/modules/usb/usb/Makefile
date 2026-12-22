@@ -1,5 +1,4 @@
 #
-# $FreeBSD$
 #
 # Copyright (c) 2008 Hans Petter Selasky. All rights reserved.
 #
@@ -25,18 +24,22 @@
 # SUCH DAMAGE.
 #
 
-S=     ${.CURDIR}/../../..
-
-.PATH: $S/dev/usb $S/dev/usb/controller
+.PATH: ${SRCTOP}/sys/dev/usb ${SRCTOP}/sys/dev/usb/controller
 
 KMOD=	usb
 SRCS=	bus_if.h device_if.h usb_if.h usb_if.c vnode_if.h \
 	opt_usb.h opt_bus.h opt_ddb.h \
 	usb_pf.h usbdevs.h usbdevs_data.h \
-	usb_busdma.c usb_controller.c usb_compat_linux.c usb_core.c usb_debug.c \
+	usb_busdma.c usb_controller.c usb_core.c usb_debug.c \
 	usb_dev.c usb_device.c usb_dynamic.c usb_error.c usb_generic.c \
 	usb_handle_request.c usb_hid.c usb_hub.c usb_lookup.c usb_mbuf.c \
 	usb_msctest.c usb_parse.c usb_pf.c usb_process.c usb_request.c \
 	usb_transfer.c usb_util.c 
+
+.if !empty(OPT_FDT)
+SRCS+=	usb_fdt_support.c ofw_bus_if.h
+.endif
+
+EXPORT_SYMS=	YES
 
 .include <bsd.kmod.mk>

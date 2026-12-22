@@ -1,8 +1,5 @@
-# $FreeBSD$
-
 PROG=	doat
 
-NO_MAN=
-WARNS?=6
+MAN=
 
 .include <bsd.prog.mk>

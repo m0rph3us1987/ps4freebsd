@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-4-Clause
+ *
  * Copyright (c) 2000 Berkeley Software Design, Inc.
  * Copyright (c) 1997, 1998, 1999, 2000
  *	Bill Paul <wpaul@osd.bsdi.com>.  All rights reserved.
@@ -32,8 +34,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * driver for homePNA PHYs
  * This is really just a stub that allows us to identify homePNA-based
@@ -72,15 +72,13 @@ static device_method_t pnaphy_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t pnaphy_devclass;
-
 static driver_t pnaphy_driver = {
 	"pnaphy",
 	pnaphy_methods,
 	sizeof(struct mii_softc)
 };
 
-DRIVER_MODULE(pnaphy, miibus, pnaphy_driver, pnaphy_devclass, 0, 0);
+DRIVER_MODULE(pnaphy, miibus, pnaphy_driver, 0, 0);
 
 static int	pnaphy_service(struct mii_softc *, struct mii_data *,int);
 
@@ -121,12 +119,6 @@ pnaphy_service(struct mii_softc *sc, struct mii_data *mii, int cmd)
 		break;
 
 	case MII_MEDIACHG:
-		/*
-		 * If the interface is not up, don't do anything.
-		 */
-		if ((mii->mii_ifp->if_flags & IFF_UP) == 0)
-			break;
-
 		switch (IFM_SUBTYPE(ife->ifm_media)) {
 		case IFM_HPNA_1:
 			mii_phy_setmedia(sc);

@@ -1,9 +1,10 @@
 #
-# $FreeBSD$
 #
 
 PROG=	syscall_timing
 CFLAGS+=	-static -O
-NO_MAN=
+MAN=
+
+#LIBADD=	pthread
 
 .include <bsd.prog.mk>

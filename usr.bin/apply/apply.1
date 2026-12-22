@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)apply.1	8.2 (Berkeley) 4/4/94
-.\" $FreeBSD$
-.\"
-.Dd December 13, 2006
+.Dd January 28, 2022
 .Dt APPLY 1
 .Os
 .Sh NAME
@@ -38,7 +35,7 @@
 .Nm
 .Op Fl a Ar c
 .Op Fl d
-.Op Fl #
+.Op Cm - Ns Ar #
 .Ar command argument ...
 .Sh DESCRIPTION
 The
@@ -66,9 +63,9 @@ each execution of
 .Pp
 The options are as follows:
 .Bl -tag -width indent
-.It Fl #
+.It Cm - Ns Ar #
 Normally arguments are taken singly; the optional number
-.Fl #
+.Ar #
 specifies the number of arguments to be passed to
 .Ar command .
 If the number is zero,
@@ -99,7 +96,7 @@ The following environment variable affects the execution of
 .Bl -tag -width SHELL
 .It Ev SHELL
 Pathname of shell to use.
-If this variable is not defined, the Bourne shell is used.
+If this variable is not defined, the POSIX shell is used.
 .El
 .Sh FILES
 .Bl -tag -width /bin/sh -compact

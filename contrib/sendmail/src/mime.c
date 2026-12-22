@@ -15,6 +15,7 @@
 #include <string.h>
 
 SM_RCSID("@(#)$Id: mime.c,v 8.149 2013-11-22 20:51:56 ca Exp $")
+#include <sm/sendmail.h>
 
 /*
 **  MIME support.
@@ -36,7 +37,7 @@ SM_RCSID("@(#)$Id: mime.c,v 8.149 2013-11-22 20:51:56 ca Exp $")
 /* use "old" mime 7 to 8 algorithm by default */
 #ifndef MIME7TO8_OLD
 # define MIME7TO8_OLD	1
-#endif /* ! MIME7TO8_OLD */
+#endif
 
 #if MIME8TO7
 static int	isboundary __P((char *, char **));
@@ -246,7 +247,7 @@ mime8to7(mci, header, e, boundaries, flags, level)
 # ifdef USE_B_CLASS
 	if (wordinclass(buf, 'b') || wordinclass(type, 'b'))
 		MapNLtoCRLF = false;
-# endif /* USE_B_CLASS */
+# endif
 	if (wordinclass(buf, 'q') || wordinclass(type, 'q'))
 		use_qp = true;
 
@@ -256,18 +257,18 @@ mime8to7(mci, header, e, boundaries, flags, level)
 	**	Do a recursive descent into the message.
 	*/
 
-	if (sm_strcasecmp(type, "multipart") == 0 &&
+	if (SM_STRCASEEQ(type, "multipart") &&
 	    (!bitset(M87F_NO8BIT, flags) || bitset(M87F_NO8TO7, flags)) &&
 	    !bitset(EF_TOODEEP, e->e_flags)
 	   )
 	{
 
-		if (sm_strcasecmp(subtype, "digest") == 0)
+		if (SM_STRCASEEQ(subtype, "digest"))
 			flags |= M87F_DIGEST;
 
 		for (i = 0; i < argc; i++)
 		{
-			if (sm_strcasecmp(argv[i].a_field, "boundary") == 0)
+			if (SM_STRCASEEQ(argv[i].a_field, "boundary"))
 				break;
 		}
 		if (i >= argc || argv[i].a_value == NULL)
@@ -282,7 +283,7 @@ mime8to7(mci, header, e, boundaries, flags, level)
 		else
 		{
 			p = argv[i].a_value;
-			stripquotes(p);
+			unfoldstripquotes(p);
 		}
 		if (sm_strlcpy(bbuf, p, sizeof(bbuf)) >= sizeof(bbuf))
 		{
@@ -346,7 +347,7 @@ mime8to7(mci, header, e, boundaries, flags, level)
 				goto writeerr;
 			if (tTd(43, 35))
 				sm_dprintf("  ...%s\n", buf);
-			collect(e->e_dfp, false, &hdr, e, false);
+			collect(e->e_dfp, SMTPMODE_NO, &hdr, e, false);
 			if (tTd(43, 101))
 				putline("+++after collect", mci);
 			if (!putheader(mci, hdr, e, flags))
@@ -393,7 +394,7 @@ mime8to7(mci, header, e, boundaries, flags, level)
 	**	Class 's' is predefined to have "rfc822" only.
 	*/
 
-	if (sm_strcasecmp(type, "message") == 0)
+	if (SM_STRCASEEQ(type, "message"))
 	{
 		if (!wordinclass(subtype, 's') ||
 		    bitset(EF_TOODEEP, e->e_flags))
@@ -408,7 +409,7 @@ mime8to7(mci, header, e, boundaries, flags, level)
 				goto writeerr;
 
 			mci->mci_flags |= MCIF_INMIME;
-			collect(e->e_dfp, false, &hdr, e, false);
+			collect(e->e_dfp, SMTPMODE_NO, &hdr, e, false);
 			if (tTd(43, 101))
 				putline("+++after collect", mci);
 			if (!putheader(mci, hdr, e, flags))
@@ -482,7 +483,7 @@ mime8to7(mci, header, e, boundaries, flags, level)
 	**	If more than 1/8 of the total characters have the
 	**	eighth bit set, use base64; else use quoted-printable.
 	**	However, only encode binary encoded data as base64,
-	**	since otherwise the NL=>CRLF mapping will be a problem.
+	**	since otherwise the LF=>CRLF mapping will be a problem.
 	*/
 
 	if (tTd(43, 8))
@@ -493,7 +494,7 @@ mime8to7(mci, header, e, boundaries, flags, level)
 			type == NULL ? "[none]" : type,
 			subtype == NULL ? "[none]" : subtype);
 	}
-	if (cte != NULL && sm_strcasecmp(cte, "binary") == 0)
+	if (cte != NULL && SM_STRCASEEQ(cte, "binary"))
 		sectionsize = sectionhighbits;
 	linelen = 0;
 	bp = buf;
@@ -836,7 +837,7 @@ mime_getchar(fp, boundaries, btp)
 	return *bp++;
 }
 /*
-**  MIME_GETCHAR_CRLF -- do mime_getchar, but translate NL => CRLF
+**  MIME_GETCHAR_CRLF -- do mime_getchar, but translate LF => CRLF
 **
 **	Parameters:
 **		fp -- the input file.
@@ -902,9 +903,9 @@ mimeboundary(line, boundaries)
 
 	/* strip off trailing whitespace */
 	while (i > 0 && (line[i - 1] == ' ' || line[i - 1] == '\t'
-#if _FFR_MIME_CR_OK
+# if _FFR_MIME_CR_OK
 		|| line[i - 1] == '\r'
-#endif /* _FFR_MIME_CR_OK */
+# endif
 	       ))
 		i--;
 	savec = line[i];
@@ -1095,7 +1096,7 @@ mime7to8(mci, header, e)
 	*/
 
 	pxflags = PXLF_MAPFROM;
-	if (sm_strcasecmp(cte, "base64") == 0)
+	if (SM_STRCASEEQ(cte, "base64"))
 	{
 		int c1, c2, c3, c4;
 
@@ -1103,27 +1104,27 @@ mime7to8(mci, header, e)
 		while ((c1 = sm_io_getc(e->e_dfp, SM_TIME_DEFAULT)) !=
 			SM_IO_EOF)
 		{
-			if (isascii(c1) && isspace(c1))
+			if (SM_ISSPACE(c1))
 				continue;
 
 			do
 			{
 				c2 = sm_io_getc(e->e_dfp, SM_TIME_DEFAULT);
-			} while (isascii(c2) && isspace(c2));
+			} while (SM_ISSPACE(c2));
 			if (c2 == SM_IO_EOF)
 				break;
 
 			do
 			{
 				c3 = sm_io_getc(e->e_dfp, SM_TIME_DEFAULT);
-			} while (isascii(c3) && isspace(c3));
+			} while (SM_ISSPACE(c3));
 			if (c3 == SM_IO_EOF)
 				break;
 
 			do
 			{
 				c4 = sm_io_getc(e->e_dfp, SM_TIME_DEFAULT);
-			} while (isascii(c4) && isspace(c4));
+			} while (SM_ISSPACE(c4));
 			if (c4 == SM_IO_EOF)
 				break;
 
@@ -1132,16 +1133,16 @@ mime7to8(mci, header, e)
 			c1 = CHAR64(c1);
 			c2 = CHAR64(c2);
 
-#if MIME7TO8_OLD
-#define CHK_EOL if (*--fbufp != '\n' || (fbufp > fbuf && *--fbufp != '\r')) \
+# if MIME7TO8_OLD
+#  define CHK_EOL if (*--fbufp != '\n' || (fbufp > fbuf && *--fbufp != '\r')) \
 			++fbufp;
-#else /* MIME7TO8_OLD */
-#define CHK_EOL if (*--fbufp != '\n' || (fbufp > fbuf && *--fbufp != '\r')) \
+# else /* MIME7TO8_OLD */
+#  define CHK_EOL if (*--fbufp != '\n' || (fbufp > fbuf && *--fbufp != '\r')) \
 		{					\
 			++fbufp;			\
 			pxflags |= PXLF_NOADDEOL;	\
 		}
-#endif /* MIME7TO8_OLD */
+# endif /* MIME7TO8_OLD */
 
 #define PUTLINE64	\
 	do		\

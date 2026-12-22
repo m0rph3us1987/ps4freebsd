@@ -9,12 +9,9 @@
 
 #include "config.h"
 
-#ifndef lint
-static const char sccsid[] = "@(#)ex_equal.c	10.10 (Berkeley) 3/6/96";
-#endif /* not lint */
-
 #include <sys/types.h>
 #include <sys/queue.h>
+#include <sys/time.h>
 
 #include <bitstring.h>
 #include <limits.h>
@@ -25,12 +22,10 @@ static const char sccsid[] = "@(#)ex_equal.c	10.10 (Berkeley) 3/6/96";
 /*
  * ex_equal -- :address =
  *
- * PUBLIC: int ex_equal __P((SCR *, EXCMD *));
+ * PUBLIC: int ex_equal(SCR *, EXCMD *);
  */
 int
-ex_equal(sp, cmdp)
-	SCR *sp;
-	EXCMD *cmdp;
+ex_equal(SCR *sp, EXCMD *cmdp)
 {
 	recno_t lno;
 

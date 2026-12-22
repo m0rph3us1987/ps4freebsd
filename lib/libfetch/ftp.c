@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: (BSD-3-Clause AND Beerware)
+ *
  * Copyright (c) 1998-2011 Dag-Erling Smørgrav
  * All rights reserved.
  *
@@ -27,8 +29,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Portions of this code were taken from or based on ftpio.c:
  *
@@ -66,6 +66,7 @@ __FBSDID("$FreeBSD$");
 #include <fcntl.h>
 #include <netdb.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -142,32 +143,30 @@ unmappedaddr(struct sockaddr_in6 *sin6)
 static int
 ftp_chkerr(conn_t *conn)
 {
-	if (fetch_getln(conn) == -1) {
+	ssize_t rlen;
+
+	if ((rlen = fetch_getln(conn)) < 0) {
 		fetch_syserr();
 		return (-1);
 	}
-	if (isftpinfo(conn->buf)) {
-		while (conn->buflen && !isftpreply(conn->buf)) {
-			if (fetch_getln(conn) == -1) {
+
+	if (isftpinfo(conn->line)) {
+		while (rlen && !isftpreply(conn->line)) {
+			if ((rlen = fetch_getln(conn)) < 0) {
 				fetch_syserr();
 				return (-1);
 			}
 		}
 	}
 
-	while (conn->buflen &&
-	    isspace((unsigned char)conn->buf[conn->buflen - 1]))
-		conn->buflen--;
-	conn->buf[conn->buflen] = '\0';
-
-	if (!isftpreply(conn->buf)) {
+	if (!isftpreply(conn->line)) {
 		ftp_seterr(FTP_PROTOCOL_ERROR);
 		return (-1);
 	}
 
-	conn->err = (conn->buf[0] - '0') * 100
-	    + (conn->buf[1] - '0') * 10
-	    + (conn->buf[2] - '0');
+	conn->err = (conn->line[0] - '0') * 100
+	    + (conn->line[1] - '0') * 10
+	    + (conn->line[2] - '0');
 
 	return (conn->err);
 }
@@ -227,38 +226,44 @@ ftp_filename(const char *file, int *len, int *type)
 }
 
 /*
- * Get current working directory from the reply to a CWD, PWD or CDUP
- * command.
+ * Get current working directory from the reply to a PWD command.
+ *
+ * The server reply is of the form `XYZ "pathname" comment` where XYZ is a
+ * result code which has already been checked and stored in conn->err and
+ * "pathname" is the double-quoted current working directory, which may be
+ * empty.  Any double-quote characters occurring in the pathname must be
+ * doubled to distinguish them from the double-quote character at the end.
  */
 static int
-ftp_pwd(conn_t *conn, char *pwd, size_t pwdlen)
+ftp_pwd(conn_t *conn, char *dst, size_t dstlen)
 {
-	char *src, *dst, *end;
-	int q;
+	char *src, *end;
+	bool dq = false;
 
-	if (conn->err != FTP_WORKING_DIRECTORY &&
-	    conn->err != FTP_FILE_ACTION_OK)
+	if (conn->err != FTP_WORKING_DIRECTORY ||
+	    conn->linelen < 6 || conn->line[4] != '"')
 		return (FTP_PROTOCOL_ERROR);
-	end = conn->buf + conn->buflen;
-	src = conn->buf + 4;
-	if (src >= end || *src++ != '"')
-		return (FTP_PROTOCOL_ERROR);
-	for (q = 0, dst = pwd; src < end && pwdlen--; ++src) {
-		if (!q && *src == '"')
-			q = 1;
-		else if (q && *src != '"')
+	end = conn->line + conn->linelen;
+	for (src = conn->line + 5; src < end; ++src) {
+		if (!dq && *src == '"') {
+			/* either the first of two or the end */
+			dq = true;
+			continue;
+		}
+		if (dq && *src != '"') {
+			/* the end */
 			break;
-		else if (q)
-			*dst++ = '"', q = 0;
-		else
-			*dst++ = *src;
+		}
+		/* need space for at list this + null */
+		if (dstlen < 2)
+			return (FTP_PROTOCOL_ERROR);
+		*dst++ = dq ? '"' : *src;
+		dq = false;
+		dstlen--;
 	}
-	if (!pwdlen)
+	if (!dq)
 		return (FTP_PROTOCOL_ERROR);
 	*dst = '\0';
-#if 0
-	DEBUG(fprintf(stderr, "pwd: [%s]\n", pwd));
-#endif
 	return (FTP_OK);
 }
 
@@ -288,12 +293,10 @@ ftp_cwd(conn_t *conn, const char *file)
 		for (i = 0; i <= len && i <= end - file; ++i)
 			if (pwd[i] != file[i])
 				break;
-#if 0
-		DEBUG(fprintf(stderr, "have: [%.*s|%s]\n", i, pwd, pwd + i));
-		DEBUG(fprintf(stderr, "want: [%.*s|%s]\n", i, file, file + i));
-#endif
+
 		/* Keep going up a dir until we have a matching prefix. */
-		if (pwd[i] == '\0' && (file[i - 1] == '/' || file[i] == '/'))
+		if (pwd[i] == '\0' &&
+		    (file[i] == '/' || (i > 0 && file[i - 1] == '/')))
 			break;
 		if ((e = ftp_cmd(conn, "CDUP")) != FTP_FILE_ACTION_OK ||
 		    (e = ftp_cmd(conn, "PWD")) != FTP_WORKING_DIRECTORY ||
@@ -420,7 +423,7 @@ ftp_stat(conn_t *conn, const char *file, struct url_stat *us)
 		ftp_seterr(e);
 		return (-1);
 	}
-	for (ln = conn->buf + 4; *ln && isspace((unsigned char)*ln); ln++)
+	for (ln = conn->line + 4; *ln && isspace((unsigned char)*ln); ln++)
 		/* nothing */ ;
 	for (us->size = 0; *ln && isdigit((unsigned char)*ln); ln++)
 		us->size = us->size * 10 + *ln - '0';
@@ -431,14 +434,14 @@ ftp_stat(conn_t *conn, const char *file, struct url_stat *us)
 	}
 	if (us->size == 0)
 		us->size = -1;
-	DEBUG(fprintf(stderr, "size: [%lld]\n", (long long)us->size));
+	DEBUGF("size: [%lld]\n", (long long)us->size);
 
 	e = ftp_cmd(conn, "MDTM %.*s", filenamelen, filename);
 	if (e != FTP_FILE_STATUS) {
 		ftp_seterr(e);
 		return (-1);
 	}
-	for (ln = conn->buf + 4; *ln && isspace((unsigned char)*ln); ln++)
+	for (ln = conn->line + 4; *ln && isspace((unsigned char)*ln); ln++)
 		/* nothing */ ;
 	switch (strspn(ln, "0123456789")) {
 	case 14:
@@ -466,10 +469,9 @@ ftp_stat(conn_t *conn, const char *file, struct url_stat *us)
 		t = time(NULL);
 	us->mtime = t;
 	us->atime = t;
-	DEBUG(fprintf(stderr,
-	    "last modified: [%04d-%02d-%02d %02d:%02d:%02d]\n",
+	DEBUGF("last modified: [%04d-%02d-%02d %02d:%02d:%02d]\n",
 	    tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-	    tm.tm_hour, tm.tm_min, tm.tm_sec));
+	    tm.tm_hour, tm.tm_min, tm.tm_sec);
 	return (0);
 }
 
@@ -583,7 +585,7 @@ ftp_closefn(void *v)
 	fetch_close(io->dconn);
 	io->dir = -1;
 	io->dconn = NULL;
-	DEBUG(fprintf(stderr, "Waiting for final status\n"));
+	DEBUGF("Waiting for final status\n");
 	r = ftp_chkerr(io->cconn);
 	if (io->cconn == cached_connection && io->cconn->ref == 1)
 		cached_connection = NULL;
@@ -692,7 +694,7 @@ ftp_transfer(conn_t *conn, const char *oper, const char *file,
 		 * Find address and port number. The reply to the PASV command
 		 * is IMHO the one and only weak point in the FTP protocol.
 		 */
-		ln = conn->buf;
+		ln = conn->line;
 		switch (e) {
 		case FTP_PASSIVE_MODE:
 		case FTP_LPASSIVE_MODE:
@@ -703,8 +705,11 @@ ftp_transfer(conn_t *conn, const char *oper, const char *file,
 				goto ouch;
 			}
 			l = (e == FTP_PASSIVE_MODE ? 6 : 21);
-			for (i = 0; *p && i < l; i++, p++)
+			for (i = 0; *p && i < l; i++, p++) {
 				addr[i] = strtol(p, &p, 10);
+				if (*p == '\0' && i < l - 1)
+					break;
+			}
 			if (i < l) {
 				e = FTP_PROTOCOL_ERROR;
 				goto ouch;
@@ -768,8 +773,8 @@ ftp_transfer(conn_t *conn, const char *oper, const char *file,
 			fetch_info("opening data connection");
 		bindaddr = getenv("FETCH_BIND_ADDRESS");
 		if (bindaddr != NULL && *bindaddr != '\0' &&
-		    fetch_bind(sd, sa.ss_family, bindaddr) != 0)
-			goto sysouch;
+		    (e = fetch_bind(sd, sa.ss_family, bindaddr)) != 0)
+			goto ouch;
 		if (connect(sd, (struct sockaddr *)&sa, sa.ss_len) == -1)
 			goto sysouch;
 
@@ -913,7 +918,8 @@ ftp_authenticate(conn_t *conn, struct url *url, struct url *purl)
 		fetch_netrc_auth(url);
 	user = url->user;
 	if (*user == '\0')
-		user = getenv("FTP_LOGIN");
+		if ((user = getenv("FTP_LOGIN")) != NULL)
+			DEBUGF("FTP_LOGIN=%s\n", user);
 	if (user == NULL || *user == '\0')
 		user = FTP_ANONYMOUS_USER;
 	if (purl && url->port == fetch_default_port(url->scheme))
@@ -927,9 +933,10 @@ ftp_authenticate(conn_t *conn, struct url *url, struct url *purl)
 	if (e == FTP_NEED_PASSWORD) {
 		pwd = url->pwd;
 		if (*pwd == '\0')
-			pwd = getenv("FTP_PASSWORD");
+			if ((pwd = getenv("FTP_PASSWORD")) != NULL)
+				DEBUGF("FTP_PASSWORD=%s\n", pwd);
 		if (pwd == NULL || *pwd == '\0') {
-			if ((logname = getlogin()) == 0)
+			if ((logname = getlogin()) == NULL)
 				logname = FTP_ANONYMOUS_USER;
 			if ((len = snprintf(pbuf, MAXLOGNAME + 1, "%s@", logname)) < 0)
 				len = 0;
@@ -1051,7 +1058,7 @@ ftp_cached_connect(struct url *url, struct url *purl, const char *flags)
 	/* connect to server */
 	if ((conn = ftp_connect(url, purl, flags)) == NULL)
 		return (NULL);
-	if (cached_connection)
+	if (cached_connection != NULL)
 		ftp_disconnect(cached_connection);
 	cached_connection = fetch_ref(conn);
 	memcpy(&cached_host, url, sizeof(*url));
@@ -1082,8 +1089,8 @@ ftp_get_proxy(struct url * url, const char *flags)
 		}
 		if (!purl->port)
 			purl->port = fetch_default_proxy_port(purl->scheme);
-		if (strcasecmp(purl->scheme, SCHEME_FTP) == 0 ||
-		    strcasecmp(purl->scheme, SCHEME_HTTP) == 0)
+		if (strcmp(purl->scheme, SCHEME_FTP) == 0 ||
+		    strcmp(purl->scheme, SCHEME_HTTP) == 0)
 			return (purl);
 		fetchFreeURL(purl);
 	}
@@ -1098,10 +1105,12 @@ ftp_request(struct url *url, const char *op, struct url_stat *us,
     struct url *purl, const char *flags)
 {
 	conn_t *conn;
+	FILE *f;
 	int oflag;
 
 	/* check if we should use HTTP instead */
-	if (purl && strcasecmp(purl->scheme, SCHEME_HTTP) == 0) {
+	if (purl && (strcmp(purl->scheme, SCHEME_HTTP) == 0 ||
+	    strcmp(purl->scheme, SCHEME_HTTPS) == 0)) {
 		if (strcmp(op, "STAT") == 0)
 			return (http_request(url, "HEAD", us, purl, flags));
 		else if (strcmp(op, "RETR") == 0)
@@ -1131,7 +1140,7 @@ ftp_request(struct url *url, const char *op, struct url_stat *us,
 
 	/* just a stat */
 	if (strcmp(op, "STAT") == 0) {
-		--conn->ref;
+		fetch_deref(conn);
 		ftp_disconnect(conn);
 		return (FILE *)1; /* bogus return value */
 	}
@@ -1141,9 +1150,12 @@ ftp_request(struct url *url, const char *op, struct url_stat *us,
 		oflag = O_RDONLY;
 
 	/* initiate the transfer */
-	return (ftp_transfer(conn, op, url->doc, oflag, url->offset, flags));
-
+	f = ftp_transfer(conn, op, url->doc, oflag, url->offset, flags);
+	if (f == NULL)
+		goto errsock;
+	return (f);
 errsock:
+	fetch_deref(conn);
 	ftp_disconnect(conn);
 	return (NULL);
 }

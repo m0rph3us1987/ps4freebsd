@@ -1,9 +1,5 @@
-# $FreeBSD$
-
-.include <bsd.own.mk>
-
-.PATH: ${.CURDIR}/../../../netinet/cc
+.PATH: ${SRCTOP}/sys/netinet/cc
 KMOD=	cc_cubic
-SRCS=	cc_cubic.c
+SRCS=	cc_cubic.c opt_kern_tls.h
 
 .include <bsd.kmod.mk>

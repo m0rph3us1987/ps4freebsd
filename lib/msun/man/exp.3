@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,23 +25,23 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     from: @(#)exp.3	6.12 (Berkeley) 7/31/91
-.\" $FreeBSD$
-.\"
-.Dd January 17, 2008
+.Dd April 1, 2020
 .Dt EXP 3
 .Os
 .Sh NAME
 .Nm exp ,
 .Nm expf ,
-.\" The sorting error is intentional.  exp and expf should be adjacent.
+.Nm expl ,
+.\" The sorting error is intentional.  exp, expf, and expl should be adjacent.
 .Nm exp2 ,
 .Nm exp2f ,
 .Nm exp2l ,
 .Nm expm1 ,
 .Nm expm1f ,
+.Nm expm1l ,
 .Nm pow ,
-.Nm powf
+.Nm powf ,
+.Nm powl
 .Nd exponential and power functions
 .Sh LIBRARY
 .Lb libm
@@ -51,6 +51,8 @@
 .Fn exp "double x"
 .Ft float
 .Fn expf "float x"
+.Ft long double
+.Fn expl "long double x"
 .Ft double
 .Fn exp2 "double x"
 .Ft float
@@ -61,15 +63,20 @@
 .Fn expm1 "double x"
 .Ft float
 .Fn expm1f "float x"
+.Ft long double
+.Fn expm1l "long double x"
 .Ft double
 .Fn pow "double x" "double y"
 .Ft float
 .Fn powf "float x" "float y"
+.Ft long double
+.Fn powl "long double x" "long double y"
 .Sh DESCRIPTION
 The
-.Fn exp
-and the
-.Fn expf
+.Fn exp ,
+.Fn expf ,
+and
+.Fn expl
 functions compute the base
 .Ms e
 exponential value of the given argument
@@ -84,21 +91,23 @@ functions compute the base 2 exponential of the given argument
 .Fa x .
 .Pp
 The
-.Fn expm1
+.Fn expm1 ,
+.Fn expm1f ,
 and the
-.Fn expm1f
+.Fn expm1l
 functions compute the value exp(x)\-1 accurately even for tiny argument
 .Fa x .
 .Pp
 The
-.Fn pow
+.Fn pow ,
+.Fn powf ,
 and the
-.Fn powf
+.Fn powl
 functions compute the value
 of
-.Ar x
+.Fa x
 to the exponent
-.Ar y .
+.Fa y .
 .Sh ERROR (due to Roundoff etc.)
 The values of
 .Fn exp 0 ,
@@ -114,9 +123,10 @@ Otherwise the error in these functions is generally below one
 These functions will return the appropriate computation unless an error
 occurs or an argument is out of range.
 The functions
-.Fn pow x y
+.Fn pow x y ,
+.Fn powf x y ,
 and
-.Fn powf x y
+.Fn powl x y
 raise an invalid exception and return an \*(Na if
 .Fa x
 < 0 and
@@ -168,6 +178,8 @@ then \*(Na**0 = 1 too because x**0 = 1 for all finite
 and infinite x, i.e., independently of x.
 .El
 .Sh SEE ALSO
+.Xr clog 3 ,
+.Xr cpow 3 ,
 .Xr fenv 3 ,
 .Xr ldexp 3 ,
 .Xr log 3 ,
@@ -175,3 +187,8 @@ and infinite x, i.e., independently of x.
 .Sh STANDARDS
 These functions conform to
 .St -isoC-99 .
+.Sh HISTORY
+The
+.Fn exp
+function appeared in
+.At v1 .

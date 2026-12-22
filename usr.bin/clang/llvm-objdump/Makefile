@@ -1,64 +1,35 @@
-# $FreeBSD$
+.include <src.opts.mk>
 
-NO_MAN=
-.include <bsd.own.mk>
+PROG_CXX=	llvm-objdump
 
-PROG_CXX=llvm-objdump
-DPADD=	${LIBZ}
-LDADD=	-lz
+SRCDIR=		llvm/tools/llvm-objdump
+SRCS+=		COFFDump.cpp
+SRCS+=		ELFDump.cpp
+SRCS+=		MachODump.cpp
+SRCS+=		OffloadDump.cpp
+SRCS+=		SourcePrinter.cpp
+SRCS+=		WasmDump.cpp
+SRCS+=		XCOFFDump.cpp
+SRCS+=		llvm-objdump-driver.cpp
+SRCS+=		llvm-objdump.cpp
 
-SRCDIR=	tools/llvm-objdump
-SRCS=	llvm-objdump.cpp \
-	COFFDump.cpp \
-	ELFDump.cpp \
-	MachODump.cpp
+.include "${SRCTOP}/lib/clang/llvm.pre.mk"
 
-LIBDEPS=llvmmcdisassembler \
-	llvmdebuginfo \
-	llvmarmdisassembler \
-	llvmarmcodegen \
-	llvmarmasmparser \
-	llvmarmdesc \
-	llvmarminfo \
-	llvmarminstprinter \
-	llvmmipsdisassembler \
-	llvmmipscodegen \
-	llvmmipsasmparser \
-	llvmmipsdesc \
-	llvmmipsinfo \
-	llvmmipsinstprinter \
-	llvmpowerpccodegen \
-	llvmpowerpcasmparser \
-	llvmpowerpcdesc \
-	llvmpowerpcinfo \
-	llvmpowerpcinstprinter \
-	llvmsparcdisassembler \
-	llvmsparccodegen \
-	llvmsparcasmparser \
-	llvmsparcdesc \
-	llvmsparcinfo \
-	llvmsparcinstprinter \
-	llvmx86disassembler \
-	llvmx86asmparser \
-	llvmx86codegen \
-	llvmselectiondag \
-	llvmasmprinter \
-	llvmmcparser \
-	llvmcodegen \
-	llvmobjcarcopts \
-	llvmscalaropts \
-	llvminstcombine \
-	llvmtransformutils \
-	llvmipa \
-	llvmanalysis \
-	llvmx86desc \
-	llvmx86info \
-	llvmtarget \
-	llvmx86instprinter \
-	llvmmc \
-	llvmobject \
-	llvmx86utils \
-	llvmcore \
-	llvmsupport
+CFLAGS+=	-I${.OBJDIR}
 
-.include "../clang.prog.mk"
+.for hdr in ObjdumpOpts OtoolOpts
+${hdr}.inc: ${LLVM_BASE}/${SRCDIR}/${hdr}.td
+	${LLVM_TBLGEN} -gen-opt-parser-defs \
+	    -I ${LLVM_SRCS}/tools/llvm-objcopy -I ${LLVM_SRCS}/include \
+	    -d ${.TARGET}.d -o ${.TARGET} ${LLVM_BASE}/${SRCDIR}/${hdr}.td
+TGHDRS+=	${hdr}.inc
+.endfor
+
+DEPENDFILES+=	${TGHDRS:C/$/.d/}
+DPSRCS+=	${TGHDRS}
+CLEANFILES+=	${TGHDRS} ${TGHDRS:C/$/.d/}
+
+LINKS=		${BINDIR}/llvm-objdump ${BINDIR}/objdump
+MLINKS=		llvm-objdump.1 objdump.1
+
+.include "../llvm.prog.mk"

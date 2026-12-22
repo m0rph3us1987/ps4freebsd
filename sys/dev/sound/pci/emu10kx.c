@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Cameron Grant <cg@freebsd.org>
  * Copyright (c) 2003-2007 Yuriy Tsibizov <yuriy.tsibizov@gfk.ru>
  * All rights reserved.
@@ -23,8 +25,6 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 
 #include <sys/param.h>
@@ -49,7 +49,6 @@
 #include "opt_snd.h"
 #endif
 
-#include <dev/sound/chip.h>
 #include <dev/sound/pcm/sound.h>
 #include <dev/sound/pcm/ac97.h>
 
@@ -158,7 +157,7 @@
 #define	OUT_ADC_REC	OUT_ADC_REC_L
 #define	OUT_MIC_CAP	0x0c
 
-/* Live! 5.1 Digital, non-standart 5.1 (center & sub) outputs */
+/* Live! 5.1 Digital, non-standard 5.1 (center & sub) outputs */
 #define	OUT_A_CENTER	0x11
 #define	OUT_A_SUB	0x12
 
@@ -273,14 +272,17 @@ struct emu_memblk {
 	char		owner[16];
 	bus_addr_t	buf_addr;
 	uint32_t	pte_start, pte_size;
+	bus_dmamap_t	buf_map;
 };
 
 struct emu_mem {
 	uint8_t		bmap[EMU_MAXPAGES / 8];
 	uint32_t	*ptb_pages;
 	void		*silent_page;
-	bus_addr_t	silent_page_addr;
 	bus_addr_t	ptb_pages_addr;
+	bus_addr_t	silent_page_addr;
+	bus_dmamap_t	ptb_map;
+	bus_dmamap_t	silent_map;
 	bus_dma_tag_t	dmat;
 	struct emu_sc_info *card;
 	SLIST_HEAD(, emu_memblk) blocks;
@@ -322,7 +324,6 @@ struct emu_sc_info {
 	int		emu10kx_isopen;
 	struct sbuf	emu10kx_sbuf;
 	int		emu10kx_bufptr;
-
 
 	/* Resources */
 	struct resource	*reg;
@@ -377,8 +378,8 @@ struct emu_sc_info {
 };
 
 static void	emu_setmap(void *arg, bus_dma_segment_t * segs, int nseg, int error);
-static void*	emu_malloc(struct emu_mem *mem, uint32_t sz, bus_addr_t * addr);
-static void	emu_free(struct emu_mem *mem, void *dmabuf);
+static void*	emu_malloc(struct emu_mem *mem, uint32_t sz, bus_addr_t * addr, bus_dmamap_t *map);
+static void	emu_free(struct emu_mem *mem, void *dmabuf, bus_dmamap_t map);
 static void*	emu_memalloc(struct emu_mem *mem, uint32_t sz, bus_addr_t * addr, const char * owner);
 static int	emu_memfree(struct emu_mem *mem, void *membuf);
 static int	emu_memstart(struct emu_mem *mem, void *membuf);
@@ -561,16 +562,14 @@ emu_getcard(device_t dev)
 {
 	uint16_t device;
 	uint16_t subdevice;
-	int n_cards;
 	unsigned int thiscard;
 	int i;
 
 	device = pci_read_config(dev, PCIR_DEVICE, /* bytes */ 2);
 	subdevice = pci_read_config(dev, PCIR_SUBDEV_0, /* bytes */ 2);
 
-	n_cards = sizeof(emu_cards) / sizeof(struct emu_hwinfo);
 	thiscard = 0;
-	for (i = 1; i < n_cards; i++) {
+	for (i = 1; i < nitems(emu_cards); i++) {
 		if (device == emu_cards[i].device) {
 			if (subdevice == emu_cards[i].subdevice) {
 				thiscard = i;
@@ -586,8 +585,7 @@ emu_getcard(device_t dev)
 		}
 	}
 
-	n_cards = sizeof(emu_bad_cards) / sizeof(struct emu_hwinfo);
-	for (i = 0; i < n_cards; i++) {
+	for (i = 0; i < nitems(emu_bad_cards); i++) {
 		if (device == emu_bad_cards[i].device) {
 			if (subdevice == emu_bad_cards[i].subdevice) {
 				thiscard = 0;
@@ -601,7 +599,6 @@ emu_getcard(device_t dev)
 	}
 	return (thiscard);
 }
-
 
 /*
  * Base hardware interface are 32 (Audigy) or 64 (Audigy2) registers.
@@ -732,7 +729,6 @@ emu_wr_p16vptr(struct emu_sc_info *sc, uint16_t chn, uint16_t reg, uint32_t data
 static void
 emu_wr_cbptr(struct emu_sc_info *sc, uint32_t data)
 {
-	uint32_t val;
 
 	/*
 	 * 0x38 is IPE3 (CD S/PDIF interrupt pending register) on CA0102. Seems
@@ -740,9 +736,9 @@ emu_wr_cbptr(struct emu_sc_info *sc, uint32_t data)
 	 * CA0108, with value(?) in top 16 bit, address(?) in low 16
 	 */
 
-	val = emu_rd_nolock(sc, 0x38, 4);
+	emu_rd_nolock(sc, 0x38, 4);
 	emu_wr_nolock(sc, 0x38, data, 4);
-	val = emu_rd_nolock(sc, 0x38, 4);
+	emu_rd_nolock(sc, 0x38, 4);
 
 }
 
@@ -804,9 +800,8 @@ emu_enable_ir(struct emu_sc_info *sc)
 	}
 }
 
-
 /*
- * emu_timer_ - HW timer managment
+ * emu_timer_ - HW timer management
  */
 int
 emu_timer_create(struct emu_sc_info *sc)
@@ -913,7 +908,7 @@ emu_timer_clear(struct emu_sc_info *sc, int timer)
 }
 
 /*
- * emu_intr_ - HW interrupt handler managment
+ * emu_intr_ - HW interrupt handler management
  */
 int
 emu_intr_register(struct emu_sc_info *sc, uint32_t inte_mask, uint32_t intr_mask, uint32_t(*func) (void *softc, uint32_t irq), void *isc)
@@ -999,7 +994,6 @@ emu_intr(void *p)
 	if (sc->dbg_level > 1)
 		if (stat & (~ack))
 			device_printf(sc->dev, "Unhandled interrupt: %08x\n", stat & (~ack));
-
 	}
 
 	if ((sc->is_ca0102) || (sc->is_ca0108))
@@ -1012,7 +1006,7 @@ emu_intr(void *p)
 			if (sc->dbg_level > 1)
 				device_printf(sc->dev, "EMU_IPR2: %08x\n", stat);
 
-			break;	/* to avoid infinite loop. shoud be removed
+			break;	/* to avoid infinite loop. should be removed
 				 * after completion of P16V interface. */
 		}
 
@@ -1030,7 +1024,6 @@ emu_intr(void *p)
 				 * after completion of S/PDIF interface */
 		}
 }
-
 
 /*
  * Get data from private emu10kx structure for PCM buffer allocation.
@@ -1057,30 +1050,32 @@ emu_setmap(void *arg, bus_dma_segment_t * segs, int nseg, int error)
 }
 
 static void *
-emu_malloc(struct emu_mem *mem, uint32_t sz, bus_addr_t * addr)
+emu_malloc(struct emu_mem *mem, uint32_t sz, bus_addr_t * addr,
+    bus_dmamap_t *map)
 {
 	void *dmabuf;
-	bus_dmamap_t map;
 	int error;
 
 	*addr = 0;
-	if ((error = bus_dmamem_alloc(mem->dmat, &dmabuf, BUS_DMA_NOWAIT, &map))) {
+	if ((error = bus_dmamem_alloc(mem->dmat, &dmabuf, BUS_DMA_NOWAIT, map))) {
 		if (mem->card->dbg_level > 2)
 			device_printf(mem->card->dev, "emu_malloc: failed to alloc DMA map: %d\n", error);
 		return (NULL);
 		}
-	if ((error = bus_dmamap_load(mem->dmat, map, dmabuf, sz, emu_setmap, addr, 0)) || !*addr) {
+	if ((error = bus_dmamap_load(mem->dmat, *map, dmabuf, sz, emu_setmap, addr, 0)) || !*addr) {
 		if (mem->card->dbg_level > 2)
 			device_printf(mem->card->dev, "emu_malloc: failed to load DMA memory: %d\n", error);
+		bus_dmamem_free(mem->dmat, dmabuf, *map);
 		return (NULL);
 		}
 	return (dmabuf);
 }
 
 static void
-emu_free(struct emu_mem *mem, void *dmabuf)
+emu_free(struct emu_mem *mem, void *dmabuf, bus_dmamap_t map)
 {
-	bus_dmamem_free(mem->dmat, dmabuf, NULL);
+	bus_dmamap_unload(mem->dmat, map);
+	bus_dmamem_free(mem->dmat, dmabuf, map);
 }
 
 static void *
@@ -1121,7 +1116,7 @@ emu_memalloc(struct emu_mem *mem, uint32_t sz, bus_addr_t * addr, const char *ow
 		return (NULL);
 		}
 	bzero(blk, sizeof(*blk));
-	membuf = emu_malloc(mem, sz, &blk->buf_addr);
+	membuf = emu_malloc(mem, sz, &blk->buf_addr, &blk->buf_map);
 	*addr = blk->buf_addr;
 	if (membuf == NULL) {
 		if (mem->card->dbg_level > 2)
@@ -1159,7 +1154,7 @@ emu_memfree(struct emu_mem *mem, void *membuf)
 	if (blk == NULL)
 		return (EINVAL);
 	SLIST_REMOVE(&mem->blocks, blk, emu_memblk, link);
-	emu_free(mem, membuf);
+	emu_free(mem, membuf, blk->buf_map);
 	tmp = (uint32_t) (mem->silent_page_addr) << 1;
 	for (idx = blk->pte_start; idx < blk->pte_start + blk->pte_size; idx++) {
 		mem->bmap[idx >> 3] &= ~(1 << (idx & 7));
@@ -1183,7 +1178,6 @@ emu_memstart(struct emu_mem *mem, void *membuf)
 		return (-1);
 	return (blk->pte_start);
 }
-
 
 static uint32_t
 emu_rate_to_pitch(uint32_t rate)
@@ -1269,10 +1263,9 @@ emu_valloc(struct emu_sc_info *sc)
 void
 emu_vfree(struct emu_sc_info *sc, struct emu_voice *v)
 {
-	int i, r;
 
 	mtx_lock(&sc->lock);
-	for (i = 0; i < NUM_G; i++) {
+	for (int i = 0; i < NUM_G; i++) {
 		if (v == &sc->voice[i] && sc->voice[i].busy) {
 			v->busy = 0;
 			/*
@@ -1281,7 +1274,7 @@ emu_vfree(struct emu_sc_info *sc, struct emu_voice *v)
 			 * this problem
 			 */
 			if (v->slave != NULL)
-				r = emu_memfree(&sc->mem, v->vbuf);
+				emu_memfree(&sc->mem, v->vbuf);
 		}
 	}
 	mtx_unlock(&sc->lock);
@@ -1382,7 +1375,6 @@ emu_vwrite(struct emu_sc_info *sc, struct emu_voice *v)
 
 	v->sa = v->start >> s;
 	v->ea = v->end >> s;
-
 
 	if (v->stereo) {
 		emu_wrptr(sc, v->vnum, EMU_CHAN_CPF, EMU_CHAN_CPF_STEREO_MASK);
@@ -1509,14 +1501,12 @@ emu_vpos(struct emu_sc_info *sc, struct emu_voice *v)
 	return (ptr & ~0x0000001f);
 }
 
-
 /* fx */
 static void
 emu_wrefx(struct emu_sc_info *sc, unsigned int pc, unsigned int data)
 {
 	emu_wrptr(sc, 0, sc->code_base + pc, data);
 }
-
 
 static void
 emu_addefxop(struct emu_sc_info *sc, unsigned int op, unsigned int z, unsigned int w, unsigned int x, unsigned int y, uint32_t * pc)
@@ -1573,10 +1563,9 @@ emu_addefxmixer(struct emu_sc_info *sc, const char *mix_name, const int mix_id, 
 		 */
 		snprintf(sysctl_name, 32, "_%s", mix_name);
 		SYSCTL_ADD_PROC(sc->ctx,
-			SYSCTL_CHILDREN(sc->root),
-			OID_AUTO, sysctl_name,
-			CTLTYPE_INT | CTLFLAG_RW, sc, mix_id,
-			sysctl_emu_mixer_control, "I", "");
+		    SYSCTL_CHILDREN(sc->root), OID_AUTO, sysctl_name,
+		    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, sc, mix_id,
+		    sysctl_emu_mixer_control, "I", "");
 	}
 
 	return (volgpr);
@@ -1614,11 +1603,10 @@ static void
 emu_digitalswitch(struct emu_sc_info *sc)
 {
 	/* XXX temporary? */
-	SYSCTL_ADD_PROC(sc->ctx,
-		SYSCTL_CHILDREN(sc->root),
-		OID_AUTO, "_digital",
-		CTLTYPE_INT | CTLFLAG_RW, sc, 0,
-		sysctl_emu_digitalswitch_control, "I", "Enable digital output");
+	SYSCTL_ADD_PROC(sc->ctx, SYSCTL_CHILDREN(sc->root), OID_AUTO,
+	    "_digital", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
+	    sc, 0, sysctl_emu_digitalswitch_control, "I",
+	    "Enable digital output");
 
 	return;
 }
@@ -1696,7 +1684,6 @@ emu_digitalswitch(struct emu_sc_info *sc)
 		&pc);						\
 } while (0)
 
-
 static void
 emu_initefx(struct emu_sc_info *sc)
 {
@@ -1741,7 +1728,6 @@ emu_initefx(struct emu_sc_info *sc)
 	for (i = 0; i < 16 ; i++) {
 		emu_addefxop(sc, ACC3, OUTP(i), DSP_CONST(0), DSP_CONST(0), DSP_CONST(0), &pc);
 	}
-
 
 	if (sc->is_emu10k1) {
 		EFX_CACHE(C_FRONT_L);
@@ -1856,7 +1842,6 @@ emu_initefx(struct emu_sc_info *sc)
 				this output is shared with digital out */
 				EFX_SKIP(1, ANALOGMUTE);
 				EFX_OUTPUTD(C_SUB, M_MASTER_SUBWOOFER, OUT_A_SUB);
-
 			}
 		} else {
 			/* SND_EMU10KX_MULTICHANNEL_DISABLED */
@@ -1928,7 +1913,7 @@ emu_initefx(struct emu_sc_info *sc)
 			/*
 			 * Substream map (in byte offsets, each substream is 2 bytes):
 			 *	0x00..0x1E - outputs
-			 *	0x20..0x3E - FX, inputs ans sync stream
+			 *	0x20..0x3E - FX, inputs and sync stream
 			 */
 
 			/* First 2 channels (offset 0x20,0x22) are empty */
@@ -2192,7 +2177,6 @@ static struct cdevsw emu10kx_cdevsw = {
 	.d_version = 	D_VERSION,
 };
 
-
 static int
 emu10kx_open(struct cdev *i_dev, int flags __unused, int mode __unused, struct thread *td __unused)
 {
@@ -2311,7 +2295,7 @@ emu10kx_prepare(struct emu_sc_info *sc, struct sbuf *s)
 		}
 	if (sc->midi[0] != NULL)
 		if (device_is_attached(sc->midi[0])) {
-			sbuf_printf(s, "\tIR reciever MIDI events %s\n", sc->enable_ir ? "enabled" : "disabled");
+			sbuf_printf(s, "\tIR receiver MIDI events %s\n", sc->enable_ir ? "enabled" : "disabled");
 		}
 	sbuf_printf(s, "Card is in %s mode\n", (sc->mode == MODE_ANALOG) ? "analog" : "digital");
 
@@ -2328,7 +2312,7 @@ emu10kx_dev_init(struct emu_sc_info *sc)
 	mtx_init(&sc->emu10kx_lock, device_get_nameunit(sc->dev), "kxdevlock", 0);
 	unit = device_get_unit(sc->dev);
 
-	sc->cdev = make_dev(&emu10kx_cdevsw, PCMMINOR(unit), UID_ROOT, GID_WHEEL, 0640, "emu10kx%d", unit);
+	sc->cdev = make_dev(&emu10kx_cdevsw, unit, UID_ROOT, GID_WHEEL, 0640, "emu10kx%d", unit);
 	if (sc->cdev != NULL) {
 		sc->cdev->si_drv1 = sc;
 		return (0);
@@ -2346,7 +2330,7 @@ emu10kx_dev_uninit(struct emu_sc_info *sc)
 	}
 	if (sc->cdev)
 		destroy_dev(sc->cdev);
-	sc->cdev = 0;
+	sc->cdev = NULL;
 
 	mtx_destroy(&sc->emu10kx_lock);
 	return (0);
@@ -2433,7 +2417,6 @@ emu_rm_gpr_alloc(struct emu_rm *rm, int count)
 			rm->allocmap[allocated_gpr] = count;
 			for (i = 1; i < count; i++)
 				rm->allocmap[allocated_gpr + i] = -(count - i);
-
 		}
 	}
 	if (allocated_gpr == rm->num_gprs)
@@ -2471,7 +2454,6 @@ emumix_set_mode(struct emu_sc_info *sc, int mode)
 		hcfg |= EMU_HCFG_LOCKTANKCACHE_MASK;
 	else
 		hcfg |= EMU_HCFG_CODECFMT_I2S | EMU_HCFG_JOYENABLE;
-
 
 	if (mode == MODE_DIGITAL) {
 		if (sc->broken_digital) {
@@ -2574,7 +2556,6 @@ static int l2l_f[L2L_POINTS] = {
 	0x00000000		/* 0 */
 };
 
-
 static int
 log2lin(int log_t)
 {
@@ -2596,7 +2577,6 @@ log2lin(int log_t)
 	lin_t = l2l_df[idx] * lin + l2l_f[idx];
 	return (lin_t);
 }
-
 
 void
 emumix_set_fxvol(struct emu_sc_info *sc, unsigned gpr, int32_t vol)
@@ -2715,8 +2695,8 @@ emu_init(struct emu_sc_info *sc)
 	     /* highaddr */ BUS_SPACE_MAXADDR,
 	     /* filter */ NULL, /* filterarg */ NULL,
 	     /* maxsize */ EMU_MAX_BUFSZ, /* nsegments */ 1, /* maxsegz */ 0x3ffff,
-	     /* flags */ 0, /* lockfunc */ busdma_lock_mutex,
-	     /* lockarg */ &Giant, &(sc->mem.dmat)) != 0) {
+	     /* flags */ 0, /* lockfunc */NULL, /* lockarg */NULL,
+	     &sc->mem.dmat) != 0) {
 		device_printf(sc->dev, "unable to create dma tag\n");
 		bus_dma_tag_destroy(sc->mem.dmat);
 		return (ENOMEM);
@@ -2724,13 +2704,13 @@ emu_init(struct emu_sc_info *sc)
 
 	sc->mem.card = sc;
 	SLIST_INIT(&sc->mem.blocks);
-	sc->mem.ptb_pages = emu_malloc(&sc->mem, EMU_MAXPAGES * sizeof(uint32_t), &sc->mem.ptb_pages_addr);
+	sc->mem.ptb_pages = emu_malloc(&sc->mem, EMU_MAXPAGES * sizeof(uint32_t), &sc->mem.ptb_pages_addr, &sc->mem.ptb_map);
 	if (sc->mem.ptb_pages == NULL)
 		return (ENOMEM);
 
-	sc->mem.silent_page = emu_malloc(&sc->mem, EMUPAGESIZE, &sc->mem.silent_page_addr);
+	sc->mem.silent_page = emu_malloc(&sc->mem, EMUPAGESIZE, &sc->mem.silent_page_addr, &sc->mem.silent_map);
 	if (sc->mem.silent_page == NULL) {
-		emu_free(&sc->mem, sc->mem.ptb_pages);
+		emu_free(&sc->mem, sc->mem.ptb_pages, sc->mem.ptb_map);
 		return (ENOMEM);
 	}
 	/* Clear page with silence & setup all pointers to this page */
@@ -2803,7 +2783,6 @@ emu_init(struct emu_sc_info *sc)
 	 * 3. Allow EMU10K DSP inputs
 	 */
 	if ((sc->is_ca0102) || (sc->is_ca0108)) {
-
 		spdif_sr = emu_rdptr(sc, 0, EMU_A_SPDIF_SAMPLERATE);
 		spdif_sr &= 0xfffff1ff;
 		spdif_sr |= EMU_A_I2S_CAPTURE_96000;
@@ -2946,8 +2925,8 @@ emu_uninit(struct emu_sc_info *sc)
 		if (blk != NULL)
 		device_printf(sc->dev, "lost %d for %s\n", blk->pte_size, blk->owner);
 
-	emu_free(&sc->mem, sc->mem.ptb_pages);
-	emu_free(&sc->mem, sc->mem.silent_page);
+	emu_free(&sc->mem, sc->mem.ptb_pages, sc->mem.ptb_map);
+	emu_free(&sc->mem, sc->mem.silent_page, sc->mem.silent_map);
 
 	return (0);
 }
@@ -2955,22 +2934,17 @@ emu_uninit(struct emu_sc_info *sc)
 static int
 emu_read_ivar(device_t bus, device_t dev, int ivar_index, uintptr_t * result)
 {
-	struct sndcard_func *func = device_get_ivars(dev);
+	void *varinfo = device_get_ivars(dev);
 	struct emu_sc_info *sc = device_get_softc(bus);
 
-	if (func==NULL)
+	if (varinfo == NULL)
 		return (ENOMEM);
 	if (sc == NULL)
 		return (ENOMEM);
 
 	switch (ivar_index) {
-	case EMU_VAR_FUNC:
-		*result = func->func;
-		break;
 	case EMU_VAR_ROUTE:
-		if (func->varinfo == NULL)
-			return (ENOMEM);
-		*result = ((struct emu_pcminfo *)func->varinfo)->route;
+		*result = ((struct emu_pcminfo *)varinfo)->route;
 		break;
 	case EMU_VAR_ISEMU10K1:
 		*result = sc->is_emu10k1;
@@ -3005,7 +2979,6 @@ emu_write_ivar(device_t bus __unused, device_t dev __unused,
 static int
 emu_pci_probe(device_t dev)
 {
-	struct sbuf *s;
 	unsigned int thiscard = 0;
 	uint16_t vendor;
 
@@ -3017,24 +2990,15 @@ emu_pci_probe(device_t dev)
 	if (thiscard == 0)
 		return (ENXIO);
 
-	s = sbuf_new(NULL, NULL, 4096, 0);
-	if (s == NULL)
-		return (ENOMEM);
-	sbuf_printf(s, "Creative %s [%s]", emu_cards[thiscard].desc, emu_cards[thiscard].SBcode);
-	sbuf_finish(s);
-
-	device_set_desc_copy(dev, sbuf_data(s));
-
-	sbuf_delete(s);
+	device_set_descf(dev, "Creative %s [%s]",
+	    emu_cards[thiscard].desc, emu_cards[thiscard].SBcode);
 
 	return (BUS_PROBE_DEFAULT);
 }
 
-
 static int
 emu_pci_attach(device_t dev)
 {
-	struct sndcard_func *func;
 	struct emu_sc_info *sc;
 	struct emu_pcminfo *pcminfo;
 #if 0
@@ -3167,7 +3131,7 @@ emu_pci_attach(device_t dev)
 		sc->output_base = 0x20;
 		/*
 		 * XXX 5.1 Analog outputs are inside efxc address space!
-		 * They use ouput+0x11/+0x12 (=efxc+1/+2).
+		 * They use output+0x11/+0x12 (=efxc+1/+2).
 		 * Don't use this efx registers for recording on SB Live! 5.1!
 		 */
 		sc->efxc_base = 0x30;
@@ -3198,9 +3162,7 @@ emu_pci_attach(device_t dev)
 	i = 0;
 	sc->irq = bus_alloc_resource_any(dev, SYS_RES_IRQ, &i, RF_ACTIVE | RF_SHAREABLE);
 	if ((sc->irq == NULL) || bus_setup_intr(dev, sc->irq, INTR_MPSAFE | INTR_TYPE_AV,
-#if __FreeBSD_version >= 700031
 	    NULL,
-#endif
 	    emu_intr, sc, &sc->ih)) {
 		device_printf(dev, "unable to map interrupt\n");
 		goto bad;
@@ -3222,7 +3184,7 @@ emu_pci_attach(device_t dev)
 		device_printf(dev, "unable to create control device\n");
 		goto bad;
 	}
-	snprintf(status, 255, "rev %d at io 0x%lx irq %ld", sc->rev, rman_get_start(sc->reg), rman_get_start(sc->irq));
+	snprintf(status, 255, "rev %d at io 0x%jx irq %jd", sc->rev, rman_get_start(sc->reg), rman_get_start(sc->irq));
 
 	/* Voices */
 	for (i = 0; i < NUM_G; i++) {
@@ -3243,121 +3205,55 @@ emu_pci_attach(device_t dev)
 		sc->pcm[i] = NULL;
 
 	/* FRONT */
-	func = malloc(sizeof(struct sndcard_func), M_DEVBUF, M_NOWAIT | M_ZERO);
-	if (func == NULL) {
-		error = ENOMEM;
-		goto bad;
-	}
-	pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_NOWAIT | M_ZERO);
-	if (pcminfo == NULL) {
-		error = ENOMEM;
-		goto bad;
-	}
+	pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_WAITOK | M_ZERO);
 	pcminfo->card = sc;
 	pcminfo->route = RT_FRONT;
 
-	func->func = SCF_PCM;
-	func->varinfo = pcminfo;
-	sc->pcm[RT_FRONT] = device_add_child(dev, "pcm", -1);
-	device_set_ivars(sc->pcm[RT_FRONT], func);
+	sc->pcm[RT_FRONT] = device_add_child(dev, "pcm", DEVICE_UNIT_ANY);
+	device_set_ivars(sc->pcm[RT_FRONT], pcminfo);
 
 	if (!(sc->mch_disabled)) {
 		/* REAR */
-		func = malloc(sizeof(struct sndcard_func), M_DEVBUF, M_NOWAIT | M_ZERO);
-		if (func == NULL) {
-			error = ENOMEM;
-			goto bad;
-		}
-		pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_NOWAIT | M_ZERO);
-		if (pcminfo == NULL) {
-			error = ENOMEM;
-			goto bad;
-		}
+		pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_WAITOK | M_ZERO);
 		pcminfo->card = sc;
 		pcminfo->route = RT_REAR;
 
-		func->func = SCF_PCM;
-		func->varinfo = pcminfo;
-		sc->pcm[RT_REAR] = device_add_child(dev, "pcm", -1);
-		device_set_ivars(sc->pcm[RT_REAR], func);
+		sc->pcm[RT_REAR] = device_add_child(dev, "pcm", DEVICE_UNIT_ANY);
+		device_set_ivars(sc->pcm[RT_REAR], pcminfo);
 		if (sc->has_51) {
 			/* CENTER */
-			func = malloc(sizeof(struct sndcard_func), M_DEVBUF, M_NOWAIT | M_ZERO);
-			if (func == NULL) {
-				error = ENOMEM;
-				goto bad;
-			}
-			pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_NOWAIT | M_ZERO);
-			if (pcminfo == NULL) {
-				error = ENOMEM;
-				goto bad;
-			}
+			pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_WAITOK | M_ZERO);
 			pcminfo->card = sc;
 			pcminfo->route = RT_CENTER;
 
-			func->func = SCF_PCM;
-			func->varinfo = pcminfo;
-			sc->pcm[RT_CENTER] = device_add_child(dev, "pcm", -1);
-			device_set_ivars(sc->pcm[RT_CENTER], func);
+			sc->pcm[RT_CENTER] = device_add_child(dev, "pcm", DEVICE_UNIT_ANY);
+			device_set_ivars(sc->pcm[RT_CENTER], pcminfo);
 			/* SUB */
-			func = malloc(sizeof(struct sndcard_func), M_DEVBUF, M_NOWAIT | M_ZERO);
-			if (func == NULL) {
-				error = ENOMEM;
-				goto bad;
-			}
-			pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_NOWAIT | M_ZERO);
-			if (pcminfo == NULL) {
-				error = ENOMEM;
-				goto bad;
-			}
+			pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_WAITOK | M_ZERO);
 			pcminfo->card = sc;
 			pcminfo->route = RT_SUB;
 
-			func->func = SCF_PCM;
-			func->varinfo = pcminfo;
-			sc->pcm[RT_SUB] = device_add_child(dev, "pcm", -1);
-			device_set_ivars(sc->pcm[RT_SUB], func);
+			sc->pcm[RT_SUB] = device_add_child(dev, "pcm", DEVICE_UNIT_ANY);
+			device_set_ivars(sc->pcm[RT_SUB], pcminfo);
 		}
 		if (sc->has_71) {
 			/* SIDE */
-			func = malloc(sizeof(struct sndcard_func), M_DEVBUF, M_NOWAIT | M_ZERO);
-			if (func == NULL) {
-				error = ENOMEM;
-				goto bad;
-			}
-			pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_NOWAIT | M_ZERO);
-			if (pcminfo == NULL) {
-				error = ENOMEM;
-				goto bad;
-			}
+			pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_WAITOK | M_ZERO);
 			pcminfo->card = sc;
 			pcminfo->route = RT_SIDE;
 
-			func->func = SCF_PCM;
-			func->varinfo = pcminfo;
-			sc->pcm[RT_SIDE] = device_add_child(dev, "pcm", -1);
-			device_set_ivars(sc->pcm[RT_SIDE], func);
+			sc->pcm[RT_SIDE] = device_add_child(dev, "pcm", DEVICE_UNIT_ANY);
+			device_set_ivars(sc->pcm[RT_SIDE], pcminfo);
 		}
 	} /* mch_disabled */
 
 	if (sc->mch_rec) {
-		func = malloc(sizeof(struct sndcard_func), M_DEVBUF, M_NOWAIT | M_ZERO);
-		if (func == NULL) {
-			error = ENOMEM;
-			goto bad;
-		}
-		pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_NOWAIT | M_ZERO);
-		if (pcminfo == NULL) {
-			error = ENOMEM;
-			goto bad;
-		}
+		pcminfo = malloc(sizeof(struct emu_pcminfo), M_DEVBUF, M_WAITOK | M_ZERO);
 		pcminfo->card = sc;
 		pcminfo->route = RT_MCHRECORD;
 
-		func->func = SCF_PCM;
-		func->varinfo = pcminfo;
-		sc->pcm[RT_MCHRECORD] = device_add_child(dev, "pcm", -1);
-		device_set_ivars(sc->pcm[RT_MCHRECORD], func);
+		sc->pcm[RT_MCHRECORD] = device_add_child(dev, "pcm", DEVICE_UNIT_ANY);
+		device_set_ivars(sc->pcm[RT_MCHRECORD], pcminfo);
 	} /*mch_rec */
 
 	for (i = 0; i < 2; i++)
@@ -3367,16 +3263,7 @@ emu_pci_attach(device_t dev)
 #if 0
 	/* Midi Interface 1: Live!, Audigy, Audigy 2 */
 	if ((sc->is_emu10k1) || (sc->is_emu10k2) || (sc->is_ca0102)) {
-		func = malloc(sizeof(struct sndcard_func), M_DEVBUF, M_NOWAIT | M_ZERO);
-		if (func == NULL) {
-			error = ENOMEM;
-			goto bad;
-		}
-		midiinfo = malloc(sizeof(struct emu_midiinfo), M_DEVBUF, M_NOWAIT | M_ZERO);
-		if (midiinfo == NULL) {
-			error = ENOMEM;
-			goto bad;
-		}
+		midiinfo = malloc(sizeof(struct emu_midiinfo), M_DEVBUF, M_WAITOK | M_ZERO);
 		midiinfo->card = sc;
 		if (sc->is_emu10k2 || (sc->is_ca0102)) {
 			midiinfo->port = EMU_A_MUDATA1;
@@ -3386,35 +3273,23 @@ emu_pci_attach(device_t dev)
 			midiinfo->port = MUDATA;
 			midiinfo->portnr = 1;
 		}
-		func->func = SCF_MIDI;
-		func->varinfo = midiinfo;
-		sc->midi[0] = device_add_child(dev, "midi", -1);
-		device_set_ivars(sc->midi[0], func);
+		sc->midi[0] = device_add_child(dev, "midi", DEVICE_UNIT_ANY);
+		device_set_ivars(sc->midi[0], midiinfo);
 	}
 	/* Midi Interface 2: Audigy, Audigy 2 (on AudigyDrive) */
 	if (sc->is_emu10k2 || (sc->is_ca0102)) {
-		func = malloc(sizeof(struct sndcard_func), M_DEVBUF, M_NOWAIT | M_ZERO);
-		if (func == NULL) {
-			error = ENOMEM;
-			goto bad;
-		}
-		midiinfo = malloc(sizeof(struct emu_midiinfo), M_DEVBUF, M_NOWAIT | M_ZERO);
-		if (midiinfo == NULL) {
-			error = ENOMEM;
-			goto bad;
-		}
+		midiinfo = malloc(sizeof(struct emu_midiinfo), M_DEVBUF, M_WAITOK | M_ZERO);
 		midiinfo->card = sc;
 
 		midiinfo->port = EMU_A_MUDATA2;
 		midiinfo->portnr = 2;
 
-		func->func = SCF_MIDI;
-		func->varinfo = midiinfo;
-		sc->midi[1] = device_add_child(dev, "midi", -1);
-		device_set_ivars(sc->midi[1], func);
+		sc->midi[1] = device_add_child(dev, "midi", DEVICE_UNIT_ANY);
+		device_set_ivars(sc->midi[1], midiinfo);
 	}
 #endif
-	return (bus_generic_attach(dev));
+	bus_attach_children(dev);
+	return (0);
 
 bad:
 	/* XXX can we just call emu_pci_detach here? */
@@ -3433,65 +3308,27 @@ bad:
 	return (error);
 }
 
+static void
+emu_pci_child_deleted(device_t dev, device_t child)
+{
+	void *varinfo;
+
+	varinfo = device_get_ivars(child);
+	if (varinfo != NULL)
+		free(varinfo, M_DEVBUF);
+}
+
 static int
 emu_pci_detach(device_t dev)
 {
 	struct emu_sc_info *sc;
-	struct sndcard_func *func;
-	int devcount, i;
-	device_t *childlist;
 	int r = 0;
 
 	sc = device_get_softc(dev);
-	
-	for (i = 0; i < RT_COUNT; i++) {
-		if (sc->pcm[i] != NULL) {
-			func = device_get_ivars(sc->pcm[i]);
-			if (func != NULL && func->func == SCF_PCM) {
-				device_set_ivars(sc->pcm[i], NULL);
-				free(func->varinfo, M_DEVBUF);
-				free(func, M_DEVBUF);
-			}
-			r = device_delete_child(dev, sc->pcm[i]);
-			if (r)	return (r);
-		}
-	}
 
-	if (sc->midi[0] != NULL) {
-		func = device_get_ivars(sc->midi[0]);
-		if (func != NULL && func->func == SCF_MIDI) {
-			device_set_ivars(sc->midi[0], NULL);
-			free(func->varinfo, M_DEVBUF);
-			free(func, M_DEVBUF);
-		}
-		r = device_delete_child(dev, sc->midi[0]);
-		if (r)	return (r);
-	}
-
-	if (sc->midi[1] != NULL) {
-		func = device_get_ivars(sc->midi[1]);
-		if (func != NULL && func->func == SCF_MIDI) {
-			device_set_ivars(sc->midi[1], NULL);
-			free(func->varinfo, M_DEVBUF);
-			free(func, M_DEVBUF);
-		}
-		r = device_delete_child(dev, sc->midi[1]);
-		if (r)	return (r);
-	}
-
-	if (device_get_children(dev, &childlist, &devcount) == 0)
-		for (i = 0; i < devcount - 1; i++) {
-			device_printf(dev, "removing stale child %d (unit %d)\n", i, device_get_unit(childlist[i]));
-			func = device_get_ivars(childlist[i]);
-			if (func != NULL && (func->func == SCF_MIDI || func->func == SCF_PCM)) {
-				device_set_ivars(childlist[i], NULL);
-				free(func->varinfo, M_DEVBUF);
-				free(func, M_DEVBUF);
-			}
-			device_delete_child(dev, childlist[i]);
-		}
-	if (childlist != NULL)
-		free(childlist, M_TEMP);
+	r = bus_generic_detach(dev);
+	if (r != 0)
+		return (r);
 
 	r = emu10kx_dev_uninit(sc);
 	if (r)
@@ -3511,7 +3348,7 @@ emu_pci_detach(device_t dev)
 	mtx_destroy(&sc->rw);
 	mtx_destroy(&sc->lock);
 
-	return (bus_generic_detach(dev));
+	return (0);
 }
 /* add suspend, resume */
 static device_method_t emu_methods[] = {
@@ -3520,12 +3357,12 @@ static device_method_t emu_methods[] = {
 	DEVMETHOD(device_attach, emu_pci_attach),
 	DEVMETHOD(device_detach, emu_pci_detach),
 	/* Bus methods */
+	DEVMETHOD(bus_child_deleted, emu_pci_child_deleted),
 	DEVMETHOD(bus_read_ivar, emu_read_ivar),
 	DEVMETHOD(bus_write_ivar, emu_write_ivar),
 
-	{0, 0}
+	DEVMETHOD_END
 };
-
 
 static driver_t emu_driver = {
 	"emu10kx",
@@ -3561,7 +3398,5 @@ emu_modevent(module_t mod __unused, int cmd, void *data __unused)
 
 }
 
-static devclass_t emu_devclass;
-
-DRIVER_MODULE(snd_emu10kx, pci, emu_driver, emu_devclass, emu_modevent, NULL);
+DRIVER_MODULE(snd_emu10kx, pci, emu_driver, emu_modevent, NULL);
 MODULE_VERSION(snd_emu10kx, SND_EMU10KX_PREFVER);

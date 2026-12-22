@@ -1,252 +1,251 @@
-#	@(#)Makefile	8.1 (Berkeley) 6/4/93
-# $FreeBSD$
+.include <src.opts.mk>
 
-.include <bsd.own.mk>
+# The SUBDIR_BOOTSTRAP list is a small set of libraries which are used by many
+# of the other libraries.  These are built first with a .WAIT between them
+# and the main list to avoid needing a SUBDIR_DEPEND line on every library
+# naming just these few items.
 
-# To satisfy shared library or ELF linkage when only the libraries being
-# built are visible:
-#
-# csu must be built before all shared libaries for ELF.
-# libc must be built before all other shared libraries.
-# libbsm must be built before ibauditd.
-# libcom_err must be built before libpam.
-# libcrypt must be built before libpam.
-# libkvm must be built before libdevstat.
-# msun must be built before libg++ and libstdc++.
-# libmd must be built before libatm, libopie, libradius, and libtacplus.
-# ncurses must be built before libdialog, libedit and libreadline.
-# libnetgraph must be built before libbsnmp/modules/snmp_netgraph.
-# libopie must be built before libpam.
-# libradius must be built before libpam.
-# librpcsvc must be built before libpam.
-# libsbuf must be built before libcam.
-# libtacplus must be built before libpam.
-# libutil must be built before libpam.
-# libypclnt must be built before libpam.
-# libgssapi must be built before librpcsec_gss
-#
-# Otherwise, the SUBDIR list should be in alphabetical order.
-#
-# Except it appears bind needs to be compiled last
-
-SUBDIR_ORDERED=	${_csu} \
+SUBDIR_BOOTSTRAP= \
+	csu \
+	.WAIT \
 	libc \
-	libbsm \
-	libauditd \
-	libcom_err \
+	libc_nonshared \
 	libcompiler_rt \
-	libcrypt \
+	${_libclang_rt} \
+	libc++ \
+	libc++experimental \
+	libcxxrt \
+	libder \
+	libdiff \
 	libelf \
-	${_libiconv_modules} \
-	libkvm \
-	msun \
-	libmd \
-	ncurses \
-	${_libnetgraph} \
-	${_libradius} \
-	librpcsvc \
-	libsbuf \
-	libtacplus \
-	libutil \
-	${_libypclnt} \
-	${_libcxxrt} \
-	${_libcplusplus}
+	libssp \
+	libssp_nonshared \
+	libsys \
+	msun
 
-SUBDIR=	${SUBDIR_ORDERED} \
+# The main list; please keep these sorted alphabetically.
+# The only exception is sqlite3: we place it at the start of the list since it
+# takes a long time to build and starting it first improves parallelism.
+
+SUBDIR=	${SUBDIR_BOOTSTRAP} \
+	.WAIT \
+	libsqlite3 \
+	geom \
+	lib9p \
 	libalias \
 	libarchive \
-	${_libatm} \
+	libauditd \
 	libbegemot \
 	libblocksruntime \
-	${_libbluetooth} \
-	${_libbsnmp} \
+	libbsddialog \
+	libbsdstat \
+	libbsm \
 	libbz2 \
 	libcalendar \
 	libcam \
+	libcapsicum \
+	libcasper \
 	libcompat \
+	libcrypt \
+	libdevctl \
+	libdevdctl \
 	libdevinfo \
 	libdevstat \
-	libdisk \
+	libdl \
 	libdwarf \
 	libedit \
-	${_libefi} \
+	libelftc \
+	libevent1 \
+	libexecinfo \
 	libexpat \
 	libfetch \
-	libftpio \
+	libgcc_eh \
+	libgcc_s \
+	libgcc_s_asneeded \
 	libgeom \
-	${_libgpib} \
-	${_libgssapi} \
-	${_librpcsec_gss} \
+	libifconfig \
 	libipsec \
-	${_libipx} \
+	libiscsiutil \
 	libjail \
 	libkiconv \
+	libkldelf \
+	libkvm \
+	liblua \
 	liblzma \
-	${_libmagic} \
 	libmemstat \
-	${_libmilter} \
-	${_libmp} \
-	${_libncp} \
+	libmd \
+	libmt \
+	lib80211 \
 	libnetbsd \
-	${_libngatm} \
-	libopie \
+	libnetmap \
+	libnv \
+	libnvmf \
+	libopenbsd \
 	libpam \
+	libpathconv \
 	libpcap \
-	${_libpmc} \
-	${_libproc} \
+	libpjdlog \
+	libproc \
 	libprocstat \
+	libregex \
+	librpcsvc \
+	librss \
 	librt \
-	${_librtld_db} \
-	${_libsdp} \
-	${_libsm} \
-	${_libsmb} \
-	${_libsmdb} \
-	${_libsmutil} \
-	libstand \
+	librtld_db \
+	libsbuf \
+	libsmb \
 	libstdbuf \
-	${_libtelnet} \
-	${_libthr} \
+	libstdthreads \
+	libsysdecode \
+	libtacplus \
+	libthr \
 	libthread_db \
 	libucl \
 	libufs \
 	libugidfw \
 	libulog \
-	${_libusbhid} \
-	${_libusb} \
+	libutil \
+	libutil++ \
+	libuvmem \
 	${_libvgl} \
 	libwrap \
+	libxo \
 	liby \
+	libyaml \
 	libz \
-	${_bind} \
-	${_clang}
+	libzstd \
+	ncurses \
+	nss_tacplus
 
-.if exists(${.CURDIR}/csu/${MACHINE_ARCH}-elf)
-_csu=csu/${MACHINE_ARCH}-elf
-.elif exists(${.CURDIR}/csu/${MACHINE_ARCH})
-_csu=csu/${MACHINE_ARCH}
-.elif exists(${.CURDIR}/csu/${MACHINE_CPUARCH}/Makefile)
-_csu=csu/${MACHINE_CPUARCH}
-.else
-_csu=csu
+# Inter-library dependencies.  When the makefile for a library contains LDADD
+# libraries, those libraries should be listed as build order dependencies here.
+
+SUBDIR_DEPEND_geom=	libufs
+SUBDIR_DEPEND_googletest= libregex
+SUBDIR_DEPEND_libarchive= libz libbz2 libexpat liblzma libmd libzstd
+SUBDIR_DEPEND_libauditdm= libbsm
+SUBDIR_DEPEND_libbsddialog= ncurses
+SUBDIR_DEPEND_libbsnmp= ${_libnetgraph}
+SUBDIR_DEPEND_libc++:= libcxxrt
+# libssp_nonshared doesn't need to be linked into libc on every arch, but it is
+# small enough to build that this bit of serialization is likely insignificant.
+SUBDIR_DEPEND_libc= libsys libcompiler_rt libssp_nonshared
+SUBDIR_DEPEND_libcam= libsbuf
+SUBDIR_DEPEND_libcasper= libnv
+SUBDIR_DEPEND_libcrypt= libmd
+SUBDIR_DEPEND_libdevstat= libkvm
+SUBDIR_DEPEND_libdpv= libfigpar ncurses libutil
+SUBDIR_DEPEND_libedit= ncurses
+SUBDIR_DEPEND_libgeom= libexpat libsbuf
+.if ${MK_MITKRB5} == "no"
+SUBDIR_DEPEND_librpcsec_gss= libgssapi
 .endif
+SUBDIR_DEPEND_libmagic= libz
+SUBDIR_DEPEND_libmemstat= libkvm
+SUBDIR_DEPEND_libpam= libcrypt ${_libradius} librpcsvc libtacplus libutil ${_libypclnt} ${_libcom_err}
+SUBDIR_DEPEND_libpjdlog= libutil
+SUBDIR_DEPEND_libprocstat= libkvm libutil
+SUBDIR_DEPEND_libradius= libmd
+SUBDIR_DEPEND_libsmb= libkiconv
+# See comment above about libssp_nonshared
+SUBDIR_DEPEND_libsys= libcompiler_rt libssp_nonshared
+SUBDIR_DEPEND_libtacplus= libmd
+SUBDIR_DEPEND_libulog= libmd
+SUBDIR_DEPEND_libunbound= ${_libldns}
+SUBDIR_DEPEND_liblzma= libthr
+.if ${MK_OFED} != "no"
+SUBDIR_DEPEND_libpcap= ofed
+.endif
+SUBDIR_DEPEND_nss_tacplus= libtacplus
+SUBDIR_DEPEND_virtual_oss= libsamplerate
 
 # NB: keep these sorted by MK_* knobs
 
-.if ${MK_ATM} != "no"
-_libngatm=	libngatm
+SUBDIR.${MK_BEARSSL}+=	libbearssl libsecureboot
+SUBDIR.${MK_BLACKLIST}+=libblacklist
+SUBDIR.${MK_BLOCKLIST}+=libblocklist
+SUBDIR.${MK_BLUETOOTH}+=libbluetooth libsdp
+SUBDIR.${MK_BSNMP}+=	libbsnmp
+
+.if !defined(COMPAT_LIBCOMPAT)
+.if ${MK_CLANG} != "no" || ${MK_LLD} != "no" || \
+    ${MK_LLDB} != "no" || ${MK_LLVM_BINUTILS} != "no"
+SUBDIR+=	clang
+.endif
 .endif
 
-.if ${MK_BIND} != "no"
-_bind=		bind
+SUBDIR.${MK_CUSE}+= 	libcuse
+SUBDIR.${MK_TOOLCHAIN}+=libpe
+SUBDIR.${MK_DIALOG}+=	libdpv libfigpar
+SUBDIR.${MK_FDT}+=	libfdt
+SUBDIR.${MK_FILE}+=	libmagic
+SUBDIR.${MK_GPIO}+=	libgpio
+.if ${MK_MITKRB5} == "no"
+SUBDIR.${MK_KERBEROS}+=	libgssapi
+.endif
+SUBDIR.${MK_KERBEROS}+=	librpcsec_gss
+SUBDIR.${MK_ICONV}+=	libiconv_modules
+.if ${MK_MITKRB5} == "no"
+SUBDIR.${MK_KERBEROS}+=	libcom_err
+.endif
+SUBDIR.${MK_LDNS}+=	libldns
+SUBDIR.${MK_STATS}+=	libstats
+
+# The libraries under libclang_rt can only be built by clang.
+.if (${COMPILER_TYPE} == "clang" || make(clean) || make(cleandir)) && \
+    ${MK_CLANG} != "no"
+_libclang_rt=	libclang_rt
+.elif (${MK_ASAN} != "no" || ${MK_UBSAN} != "no") && make(all)
+.error Requested build with sanitizers but cannot build runtime libraries!
 .endif
 
-.if ${MK_BLUETOOTH} != "no"
-_libbluetooth=	libbluetooth
-_libsdp=	libsdp
+# This construct disables libefivar for 32-bit build.
+.if ${MACHINE_CPUARCH} != "i386"
+SUBDIR.${MK_EFI}+=	libefivar
 .endif
-
-.if ${MK_BSNMP} != "no"
-_libbsnmp=	libbsnmp
-.endif
-
-.if ${MK_CLANG} != "no" && !defined(COMPAT_32BIT)
-_clang=		clang
-.endif
-
-.if ${MK_FILE} != "no"
-_libmagic=	libmagic
-.endif
-
-.if ${MK_GPIB} != "no"
-_libgpib=	libgpib
-.endif
-
-.if ${MK_GSSAPI} != "no"
-_libgssapi=	libgssapi
-_librpcsec_gss=	librpcsec_gss
-.endif
-
-.if ${MK_ICONV} != "no"
-_libiconv_modules=	libiconv_modules
-.endif
-
-.if ${MK_IPX} != "no"
-_libipx=	libipx
-.endif
-
-.if ${MK_LIBCPLUSPLUS} != "no"
-_libcxxrt=	libcxxrt
-_libcplusplus=	libc++
-.endif
-
-.if ${MK_LIBTHR} != "no"
-_libthr=	libthr
-.endif
-
-.if ${MK_NETGRAPH} != "no"
-_libnetgraph=	libnetgraph
-.endif
-
-.if ${MK_NIS} != "no"
-_libypclnt=	libypclnt
-.endif
+SUBDIR.${MK_GOOGLETEST}+=	googletest
+SUBDIR.${MK_NETGRAPH}+=	libnetgraph
+SUBDIR.${MK_NIS}+=	libypclnt
 
 .if ${MACHINE_CPUARCH} == "i386" || ${MACHINE_CPUARCH} == "amd64"
-.if ${MK_NCP} != "no"
-_libncp=	libncp
-.endif
-_libsmb=	libsmb
 _libvgl=	libvgl
-_libproc=	libproc
-_librtld_db=	librtld_db
 .endif
 
-.if ${MACHINE_CPUARCH} == "ia64"
-_libefi=	libefi
-_libsmb=	libsmb
+.if ${MACHINE_CPUARCH} == "aarch64"
+SUBDIR.${MK_PMC}+=	libopencsd
 .endif
 
 .if ${MACHINE_CPUARCH} == "amd64"
-.if ${MK_NCP} != "no"
-_libncp=	libncp
-.endif
+SUBDIR.${MK_PMC}+=	libipt
 .endif
 
-.if ${MACHINE_CPUARCH} == "powerpc"
-_libsmb=	libsmb
+.if ${MACHINE_CPUARCH} == "amd64" || ${MACHINE_CPUARCH} == "aarch64" || \
+    ${MACHINE_CPUARCH} == "riscv"
+SUBDIR.${MK_BHYVE}+=	libvmmapi
 .endif
 
-.if ${MACHINE_CPUARCH} == "sparc64"
-_libsmb=	libsmb
+.if ${MACHINE_ARCH} != "powerpc" && ${MACHINE_CPUARCH} != "arm"
+SUBDIR.${MK_OPENMP}+=	libomp
 .endif
-
-.if ${MK_OPENSSL} != "no"
-_libmp=		libmp
-.endif
-
-.if ${MK_PMC} != "no"
-_libpmc=	libpmc
-.endif
-
-.if ${MK_RADIUS_SUPPORT} != "no"
-_libradius=	libradius
-.endif
-
-.if ${MK_SENDMAIL} != "no"
-_libmilter=	libmilter
-_libsm=		libsm
-_libsmdb=	libsmdb
-_libsmutil=	libsmutil
-.endif
-
-.if ${MK_TELNET} != "no"
-_libtelnet=	libtelnet
-.endif
-
 .if ${MK_USB} != "no"
-_libusbhid=	libusbhid
-_libusb=	libusb
+SUBDIR.${MK_OPENSSH}+=	libcbor libfido2
 .endif
+SUBDIR.${MK_OPENSSL}+=	libmp
+SUBDIR.${MK_PF}+=	libpfctl
+SUBDIR.${MK_PMC}+=	libpmc libpmcstat
+SUBDIR.${MK_RADIUS_SUPPORT}+=	libradius
+SUBDIR.${MK_SENDMAIL}+=	libmilter libsm libsmdb libsmutil
+SUBDIR.${MK_TELNET}+=	libtelnet
+SUBDIR.${MK_SOUND}+=	libmixer
+SUBDIR.${MK_CUSE}.${MK_SOUND}+=	libsamplerate virtual_oss
+SUBDIR.${MK_TESTS_SUPPORT}+=	atf
+SUBDIR.${MK_TESTS_SUPPORT}+=	liblutok
+SUBDIR.${MK_TESTS}+=	tests
+SUBDIR.${MK_UNBOUND}+=	libunbound
+SUBDIR.${MK_USB}+=	libusbhid libusb
+SUBDIR.${MK_OFED}+=	ofed
+SUBDIR.${MK_VERIEXEC}+=	libveriexec
+SUBDIR.${MK_ZFS}+=	libbe
 
 .if !make(install)
 SUBDIR_PARALLEL=

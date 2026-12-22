@@ -1,4 +1,6 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1980, 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,14 +29,6 @@
  * SUCH DAMAGE.
  */
 
-#ifndef lint
-#if 0
-static char sccsid[] = "@(#)cmd3.c	8.2 (Berkeley) 4/20/95";
-#endif
-#endif /* not lint */
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "rcv.h"
 #include "extern.h"
 
@@ -49,7 +43,7 @@ __FBSDID("$FreeBSD$");
  * and forking a sh -c
  */
 int
-shell(char *str)
+shell(void *str)
 {
 	sig_t sigint = signal(SIGINT, SIG_IGN);
 	char *sh;
@@ -72,14 +66,14 @@ shell(char *str)
  */
 /*ARGSUSED*/
 int
-dosh(char *str __unused)
+dosh(void *str __unused)
 {
 	sig_t sigint = signal(SIGINT, SIG_IGN);
 	char *sh;
 
 	if ((sh = value("SHELL")) == NULL)
 		sh = _PATH_CSHELL;
-	(void)run_command(sh, 0, -1, -1, NULL, NULL, NULL);
+	(void)run_command(sh, 0, -1, -1, NULL);
 	(void)signal(SIGINT, sigint);
 	printf("\n");
 	return (0);
@@ -102,7 +96,7 @@ bangexp(char *str, size_t strsize)
 	n = sizeof(bangbuf);
 	while (*cp != '\0') {
 		if (*cp == '!') {
-			if (n < strlen(lastbang)) {
+			if (n < (int)strlen(lastbang)) {
 overf:
 				printf("Command buffer overflow\n");
 				return (-1);
@@ -144,7 +138,7 @@ overf:
  */
 
 int
-help(void)
+help(void *arg __unused)
 {
 	int c;
 	FILE *f;
@@ -163,8 +157,9 @@ help(void)
  * Change user's working directory.
  */
 int
-schdir(char **arglist)
+schdir(void *v)
 {
+	char **arglist = v;
 	char *cp;
 
 	if (*arglist == NULL) {
@@ -182,8 +177,10 @@ schdir(char **arglist)
 }
 
 int
-respond(int *msgvec)
+respond(void *v)
 {
+	int *msgvec = v;
+
 	if (value("Replyall") == NULL && value("flipr") == NULL)
 		return (dorespond(msgvec));
 	else
@@ -256,7 +253,7 @@ dorespond(int *msgvec)
 }
 
 /*
- * Modify the subject we are replying to to begin with Re: if
+ * Modify the message subject to begin with "Re:" if
  * it does not already.
  */
 char *
@@ -280,8 +277,9 @@ reedit(char *subj)
  * back to the system mailbox.
  */
 int
-preserve(int *msgvec)
+preserve(void *v)
 {
+	int *msgvec = v;
 	int *ip, mesg;
 	struct message *mp;
 
@@ -303,8 +301,9 @@ preserve(int *msgvec)
  * Mark all given messages as unread.
  */
 int
-unread(int msgvec[])
+unread(void *v)
 {
+	int *msgvec = v;
 	int *ip;
 
 	for (ip = msgvec; *ip != 0; ip++) {
@@ -319,8 +318,9 @@ unread(int msgvec[])
  * Print the size of each message.
  */
 int
-messize(int *msgvec)
+messize(void *v)
 {
+	int *msgvec = v;
 	struct message *mp;
 	int *ip, mesg;
 
@@ -337,7 +337,7 @@ messize(int *msgvec)
  * by returning an error.
  */
 int
-rexit(int e __unused)
+rexit(void *v)
 {
 	if (sourcing)
 		return (1);
@@ -350,8 +350,9 @@ rexit(int e __unused)
  * of csh.
  */
 int
-set(char **arglist)
+set(void *v)
 {
+	char **arglist = v;
 	struct var *vp;
 	char *cp, *cp2;
 	char varbuf[BUFSIZ], **ap, **p;
@@ -396,8 +397,9 @@ set(char **arglist)
  * Unset a bunch of variable values.
  */
 int
-unset(char **arglist)
+unset(void *v)
 {
+	char **arglist = v;
 	struct var *vp, *vp2;
 	int errs, h;
 	char **ap;
@@ -435,8 +437,9 @@ unset(char **arglist)
  * Put add users to a group.
  */
 int
-group(char **argv)
+group(void *v)
 {
+	char **argv = v;
 	struct grouphead *gh;
 	struct group *gp;
 	char **ap, *gname, **p;
@@ -519,7 +522,7 @@ diction(const void *a, const void *b)
 
 /*ARGSUSED*/
 int
-null(int e __unused)
+null(void *arg __unused)
 {
 	return (0);
 }
@@ -529,8 +532,9 @@ null(int e __unused)
  * the current file.
  */
 int
-file(char **argv)
+file(void *arg)
 {
+	char **argv = arg;
 
 	if (argv[0] == NULL) {
 		newfileinfo(0);
@@ -546,8 +550,9 @@ file(char **argv)
  * Expand file names like echo
  */
 int
-echo(char **argv)
+echo(void *arg)
 {
+	char **argv = arg;
 	char **ap, *cp;
 
 	for (ap = argv; *ap != NULL; ap++) {
@@ -563,7 +568,7 @@ echo(char **argv)
 }
 
 int
-Respond(int *msgvec)
+Respond(void *msgvec)
 {
 	if (value("Replyall") == NULL && value("flipr") == NULL)
 		return (doRespond(msgvec));
@@ -614,8 +619,9 @@ doRespond(int msgvec[])
  * .mailrc and do some things if sending, others if receiving.
  */
 int
-ifcmd(char **argv)
+ifcmd(void *arg)
 {
+	char **argv = arg;
 	char *cp;
 
 	if (cond != CANY) {
@@ -645,7 +651,7 @@ ifcmd(char **argv)
  * flip over the conditional flag.
  */
 int
-elsecmd(void)
+elsecmd(void *arg __unused)
 {
 
 	switch (cond) {
@@ -673,7 +679,7 @@ elsecmd(void)
  * End of if statement.  Just set cond back to anything.
  */
 int
-endifcmd(void)
+endifcmd(void *arg __unused)
 {
 
 	if (cond == CANY) {
@@ -688,8 +694,9 @@ endifcmd(void)
  * Set the list of alternate names.
  */
 int
-alternates(char **namelist)
+alternates(void *arg)
 {
+	char **namelist = arg;
 	int c;
 	char **ap, **ap2, *cp;
 

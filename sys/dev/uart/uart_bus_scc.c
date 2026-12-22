@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2004-2006 Marcel Moolenaar
  * All rights reserved.
  *
@@ -23,9 +25,6 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -54,7 +53,7 @@ static device_method_t uart_scc_methods[] = {
 	/* Serdev interface */
 	DEVMETHOD(serdev_ihand,		uart_bus_ihand),
 	DEVMETHOD(serdev_sysdev,	uart_bus_sysdev),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 
 static driver_t uart_scc_driver = {
@@ -98,9 +97,6 @@ uart_scc_probe(device_t dev)
 	case SCC_CLASS_QUICC:
 		sc->sc_class = &uart_quicc_class;
 		break;
-	case SCC_CLASS_SAB82532:
-		sc->sc_class = &uart_sab82532_class;
-		break;
 	case SCC_CLASS_Z8530:
 		sc->sc_class = &uart_z8530_class;
 		break;
@@ -112,7 +108,7 @@ uart_scc_probe(device_t dev)
 	    BUS_READ_IVAR(parent, dev, SCC_IVAR_REGSHFT, &rs))
 		return (ENXIO);
 
-	return (uart_bus_probe(dev, rs, cl, 0, ch));
+	return (uart_bus_probe(dev, rs, 0, cl, 0, ch, 0));
 }
 
-DRIVER_MODULE(uart, scc, uart_scc_driver, uart_devclass, 0, 0);
+DRIVER_MODULE(uart, scc, uart_scc_driver, 0, 0);

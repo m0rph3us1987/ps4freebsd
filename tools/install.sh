@@ -26,7 +26,6 @@
 # (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 # THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
-# $FreeBSD$
 
 # parse install's options and ignore them completely.
 dirmode=""
@@ -34,9 +33,9 @@ linkmode=""
 while [ $# -gt 0 ]; do
     case $1 in
     -d) dirmode="YES"; shift;;
-    -[bCcpSsv]) shift;;
-    -[BDfghMmNoTU]) shift; shift;;
-    -[BDfghMmNoTU]*) shift;;
+    -[bCcpSsUv]) shift;;
+    -[BDfghMmNoT]) shift; shift;;
+    -[BDfghMmNoT]*) shift;;
     -l)
 	shift
 	case $1 in
@@ -63,7 +62,7 @@ fi
 # the remaining arguments are assumed to be files/dirs only.
 if [ -n "${linkmode}" ]; then
 	if [ "${linkmode}" = "symbolic" ]; then
-		ln -fsh "$@"
+		ln -fsn "$@"
 	else
 		ln -f "$@"
 	fi

@@ -1,5 +1,7 @@
-/*
- * Copyright (c) 2010-2011 Qlogic Corporation
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2011-2013 Qlogic Corporation
  * All rights reserved.
  *
  *  Redistribution and use in source and binary forms, with or without
@@ -23,8 +25,6 @@
  *  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
  *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  *  POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
 /*
  * File: qla_reg.h
@@ -79,7 +79,6 @@
 /* Valid bit for a SEM<N>_LOCK registers */
 #define SEM_LOCK_BIT			0x00000001
 
-
 #define Q8_ROM_LOCKID			0x1B2100
 
 /*******************************
@@ -124,7 +123,6 @@
  * definitions for Q8_COLD_BOOT
  */
 #define COLD_BOOT_VALUE		0x12345678
-
 
 #define Q8_MIU_TEST_AGT_CTRL		0x180090
 #define Q8_MIU_TEST_AGT_ADDR_LO		0x180094
@@ -192,7 +190,7 @@
  * 31:2 Reserved;
  * 1:0  max address bytes for ROM Interface
  */
- 
+
 #define Q8_ROM_DUMMY_BYTE_COUNT		0x03310014
 /*
  * bit definitions for Q8_ROM_DUMMY_BYTE_COUNT 
@@ -201,6 +199,9 @@
  */
 
 #define Q8_ROM_RD_DATA			0x03310018
+#define Q8_ROM_WR_DATA                  0x0331000C
+#define Q8_ROM_DIRECT_WINDOW            0x03310030
+#define Q8_ROM_DIRECT_DATA_OFFSET       0x03310000
 
 #define Q8_NX_CDRP_CMD_RSP		0x1B2218
 #define Q8_NX_CDRP_ARG1			0x1B221C

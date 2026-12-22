@@ -1,2 +1,4 @@
-.\" $FreeBSD$
-Set to build world with propolice stack smashing protection.
+Build world with stack smashing protection.
+See
+.Xr mitigations 7
+for more information.

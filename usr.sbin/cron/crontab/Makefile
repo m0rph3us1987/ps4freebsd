@@ -1,7 +1,6 @@
-# $FreeBSD$
-
 BINDIR=	/usr/bin
 
+PACKAGE=cron
 PROG=	crontab
 MAN=	crontab.1 crontab.5
 BINOWN=	root
@@ -10,9 +9,8 @@ PRECIOUSPROG=
 
 WARNS?=	3
 
-CFLAGS+= -I${.CURDIR}/../cron
+CFLAGS+= -I${.CURDIR:H}/cron
 
-DPADD=	${LIBCRON} ${LIBMD} ${LIBUTIL}
-LDADD=	${LIBCRON} -lmd -lutil
+LIBADD=	cron md util
 
 .include <bsd.prog.mk>

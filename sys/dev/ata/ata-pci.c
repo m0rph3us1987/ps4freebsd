@@ -1,5 +1,7 @@
 /*-
- * Copyright (c) 1998 - 2008 Søren Schmidt <sos@FreeBSD.org>
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 1998 - 2008 SÃ¸ren Schmidt <sos@FreeBSD.org>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -24,10 +26,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#include "opt_ata.h"
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
@@ -36,13 +34,17 @@ __FBSDID("$FreeBSD$");
 #include <sys/bus.h>
 #include <sys/conf.h>
 #include <sys/malloc.h>
+#include <sys/sbuf.h>
 #include <sys/sema.h>
+#include <sys/stdarg.h>
 #include <sys/taskqueue.h>
+
 #include <vm/uma.h>
-#include <machine/stdarg.h>
+
 #include <machine/resource.h>
 #include <machine/bus.h>
 #include <sys/rman.h>
+
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pcireg.h>
 #include <dev/ata/ata-all.h>
@@ -61,7 +63,6 @@ int
 ata_pci_probe(device_t dev)
 {
     struct ata_pci_controller *ctlr = device_get_softc(dev);
-    char buffer[64];
 
     /* is this a storage class device ? */
     if (pci_get_class(dev) != PCIC_STORAGE)
@@ -71,8 +72,7 @@ ata_pci_probe(device_t dev)
     if (pci_get_subclass(dev) != PCIS_STORAGE_IDE)
 	return (ENXIO);
     
-    sprintf(buffer, "%s ATA controller", ata_pcivendor2str(dev));
-    device_set_desc_copy(dev, buffer);
+    device_set_descf(dev, "%s ATA controller", ata_pcivendor2str(dev));
     ctlr->chipinit = ata_generic_chipinit;
 
     /* we are a low priority handler */
@@ -110,8 +110,12 @@ ata_pci_attach(device_t dev)
 					      RF_ACTIVE);
     }
 
-    if (ctlr->chipinit(dev))
+    if (ctlr->chipinit(dev)) {
+	if (ctlr->r_res1)
+	    bus_release_resource(dev, ctlr->r_type1, ctlr->r_rid1,
+				 ctlr->r_res1);
 	return ENXIO;
+    }
 
     /* attach all channels on this controller */
     for (unit = 0; unit < ctlr->channels; unit++) {
@@ -125,7 +129,7 @@ ata_pci_attach(device_t dev)
 	else
 	    device_set_ivars(child, (void *)(intptr_t)unit);
     }
-    bus_generic_attach(dev);
+    bus_attach_children(dev);
     return 0;
 }
 
@@ -133,9 +137,12 @@ int
 ata_pci_detach(device_t dev)
 {
     struct ata_pci_controller *ctlr = device_get_softc(dev);
+    int error;
 
     /* detach & delete all children */
-    device_delete_children(dev);
+    error = bus_generic_detach(dev);
+    if (error != 0)
+	return (error);
 
     if (ctlr->r_irq) {
 	bus_teardown_intr(dev, ctlr->r_irq, ctlr->handle);
@@ -146,17 +153,9 @@ ata_pci_detach(device_t dev)
     if (ctlr->chipdeinit != NULL)
 	ctlr->chipdeinit(dev);
     if (ctlr->r_res2) {
-#ifdef __sparc64__
-	bus_space_unmap(rman_get_bustag(ctlr->r_res2),
-	    rman_get_bushandle(ctlr->r_res2), rman_get_size(ctlr->r_res2));
-#endif
 	bus_release_resource(dev, ctlr->r_type2, ctlr->r_rid2, ctlr->r_res2);
     }
     if (ctlr->r_res1) {
-#ifdef __sparc64__
-	bus_space_unmap(rman_get_bustag(ctlr->r_res1),
-	    rman_get_bushandle(ctlr->r_res1), rman_get_size(ctlr->r_res1));
-#endif
 	bus_release_resource(dev, ctlr->r_type1, ctlr->r_rid1, ctlr->r_res1);
     }
 
@@ -168,7 +167,7 @@ ata_pci_suspend(device_t dev)
 {
     struct ata_pci_controller *ctlr = device_get_softc(dev);
     int error = 0;
- 
+
     bus_generic_suspend(dev);
     if (ctlr->suspend)
 	error = ctlr->suspend(dev);
@@ -180,7 +179,7 @@ ata_pci_resume(device_t dev)
 {
     struct ata_pci_controller *ctlr = device_get_softc(dev);
     int error = 0;
- 
+
     if (ctlr->resume)
 	error = ctlr->resume(dev);
     bus_generic_resume(dev);
@@ -218,7 +217,8 @@ ata_pci_write_config(device_t dev, device_t child, int reg,
 
 struct resource *
 ata_pci_alloc_resource(device_t dev, device_t child, int type, int *rid,
-		       u_long start, u_long end, u_long count, u_int flags)
+		       rman_res_t start, rman_res_t end, rman_res_t count,
+		       u_int flags)
 {
 	struct ata_pci_controller *controller = device_get_softc(dev);
 	struct resource *res = NULL;
@@ -277,24 +277,20 @@ ata_pci_alloc_resource(device_t dev, device_t child, int type, int *rid,
 }
 
 int
-ata_pci_release_resource(device_t dev, device_t child, int type, int rid,
-			 struct resource *r)
+ata_pci_release_resource(device_t dev, device_t child, struct resource *r)
 {
+	int rid = rman_get_rid(r);
+	int type = rman_get_type(r);
 
 	if (device_get_devclass(child) == ata_devclass) {
 		struct ata_pci_controller *controller = device_get_softc(dev);
-		int unit = ((struct ata_channel *)device_get_softc(child))->unit;
 
 	        if (type == SYS_RES_IOPORT) {
 	    		switch (rid) {
 			case ATA_IOADDR_RID:
-		    	    return BUS_RELEASE_RESOURCE(device_get_parent(dev), dev,
-				SYS_RES_IOPORT,
-				PCIR_BAR(0) + (unit << 3), r);
 			case ATA_CTLADDR_RID:
 			    return BUS_RELEASE_RESOURCE(device_get_parent(dev), dev,
-				SYS_RES_IOPORT,
-				PCIR_BAR(1) + (unit << 3), r);
+				r);
 			default:
 			    return ENOENT;
 			}
@@ -304,7 +300,7 @@ ata_pci_release_resource(device_t dev, device_t child, int type, int rid,
 				return ENOENT;
 			if (controller->legacy) {
 				return BUS_RELEASE_RESOURCE(device_get_parent(dev), child,
-				    SYS_RES_IRQ, rid, r);
+				    r);
 			} else  
 				return 0;
 		}
@@ -315,7 +311,7 @@ ata_pci_release_resource(device_t dev, device_t child, int type, int rid,
 			return (0);
 		} else {
 			return (BUS_RELEASE_RESOURCE(device_get_parent(dev), child,
-			    type, rid, r));
+			    r));
 		}
 	}
 	return (EINVAL);
@@ -560,11 +556,10 @@ ata_pci_print_child(device_t dev, device_t child)
 }
 
 int
-ata_pci_child_location_str(device_t dev, device_t child, char *buf,
-    size_t buflen)
+ata_pci_child_location(device_t dev, device_t child, struct sbuf *sb)
 {
 
-	snprintf(buf, buflen, "channel=%d",
+	sbuf_printf(sb, "channel=%d",
 	    (int)(intptr_t)device_get_ivars(child));
 	return (0);
 }
@@ -597,13 +592,11 @@ static device_method_t ata_pci_methods[] = {
     DEVMETHOD(pci_read_config,		ata_pci_read_config),
     DEVMETHOD(pci_write_config,		ata_pci_write_config),
     DEVMETHOD(bus_print_child,		ata_pci_print_child),
-    DEVMETHOD(bus_child_location_str,	ata_pci_child_location_str),
+    DEVMETHOD(bus_child_location,	ata_pci_child_location),
     DEVMETHOD(bus_get_dma_tag,		ata_pci_get_dma_tag),
 
     DEVMETHOD_END
 };
-
-devclass_t ata_pci_devclass;
 
 static driver_t ata_pci_driver = {
     "atapci",
@@ -611,7 +604,7 @@ static driver_t ata_pci_driver = {
     sizeof(struct ata_pci_controller),
 };
 
-DRIVER_MODULE(atapci, pci, ata_pci_driver, ata_pci_devclass, NULL, NULL);
+DRIVER_MODULE(atapci, pci, ata_pci_driver, NULL, NULL);
 MODULE_VERSION(atapci, 1);
 MODULE_DEPEND(atapci, ata, 1, 1, 1);
 
@@ -703,21 +696,6 @@ ata_pcichannel_resume(device_t dev)
     return ata_resume(dev);
 }
 
-
-#ifndef ATA_CAM
-static int
-ata_pcichannel_locking(device_t dev, int mode)
-{
-    struct ata_pci_controller *ctlr = device_get_softc(device_get_parent(dev));
-    struct ata_channel *ch = device_get_softc(dev);
-
-    if (ctlr->locking)
-	return ctlr->locking(dev, mode);
-    else
-	return ch->unit;
-}
-#endif
-
 static void
 ata_pcichannel_reset(device_t dev)
 {
@@ -773,9 +751,6 @@ static device_method_t ata_pcichannel_methods[] = {
     /* ATA methods */
     DEVMETHOD(ata_setmode,      ata_pcichannel_setmode),
     DEVMETHOD(ata_getrev,       ata_pcichannel_getrev),
-#ifndef ATA_CAM
-    DEVMETHOD(ata_locking,      ata_pcichannel_locking),
-#endif
     DEVMETHOD(ata_reset,        ata_pcichannel_reset),
 
     DEVMETHOD_END
@@ -787,10 +762,10 @@ driver_t ata_pcichannel_driver = {
     sizeof(struct ata_channel),
 };
 
-DRIVER_MODULE(ata, atapci, ata_pcichannel_driver, ata_devclass, NULL, NULL);
+DRIVER_MODULE(ata, atapci, ata_pcichannel_driver, NULL, NULL);
 
 /*
- * misc support fucntions
+ * misc support functions
  */
 int
 ata_legacy(device_t dev)
@@ -860,12 +835,10 @@ void
 ata_set_desc(device_t dev)
 {
     struct ata_pci_controller *ctlr = device_get_softc(dev);
-    char buffer[128];
 
-    sprintf(buffer, "%s %s %s controller",
+    device_set_descf(dev, "%s %s %s controller",
             ata_pcivendor2str(dev), ctlr->chip->text, 
             ata_mode2str(ctlr->chip->max_dma));
-    device_set_desc_copy(dev, buffer);
 }
 
 const struct ata_chip_id *

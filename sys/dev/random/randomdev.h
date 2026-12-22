@@ -1,5 +1,5 @@
 /*-
- * Copyright (c) 2000-2004 Mark R V Murray
+ * Copyright (c) 2000-2015 Mark R V Murray
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -22,36 +22,95 @@
  * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * $FreeBSD$
  */
+
+#ifndef SYS_DEV_RANDOM_RANDOMDEV_H_INCLUDED
+#define	SYS_DEV_RANDOM_RANDOMDEV_H_INCLUDED
+
+#ifdef _KERNEL
 
 /* This header contains only those definitions that are global
  * and non algorithm-specific for the entropy processor
  */
 
-typedef void random_init_func_t(void);
-typedef void random_deinit_func_t(void);
-typedef int random_block_func_t(int);
-typedef int random_read_func_t(void *, int);
-typedef void random_write_func_t(void *, int);
-typedef int random_poll_func_t(int, struct thread *);
-typedef void random_reseed_func_t(void);
+#ifdef SYSCTL_DECL	/* from sysctl.h */
+SYSCTL_DECL(_kern_random);
+SYSCTL_DECL(_kern_random_initial_seeding);
 
-struct random_systat {
-	struct selinfo		rsel;
-	const char		*ident;
-	int			seeded;
-	random_init_func_t	*init;
-	random_deinit_func_t	*deinit;
-	random_block_func_t	*block;
-	random_read_func_t	*read;
-	random_write_func_t	*write;
-	random_poll_func_t	*poll;
-	random_reseed_func_t	*reseed;
+#define	RANDOM_CHECK_UINT(name, min, max)				\
+static int								\
+random_check_uint_##name(SYSCTL_HANDLER_ARGS)				\
+{									\
+	if (oidp->oid_arg1 != NULL) {					\
+		if (*(u_int *)(oidp->oid_arg1) <= (min))		\
+			*(u_int *)(oidp->oid_arg1) = (min);		\
+		else if (*(u_int *)(oidp->oid_arg1) > (max))		\
+			*(u_int *)(oidp->oid_arg1) = (max);		\
+	}								\
+	return (sysctl_handle_int(oidp, oidp->oid_arg1, oidp->oid_arg2,	\
+		req));							\
+}
+#endif /* SYSCTL_DECL */
+
+#ifdef MALLOC_DECLARE
+MALLOC_DECLARE(M_ENTROPY);
+#endif
+
+extern bool random_bypass_before_seeding;
+extern bool read_random_bypassed_before_seeding;
+extern bool arc4random_bypassed_before_seeding;
+extern bool random_bypass_disable_warnings;
+
+#endif /* _KERNEL */
+
+struct harvest_event;
+
+typedef void random_alg_pre_read_t(void);
+typedef void random_alg_read_t(uint8_t *, size_t);
+typedef bool random_alg_seeded_t(void);
+typedef void random_alg_eventprocessor_t(struct harvest_event *);
+
+typedef u_int random_source_read_t(void *, u_int);
+
+/*
+ * Random Algorithm is a processor of randomness for the kernel
+ * and for userland.
+ */
+struct random_algorithm {
+	const char			*ra_ident;
+	u_int				 ra_poolcount;
+	random_alg_pre_read_t		*ra_pre_read;
+	random_alg_read_t		*ra_read;
+	random_alg_seeded_t		*ra_seeded;
+	random_alg_eventprocessor_t	*ra_event_processor;
 };
 
-extern struct random_systat random_systat;
+#if defined(RANDOM_LOADABLE)
+extern const struct random_algorithm *p_random_alg_context;
+#else
+extern const struct random_algorithm random_alg_context;
+#define	p_random_alg_context (&random_alg_context)
+#endif
 
-extern void random_ident_hardware(struct random_systat *);
-extern void random_null_func(void);
+#ifdef _KERNEL
+
+/*
+ * Random Source is a source of entropy that can provide
+ * specified or approximate amount of entropy immediately
+ * upon request.
+ */
+struct random_source {
+	const char			*rs_ident;
+	enum random_entropy_source	 rs_source;
+	random_source_read_t		*rs_read;
+	int				 rs_min_entropy;
+};
+
+void random_source_register(const struct random_source *);
+void random_source_deregister(const struct random_source *);
+
+#endif /* _KERNEL */
+
+void randomdev_unblock(void);
+
+#endif /* SYS_DEV_RANDOM_RANDOMDEV_H_INCLUDED */

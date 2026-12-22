@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"	From: @(#)err.3	8.1 (Berkeley) 6/9/93
-.\" $FreeBSD$
-.\"
-.Dd March 29, 2012
+.Dd February 23, 2026
 .Dt ERR 3
 .Os
 .Sh NAME
@@ -116,6 +113,30 @@ preceded by another colon and space unless the
 .Fa fmt
 argument is
 .Dv NULL .
+.Pp
+If the kernel returned an extended error string in addition to the
+.Va errno
+code, the
+.Fn err
+function prints the string with interpolated values for parameters,
+as provided to the corresponding invocation of the
+.Fn EXTERROR
+macro, see
+.Xr exterror 9 .
+If the extended error string was not provided, but extended error
+information was, or even if string was provided and the
+.Ev EXTERROR_VERBOSE
+environment variable is present, an additional report is printed.
+The report includes at least the category of the error, the name of
+the source file (if known by the used version of libc),
+the source line number, and parameters.
+If the
+.Ev EXTERROR_VERBOSE
+environment variable is present and set to "brief",
+the report adds only the name of
+the source file (if known by the used version of libc)
+and the source line number.
+The format of the printed string is not contractual and might be changed.
 .Pp
 In the case of the
 .Fn errc ,

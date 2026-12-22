@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2006 Michael Lorenz
  * Copyright 2008 by Nathan Whitehorn
  * All rights reserved.
@@ -28,15 +30,15 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/module.h>
 #include <sys/bus.h>
 #include <sys/conf.h>
+#include <sys/eventhandler.h>
 #include <sys/kernel.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
 #include <sys/clock.h>
 #include <sys/reboot.h>
 
@@ -108,10 +110,8 @@ static driver_t cuda_driver = {
 	sizeof(struct cuda_softc),
 };
 
-static devclass_t cuda_devclass;
-
-DRIVER_MODULE(cuda, macio, cuda_driver, cuda_devclass, 0, 0);
-DRIVER_MODULE(adb, cuda, adb_driver, adb_devclass, 0, 0);
+DRIVER_MODULE(cuda, macio, cuda_driver, 0, 0);
+DRIVER_MODULE(adb, cuda, adb_driver, 0, 0);
 
 static void cuda_intr(void *arg);
 static uint8_t cuda_read_reg(struct cuda_softc *sc, u_int offset);
@@ -145,10 +145,10 @@ cuda_attach(device_t dev)
 	volatile int i;
 	uint8_t reg;
 	phandle_t node,child;
-	
+
 	sc = device_get_softc(dev);
 	sc->sc_dev = dev;
-	
+
 	sc->sc_memrid = 0;
 	sc->sc_memr = bus_alloc_resource_any(dev, SYS_RES_MEMORY, 
 	    &sc->sc_memrid, RF_ACTIVE);
@@ -163,12 +163,16 @@ cuda_attach(device_t dev)
             	RF_ACTIVE);
         if (sc->sc_irq == NULL) {
                 device_printf(dev, "could not allocate interrupt\n");
+                bus_release_resource(dev, SYS_RES_MEMORY, sc->sc_memrid,
+                    sc->sc_memr);
                 return (ENXIO);
         }
 
 	if (bus_setup_intr(dev, sc->sc_irq, INTR_TYPE_MISC | INTR_MPSAFE 
 	    | INTR_ENTROPY, NULL, cuda_intr, dev, &sc->sc_ih) != 0) {
                 device_printf(dev, "could not setup interrupt\n");
+                bus_release_resource(dev, SYS_RES_MEMORY, sc->sc_memrid,
+                    sc->sc_memr);
                 bus_release_resource(dev, SYS_RES_IRQ, sc->sc_irqrid,
                     sc->sc_irq);
                 return (ENXIO);
@@ -242,7 +246,7 @@ cuda_attach(device_t dev)
 			device_printf(dev, "CUDA child <%s>\n",name);
 
 		if (strncmp(name, "adb", 4) == 0) {
-			sc->adb_bus = device_add_child(dev,"adb",-1);
+			sc->adb_bus = device_add_child(dev,"adb",DEVICE_UNIT_ANY);
 		}
 	}
 
@@ -250,11 +254,17 @@ cuda_attach(device_t dev)
 	EVENTHANDLER_REGISTER(shutdown_final, cuda_shutdown, sc,
 	    SHUTDOWN_PRI_LAST);
 
-	return (bus_generic_attach(dev));
+	bus_attach_children(dev);
+	return (0);
 }
 
 static int cuda_detach(device_t dev) {
 	struct cuda_softc *sc;
+	int error;
+
+	error = bus_generic_detach(dev);
+	if (error != 0)
+		return (error);
 
 	sc = device_get_softc(dev);
 
@@ -263,7 +273,7 @@ static int cuda_detach(device_t dev) {
 	bus_release_resource(dev, SYS_RES_MEMORY, sc->sc_memrid, sc->sc_memr);
 	mtx_destroy(&sc->sc_mutex);
 
-	return (bus_generic_detach(dev));
+	return (0);
 }
 
 static uint8_t
@@ -436,7 +446,7 @@ cuda_send_inbound(struct cuda_softc *sc)
 	struct cuda_packet *pkt;
 
 	dev = sc->sc_dev;
-	
+
 	mtx_lock(&sc->sc_mutex);
 
 	while ((pkt = STAILQ_FIRST(&sc->sc_inq)) != NULL) {
@@ -513,8 +523,7 @@ cuda_intr(void *arg)
 {
 	device_t        dev;
 	struct cuda_softc *sc;
-
-	int i, ending, restart_send, process_inbound;
+	int ending, process_inbound;
 	uint8_t reg;
 
         dev = (device_t)arg;
@@ -522,7 +531,6 @@ cuda_intr(void *arg)
 
 	mtx_lock(&sc->sc_mutex);
 
-	restart_send = 0;
 	process_inbound = 0;
 	reg = cuda_read_reg(sc, vIFR);
 	if ((reg & vSR_INT) != vSR_INT) {
@@ -649,7 +657,7 @@ switch_start:
 		break;
 
 	case CUDA_OUT:
-		i = cuda_read_reg(sc, vSR);	/* reset SR-intr in IFR */
+		cuda_read_reg(sc, vSR);	/* reset SR-intr in IFR */
 
 		sc->sc_sent++;
 		if (cuda_intr_state(sc)) {	/* ADB intr low during write */
@@ -745,7 +753,13 @@ cuda_shutdown(void *xsc, int howto)
 	struct cuda_softc *sc = xsc;
 	uint8_t cmd[] = {CUDA_PSEUDO, 0};
 
-	cmd[1] = (howto & RB_HALT) ? CMD_POWEROFF : CMD_RESET;
+	if ((howto & RB_POWEROFF) != 0)
+		cmd[1] = CMD_POWEROFF;
+	else if ((howto & RB_HALT) == 0)
+		cmd[1] = CMD_RESET;
+	else
+		return;
+
 	cuda_poll(sc->sc_dev);
 	cuda_send(sc, 1, 2, cmd);
 
@@ -790,4 +804,3 @@ cuda_settime(device_t dev, struct timespec *ts)
 
 	return (0);
 }
-

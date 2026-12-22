@@ -25,8 +25,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_acpi.h"
 #include <sys/param.h>
 #include <sys/bus.h>
@@ -51,6 +49,15 @@ ACPI_MODULE_NAME("PCI_LINK")
 
 ACPI_SERIAL_DECL(pci_link, "ACPI PCI link");
 
+/*
+ * Link devices are (mostly) used for legacy INTx interrupts on x86
+ * systems.  The PCI config register for INTx interrupts is only an
+ * 8-bit register.  However, some non-x86 systems also use link
+ * devices (even for hardwired interrupts that can't be routed) with
+ * GSI values above 255.
+ *
+ * NB: Due to API constraints a GSI value of exactly 255 can't be used.
+ */
 #define NUM_ISA_INTERRUPTS	16
 #define NUM_ACPI_INTERRUPTS	256
 
@@ -97,15 +104,15 @@ struct acpi_pci_link_softc {
 struct link {
 	struct acpi_pci_link_softc *l_sc;
 	uint8_t	l_bios_irq;
-	uint8_t	l_irq;
-	uint8_t	l_initial_irq;
+	uint32_t l_irq;
+	uint32_t l_initial_irq;
 	UINT32	l_crs_type;
 	int	l_res_index;
-	int	l_num_irqs;
-	int	*l_irqs;
+	u_int	l_num_irqs;
+	uint32_t *l_irqs;
 	int	l_references;
-	int	l_routed:1;
-	int	l_isa_irq:1;
+	bool	l_routed:1;
+	bool	l_isa_irq:1;
 	ACPI_RESOURCE l_prs_template;
 };
 
@@ -129,6 +136,26 @@ static int pci_link_bios_isa_irqs;
 static char *pci_link_ids[] = { "PNP0C0F", NULL };
 
 /*
+ * For traditional INTx IRQ values, this driver maintains a set of
+ * weights to distribute IRQs more evenly.  For values > 255, just
+ * punt and treat the weights as always being zero.
+ */
+static void
+acpi_pci_link_add_weight(u_int irq, int refs)
+{
+	if (irq < nitems(pci_link_interrupt_weights))
+		pci_link_interrupt_weights[irq] += refs;
+}
+
+static int
+acpi_pci_link_interrupt_weight(u_int irq)
+{
+	if (irq < nitems(pci_link_interrupt_weights))
+		return (pci_link_interrupt_weights[irq]);
+	return (0);
+}
+
+/*
  * Fetch the short name associated with an ACPI handle and save it in the
  * passed in buffer.
  */
@@ -145,24 +172,26 @@ acpi_short_name(ACPI_HANDLE handle, char *buffer, size_t buflen)
 static int
 acpi_pci_link_probe(device_t dev)
 {
-	char descr[28], name[12];
+	char name[12];
+	int rv;
 
 	/*
 	 * We explicitly do not check _STA since not all systems set it to
 	 * sensible values.
 	 */
-	if (acpi_disabled("pci_link") ||
-	    ACPI_ID_PROBE(device_get_parent(dev), dev, pci_link_ids) == NULL)
-		return (ENXIO);
+	if (acpi_disabled("pci_link"))
+	    return (ENXIO);
+	rv = ACPI_ID_PROBE(device_get_parent(dev), dev, pci_link_ids, NULL);
+	if (rv > 0)
+	  return (rv);
 
 	if (ACPI_SUCCESS(acpi_short_name(acpi_get_handle(dev), name,
-	    sizeof(name)))) {
-		snprintf(descr, sizeof(descr), "ACPI PCI Link %s", name);
-		device_set_desc_copy(dev, descr);
-	} else
+	    sizeof(name))))
+		device_set_descf(dev, "ACPI PCI Link %s", name);
+	else
 		device_set_desc(dev, "ACPI PCI Link");
 	device_quiet(dev);
-	return (0);
+	return (rv);
 }
 
 static ACPI_STATUS
@@ -275,7 +304,7 @@ link_add_prs(ACPI_RESOURCE *res, void *context)
 	struct link *link;
 	UINT8 *irqs = NULL;
 	UINT32 *ext_irqs = NULL;
-	int i, is_ext_irq = 1;
+	int i;
 
 	ACPI_SERIAL_ASSERT(pci_link);
 	req = (struct link_res_request *)context;
@@ -299,8 +328,6 @@ link_add_prs(ACPI_RESOURCE *res, void *context)
 		req->in_dpf = DPF_OUTSIDE;
 		break;
 	case ACPI_RESOURCE_TYPE_IRQ:
-		is_ext_irq = 0;
-		/* fall through */
 	case ACPI_RESOURCE_TYPE_EXTENDED_IRQ:
 		/*
 		 * Don't parse resources if we are in a DPF set that we are
@@ -325,7 +352,7 @@ link_add_prs(ACPI_RESOURCE *res, void *context)
 		 * _SRS.
 		 */
 		tmp = &link->l_prs_template;
-		if (is_ext_irq) {
+		if (res->Type == ACPI_RESOURCE_TYPE_EXTENDED_IRQ) {
 			bcopy(res, tmp, ACPI_RS_SIZE(tmp->Data.ExtendedIrq));
 
 			/*
@@ -352,19 +379,18 @@ link_add_prs(ACPI_RESOURCE *res, void *context)
 		 * valid IRQs are ISA IRQs, then mark this link as
 		 * routed via an ISA interrupt.
 		 */
-		link->l_isa_irq = TRUE;
+		link->l_isa_irq = true;
 		link->l_irqs = malloc(sizeof(int) * link->l_num_irqs,
 		    M_PCI_LINK, M_WAITOK | M_ZERO);
 		for (i = 0; i < link->l_num_irqs; i++) {
-			if (is_ext_irq) {
+			if (ext_irqs != NULL) {
 				link->l_irqs[i] = ext_irqs[i];
-				if (ext_irqs[i] >= NUM_ISA_INTERRUPTS)
-					link->l_isa_irq = FALSE;
 			} else {
 				link->l_irqs[i] = irqs[i];
-				if (irqs[i] >= NUM_ISA_INTERRUPTS)
-					link->l_isa_irq = FALSE;
 			}
+
+			if (link->l_irqs[i] >= NUM_ISA_INTERRUPTS)
+				link->l_isa_irq = false;
 		}
 
 		/*
@@ -373,7 +399,7 @@ link_add_prs(ACPI_RESOURCE *res, void *context)
 		 */
 		if (!req->sc->pl_crs_bad && !link->l_isa_irq &&
 		    link->l_crs_type == ACPI_RESOURCE_TYPE_IRQ)
-			req->sc->pl_crs_bad = TRUE;
+			req->sc->pl_crs_bad = true;
 		break;
 	default:
 		if (req->in_dpf == DPF_IGNORE)
@@ -387,8 +413,8 @@ link_add_prs(ACPI_RESOURCE *res, void *context)
 	return (AE_OK);
 }
 
-static int
-link_valid_irq(struct link *link, int irq)
+static bool
+link_valid_irq(struct link *link, u_int irq)
 {
 	int i;
 
@@ -396,12 +422,12 @@ link_valid_irq(struct link *link, int irq)
 
 	/* Invalid interrupts are never valid. */
 	if (!PCI_INTERRUPT_VALID(irq))
-		return (FALSE);
+		return (false);
 
 	/* Any interrupt in the list of possible interrupts is valid. */
 	for (i = 0; i < link->l_num_irqs; i++)
 		if (link->l_irqs[i] == irq)
-			 return (TRUE);
+			 return (true);
 
 	/*
 	 * For links routed via an ISA interrupt, if the SCI is routed via
@@ -409,10 +435,10 @@ link_valid_irq(struct link *link, int irq)
 	 */
 	if (link->l_isa_irq && AcpiGbl_FADT.SciInterrupt == irq &&
 	    irq < NUM_ISA_INTERRUPTS)
-		return (TRUE);
+		return (true);
 
 	/* If the interrupt wasn't found in the list it is not valid. */
-	return (FALSE);
+	return (false);
 }
 
 static void
@@ -426,17 +452,17 @@ acpi_pci_link_dump(struct acpi_pci_link_softc *sc, int header, const char *tag)
 	if (header) {
 		snprintf(buf, sizeof(buf), "%s:",
 		    device_get_nameunit(sc->pl_dev));
-		printf("%-16.16s  Index  IRQ  Rtd  Ref  IRQs\n", buf);
+		printf("%-16.16s  Index    IRQ  Rtd  Ref  IRQs\n", buf);
 	}
 	for (i = 0; i < sc->pl_num_links; i++) {
 		link = &sc->pl_links[i];
-		printf("  %-14.14s  %5d  %3d   %c   %3d ", i == 0 ? tag : "", i,
+		printf("  %-14.14s  %5d  %5u   %c   %3d ", i == 0 ? tag : "", i,
 		    link->l_irq, link->l_routed ? 'Y' : 'N',
 		    link->l_references);
 		if (link->l_num_irqs == 0)
 			printf(" none");
 		else for (j = 0; j < link->l_num_irqs; j++)
-			printf(" %d", link->l_irqs[j]);
+			printf(" %u", link->l_irqs[j]);
 		printf("\n");
 	}
 }
@@ -490,7 +516,7 @@ acpi_pci_link_attach(device_t dev)
 		sc->pl_links[i].l_irq = PCI_INVALID_IRQ;
 		sc->pl_links[i].l_bios_irq = PCI_INVALID_IRQ;
 		sc->pl_links[i].l_sc = sc;
-		sc->pl_links[i].l_isa_irq = FALSE;
+		sc->pl_links[i].l_isa_irq = false;
 		sc->pl_links[i].l_res_index = -1;
 	}
 
@@ -555,7 +581,7 @@ acpi_pci_link_attach(device_t dev)
 	else
 		for (i = 0; i < sc->pl_num_links; i++)
 			if (PCI_INTERRUPT_VALID(sc->pl_links[i].l_irq))
-				sc->pl_links[i].l_routed = TRUE;
+				sc->pl_links[i].l_routed = true;
 	if (bootverbose)
 		acpi_pci_link_dump(sc, 0, "After Disable");
 	ACPI_SERIAL_END(pci_link);
@@ -571,13 +597,16 @@ fail:
 
 /* XXX: Note that this is identical to pci_pir_search_irq(). */
 static uint8_t
-acpi_pci_link_search_irq(int bus, int device, int pin)
+acpi_pci_link_search_irq(int domain, int bus, int device, int pin)
 {
 	uint32_t value;
 	uint8_t func, maxfunc;
 
 	/* See if we have a valid device at function 0. */
-	value = pci_cfgregread(bus, device, 0, PCIR_HDRTYPE, 1);
+	value = pci_cfgregread(domain, bus, device, 0, PCIR_VENDOR, 2);
+	if (value == PCIV_INVALID)
+		return (PCI_INVALID_IRQ);
+	value = pci_cfgregread(domain, bus, device, 0, PCIR_HDRTYPE, 1);
 	if ((value & PCIM_HDRTYPE) > PCI_MAXHDRTYPE)
 		return (PCI_INVALID_IRQ);
 	if (value & PCIM_MFDEV)
@@ -587,10 +616,12 @@ acpi_pci_link_search_irq(int bus, int device, int pin)
 
 	/* Scan all possible functions at this device. */
 	for (func = 0; func <= maxfunc; func++) {
-		value = pci_cfgregread(bus, device, func, PCIR_DEVVENDOR, 4);
-		if (value == 0xffffffff)
+		value = pci_cfgregread(domain, bus, device, func, PCIR_VENDOR,
+		    2);
+		if (value == PCIV_INVALID)
 			continue;
-		value = pci_cfgregread(bus, device, func, PCIR_INTPIN, 1);
+		value = pci_cfgregread(domain, bus, device, func, PCIR_INTPIN,
+		    1);
 
 		/*
 		 * See if it uses the pin in question.  Note that the passed
@@ -599,7 +630,8 @@ acpi_pci_link_search_irq(int bus, int device, int pin)
 		 */
 		if (value != pin + 1)
 			continue;
-		value = pci_cfgregread(bus, device, func, PCIR_INTLINE, 1);
+		value = pci_cfgregread(domain, bus, device, func, PCIR_INTLINE,
+		    1);
 		if (bootverbose)
 			printf(
 		"ACPI: Found matching pin for %d.%d.INT%c at func %d: %d\n",
@@ -634,17 +666,21 @@ acpi_pci_link_add_reference(device_t dev, int index, device_t pcib, int slot,
 {
 	struct link *link;
 	uint8_t bios_irq;
-	uintptr_t bus;
+	uintptr_t bus, domain;
 
 	/*
-	 * Look up the PCI bus for the specified PCI bridge device.  Note
-	 * that the PCI bridge device might not have any children yet.
-	 * However, looking up its bus number doesn't require a valid child
-	 * device, so we just pass NULL.
+	 * Look up the PCI domain and bus for the specified PCI bridge
+	 * device.  Note that the PCI bridge device might not have any
+	 * children yet.  However, looking up these IVARs doesn't
+	 * require a valid child device, so we just pass NULL.
 	 */
 	if (BUS_READ_IVAR(pcib, NULL, PCIB_IVAR_BUS, &bus) != 0) {
 		device_printf(pcib, "Unable to read PCI bus number");
 		panic("PCI bridge without a bus number");
+	}
+	if (BUS_READ_IVAR(pcib, NULL, PCIB_IVAR_DOMAIN, &domain) != 0) {
+		device_printf(pcib, "Unable to read PCI domain number");
+		panic("PCI bridge without a domain number");
 	}
 		
 	/* Bump the reference count. */
@@ -657,13 +693,13 @@ acpi_pci_link_add_reference(device_t dev, int index, device_t pcib, int slot,
 	}
 	link->l_references++;
 	if (link->l_routed)
-		pci_link_interrupt_weights[link->l_irq]++;
+		acpi_pci_link_add_weight(link->l_irq, 1);
 
 	/*
 	 * The BIOS only routes interrupts via ISA IRQs using the ATPICs
 	 * (8259As).  Thus, if this link is routed via an ISA IRQ, go
 	 * look to see if the BIOS routed an IRQ for this link at the
-	 * indicated (bus, slot, pin).  If so, we prefer that IRQ for
+	 * indicated (domain, bus, slot, pin).  If so, we prefer that IRQ for
 	 * this link and add that IRQ to our list of known-good IRQs.
 	 * This provides a good work-around for link devices whose _CRS
 	 * method is either broken or bogus.  We only use the value
@@ -680,7 +716,7 @@ acpi_pci_link_add_reference(device_t dev, int index, device_t pcib, int slot,
 	}
 
 	/* Try to find a BIOS IRQ setting from any matching devices. */
-	bios_irq = acpi_pci_link_search_irq(bus, slot, pin);
+	bios_irq = acpi_pci_link_search_irq(domain, bus, slot, pin);
 	if (!PCI_INTERRUPT_VALID(bios_irq)) {
 		ACPI_SERIAL_END(pci_link);
 		return;
@@ -713,7 +749,7 @@ acpi_pci_link_srs_from_crs(struct acpi_pci_link_softc *sc, ACPI_BUFFER *srsbuf)
 	ACPI_RESOURCE *end, *res;
 	ACPI_STATUS status;
 	struct link *link;
-	int i, in_dpf;
+	int i __diagused, in_dpf;
 
 	/* Fetch the _CRS. */
 	ACPI_SERIAL_ASSERT(pci_link);
@@ -805,11 +841,9 @@ acpi_pci_link_srs_from_links(struct acpi_pci_link_softc *sc,
 	srsbuf->Pointer = NULL;
 	link = sc->pl_links;
 	for (i = 0; i < sc->pl_num_links; i++) {
-
 		/* Add a new IRQ resource from each link. */
 		link = &sc->pl_links[i];
 		if (link->l_prs_template.Type == ACPI_RESOURCE_TYPE_IRQ) {
-
 			/* Build an IRQ resource. */
 			bcopy(&link->l_prs_template, &newres,
 			    ACPI_RS_SIZE(newres.Data.Irq));
@@ -822,7 +856,6 @@ acpi_pci_link_srs_from_links(struct acpi_pci_link_softc *sc,
 			} else
 				newres.Data.Irq.Interrupts[0] = 0;
 		} else {
-
 			/* Build an ExtIRQ resuorce. */
 			bcopy(&link->l_prs_template, &newres,
 			    ACPI_RS_SIZE(newres.Data.ExtendedIrq));
@@ -840,8 +873,10 @@ acpi_pci_link_srs_from_links(struct acpi_pci_link_softc *sc,
 			device_printf(sc->pl_dev,
 			    "Unable to build resources: %s\n",
 			    AcpiFormatException(status));
-			if (srsbuf->Pointer != NULL)
+			if (srsbuf->Pointer != NULL) {
 				AcpiOsFree(srsbuf->Pointer);
+				srsbuf->Pointer = NULL;
+			}
 			return (status);
 		}
 	}
@@ -856,7 +891,7 @@ acpi_pci_link_route_irqs(device_t dev)
 	ACPI_BUFFER srsbuf;
 	ACPI_STATUS status;
 	struct link *link;
-	int i;
+	int i __diagused;
 
 	ACPI_SERIAL_ASSERT(pci_link);
 	sc = device_get_softc(dev);
@@ -864,6 +899,8 @@ acpi_pci_link_route_irqs(device_t dev)
 		status = acpi_pci_link_srs_from_links(sc, &srsbuf);
 	else
 		status = acpi_pci_link_srs_from_crs(sc, &srsbuf);
+	if (ACPI_FAILURE(status))
+		return (status);
 
 	/* Write out new resources via _SRS. */
 	status = AcpiSetCurrentResources(acpi_get_handle(dev), &srsbuf);
@@ -897,10 +934,10 @@ acpi_pci_link_route_irqs(device_t dev)
 			 */
 			if (!link->l_routed &&
 			    PCI_INTERRUPT_VALID(link->l_irq)) {
-				link->l_routed = TRUE;
+				link->l_routed = true;
 				acpi_config_intr(dev, resource);
-				pci_link_interrupt_weights[link->l_irq] +=
-				    link->l_references;
+				acpi_pci_link_add_weight(link->l_irq,
+				    link->l_references);
 			}
 			link++;
 			i++;
@@ -947,11 +984,11 @@ acpi_pci_link_resume(device_t dev)
 /*
  * Pick an IRQ to use for this unrouted link.
  */
-static uint8_t
+static u_int
 acpi_pci_link_choose_irq(device_t dev, struct link *link)
 {
 	char tunable_buffer[64], link_name[5];
-	u_int8_t best_irq, pos_irq;
+	u_int best_irq, pos_irq;
 	int best_weight, pos_weight, i;
 
 	KASSERT(!link->l_routed, ("%s: link already routed", __func__));
@@ -963,7 +1000,8 @@ acpi_pci_link_choose_irq(device_t dev, struct link *link)
 	    sizeof(link_name)))) {
 		snprintf(tunable_buffer, sizeof(tunable_buffer),
 		    "hw.pci.link.%s.%d.irq", link_name, link->l_res_index);
-		if (getenv_int(tunable_buffer, &i) && PCI_INTERRUPT_VALID(i)) {
+		if (getenv_int(tunable_buffer, &i) && i >= 0 &&
+		    PCI_INTERRUPT_VALID(i)) {
 			if (!link_valid_irq(link, i))
 				device_printf(dev,
 				    "Warning, IRQ %d is not listed as valid\n",
@@ -972,7 +1010,8 @@ acpi_pci_link_choose_irq(device_t dev, struct link *link)
 		}
 		snprintf(tunable_buffer, sizeof(tunable_buffer),
 		    "hw.pci.link.%s.irq", link_name);
-		if (getenv_int(tunable_buffer, &i) && PCI_INTERRUPT_VALID(i)) {
+		if (getenv_int(tunable_buffer, &i) && i >= 0 &&
+		    PCI_INTERRUPT_VALID(i)) {
 			if (!link_valid_irq(link, i))
 				device_printf(dev,
 				    "Warning, IRQ %d is not listed as valid\n",
@@ -1007,7 +1046,7 @@ acpi_pci_link_choose_irq(device_t dev, struct link *link)
 		if (pos_irq < NUM_ISA_INTERRUPTS &&
 		    (pci_link_bios_isa_irqs & 1 << pos_irq) == 0)
 			continue;
-		pos_weight = pci_link_interrupt_weights[pos_irq];
+		pos_weight = acpi_pci_link_interrupt_weight(pos_irq);
 		if (pos_weight < best_weight) {
 			best_weight = pos_weight;
 			best_irq = pos_irq;
@@ -1020,7 +1059,7 @@ acpi_pci_link_choose_irq(device_t dev, struct link *link)
 	 */
 	if (link->l_isa_irq) {
 		pos_irq = AcpiGbl_FADT.SciInterrupt;
-		pos_weight = pci_link_interrupt_weights[pos_irq];
+		pos_weight = acpi_pci_link_interrupt_weight(pos_irq);
 		if (pos_weight < best_weight) {
 			best_weight = pos_weight;
 			best_irq = pos_irq;
@@ -1107,7 +1146,7 @@ static device_method_t acpi_pci_link_methods[] = {
 	DEVMETHOD(device_attach,	acpi_pci_link_attach),
 	DEVMETHOD(device_resume,	acpi_pci_link_resume),
 
-	{0, 0}
+	DEVMETHOD_END
 };
 
 static driver_t acpi_pci_link_driver = {
@@ -1116,8 +1155,5 @@ static driver_t acpi_pci_link_driver = {
 	sizeof(struct acpi_pci_link_softc),
 };
 
-static devclass_t pci_link_devclass;
-
-DRIVER_MODULE(acpi_pci_link, acpi, acpi_pci_link_driver, pci_link_devclass, 0,
-    0);
+DRIVER_MODULE(acpi_pci_link, acpi, acpi_pci_link_driver, 0, 0);
 MODULE_DEPEND(acpi_pci_link, acpi, 1, 1, 1);

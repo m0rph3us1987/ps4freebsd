@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1993
  *	The Regents of the University of California.  All rights reserved.
  *
@@ -10,7 +12,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 4. Neither the name of the University nor the names of its contributors
+ * 3. Neither the name of the University nor the names of its contributors
  *    may be used to endorse or promote products derived from this software
  *    without specific prior written permission.
  *
@@ -27,14 +29,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
-#if defined(LIBC_SCCS) && !defined(lint)
-#if 0
-static char sccsid[] = "@(#)kvm_getloadavg.c	8.1 (Berkeley) 6/4/93";
-#endif
-#endif /* LIBC_SCCS and not lint */
 
 #include <sys/param.h>
 #include <sys/time.h>
@@ -48,11 +42,11 @@ static char sccsid[] = "@(#)kvm_getloadavg.c	8.1 (Berkeley) 6/4/93";
 #include "kvm_private.h"
 
 static struct nlist nl[] = {
-	{ .n_name = "_averunnable" },
+	{ .n_name = "averunnable" },
 #define	X_AVERUNNABLE	0
-	{ .n_name = "_fscale" },
+	{ .n_name = "fscale" },
 #define	X_FSCALE	1
-	{ .n_name = "" },
+	{ .n_name = NULL },
 };
 
 /*
@@ -65,16 +59,20 @@ int
 kvm_getloadavg(kvm_t *kd, double loadavg[], int nelem)
 {
 	struct loadavg loadinfo;
-	struct nlist *p;
 	int fscale, i;
 
 	if (ISALIVE(kd))
 		return (getloadavg(loadavg, nelem));
 
-	if (kvm_nlist(kd, nl) != 0) {
-		for (p = nl; p->n_type != 0; ++p);
+	if (!kd->arch->ka_native(kd)) {
 		_kvm_err(kd, kd->program,
-		    "%s: no such symbol", p->n_name);
+		    "cannot read loadavg from non-native core");
+		return (-1);
+	}
+
+	if (kvm_nlist(kd, nl) != 0 && nl[X_AVERUNNABLE].n_type == 0) {
+		_kvm_err(kd, kd->program,
+		    "%s: no such symbol", nl[X_AVERUNNABLE].n_name);
 		return (-1);
 	}
 
@@ -89,7 +87,8 @@ kvm_getloadavg(kvm_t *kd, double loadavg[], int nelem)
 	 * Old kernels have fscale separately; if not found assume
 	 * running new format.
 	 */
-	if (!KREAD(kd, nl[X_FSCALE].n_value, &fscale))
+	if (nl[X_FSCALE].n_type != 0 &&
+	    !KREAD(kd, nl[X_FSCALE].n_value, &fscale))
 		loadinfo.fscale = fscale;
 
 	nelem = MIN(nelem, (int)(sizeof(loadinfo.ldavg) / sizeof(fixpt_t)));

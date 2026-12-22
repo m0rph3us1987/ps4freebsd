@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2000 Michael Smith
  * Copyright (c) 2001 Scott Long
  * Copyright (c) 2000 BSDi
@@ -28,8 +30,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * PCI bus interface and resource allocation.
  */
@@ -61,7 +61,6 @@ static int	aac_pci_probe(device_t dev);
 static int	aac_pci_attach(device_t dev);
 
 static int aac_enable_msi = 1;
-TUNABLE_INT("hw.aac.enable_msi", &aac_enable_msi);
 SYSCTL_INT(_hw_aac, OID_AUTO, enable_msi, CTLFLAG_RDTUN, &aac_enable_msi, 0,
     "Enable MSI interrupts");
 
@@ -82,9 +81,7 @@ static driver_t aac_pci_driver = {
 	sizeof(struct aac_softc)
 };
 
-static devclass_t	aac_devclass;
-
-DRIVER_MODULE(aac, pci, aac_pci_driver, aac_devclass, NULL, NULL);
+DRIVER_MODULE(aac, pci, aac_pci_driver, NULL, NULL);
 MODULE_DEPEND(aac, pci, 1, 1, 1);
 
 static const struct aac_ident
@@ -442,7 +439,8 @@ aac_pci_attach(device_t dev)
 	 * Note that some of these controllers are 64-bit capable.
 	 */
 	if (bus_dma_tag_create(bus_get_dma_tag(dev),	/* parent */
-			       PAGE_SIZE, 0,		/* algnmnt, boundary */
+			       PAGE_SIZE,		/* algnmnt */
+			       ((bus_size_t)((uint64_t)1 << 32)), /* boundary*/
 			       BUS_SPACE_MAXADDR,	/* lowaddr */
 			       BUS_SPACE_MAXADDR, 	/* highaddr */
 			       NULL, NULL, 		/* filter, filterarg */
@@ -490,8 +488,9 @@ static driver_t aacch_driver = {
 	1	/* no softc */
 };
 
-static devclass_t	aacch_devclass;
-DRIVER_MODULE(aacch, pci, aacch_driver, aacch_devclass, NULL, NULL);
+DRIVER_MODULE(aacch, pci, aacch_driver, NULL, NULL);
+MODULE_PNP_INFO("U16:vendor;U16:device;", pci, aacch,
+    aac_identifiers, nitems(aac_identifiers) - 1);
 
 static int
 aacch_probe(device_t dev)

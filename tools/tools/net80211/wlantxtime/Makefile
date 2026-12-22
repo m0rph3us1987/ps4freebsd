@@ -1,7 +1,5 @@
-# $FreeBSD$
-
 PROG=	wlantxtime
 BINDIR=	/usr/local/bin
-NO_MAN=
+MAN=
 
 .include <bsd.prog.mk>

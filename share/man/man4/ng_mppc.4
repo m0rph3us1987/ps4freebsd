@@ -33,14 +33,13 @@
 .\" Author: Archie Cobbs <archie@FreeBSD.org>
 .\"
 .\" $Whistle: ng_mppc.8,v 1.1 1999/12/08 20:20:39 archie Exp $
-.\" $FreeBSD$
 .\"
-.Dd June 7, 2016
+.Dd September 13, 2026
 .Dt NG_MPPC 4
 .Os
 .Sh NAME
 .Nm ng_mppc
-.Nd Microsoft MPPC/MPPE compression and encryption netgraph node type
+.Nd Microsoft MPPC/MPPE compression and encryption netgraph node
 .Sh SYNOPSIS
 .In sys/types.h
 .In netgraph/ng_mppc.h
@@ -64,16 +63,15 @@ node type hook of the same name.
 Each direction of traffic flow is independent of the other.
 .Sh HOOKS
 This node type supports the following hooks:
-.Pp
-.Bl -tag -compact -width vjc_vjuncomp
-.It Dv comp
+.Bl -tag -width ".Va decomp"
+.It Va comp
 Connection to
 .Xr ng_ppp 4
 .Dv "comp"
 hook.
 Incoming frames are compressed and/or encrypted, and sent
 back out the same hook.
-.It Dv decomp
+.It Va decomp
 Connection to
 .Xr ng_ppp 4
 .Dv "decomp"
@@ -153,7 +151,6 @@ and
 .Dv NETGRAPH_MPPC_ENCRYPTION
 are supplied to selectively compile in either or both capabilities.
 At least one of these must be defined, or else this node type is useless.
-.Pp
 .Sh SEE ALSO
 .Xr netgraph 4 ,
 .Xr ng_ppp 4 ,
@@ -180,7 +177,7 @@ At least one of these must be defined, or else this node type is useless.
 .%O RFC 2637
 .Re
 .Sh AUTHORS
-.An Archie Cobbs Aq archie@FreeBSD.org
+.An Archie Cobbs Aq Mt archie@FreeBSD.org
 .Sh BUGS
 In PPP, encryption should be handled by the Encryption Control Protocol (ECP)
 rather than CCP.

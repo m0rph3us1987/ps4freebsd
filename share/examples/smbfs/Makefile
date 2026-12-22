@@ -1,10 +1,8 @@
-# $FreeBSD$
-
-NO_OBJ=
-BINDIR=	/usr/share/examples/smbfs
+PACKAGE= smbutils
+FILESDIR= ${SHAREDIR}/examples/smbfs
 FILES=	dot.nsmbrc
 
-.PATH: ${.CURDIR}/../../../contrib/smbfs/examples
+.PATH: ${SRCTOP}/contrib/smbfs/examples
 
 SUBDIR=	print
 

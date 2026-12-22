@@ -1,6 +1,8 @@
 /*	$NetBSD: clnt_vc.c,v 1.4 2000/07/14 08:40:42 fvdl Exp $	*/
 
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 2009, Sun Microsystems, Inc.
  * All rights reserved.
  *
@@ -28,14 +30,7 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-#if defined(LIBC_SCCS) && !defined(lint)
-static char *sccsid2 = "@(#)clnt_tcp.c 1.37 87/10/05 Copyr 1984 Sun Micro";
-static char *sccsid = "@(#)clnt_tcp.c	2.2 88/08/01 4.0 RPCSRC";
-static char sccsid3[] = "@(#)clnt_vc.c 1.19 89/03/16 Copyr 1988 Sun Micro";
-#endif
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
- 
 /*
  * clnt_tcp.c, Implements a TCP/IP based, client side RPC.
  *
@@ -55,8 +50,14 @@ __FBSDID("$FreeBSD$");
  * Now go hang yourself.
  */
 
+#include "opt_kern_tls.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/jail.h>
+#include <sys/kernel.h>
+#include <sys/kthread.h>
+#include <sys/ktls.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mbuf.h>
@@ -78,6 +79,7 @@ __FBSDID("$FreeBSD$");
 #include <rpc/rpc.h>
 #include <rpc/rpc_com.h>
 #include <rpc/krpc.h>
+#include <rpc/rpcsec_tls.h>
 
 struct cmessage {
         struct cmsghdr cmsg;
@@ -94,8 +96,9 @@ static void clnt_vc_close(CLIENT *);
 static void clnt_vc_destroy(CLIENT *);
 static bool_t time_not_ok(struct timeval *);
 static int clnt_vc_soupcall(struct socket *so, void *arg, int waitflag);
+static void clnt_vc_dotlsupcall(void *data);
 
-static struct clnt_ops clnt_vc_ops = {
+static const struct clnt_ops clnt_vc_ops = {
 	.cl_call =	clnt_vc_call,
 	.cl_abort =	clnt_vc_abort,
 	.cl_geterr =	clnt_vc_geterr,
@@ -138,6 +141,9 @@ clnt_vc_create(
 	int error, interrupted, one = 1, sleep_flag;
 	struct sockopt sopt;
 
+	KASSERT(raddr->sa_family != AF_LOCAL,
+	    ("%s: kernel RPC over unix(4) not supported", __func__));
+
 	if (disrupt == 0)
 		disrupt = (uint32_t)(long)raddr;
 
@@ -149,14 +155,15 @@ clnt_vc_create(
 	ct->ct_closing = FALSE;
 	ct->ct_closed = FALSE;
 	ct->ct_upcallrefs = 0;
+	ct->ct_rcvstate = RPCRCVSTATE_NORMAL;
 
-	if ((so->so_state & (SS_ISCONNECTED|SS_ISCONFIRMING)) == 0) {
+	if ((so->so_state & SS_ISCONNECTED) == 0) {
 		error = soconnect(so, raddr, curthread);
 		SOCK_LOCK(so);
 		interrupted = 0;
 		sleep_flag = PSOCK;
 		if (intrflag != 0)
-			sleep_flag |= (PCATCH | PBDRY);
+			sleep_flag |= PCATCH;
 		while ((so->so_state & SS_ISCONNECTING)
 		    && so->so_error == 0) {
 			error = msleep(&so->so_timeo, SOCK_MTX(so),
@@ -231,12 +238,8 @@ clnt_vc_create(
 	 */
 	xdrmem_create(&xdrs, ct->ct_mcallc, MCALL_MSG_SIZE,
 	    XDR_ENCODE);
-	if (! xdr_callhdr(&xdrs, &call_msg)) {
-		if (ct->ct_closeit) {
-			soclose(ct->ct_socket);
-		}
+	if (! xdr_callhdr(&xdrs, &call_msg))
 		goto err;
-	}
 	ct->ct_mpos = XDR_GETPOS(&xdrs);
 	XDR_DESTROY(&xdrs);
 	ct->ct_waitchan = "rpcrecv";
@@ -249,23 +252,21 @@ clnt_vc_create(
 	sendsz = __rpc_get_t_size(si.si_af, si.si_proto, (int)sendsz);
 	recvsz = __rpc_get_t_size(si.si_af, si.si_proto, (int)recvsz);
 	error = soreserve(ct->ct_socket, sendsz, recvsz);
-	if (error != 0) {
-		if (ct->ct_closeit) {
-			soclose(ct->ct_socket);
-		}
+	if (error != 0)
 		goto err;
-	}
 	cl->cl_refs = 1;
 	cl->cl_ops = &clnt_vc_ops;
 	cl->cl_private = ct;
 	cl->cl_auth = authnone_create();
 
-	SOCKBUF_LOCK(&ct->ct_socket->so_rcv);
+	SOCK_RECVBUF_LOCK(ct->ct_socket);
 	soupcall_set(ct->ct_socket, SO_RCV, clnt_vc_soupcall, ct);
-	SOCKBUF_UNLOCK(&ct->ct_socket->so_rcv);
+	SOCK_RECVBUF_UNLOCK(ct->ct_socket);
 
+	ct->ct_raw = NULL;
 	ct->ct_record = NULL;
 	ct->ct_record_resid = 0;
+	ct->ct_tlsstate = RPCTLS_NONE;
 	TAILQ_INIT(&ct->ct_pending);
 	return (cl);
 
@@ -298,7 +299,10 @@ clnt_vc_call(
 	uint32_t xid;
 	struct mbuf *mreq = NULL, *results;
 	struct ct_request *cr;
-	int error;
+	int error, maxextsiz, trycnt;
+#ifdef KERN_TLS
+	u_int maxlen;
+#endif
 
 	cr = malloc(sizeof(struct ct_request), M_RPC, M_WAITOK);
 
@@ -328,8 +332,20 @@ clnt_vc_call(
 		timeout = ct->ct_wait;	/* use default timeout */
 	}
 
+	/*
+	 * After 15sec of looping, allow it to return RPC_CANTSEND, which will
+	 * cause the clnt_reconnect layer to create a new TCP connection.
+	 */
+	trycnt = 15 * hz;
 call_again:
 	mtx_assert(&ct->ct_lock, MA_OWNED);
+	if (ct->ct_closing || ct->ct_closed) {
+		ct->ct_threads--;
+		wakeup(ct);
+		mtx_unlock(&ct->ct_lock);
+		free(cr, M_RPC);
+		return (RPC_CANTSEND);
+	}
 
 	ct->ct_xid++;
 	xid = ct->ct_xid;
@@ -339,7 +355,7 @@ call_again:
 	/*
 	 * Leave space to pre-pend the record mark.
 	 */
-	MGETHDR(mreq, M_WAIT, MT_DATA);
+	mreq = m_gethdr(M_WAITOK, MT_DATA);
 	mreq->m_data += sizeof(uint32_t);
 	KASSERT(ct->ct_mpos + sizeof(uint32_t) <= MHLEN,
 	    ("RPC header too big"));
@@ -367,7 +383,7 @@ call_again:
 	/*
 	 * Prepend a record marker containing the packet length.
 	 */
-	M_PREPEND(mreq, sizeof(uint32_t), M_WAIT);
+	M_PREPEND(mreq, sizeof(uint32_t), M_WAITOK);
 	*mtod(mreq, uint32_t *) =
 		htonl(0x80000000 | (mreq->m_pkthdr.len - sizeof(uint32_t)));
 
@@ -389,21 +405,44 @@ call_again:
 		stat = RPC_CANTRECV;
 		goto out;
 	}
+
+	/* For TLS, wait for an upcall to be done, as required. */
+	while ((ct->ct_rcvstate & (RPCRCVSTATE_NORMAL |
+	    RPCRCVSTATE_NONAPPDATA)) == 0)
+		msleep(&ct->ct_rcvstate, &ct->ct_lock, 0, "rpcrcvst", hz);
+
 	TAILQ_INSERT_TAIL(&ct->ct_pending, cr, cr_link);
 	mtx_unlock(&ct->ct_lock);
 
+	if (ct->ct_tlsstate > RPCTLS_NONE) {
+		/*
+		 * Copy the mbuf chain to a chain of ext_pgs mbuf(s)
+		 * as required by KERN_TLS.
+		 */
+		maxextsiz = TLS_MAX_MSG_SIZE_V10_2;
+#ifdef KERN_TLS
+		if (rpctls_getinfo(&maxlen, false, false))
+			maxextsiz = min(maxextsiz, maxlen);
+#endif
+		mreq = _rpc_copym_into_ext_pgs(mreq, maxextsiz);
+	}
 	/*
 	 * sosend consumes mreq.
 	 */
 	error = sosend(ct->ct_socket, NULL, NULL, mreq, NULL, 0, curthread);
 	mreq = NULL;
-	if (error == EMSGSIZE) {
-		SOCKBUF_LOCK(&ct->ct_socket->so_snd);
-		sbwait(&ct->ct_socket->so_snd);
-		SOCKBUF_UNLOCK(&ct->ct_socket->so_snd);
+	if (error == EMSGSIZE || (error == ERESTART &&
+	    (ct->ct_waitflag & PCATCH) == 0 && trycnt-- > 0)) {
+		SOCK_SENDBUF_LOCK(ct->ct_socket);
+		sbwait(ct->ct_socket, SO_SND);
+		SOCK_SENDBUF_UNLOCK(ct->ct_socket);
 		AUTH_VALIDATE(auth, xid, NULL, NULL);
 		mtx_lock(&ct->ct_lock);
 		TAILQ_REMOVE(&ct->ct_pending, cr, cr_link);
+		/* Sleep for 1 clock tick before trying the sosend() again. */
+		mtx_unlock(&ct->ct_lock);
+		pause("rpclpsnd", 1);
+		mtx_lock(&ct->ct_lock);
 		goto call_again;
 	}
 
@@ -460,7 +499,6 @@ call_again:
 		errp->re_errno = error;
 		switch (error) {
 		case EINTR:
-		case ERESTART:
 			stat = RPC_INTR;
 			break;
 		case EWOULDBLOCK:
@@ -519,18 +557,22 @@ got_reply:
 			}
 		}		/* end successful completion */
 		/*
-		 * If unsuccesful AND error is an authentication error
+		 * If unsuccessful AND error is an authentication error
 		 * then refresh credentials and try again, else break
 		 */
-		else if (stat == RPC_AUTHERROR)
+		else if (stat == RPC_AUTHERROR) {
 			/* maybe our credentials need to be refreshed ... */
+			CURVNET_SET_QUIET(TD_TO_VNET(curthread));
 			if (nrefreshes > 0 &&
 			    AUTH_REFRESH(auth, &reply_msg)) {
+				CURVNET_RESTORE();
 				nrefreshes--;
 				XDR_DESTROY(&xdrs);
 				mtx_lock(&ct->ct_lock);
 				goto call_again;
 			}
+			CURVNET_RESTORE();
+		}
 		/* end of unsuccessful completion */
 	}	/* end of valid reply message */
 	else {
@@ -595,6 +637,8 @@ clnt_vc_control(CLIENT *cl, u_int request, void *info)
 	struct ct_data *ct = (struct ct_data *)cl->cl_private;
 	void *infop = info;
 	SVCXPRT *xprt;
+	int error;
+	static u_int thrdnum = 0;
 
 	mtx_lock(&ct->ct_lock);
 
@@ -652,7 +696,7 @@ clnt_vc_control(CLIENT *cl, u_int request, void *info)
 		/*
 		 * This RELIES on the information that, in the call body,
 		 * the version number field is the fifth field from the
-		 * begining of the RPC header. MUST be changed if the
+		 * beginning of the RPC header. MUST be changed if the
 		 * call_struct is changed
 		 */
 		*(uint32_t *)info =
@@ -670,7 +714,7 @@ clnt_vc_control(CLIENT *cl, u_int request, void *info)
 		/*
 		 * This RELIES on the information that, in the call body,
 		 * the program number field is the fourth field from the
-		 * begining of the RPC header. MUST be changed if the
+		 * beginning of the RPC header. MUST be changed if the
 		 * call_struct is changed
 		 */
 		*(uint32_t *)info =
@@ -694,7 +738,7 @@ clnt_vc_control(CLIENT *cl, u_int request, void *info)
 
 	case CLSET_INTERRUPTIBLE:
 		if (*(int *) info)
-			ct->ct_waitflag = PCATCH | PBDRY;
+			ct->ct_waitflag = PCATCH;
 		else
 			ct->ct_waitflag = 0;
 		break;
@@ -709,8 +753,36 @@ clnt_vc_control(CLIENT *cl, u_int request, void *info)
 	case CLSET_BACKCHANNEL:
 		xprt = (SVCXPRT *)info;
 		if (ct->ct_backchannelxprt == NULL) {
+			SVC_ACQUIRE(xprt);
 			xprt->xp_p2 = ct;
+			if (ct->ct_tlsstate > RPCTLS_NONE)
+				xprt->xp_tls = RPCTLS_FLAGS_HANDSHAKE;
 			ct->ct_backchannelxprt = xprt;
+		}
+		break;
+
+	case CLSET_TLS:
+		ct->ct_tlsstate = *(int *)info;
+		if (ct->ct_tlsstate == RPCTLS_COMPLETE) {
+			/* cl ref cnt is released by clnt_vc_dotlsupcall(). */
+			CLNT_ACQUIRE(cl);
+			mtx_unlock(&ct->ct_lock);
+			/* Start the kthread that handles upcalls. */
+			error = kthread_add(clnt_vc_dotlsupcall, cl,
+			    NULL, NULL, 0, 0, "krpctls%u", thrdnum++);
+			if (error != 0)
+				panic("Can't add KRPC thread error %d", error);
+		} else
+			mtx_unlock(&ct->ct_lock);
+		return (TRUE);
+
+	case CLSET_BLOCKRCV:
+		if (*(int *) info) {
+			ct->ct_rcvstate &= ~RPCRCVSTATE_NORMAL;
+			ct->ct_rcvstate |= RPCRCVSTATE_TLSHANDSHAKE;
+		} else {
+			ct->ct_rcvstate &= ~RPCRCVSTATE_TLSHANDSHAKE;
+			ct->ct_rcvstate |= RPCRCVSTATE_NORMAL;
 		}
 		break;
 
@@ -748,10 +820,12 @@ clnt_vc_close(CLIENT *cl)
 		ct->ct_closing = TRUE;
 		mtx_unlock(&ct->ct_lock);
 
-		SOCKBUF_LOCK(&ct->ct_socket->so_rcv);
-		soupcall_clear(ct->ct_socket, SO_RCV);
-		clnt_vc_upcallsdone(ct);
-		SOCKBUF_UNLOCK(&ct->ct_socket->so_rcv);
+		SOCK_RECVBUF_LOCK(ct->ct_socket);
+		if (ct->ct_socket->so_rcv.sb_upcall != NULL) {
+			soupcall_clear(ct->ct_socket, SO_RCV);
+			clnt_vc_upcallsdone(ct);
+		}
+		SOCK_RECVBUF_UNLOCK(ct->ct_socket);
 
 		/*
 		 * Abort any pending requests and wait until everyone
@@ -770,6 +844,7 @@ clnt_vc_close(CLIENT *cl)
 
 	ct->ct_closing = FALSE;
 	ct->ct_closed = TRUE;
+	wakeup(&ct->ct_tlsstate);
 	mtx_unlock(&ct->ct_lock);
 	wakeup(ct);
 }
@@ -778,8 +853,10 @@ static void
 clnt_vc_destroy(CLIENT *cl)
 {
 	struct ct_data *ct = (struct ct_data *) cl->cl_private;
-	struct socket *so = NULL;
+	struct socket *so;
 	SVCXPRT *xprt;
+	uint32_t reterr;
+	bool_t rlse;
 
 	clnt_vc_close(cl);
 
@@ -788,29 +865,53 @@ clnt_vc_destroy(CLIENT *cl)
 	ct->ct_backchannelxprt = NULL;
 	if (xprt != NULL) {
 		mtx_unlock(&ct->ct_lock);	/* To avoid a LOR. */
+		rlse = FALSE;
 		sx_xlock(&xprt->xp_lock);
 		mtx_lock(&ct->ct_lock);
-		xprt->xp_p2 = NULL;
-		xprt_unregister(xprt);
+		if (xprt->xp_p2 == ct) {
+			xprt->xp_p2 = NULL;
+			rlse = TRUE;
+		}
+		sx_xunlock(&xprt->xp_lock);
+		if (rlse)
+			SVC_RELEASE(xprt);
 	}
 
-	if (ct->ct_socket) {
-		if (ct->ct_closeit) {
-			so = ct->ct_socket;
+	/* Wait for the upcall kthread to terminate. */
+	while ((ct->ct_rcvstate & RPCRCVSTATE_UPCALLTHREAD) != 0)
+		msleep(&ct->ct_tlsstate, &ct->ct_lock, 0,
+		    "clntvccl", hz);
+	mtx_unlock(&ct->ct_lock);
+	mtx_destroy(&ct->ct_lock);
+
+	so = ct->ct_closeit ? ct->ct_socket : NULL;
+	if (so) {
+		/*
+		 * If the TLS handshake is in progress, the upcall will fail,
+		 * but the socket should be closed by the daemon, since the
+		 * connect upcall has just failed.  If the upcall fails, the
+		 * socket has probably been closed via the rpctlscd daemon
+		 * having crashed or been restarted, so ignore return stat.
+		 */
+		CURVNET_SET(so->so_vnet);
+		switch (ct->ct_tlsstate) {
+		case RPCTLS_COMPLETE:
+			rpctls_cl_disconnect(so, &reterr);
+			/* FALLTHROUGH */
+		case RPCTLS_INHANDSHAKE:
+			/* Must sorele() to get rid of reference. */
+			sorele(so);
+			CURVNET_RESTORE();
+			break;
+		case RPCTLS_NONE:
+			CURVNET_RESTORE();
+			soshutdown(so, SHUT_WR);
+			soclose(so);
+			break;
 		}
 	}
-
-	mtx_unlock(&ct->ct_lock);
-	if (xprt != NULL) {
-		sx_xunlock(&xprt->xp_lock);
-		SVC_RELEASE(xprt);
-	}
-
-	mtx_destroy(&ct->ct_lock);
-	if (so) {
-		soshutdown(so, SHUT_WR);
-		soclose(so);
-	}
+	m_freem(ct->ct_record);
+	m_freem(ct->ct_raw);
 	mem_free(ct, sizeof(struct ct_data));
 	if (cl->cl_netid && cl->cl_netid[0])
 		mem_free(cl->cl_netid, strlen(cl->cl_netid) +1);
@@ -839,122 +940,188 @@ clnt_vc_soupcall(struct socket *so, void *arg, int waitflag)
 	struct ct_request *cr;
 	int error, rcvflag, foundreq;
 	uint32_t xid_plus_direction[2], header;
-	bool_t do_read;
 	SVCXPRT *xprt;
 	struct cf_conn *cd;
+	u_int rawlen;
+	struct cmsghdr *cmsg;
+	struct tls_get_record tgr;
 
-	CTASSERT(sizeof(xid_plus_direction) == 2 * sizeof(uint32_t));
+	/*
+	 * RPC-over-TLS needs to block reception during
+	 * upcalls since the upcall will be doing I/O on
+	 * the socket via openssl library calls.
+	 */
+	mtx_lock(&ct->ct_lock);
+	if ((ct->ct_rcvstate & (RPCRCVSTATE_NORMAL |
+	    RPCRCVSTATE_NONAPPDATA)) == 0) {
+		/* Mark that a socket upcall needs to be done. */
+		if ((ct->ct_rcvstate & (RPCRCVSTATE_UPCALLNEEDED |
+		    RPCRCVSTATE_UPCALLINPROG)) != 0)
+			ct->ct_rcvstate |= RPCRCVSTATE_SOUPCALLNEEDED;
+		mtx_unlock(&ct->ct_lock);
+		return (SU_OK);
+	}
+	mtx_unlock(&ct->ct_lock);
+
+	/*
+	 * ct_upcallrefs prevents another upcall from processing the
+	 * socket while the receive buffer lock is dropped.
+	 */
+	if (ct->ct_upcallrefs > 0)
+		return (SU_OK);
 	ct->ct_upcallrefs++;
-	uio.uio_td = curthread;
-	do {
+
+	/*
+	 * Read as much as possible off the socket and link it
+	 * onto ct_raw.
+	 */
+	for (;;) {
+		uio.uio_resid = 1000000000;
+		uio.uio_td = curthread;
+		m2 = m = NULL;
+		rcvflag = MSG_DONTWAIT | MSG_SOCALLBCK;
+		if (ct->ct_tlsstate > RPCTLS_NONE && (ct->ct_rcvstate &
+		    RPCRCVSTATE_NORMAL) != 0)
+			rcvflag |= MSG_TLSAPPDATA;
+		SOCK_RECVBUF_UNLOCK(so);
+		error = soreceive(so, NULL, &uio, &m, &m2, &rcvflag);
+		SOCK_RECVBUF_LOCK(so);
+
+		if (error == EWOULDBLOCK) {
+			/*
+			 * We must re-test for readability after
+			 * taking the lock to protect us in the case
+			 * where a new packet arrives on the socket
+			 * after our call to soreceive fails with
+			 * EWOULDBLOCK.
+			 */
+			error = 0;
+			if (!soreadable(so))
+				break;
+			continue;
+		}
+		if (error == 0 && m == NULL) {
+			/*
+			 * We must have got EOF trying
+			 * to read from the stream.
+			 */
+			error = ECONNRESET;
+
+			/* Avoid reversing the so_snd -> so_rcv lock order. */
+			SOCK_RECVBUF_UNLOCK(so);
+			socantsendmore(so);
+			SOCK_RECVBUF_LOCK(so);
+		}
+
+		/*
+		 * A return of ENXIO indicates that there is an
+		 * alert record at the head of the
+		 * socket's receive queue, for TLS connections.
+		 * This record needs to be handled in userland
+		 * via an SSL_read() call, so do an upcall to the daemon.
+		 */
+		if (ct->ct_tlsstate > RPCTLS_NONE && error == ENXIO) {
+			/* Disable reception, marking an upcall needed. */
+			mtx_lock(&ct->ct_lock);
+			ct->ct_rcvstate |= RPCRCVSTATE_UPCALLNEEDED;
+			/*
+			 * If an upcall in needed, wake up the kthread
+			 * that runs clnt_vc_dotlsupcall().
+			 */
+			wakeup(&ct->ct_tlsstate);
+			mtx_unlock(&ct->ct_lock);
+			break;
+		}
+		if (error != 0)
+			break;
+
+		/* Process any record header(s). */
+		if (m2 != NULL) {
+			cmsg = mtod(m2, struct cmsghdr *);
+			if (cmsg->cmsg_type == TLS_GET_RECORD &&
+			    cmsg->cmsg_len == CMSG_LEN(sizeof(tgr))) {
+				memcpy(&tgr, CMSG_DATA(cmsg), sizeof(tgr));
+				/*
+				 * TLS_RLTYPE_ALERT records should be handled
+				 * since soreceive() would have returned
+				 * ENXIO.  Just throw any other
+				 * non-TLS_RLTYPE_APP records away.
+				 */
+				if (tgr.tls_type != TLS_RLTYPE_APP) {
+					m_freem(m);
+					m_free(m2);
+					mtx_lock(&ct->ct_lock);
+					ct->ct_rcvstate &=
+					    ~RPCRCVSTATE_NONAPPDATA;
+					ct->ct_rcvstate |= RPCRCVSTATE_NORMAL;
+					mtx_unlock(&ct->ct_lock);
+					continue;
+				}
+			}
+			m_free(m2);
+		}
+
+		if (ct->ct_raw != NULL)
+			m_last(ct->ct_raw)->m_next = m;
+		else
+			ct->ct_raw = m;
+	}
+	rawlen = m_length(ct->ct_raw, NULL);
+
+	/* Now, process as much of ct_raw as possible. */
+	for (;;) {
 		/*
 		 * If ct_record_resid is zero, we are waiting for a
 		 * record mark.
 		 */
 		if (ct->ct_record_resid == 0) {
-
-			/*
-			 * Make sure there is either a whole record
-			 * mark in the buffer or there is some other
-			 * error condition
-			 */
-			do_read = FALSE;
-			if (so->so_rcv.sb_cc >= sizeof(uint32_t)
-			    || (so->so_rcv.sb_state & SBS_CANTRCVMORE)
-			    || so->so_error)
-				do_read = TRUE;
-
-			if (!do_read)
+			if (rawlen < sizeof(uint32_t))
 				break;
-
-			SOCKBUF_UNLOCK(&so->so_rcv);
-			uio.uio_resid = sizeof(uint32_t);
-			m = NULL;
-			rcvflag = MSG_DONTWAIT | MSG_SOCALLBCK;
-			error = soreceive(so, NULL, &uio, &m, NULL, &rcvflag);
-			SOCKBUF_LOCK(&so->so_rcv);
-
-			if (error == EWOULDBLOCK)
-				break;
-			
-			/*
-			 * If there was an error, wake up all pending
-			 * requests.
-			 */
-			if (error || uio.uio_resid > 0) {
-			wakeup_all:
-				mtx_lock(&ct->ct_lock);
-				if (!error) {
-					/*
-					 * We must have got EOF trying
-					 * to read from the stream.
-					 */
-					error = ECONNRESET;
-				}
-				ct->ct_error.re_status = RPC_CANTRECV;
-				ct->ct_error.re_errno = error;
-				TAILQ_FOREACH(cr, &ct->ct_pending, cr_link) {
-					cr->cr_error = error;
-					wakeup(cr);
-				}
-				mtx_unlock(&ct->ct_lock);
-				break;
-			}
-			m_copydata(m, 0, sizeof(uint32_t), (char *)&header);
+			m_copydata(ct->ct_raw, 0, sizeof(uint32_t),
+			    (char *)&header);
 			header = ntohl(header);
-			ct->ct_record = NULL;
 			ct->ct_record_resid = header & 0x7fffffff;
 			ct->ct_record_eor = ((header & 0x80000000) != 0);
-			m_freem(m);
+			m_adj(ct->ct_raw, sizeof(uint32_t));
+			rawlen -= sizeof(uint32_t);
 		} else {
 			/*
-			 * Wait until the socket has the whole record
-			 * buffered.
+			 * Move as much of the record as possible to
+			 * ct_record.
 			 */
-			do_read = FALSE;
-			if (so->so_rcv.sb_cc >= ct->ct_record_resid
-			    || (so->so_rcv.sb_state & SBS_CANTRCVMORE)
-			    || so->so_error)
-				do_read = TRUE;
-
-			if (!do_read)
+			if (rawlen == 0)
 				break;
-
-			/*
-			 * We have the record mark. Read as much as
-			 * the socket has buffered up to the end of
-			 * this record.
-			 */
-			SOCKBUF_UNLOCK(&so->so_rcv);
-			uio.uio_resid = ct->ct_record_resid;
-			m = NULL;
-			rcvflag = MSG_DONTWAIT | MSG_SOCALLBCK;
-			error = soreceive(so, NULL, &uio, &m, NULL, &rcvflag);
-			SOCKBUF_LOCK(&so->so_rcv);
-
-			if (error == EWOULDBLOCK)
+			if (rawlen <= ct->ct_record_resid) {
+				if (ct->ct_record != NULL)
+					m_last(ct->ct_record)->m_next =
+					    ct->ct_raw;
+				else
+					ct->ct_record = ct->ct_raw;
+				ct->ct_raw = NULL;
+				ct->ct_record_resid -= rawlen;
+				rawlen = 0;
+			} else {
+				m = m_split(ct->ct_raw, ct->ct_record_resid,
+				    M_NOWAIT);
+				if (m == NULL)
+					break;
+				if (ct->ct_record != NULL)
+					m_last(ct->ct_record)->m_next =
+					    ct->ct_raw;
+				else
+					ct->ct_record = ct->ct_raw;
+				rawlen -= ct->ct_record_resid;
+				ct->ct_record_resid = 0;
+				ct->ct_raw = m;
+			}
+			if (ct->ct_record_resid > 0)
 				break;
-
-			if (error || uio.uio_resid == ct->ct_record_resid)
-				goto wakeup_all;
-
-			/*
-			 * If we have part of the record already,
-			 * chain this bit onto the end.
-			 */
-			if (ct->ct_record)
-				m_last(ct->ct_record)->m_next = m;
-			else
-				ct->ct_record = m;
-
-			ct->ct_record_resid = uio.uio_resid;
 
 			/*
 			 * If we have the entire record, see if we can
 			 * match it to a request.
 			 */
-			if (ct->ct_record_resid == 0
-			    && ct->ct_record_eor) {
+			if (ct->ct_record_eor) {
 				/*
 				 * The XID is in the first uint32_t of
 				 * the reply and the message direction
@@ -964,8 +1131,20 @@ clnt_vc_soupcall(struct socket *so, void *arg, int waitflag)
 				    sizeof(xid_plus_direction) &&
 				    m_length(ct->ct_record, NULL) <
 				    sizeof(xid_plus_direction)) {
-					m_freem(ct->ct_record);
-					break;
+					/*
+					 * What to do now?
+					 * The data in the TCP stream is
+					 * corrupted such that there is no
+					 * valid RPC message to parse.
+					 * I think it best to close this
+					 * connection and allow
+					 * clnt_reconnect_call() to try
+					 * and establish a new one.
+					 */
+					printf("clnt_vc_soupcall: "
+					    "connection data corrupted\n");
+					error = ECONNRESET;
+					goto wakeup_all;
 				}
 				m_copydata(ct->ct_record, 0,
 				    sizeof(xid_plus_direction),
@@ -1042,7 +1221,26 @@ clnt_vc_soupcall(struct socket *so, void *arg, int waitflag)
 				}
 			}
 		}
-	} while (m);
+	}
+
+	if (error != 0) {
+	wakeup_all:
+		/*
+		 * This socket is broken, so mark that it cannot
+		 * receive and fail all RPCs waiting for a reply
+		 * on it, so that they will be retried on a new
+		 * TCP connection created by clnt_reconnect_X().
+		 */
+		mtx_lock(&ct->ct_lock);
+		ct->ct_error.re_status = RPC_CANTRECV;
+		ct->ct_error.re_errno = error;
+		TAILQ_FOREACH(cr, &ct->ct_pending, cr_link) {
+			cr->cr_error = error;
+			wakeup(cr);
+		}
+		mtx_unlock(&ct->ct_lock);
+	}
+
 	ct->ct_upcallrefs--;
 	if (ct->ct_upcallrefs < 0)
 		panic("rpcvc upcall refcnt");
@@ -1058,9 +1256,59 @@ static void
 clnt_vc_upcallsdone(struct ct_data *ct)
 {
 
-	SOCKBUF_LOCK_ASSERT(&ct->ct_socket->so_rcv);
+	SOCK_RECVBUF_LOCK_ASSERT(ct->ct_socket);
 
 	while (ct->ct_upcallrefs > 0)
 		(void) msleep(&ct->ct_upcallrefs,
 		    SOCKBUF_MTX(&ct->ct_socket->so_rcv), 0, "rpcvcup", 0);
+}
+
+/*
+ * Do a TLS upcall to the rpctlscd daemon, as required.
+ * This function runs as a kthread.
+ */
+static void
+clnt_vc_dotlsupcall(void *data)
+{
+	CLIENT *cl = (CLIENT *)data;
+	struct ct_data *ct = (struct ct_data *)cl->cl_private;
+	enum clnt_stat ret;
+	uint32_t reterr;
+
+	CURVNET_SET(ct->ct_socket->so_vnet);
+	mtx_lock(&ct->ct_lock);
+	ct->ct_rcvstate |= RPCRCVSTATE_UPCALLTHREAD;
+	while (!ct->ct_closed) {
+		if ((ct->ct_rcvstate & RPCRCVSTATE_UPCALLNEEDED) != 0) {
+			ct->ct_rcvstate &= ~RPCRCVSTATE_UPCALLNEEDED;
+			ct->ct_rcvstate |= RPCRCVSTATE_UPCALLINPROG;
+			if (ct->ct_tlsstate == RPCTLS_COMPLETE) {
+				mtx_unlock(&ct->ct_lock);
+				ret = rpctls_cl_handlerecord(ct->ct_socket,
+				    &reterr);
+				mtx_lock(&ct->ct_lock);
+			}
+			ct->ct_rcvstate &= ~RPCRCVSTATE_UPCALLINPROG;
+			if (ret == RPC_SUCCESS && reterr == RPCTLSERR_OK)
+				ct->ct_rcvstate |= RPCRCVSTATE_NORMAL;
+			else
+				ct->ct_rcvstate |= RPCRCVSTATE_NONAPPDATA;
+			wakeup(&ct->ct_rcvstate);
+		}
+		if ((ct->ct_rcvstate & RPCRCVSTATE_SOUPCALLNEEDED) != 0) {
+			ct->ct_rcvstate &= ~RPCRCVSTATE_SOUPCALLNEEDED;
+			mtx_unlock(&ct->ct_lock);
+			SOCK_RECVBUF_LOCK(ct->ct_socket);
+			clnt_vc_soupcall(ct->ct_socket, ct, M_NOWAIT);
+			SOCK_RECVBUF_UNLOCK(ct->ct_socket);
+			mtx_lock(&ct->ct_lock);
+		}
+		msleep(&ct->ct_tlsstate, &ct->ct_lock, 0, "clntvcdu", hz);
+	}
+	ct->ct_rcvstate &= ~RPCRCVSTATE_UPCALLTHREAD;
+	wakeup(&ct->ct_tlsstate);
+	mtx_unlock(&ct->ct_lock);
+	CLNT_RELEASE(cl);
+	CURVNET_RESTORE();
+	kthread_exit();
 }

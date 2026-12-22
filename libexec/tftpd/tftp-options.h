@@ -1,6 +1,8 @@
-/*
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (C) 2008 Edwin Groothuis. All rights reserved.
- * 
+ *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
@@ -9,7 +11,7 @@
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
- * 
+ *
  * THIS SOFTWARE IS PROVIDED BY AUTHOR AND CONTRIBUTORS ``AS IS'' AND
  * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
  * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
@@ -23,16 +25,13 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 /*
  * Options
  */
 
-void		init_options(void);
-uint16_t	make_options(int peer, char *buffer, uint16_t size);
-int		parse_options(int peer, char *buffer, uint16_t size);
+void	init_options(void);
+size_t	make_options(int peer, char *buffer, size_t size);
+int	parse_options(int peer, char *buffer, size_t size);
 
 /* Call back functions */
 int	option_tsize(int peer, struct tftphdr *, int, struct stat *);
@@ -40,6 +39,7 @@ int	option_timeout(int peer);
 int	option_blksize(int peer);
 int	option_blksize2(int peer);
 int	option_rollover(int peer);
+int	option_windowsize(int peer);
 
 extern int options_extra_enabled;
 extern int options_rfc_enabled;
@@ -59,4 +59,10 @@ enum opt_enum {
 	OPT_BLKSIZE,
 	OPT_BLKSIZE2,
 	OPT_ROLLOVER,
+	OPT_WINDOWSIZE,
 };
+
+int	options_set_request(enum opt_enum, const char *, ...)
+	__printf0like(2, 3);
+int	options_set_reply(enum opt_enum, const char *, ...)
+	__printf0like(2, 3);

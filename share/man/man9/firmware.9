@@ -21,15 +21,14 @@
 .\" (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 .\" THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd August 2, 2008
+.Dd January 25, 2024
 .Dt FIRMWARE 9
 .Os
 .Sh NAME
 .Nm firmware_register ,
 .Nm firmware_unregister ,
 .Nm firmware_get ,
+.Nm firmware_get_flags ,
 .Nm firmware_put
 .Nd firmware image loading and management
 .Sh SYNOPSIS
@@ -57,6 +56,8 @@ struct firmware {
 .Fn firmware_unregister "const char *imagename"
 .Ft "const struct firmware *"
 .Fn firmware_get "const char *imagename"
+.Ft "const struct firmware *"
+.Fn firmware_get_flags "const char *imagename" "uint32_t flags"
 .Ft void
 .Fn firmware_put "const struct firmware *fp" "int flags"
 .Sh DESCRIPTION
@@ -88,8 +89,11 @@ and unregistered by calling
 These functions are usually (but not exclusively) called by
 specially crafted kernel modules that contain the firmware image.
 The modules can be statically compiled in the kernel, or loaded by
-.Nm /boot/loader ,
+.Pa /boot/loader ,
 manually at runtime, or on demand by the firmware subsystem.
+.Pp
+Firmware binary files may also be loaded directly rather than embedded into
+kernel modules.
 .Pp
 .Nm Clients
 of the firmware subsystem can request access to a given image
@@ -97,7 +101,14 @@ by calling the function
 .Fn firmware_get
 with the
 .Nm imagename
-they want as an argument. If a matching image is not already registered,
+they want as an argument, or by calling
+.Fn firmware_get_flags
+with the
+.Nm imagename
+and
+.Nm flags
+they want as an arguments.
+If a matching image is not already registered,
 the firmware subsystem will try to load it using the
 mechanisms specified below (typically, a kernel module
 with
@@ -127,16 +138,28 @@ pointer to the image requested.
 .Fn firmware_unregister
 tries to unregister the firmware image
 .Nm imagename
-from the system. The function is successful and returns 0
+from the system.
+The function is successful and returns 0
 if there are no pending references to the image, otherwise
 it does not unregister the image and returns EBUSY.
 .Pp
 .Fn firmware_get
-returns the requested firmware image.
+and
+.Fn firmware_get_flags
+return the requested firmware image.
+The
+.Fa flags
+argument may be set to
+.Dv FIRMWARE_GET_NOWARN
+to indicate that errors on firmware load or registration should
+only be logged in case of
+.Nm booverbose .
 If the image is not yet registered with the system,
-the function tries to load it.
+the functions try to load it.
 This involves the linker subsystem and disk access, so
 .Fn firmware_get
+or
+.Fn firmware_get_flags
 must not be called with any locks (except for
 .Va Giant ) .
 Note also that if the firmware image is loaded from a filesystem
@@ -147,8 +170,11 @@ already mounted.
 .Pp
 On success,
 .Fn firmware_get
-returns a pointer to the image description and increases the reference count
-for this image. On failure, the function returns NULL.
+and
+.Fn firmware_get_flags
+return a pointer to the image description and increase the reference count
+for this image.
+On failure, the functions return NULL.
 .Pp
 .Fn firmware_put
 drops a reference to a firmware image.
@@ -163,7 +189,7 @@ By default a firmware image will be deferred to a
 .Xr taskqueue 9
 thread so the call may be done while holding a lock.
 In certain cases, such as on driver detach, this cannot be allowed.
-.Sh FIRMWARE LOADING MECHANISMS
+.Sh FIRMWARE LOADING VIA MODULES
 As mentioned before, any component of the system can register
 firmware images at any time by simply calling
 .Fn firmware_register .
@@ -171,19 +197,21 @@ firmware images at any time by simply calling
 This is typically done when a module containing
 a firmware image is given control,
 whether compiled in, or preloaded by
-.Nm /boot/loader ,
+.Pa /boot/loader ,
 or manually loaded with
 .Xr kldload 8 .
 However, a system can implement additional mechanisms to bring
-these images in memory before calling
+these images into memory before calling
 .Fn firmware_register .
 .Pp
 When
 .Fn firmware_get
+or
+.Fn firmware_get_flags
 does not find the requested image, it tries to load it using
 one of the available loading mechanisms.
 At the moment, there is only one, namely
-.Nm Loadable kernel modules :
+.Nm Loadable kernel modules .
 .Pp
 A firmware image named
 .Nm foo
@@ -195,11 +223,13 @@ In particular, images are looked up in the directories specified
 by the sysctl variable
 .Nm kern.module_path
 which on most systems defaults to
-.Nm /boot/kernel;/boot/modules .
+.Pa /boot/kernel;/boot/modules .
 .Pp
 Note that in case a module contains multiple images,
 the caller should first request a
 .Fn firmware_get
+or
+.Fn firmware_get_flags
 for the first image contained in the module, followed by requests
 for the other images.
 .Sh BUILDING FIRMWARE LOADABLE MODULES
@@ -225,41 +255,122 @@ colon-separated tuples indicating the image_file's to be embedded
 in the module, the imagename and version of each firmware image.
 .Pp
 If you need to embed firmware images into a system, you should write
-appropriate entries in the <files.arch> file, e.g. this example is
+appropriate entries in the <files.arch> or <files> file, e.g. this example is
 from
-.Nm sys/arm/xscale/ixp425/files.ixp425 :
+.Nm sys/conf/files
 .Bd -literal
-ixp425_npe_fw.c                         optional npe_fw                 \\
-        compile-with    "${AWK} -f $S/tools/fw_stub.awk			\\
-			IxNpeMicrocode.dat:npe_fw -mnpe -c${.TARGET}"	\\
-        no-implicit-rule before-depend local                            \\
-        clean           "ixp425_npe_fw.c"
+iwn1000fw.c			optional iwn1000fw | iwnfw		\\
+	compile-with	"${AWK} -f $S/tools/fw_stub.awk iwn1000.fw:iwn1000fw -miwn1000fw -c${.TARGET}" \\
+	no-ctfconvert no-implicit-rule before-depend local		\\
+	clean		"iwn1000fw.c"
 #
 # NB: ld encodes the path in the binary symbols generated for the
 #     firmware image so link the file to the object directory to
 #     get known values for reference in the _fw.c file.
 #
-IxNpeMicrocode.fwo  optional npe_fw					\\
-        dependency      "IxNpeMicrocode.dat"				\\
-        compile-with    "${LD} -b binary -d -warn-common		\\
-			    -r -d -o ${.TARGET} IxNpeMicrocode.dat"	\\
-        no-implicit-rule                                                \\
-        clean           "IxNpeMicrocode.fwo"
-IxNpeMicrocode.dat                      optional npe_fw                 \\
-        dependency      ".PHONY"                                        \\
-        compile-with    "uudecode < $S/contrib/dev/npe/IxNpeMicrocode.dat.uu" \\
-        no-obj no-implicit-rule                                         \\
-        clean           "IxNpeMicrocode.dat"
+iwn1000fw.fwo			optional iwn1000fw | iwnfw		\\
+	dependency	"iwn1000.fw"					\\
+	compile-with	"${NORMAL_FWO}"					\\
+	no-implicit-rule						\\
+	clean		"iwn1000fw.fwo"
 .Ed
+.Pp
+Firmware was previously committed to the source tree as uuencoded files,
+but this is no longer required; the binary firmware file should be committed
+to the tree as provided by the vendor.
 .Pp
 Note that generating the firmware modules in this way requires
 the availability of the following tools:
 .Xr awk 1 ,
 .Xr make 1 ,
 the compiler and the linker.
+.Sh LOADING BINARY FIRMWARE FILES
+.Ss Binary Firmware Format
+Binary firmware files can also be loaded, either from
+.Pa /boot/loader ,
+or when
+.Nm firmware_get
+cannot find the registered firmware from a kernel module.
+Binary firmware files are raw binary files that the creator of the firmware
+made.
+They offer an easier way to load firmware, but one that lacks the full
+flexibility and generality of kernel modules with the following restrictions:
+.Bl -bullet -compact
+.It
+Binary firmware files only hold one set of firmware.
+.It
+They do not offer kernel module dependencies to ensure they are loaded
+automatically by the boot loader.
+.It
+They cannot be compiled into the kernel.
+.It
+The
+.Nm imagename
+is identical to the full path name used to load the module.
+.It
+The version number is assumed to be zero.
+.El
+.Ss Loading from Pa /boot/loader
+Binary firmware files may be loaded either from the command line with
+.Dq load -t firmware /boot/firmware/filename
+or using the
+.Xr loader.conf 5
+mechanism to load modules with a type of
+.Dq firmware
+For example
+.Bd -literal
+wififw_load="YES"
+wififw_name="/boot/firmware/wifi2034_fw.bin"
+wififw_type="firmware"
+.Ed
+.Ss On demand loading from Nm firmware_get
+If no kernel module with an embedded firmware image named
+.Nm imagename
+is loaded, then
+.Nm imagename
+will be appended to the module path (by default
+.Pa /boot/firmware/ )
+and if that file exists, it will be loaded and registered using
+.Nm firmware_register
+using the full path to the filename as
+.Nm imagename .
+.Ss Searching for imagename
+.Nm firmware_get
+uses the following algorithm to find firmware images:
+.Bl -bullet -compact
+.It
+If an existing firmware image is registered for
+.Fa imagename,
+that image is returned.
+.It
+If
+.Fa imagename
+matches the trailing subpath of a registered image with a full path, that image is returned.
+.It
+The kernel linker searches for a kernel module named
+.Fa imagename .
+If a kernel module is found, it is loaded, and
+the list of registered firmware images is searched again.
+If a match is found, the matching image is returned.
+.It
+The kernel searches for a file named
+.Fa imagename
+in the firmware image path
+(by default
+.Pa /boot/firmware/ ) .
+If that file exists and can be read,
+it contents are registered as a firmware image with the full path as the
+.Nm imagename
+and that firmware is returned.
+Currently, there is an 8MB limit on the size of the firmware image.
+This can be changed by by the sysctl variable
+.Nm debug.max_firmware_size .
+.El
 .Sh SEE ALSO
 .Xr kld 4 ,
 .Xr module 9
+.Pp
+.Pa /boot/firmware
 .Pp
 .Pa /usr/share/examples/kld/firmware
 .Sh HISTORY
@@ -267,6 +378,8 @@ The
 .Nm firmware
 system was introduced in
 .Fx 6.1 .
+Binary firmware loading was introduced in
+.Fx 15.0 .
 .Sh AUTHORS
 This manual page was written by
-.An Max Laier Aq mlaier@FreeBSD.org .
+.An Max Laier Aq Mt mlaier@FreeBSD.org .

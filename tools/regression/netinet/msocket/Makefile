@@ -1,7 +1,5 @@
-# $FreeBSD$
-
 PROG=	msocket
-NO_MAN=
+MAN=
 CFLAGS+=	-Wall
 
 .include <bsd.prog.mk>

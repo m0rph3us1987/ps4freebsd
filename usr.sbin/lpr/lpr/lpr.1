@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -24,9 +24,6 @@
 .\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
-.\"
-.\"     From @(#)lpr.1	8.1 (Berkeley) 6/6/93
-.\" $FreeBSD$
 .\" "
 .Dd June 6, 1993
 .Dt LPR 1
@@ -49,6 +46,9 @@
 .Op Fl w Ar num
 .Op Fl cdfghlnmprstv
 .Op Ar name ...
+.Sh DEPRECATION NOTICE
+This facility is scheduled for removal prior to the release of
+.Fx 16.0 .
 .Sh DESCRIPTION
 The
 .Nm
@@ -105,10 +105,10 @@ The files are assumed to contain
 .Tn C/A/T
 phototypesetter commands from ancient versions of
 .Ux
-.Xr troff 1 .
+.Xr troff 1 Pq Pa ports/textproc/groff .
 .It Fl v
 The files are assumed to contain a raster image for devices like the
-Benson Varian.
+Benson Variant.
 .El
 .Pp
 These options apply to the handling of
@@ -292,7 +292,7 @@ command appeared in
 .Bx 3 .
 .Sh BUGS
 Fonts for
-.Xr troff 1
+.Xr troff 1 Pq Pa ports/textproc/groff
 and
 .Tn TeX
 reside on the host with the printer.

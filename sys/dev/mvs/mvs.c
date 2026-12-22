@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2010 Alexander Motin <mav@FreeBSD.org>
  * All rights reserved.
  *
@@ -24,9 +26,6 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/module.h>
 #include <sys/systm.h>
@@ -38,8 +37,8 @@ __FBSDID("$FreeBSD$");
 #include <sys/malloc.h>
 #include <sys/lock.h>
 #include <sys/mutex.h>
+#include <sys/stdarg.h>
 #include <vm/uma.h>
-#include <machine/stdarg.h>
 #include <machine/resource.h>
 #include <machine/bus.h>
 #include <sys/rman.h>
@@ -80,7 +79,7 @@ static void mvs_legacy_intr(device_t dev, int poll);
 static void mvs_crbq_intr(device_t dev);
 static void mvs_begin_transaction(device_t dev, union ccb *ccb);
 static void mvs_legacy_execute_transaction(struct mvs_slot *slot);
-static void mvs_timeout(struct mvs_slot *slot);
+static void mvs_timeout(void *arg);
 static void mvs_dmasetprd(void *arg,
 	bus_dma_segment_t *segs, int nsegs, int error);
 static void mvs_requeue_frozen(device_t dev);
@@ -106,8 +105,8 @@ static int
 mvs_ch_probe(device_t dev)
 {
 
-	device_set_desc_copy(dev, "Marvell SATA channel");
-	return (0);
+	device_set_desc(dev, "Marvell SATA channel");
+	return (BUS_PROBE_DEFAULT);
 }
 
 static int
@@ -122,6 +121,7 @@ mvs_ch_attach(device_t dev)
 	ch->unit = (intptr_t)device_get_ivars(dev);
 	ch->quirks = ctlr->quirks;
 	mtx_init(&ch->mtx, "MVS channel lock", NULL, MTX_DEF);
+	ch->pm_level = 0;
 	resource_int_value(device_get_name(dev),
 	    device_get_unit(dev), "pm_level", &ch->pm_level);
 	if (ch->pm_level > 3)
@@ -367,8 +367,7 @@ mvs_dmainit(device_t dev)
 	if (bus_dma_tag_create(bus_get_dma_tag(dev), 2, MVS_EPRD_MAX,
 	    BUS_SPACE_MAXADDR, BUS_SPACE_MAXADDR,
 	    NULL, NULL,
-	    MVS_SG_ENTRIES * PAGE_SIZE * MVS_MAX_SLOTS,
-	    MVS_SG_ENTRIES, MVS_EPRD_MAX,
+	    MVS_SG_ENTRIES * PAGE_SIZE, MVS_SG_ENTRIES, MVS_EPRD_MAX,
 	    0, busdma_lock_mutex, &ch->mtx, &ch->dma.data_tag)) {
 		goto error;
 	}
@@ -402,7 +401,6 @@ mvs_dmafini(device_t dev)
 		bus_dmamem_free(ch->dma.workrp_tag,
 		    ch->dma.workrp, ch->dma.workrp_map);
 		ch->dma.workrp_bus = 0;
-		ch->dma.workrp_map = NULL;
 		ch->dma.workrp = NULL;
 	}
 	if (ch->dma.workrp_tag) {
@@ -414,7 +412,6 @@ mvs_dmafini(device_t dev)
 		bus_dmamem_free(ch->dma.workrq_tag,
 		    ch->dma.workrq, ch->dma.workrq_map);
 		ch->dma.workrq_bus = 0;
-		ch->dma.workrq_map = NULL;
 		ch->dma.workrq = NULL;
 	}
 	if (ch->dma.workrq_tag) {
@@ -437,6 +434,7 @@ mvs_slotsalloc(device_t dev)
 		slot->dev = dev;
 		slot->slot = i;
 		slot->state = MVS_SLOT_EMPTY;
+		slot->eprd_offset = MVS_EPRD_OFFSET + MVS_EPRD_SIZE * i;
 		slot->ccb = NULL;
 		callout_init_mtx(&slot->timeout, &ch->mtx, 0);
 
@@ -476,7 +474,7 @@ mvs_setup_edma_queues(device_t dev)
 	ATA_OUTL(ch->r_mem, EDMA_REQQOP, work & 0xffffffff);
 	bus_dmamap_sync(ch->dma.workrq_tag, ch->dma.workrq_map,
 	    BUS_DMASYNC_PREWRITE);
-	/* Reponses queue. */
+	/* Responses queue. */
 	memset(ch->dma.workrp, 0xff, MVS_WORKRP_SIZE);
 	work = ch->dma.workrp_bus;
 	ATA_OUTL(ch->r_mem, EDMA_RESQBAH, work >> 32);
@@ -507,7 +505,7 @@ mvs_set_edma_mode(device_t dev, enum mvs_edma_mode mode)
 				device_printf(dev, "stopping EDMA engine failed\n");
 				break;
 			}
-		};
+		}
 	}
 	ch->curr_mode = mode;
 	ch->fbs_enabled = 0;
@@ -575,23 +573,21 @@ mvs_set_edma_mode(device_t dev, enum mvs_edma_mode mode)
 		ATA_OUTL(ch->r_mem, EDMA_CMD, EDMA_CMD_EENEDMA);
 }
 
-devclass_t mvs_devclass;
-devclass_t mvsch_devclass;
 static device_method_t mvsch_methods[] = {
 	DEVMETHOD(device_probe,     mvs_ch_probe),
 	DEVMETHOD(device_attach,    mvs_ch_attach),
 	DEVMETHOD(device_detach,    mvs_ch_detach),
 	DEVMETHOD(device_suspend,   mvs_ch_suspend),
 	DEVMETHOD(device_resume,    mvs_ch_resume),
-	{ 0, 0 }
+	DEVMETHOD_END
 };
 static driver_t mvsch_driver = {
         "mvsch",
         mvsch_methods,
         sizeof(struct mvs_channel)
 };
-DRIVER_MODULE(mvsch, mvs, mvsch_driver, mvsch_devclass, 0, 0);
-DRIVER_MODULE(mvsch, sata, mvsch_driver, mvsch_devclass, 0, 0);
+DRIVER_MODULE(mvsch, mvs, mvsch_driver, 0, 0);
+DRIVER_MODULE(mvsch, sata, mvsch_driver, 0, 0);
 
 static void
 mvs_phy_check_events(device_t dev, u_int32_t serr)
@@ -654,9 +650,7 @@ mvs_ch_intr_locked(void *data)
 	struct mvs_channel *ch = device_get_softc(dev);
 
 	mtx_lock(&ch->mtx);
-	xpt_batch_start(ch->sim);
 	mvs_ch_intr(data);
-	xpt_batch_done(ch->sim);
 	mtx_unlock(&ch->mtx);
 }
 
@@ -775,7 +769,7 @@ mvs_ch_intr(void *data)
 			}
 			mvs_requeue_frozen(dev);
 			for (i = 0; i < MVS_MAX_SLOTS; i++) {
-				/* XXX: reqests in loading state. */
+				/* XXX: requests in loading state. */
 				if (((ch->rslots >> i) & 1) == 0)
 					continue;
 				if (port >= 0 &&
@@ -845,7 +839,6 @@ mvs_legacy_intr(device_t dev, int poll)
 	struct mvs_slot *slot = &ch->slot[0]; /* PIO is always in slot 0. */
 	union ccb *ccb = slot->ccb;
 	enum mvs_err_type et = MVS_ERR_NONE;
-	int port;
 	u_int length, resid, size;
 	uint8_t buf[2];
 	uint8_t status, ireason;
@@ -854,7 +847,6 @@ mvs_legacy_intr(device_t dev, int poll)
 	status = mvs_getstatus(dev, 1);
 	if (slot->state < MVS_SLOT_RUNNING)
 	    return;
-	port = ccb->ccb_h.target_id & 0x0f;
 	/* Wait a bit for late !BUSY status update. */
 	if (status & ATA_S_BUSY) {
 		if (poll)
@@ -930,7 +922,6 @@ mvs_legacy_intr(device_t dev, int poll)
 		ireason = ATA_INB(ch->r_mem,ATA_IREASON);
 		switch ((ireason & (ATA_I_CMD | ATA_I_IN)) |
 			(status & ATA_S_DRQ)) {
-
 		case ATAPI_P_CMDOUT:
 		    device_printf(dev, "ATAPI CMDOUT\n");
 		    /* Return wait for interrupt */
@@ -1045,7 +1036,7 @@ mvs_crbq_intr(device_t dev)
 		slot = le16toh(crpb->id) & MVS_CRPB_TAG_MASK;
 		flags = le16toh(crpb->rspflg);
 		/*
-		 * Handle only successfull completions here.
+		 * Handle only successful completions here.
 		 * Errors will be handled by main intr handler.
 		 */
 #if defined(__i386__) || defined(__amd64__)
@@ -1182,7 +1173,6 @@ mvs_tfd_write(device_t dev, union ccb *ccb)
 	ATA_OUTB(ch->r_mem, ATA_COMMAND, cmd->command);
 }
 
-
 /* Must be called with channel locked. */
 static void
 mvs_begin_transaction(device_t dev, union ccb *ccb)
@@ -1289,8 +1279,7 @@ mvs_dmasetprd(void *arg, bus_dma_segment_t *segs, int nsegs, int error)
 	} else {
 		slot->dma.addr = 0;
 		/* Get a piece of the workspace for this EPRD */
-		eprd = (struct mvs_eprd *)
-		    (ch->dma.workrq + MVS_EPRD_OFFSET + (MVS_EPRD_SIZE * slot->slot));
+		eprd = (struct mvs_eprd *)(ch->dma.workrq + slot->eprd_offset);
 		/* Fill S/G table */
 		for (i = 0; i < nsegs; i++) {
 			eprd[i].prdbal = htole32(segs[i].ds_addr);
@@ -1408,8 +1397,7 @@ mvs_legacy_execute_transaction(struct mvs_slot *slot)
 		DELAY(10);
 		if (ch->basic_dma) {
 			/* Start basic DMA. */
-			eprd = ch->dma.workrq_bus + MVS_EPRD_OFFSET +
-			    (MVS_EPRD_SIZE * slot->slot);
+			eprd = ch->dma.workrq_bus + slot->eprd_offset;
 			ATA_OUTL(ch->r_mem, DMA_DTLBA, eprd);
 			ATA_OUTL(ch->r_mem, DMA_DTHBA, (eprd >> 16) >> 16);
 			ATA_OUTL(ch->r_mem, DMA_C, DMA_C_START |
@@ -1418,8 +1406,8 @@ mvs_legacy_execute_transaction(struct mvs_slot *slot)
 		}
 	}
 	/* Start command execution timeout */
-	callout_reset(&slot->timeout, (int)ccb->ccb_h.timeout * hz / 1000,
-	    (timeout_t*)mvs_timeout, slot);
+	callout_reset_sbt(&slot->timeout, SBT_1MS * ccb->ccb_h.timeout, 0,
+	    mvs_timeout, slot, 0);
 }
 
 /* Must be called with channel locked. */
@@ -1436,7 +1424,7 @@ mvs_execute_transaction(struct mvs_slot *slot)
 	int i;
 
 	/* Get address of the prepared EPRD */
-	eprd = ch->dma.workrq_bus + MVS_EPRD_OFFSET + (MVS_EPRD_SIZE * slot->slot);
+	eprd = ch->dma.workrq_bus + slot->eprd_offset;
 	/* Prepare CRQB. Gen IIe uses different CRQB format. */
 	if (ch->quirks & MVS_Q_GENIIE) {
 		crqb2e = (struct mvs_crqb_gen2e *)
@@ -1496,7 +1484,8 @@ mvs_execute_transaction(struct mvs_slot *slot)
 		crqb->cmd[i++] = ccb->ataio.cmd.features;
 		crqb->cmd[i++] = 0x11;
 		if (ccb->ataio.cmd.flags & CAM_ATAIO_FPDMA) {
-			crqb->cmd[i++] = slot->tag << 3;
+			crqb->cmd[i++] = (slot->tag << 3) |
+			    (ccb->ataio.cmd.sector_count & 0x07);
 			crqb->cmd[i++] = 0x12;
 		} else {
 			crqb->cmd[i++] = ccb->ataio.cmd.sector_count_exp;
@@ -1532,8 +1521,8 @@ mvs_execute_transaction(struct mvs_slot *slot)
 	ATA_OUTL(ch->r_mem, EDMA_REQQIP,
 	    ch->dma.workrq_bus + MVS_CRQB_OFFSET + (MVS_CRQB_SIZE * ch->out_idx));
 	/* Start command execution timeout */
-	callout_reset(&slot->timeout, (int)ccb->ccb_h.timeout * hz / 1000,
-	    (timeout_t*)mvs_timeout, slot);
+	callout_reset_sbt(&slot->timeout, SBT_1MS * ccb->ccb_h.timeout, 0,
+	    mvs_timeout, slot, 0);
 	return;
 }
 
@@ -1570,16 +1559,17 @@ mvs_rearm_timeout(device_t dev)
 			continue;
 		if ((ch->toslots & (1 << i)) == 0)
 			continue;
-		callout_reset(&slot->timeout,
-		    (int)slot->ccb->ccb_h.timeout * hz / 2000,
-		    (timeout_t*)mvs_timeout, slot);
+		callout_reset_sbt(&slot->timeout,
+		    SBT_1MS * slot->ccb->ccb_h.timeout / 2, 0,
+		    mvs_timeout, slot, 0);
 	}
 }
 
 /* Locked by callout mechanism. */
 static void
-mvs_timeout(struct mvs_slot *slot)
+mvs_timeout(void *arg)
 {
+	struct mvs_slot *slot = arg;
 	device_t dev = slot->dev;
 	struct mvs_channel *ch = device_get_softc(dev);
 
@@ -1806,8 +1796,9 @@ completeall:
 		mvs_reset(dev);
 		return;
 	}
-	ccb->ccb_h = ch->hold[i]->ccb_h;	/* Reuse old header. */
-	if (ccb->ccb_h.func_code == XPT_ATA_IO) {
+	xpt_setup_ccb(&ccb->ccb_h, ch->hold[i]->ccb_h.path,
+	    ch->hold[i]->ccb_h.pinfo.priority);
+	if (ch->hold[i]->ccb_h.func_code == XPT_ATA_IO) {
 		/* READ LOG */
 		ccb->ccb_h.recovery_type = RECOVERY_READ_LOG;
 		ccb->ccb_h.func_code = XPT_ATA_IO;
@@ -2248,6 +2239,12 @@ mvs_check_ids(device_t dev, union ccb *ccb)
 		xpt_done(ccb);
 		return (-1);
 	}
+	/*
+	 * It's a programming error to see AUXILIARY register requests.
+	 */
+	KASSERT(ccb->ccb_h.func_code != XPT_ATA_IO ||
+	    ((ccb->ataio.ata_flags & ATA_FLAG_AUX) == 0),
+	    ("AUX register unsupported"));
 	return (0);
 }
 
@@ -2285,10 +2282,6 @@ mvsaction(struct cam_sim *sim, union ccb *ccb)
 		}
 		mvs_begin_transaction(dev, ccb);
 		return;
-	case XPT_EN_LUN:		/* Enable LUN as a target */
-	case XPT_TARGET_IO:		/* Execute target I/O request */
-	case XPT_ACCEPT_TARGET_IO:	/* Accept Host Target Mode CDB */
-	case XPT_CONT_TARGET_IO:	/* Continue Host Target I/O Connection*/
 	case XPT_ABORT:			/* Abort the specified CCB */
 		/* XXX Implement */
 		ccb->ccb_h.status = CAM_REQ_INVALID;
@@ -2414,15 +2407,15 @@ mvsaction(struct cam_sim *sim, union ccb *ccb)
 		cpi->initiator_id = 0;
 		cpi->bus_id = cam_sim_bus(sim);
 		cpi->base_transfer_speed = 150000;
-		strncpy(cpi->sim_vid, "FreeBSD", SIM_IDLEN);
-		strncpy(cpi->hba_vid, "Marvell", HBA_IDLEN);
-		strncpy(cpi->dev_name, cam_sim_name(sim), DEV_IDLEN);
+		strlcpy(cpi->sim_vid, "FreeBSD", SIM_IDLEN);
+		strlcpy(cpi->hba_vid, "Marvell", HBA_IDLEN);
+		strlcpy(cpi->dev_name, cam_sim_name(sim), DEV_IDLEN);
 		cpi->unit_number = cam_sim_unit(sim);
 		cpi->transport = XPORT_SATA;
 		cpi->transport_version = XPORT_VERSION_UNSPECIFIED;
 		cpi->protocol = PROTO_ATA;
 		cpi->protocol_version = PROTO_VERSION_UNSPECIFIED;
-		cpi->maxio = MAXPHYS;
+		cpi->maxio = maxphys;
 		if ((ch->quirks & MVS_Q_SOC) == 0) {
 			cpi->hba_vendor = pci_get_vendor(parent);
 			cpi->hba_device = pci_get_device(parent);
@@ -2454,4 +2447,3 @@ mvspoll(struct cam_sim *sim)
 		mvs_reset_to(ch->dev);
 	}
 }
-

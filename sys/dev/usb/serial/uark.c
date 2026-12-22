@@ -14,15 +14,12 @@
  * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
- *
- * $FreeBSD$
  */
 
 /*
  * NOTE: all function names beginning like "uark_cfg_" can only
  * be called from within the config thread function !
  */
-
 
 #include <sys/stdint.h>
 #include <sys/stddef.h>
@@ -119,7 +116,6 @@ static void	uark_poll(struct ucom_softc *ucom);
 
 static const struct usb_config
 	uark_xfer_config[UARK_N_TRANSFER] = {
-
 	[UARK_BULK_DT_WR] = {
 		.type = UE_BULK,
 		.endpoint = UE_ADDR_ANY,
@@ -160,22 +156,21 @@ static device_method_t uark_methods[] = {
 	DEVMETHOD_END
 };
 
-static devclass_t uark_devclass;
-
 static driver_t uark_driver = {
 	.name = "uark",
 	.methods = uark_methods,
 	.size = sizeof(struct uark_softc),
 };
 
-DRIVER_MODULE(uark, uhub, uark_driver, uark_devclass, NULL, 0);
-MODULE_DEPEND(uark, ucom, 1, 1, 1);
-MODULE_DEPEND(uark, usb, 1, 1, 1);
-MODULE_VERSION(uark, 1);
-
 static const STRUCT_USB_HOST_ID uark_devs[] = {
 	{USB_VPI(USB_VENDOR_ARKMICRO, USB_PRODUCT_ARKMICRO_ARK3116, 0)},
 };
+
+DRIVER_MODULE(uark, uhub, uark_driver, NULL, NULL);
+MODULE_DEPEND(uark, ucom, 1, 1, 1);
+MODULE_DEPEND(uark, usb, 1, 1, 1);
+MODULE_VERSION(uark, 1);
+USB_PNP_HOST_INFO(uark_devs);
 
 static int
 uark_probe(device_t dev)
@@ -297,7 +292,6 @@ tr_setup:
 			goto tr_setup;
 		}
 		return;
-
 	}
 }
 
@@ -426,6 +420,7 @@ uark_cfg_get_status(struct ucom_softc *ucom, uint8_t *lsr, uint8_t *msr)
 {
 	struct uark_softc *sc = ucom->sc_parent;
 
+	/* XXX Note: sc_lsr is always zero */
 	*lsr = sc->sc_lsr;
 	*msr = sc->sc_msr;
 }

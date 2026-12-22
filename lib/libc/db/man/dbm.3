@@ -13,9 +13,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\" $FreeBSD$
-.\"
-.Dd February 19, 2015
+.Dd July 25, 2025
 .Dt DBM 3
 .Os
 .Sh NAME
@@ -34,7 +32,7 @@
 .In fcntl.h
 .In ndbm.h
 .Ft DBM *
-.Fn dbm_open "const char *base" "int flags" "int mode"
+.Fn dbm_open "const char *base" "int flags" "mode_t mode"
 .Ft void
 .Fn dbm_close "DBM *db"
 .Ft int
@@ -66,7 +64,7 @@ is declared in
 .In ndbm.h :
 .Bd -literal
 typedef struct {
-	char *dptr;
+	void *dptr;
 	int dsize;
 } datum;
 .Ed
@@ -101,9 +99,6 @@ is a typical value for
 .Li 0660
 is a typical value for
 .Fa mode .
-.Dv O_WRONLY
-is not allowed in
-.Fa flags .
 The pointer returned by
 .Fn dbm_open
 identifies the database and is the
@@ -224,3 +219,14 @@ These functions (except
 .Fn dbm_dirfno )
 are included in the
 .St -susv2 .
+.Sh HISTORY
+The functions
+.Fn dbminit ,
+.Fn fetch ,
+.Fn store ,
+.Fn delete ,
+.Fn firstkey ,
+and
+.Fn nextkey
+first appeared in
+.At v7 .

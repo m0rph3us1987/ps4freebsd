@@ -2,7 +2,9 @@
 
 /* Lexical scanner for dhcpd config file... */
 
-/*
+/*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1995, 1996, 1997 The Internet Software Consortium.
  * All rights reserved.
  *
@@ -41,8 +43,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <ctype.h>
 
 #include "dhcpd.h"
@@ -51,15 +51,15 @@ __FBSDID("$FreeBSD$");
 int lexline;
 int lexchar;
 char *token_line;
-char *prev_line;
-char *cur_line;
-char *tlname;
+static char *prev_line;
+static char *cur_line;
+const char *tlname;
 int eol_token;
 
 static char line1[81];
 static char line2[81];
-static int lpos;
-static int line;
+static unsigned lpos;
+static unsigned line;
 static int tlpos;
 static int tline;
 static int token;
@@ -76,7 +76,7 @@ static int read_num_or_name(int, FILE *);
 static int intern(char *, int);
 
 void
-new_parse(char *name)
+new_parse(const char *name)
 {
 	tlname = name;
 	lpos = line = 1;
@@ -226,7 +226,8 @@ skip_to_eol(FILE *cfile)
 static int
 read_string(FILE *cfile)
 {
-	int	i, c, bs = 0;
+	int	c, bs = 0;
+	unsigned i;
 
 	for (i = 0; i < sizeof(tokbuf); i++) {
 		c = get_char(cfile);
@@ -261,7 +262,8 @@ read_string(FILE *cfile)
 static int
 read_number(int c, FILE *cfile)
 {
-	int	seenx = 0, i = 0, token = NUMBER;
+	int	seenx = 0, _token = NUMBER;
+	unsigned i = 0;
 
 	tokbuf[i++] = c;
 	for (; i < sizeof(tokbuf); i++) {
@@ -282,13 +284,13 @@ read_number(int c, FILE *cfile)
 	tokbuf[i] = 0;
 	tval = tokbuf;
 
-	return (token);
+	return (_token);
 }
 
 static int
 read_num_or_name(int c, FILE *cfile)
 {
-	int	i = 0;
+	unsigned i = 0;
 	int	rv = NUMBER_OR_NAME;
 
 	tokbuf[i++] = c;
@@ -343,6 +345,7 @@ intern(char *atom, int dfv)
 			return (BOOTING);
 		if (!strcasecmp(atom + 1, "oot-unknown-clients"))
 			return (BOOT_UNKNOWN_CLIENTS);
+		break;
 	case 'c':
 		if (!strcasecmp(atom + 1, "lass"))
 			return (CLASS);
@@ -408,6 +411,8 @@ intern(char *atom, int dfv)
 			return (HOSTNAME);
 		break;
 	case 'i':
+		if (!strcasecmp(atom + 1, "gnore"))
+			return (IGNORE);
 		if (!strcasecmp(atom + 1, "nitial-interval"))
 			return (INITIAL_INTERVAL);
 		if (!strcasecmp(atom + 1, "nterface"))
@@ -519,6 +524,8 @@ intern(char *atom, int dfv)
 	case 'v':
 		if (!strcasecmp(atom + 1, "endor-class"))
 			return (VENDOR_CLASS);
+		if (!strcasecmp(atom + 1, "lan-pcp"))
+			return (VLAN_PCP);
 		break;
 	case 'y':
 		if (!strcasecmp(atom + 1, "iaddr"))

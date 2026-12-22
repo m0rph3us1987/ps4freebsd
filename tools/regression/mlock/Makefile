@@ -1,6 +1,4 @@
-# $FreeBSD$
-
 PROG=	mlock
-NO_MAN=
+MAN=
 
 .include <bsd.prog.mk>

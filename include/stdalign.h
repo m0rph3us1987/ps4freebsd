@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 2012 Ed Schouten <ed@FreeBSD.org>
  * All rights reserved.
  *
@@ -22,9 +24,9 @@
  * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
  * SUCH DAMAGE.
- *
- * $FreeBSD$
  */
+
+#if __STDC_VERSION__ < 202311L
 
 #ifndef __alignas_is_defined
 #define	__alignas_is_defined	1
@@ -45,3 +47,5 @@
 #endif
 
 #endif /* !__alignof_is_defined */
+
+#endif /* __STDC_VERSION__ < 202311L */

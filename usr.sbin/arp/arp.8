@@ -9,7 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -25,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     @(#)arp.8	8.1 (Berkeley) 6/6/93
-.\" $FreeBSD$
-.\"
-.Dd December 25, 2008
+.Dd November 26, 2026
 .Dt ARP 8
 .Os
 .Sh NAME
@@ -36,31 +33,39 @@
 .Nd address resolution display and control
 .Sh SYNOPSIS
 .Nm
+.Op Fl -libxo Ar options
+.Op Fl j Ar jail
 .Op Fl n
 .Op Fl i Ar interface
 .Ar hostname
 .Nm
+.Op Fl -libxo Ar options
+.Op Fl j Ar jail
 .Op Fl n
 .Op Fl i Ar interface
 .Fl a
 .Nm
+.Op Fl j Ar jail
 .Fl d Ar hostname
-.Op Cm pub
 .Nm
+.Op Fl j Ar jail
 .Fl d
 .Op Fl i Ar interface
 .Fl a
 .Nm
+.Op Fl j Ar jail
 .Fl s Ar hostname ether_addr
 .Op Cm temp
 .Op Cm blackhole No \&| Cm reject
-.Op Cm pub Op Cm only
+.Op Cm pub
 .Nm
+.Op Fl j Ar jail
 .Fl S Ar hostname ether_addr
 .Op Cm temp
 .Op Cm blackhole No \&| Cm reject
-.Op Cm pub Op Cm only
+.Op Cm pub
 .Nm
+.Op Fl j Ar jail
 .Fl f Ar filename
 .Sh DESCRIPTION
 The
@@ -77,8 +82,17 @@ using Internet dot notation.
 .Pp
 Available options:
 .Bl -tag -width indent
+.It Fl -libxo
+Generate output via
+.Xr libxo 3
+in a selection of different human and machine readable formats.
+See
+.Xr xo_options 7
+for details on command line arguments.
 .It Fl a
-The program displays or deletes all of the current
+The program displays or, if it is used with the
+.Fl d
+flag, deletes all of the current
 .Tn ARP
 entries.
 .It Fl d
@@ -87,15 +101,8 @@ A super-user may delete an entry for the host called
 with the
 .Fl d
 flag.
-If the
-.Cm pub
-keyword is specified, only the
-.Dq published
-.Tn ARP
-entry
-for this host will be deleted.
 .Pp
-Alternatively, the
+The
 .Fl d
 flag may be combined with the
 .Fl a
@@ -107,6 +114,20 @@ entries on
 .Ar interface .
 Applicable only to the following operations:
 display one, display all, delete all.
+.It Fl j Ar jail
+Perform the operation inside the jail with the given name or JID.
+This is meant for
+.Va vnet
+jails, which have their own network stack and
+.Tn ARP
+table; see
+.Xr jail 8 .
+.Pp
+Host names are resolved inside the jail, using its name service
+configuration and network stack.
+Use numeric addresses and the
+.Fl n
+flag if the jail cannot resolve names.
 .It Fl n
 Show network addresses as numbers (normally
 .Nm
@@ -140,16 +161,6 @@ can be given as
 in which case the interfaces on this host will be examined,
 and if one of them is found to occupy the same subnet, its
 Ethernet address will be used.
-If the
-.Cm only
-keyword is also specified, this will create a
-.Dq "published (proxy only)"
-entry.
-This type of entry is created automatically if
-.Nm
-detects that a routing table entry for
-.Ar hostname
-already exists.
 .Pp
 If the
 .Cm reject
@@ -181,7 +192,7 @@ in the file should be of the form
 .Ar hostname ether_addr
 .Op Cm temp
 .Op Cm blackhole No \&| Cm reject
-.Op Cm pub Op Cm only
+.Op Cm pub
 .Ed
 .Pp
 with argument meanings as given above.
@@ -189,11 +200,21 @@ Leading whitespace and empty lines are ignored.
 A
 .Ql #
 character will mark the rest of the line as a comment.
+.Pp
+With
+.Fl j ,
+the file is opened before attaching to the jail, so
+.Ar filename
+is looked up outside the jail.
+It must be a regular file or a pipe.
 .El
 .Sh SEE ALSO
 .Xr inet 3 ,
+.Xr libxo 3 ,
+.Xr xo_options 7 ,
 .Xr arp 4 ,
 .Xr ifconfig 8 ,
+.Xr jail 8 ,
 .Xr ndp 8
 .Sh HISTORY
 The

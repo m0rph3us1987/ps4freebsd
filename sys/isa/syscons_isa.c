@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
  * Copyright (c) 1999 Kazutaka YOKOTA <yokota@zodiac.mech.utsunomiya-u.ac.jp>
  * All rights reserved.
  *
@@ -25,8 +27,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "opt_syscons.h"
 
 #include <sys/param.h>
@@ -59,14 +59,6 @@ __FBSDID("$FreeBSD$");
 #include <dev/syscons/syscons.h>
 
 #include <isa/isavar.h>
-
-#include "opt_xbox.h"
-
-#ifdef XBOX
-#include <machine/xbox.h>
-#endif
-
-static devclass_t	sc_devclass;
 
 static sc_softc_t	main_softc;
 
@@ -101,7 +93,7 @@ int
 sc_max_unit(void)
 {
 
-	return (devclass_get_maxunit(sc_devclass));
+	return (devclass_get_maxunit(devclass_find("sc")));
 }
 
 sc_softc_t
@@ -115,13 +107,13 @@ sc_softc_t
 		/* FIXME: clear if it is wired to another unit! */
 		sc = &main_softc;
 	} else {
-	        sc = device_get_softc(devclass_get_device(sc_devclass, unit));
+	        sc = device_get_softc(devclass_get_device(devclass_find("sc"),
+		    unit));
 		if (sc == NULL)
 			return (NULL);
 	}
 	sc->unit = unit;
 	if ((sc->flags & SC_INIT_DONE) == 0) {
-		sc->keyboard = -1;
 		sc->adapter = -1;
 		sc->cursor_char = SC_CURSOR_CHAR;
 		sc->mouse_char = SC_MOUSE_CHAR;
@@ -132,6 +124,7 @@ sc_softc_t
 sc_softc_t
 *sc_find_softc(struct video_adapter *adp, struct keyboard *kbd)
 {
+	devclass_t dc;
 	sc_softc_t *sc;
 	int i;
 	int units;
@@ -140,9 +133,10 @@ sc_softc_t
 	if ((adp == NULL || adp == sc->adp) &&
 	    (kbd == NULL || kbd == sc->kbd))
 		return (sc);
-	units = devclass_get_maxunit(sc_devclass);
+	dc = devclass_find("sc");
+	units = devclass_get_maxunit(dc);
 	for (i = 0; i < units; ++i) {
-	        sc = device_get_softc(devclass_get_device(sc_devclass, i));
+	        sc = device_get_softc(devclass_get_device(dc, i));
 		if (sc == NULL)
 			continue;
 		if ((adp == NULL || adp == sc->adp) &&
@@ -157,19 +151,6 @@ sc_get_cons_priority(int *unit, int *flags)
 {
 	const char *at;
 	int f, u;
-
-#ifdef XBOX
-	/*
-	 * The XBox Loader does not support hints, which makes our initial
-	 * console probe fail. Therefore, if an XBox is found, we hardcode the
-	 * existence of the console, as it is always there anyway.
-	 */
-	if (arch_i386_is_xbox) {
-		*unit = 0;
-		*flags = SC_KERNEL_CONSOLE;
-		return (CN_INTERNAL);
-	}
-#endif
 
 	*unit = -1;
 	for (u = 0; u < 16; u++) {
@@ -207,17 +188,11 @@ sc_get_bios_values(bios_values_t *values)
 #if defined(__i386__) || defined(__amd64__)
 	uint8_t shift;
 
-	values->cursor_start = *(uint8_t *)BIOS_PADDRTOVADDR(0x461);
-	values->cursor_end = *(uint8_t *)BIOS_PADDRTOVADDR(0x460);
 	shift = *(uint8_t *)BIOS_PADDRTOVADDR(0x417);
 	values->shift_state = ((shift & BIOS_CLKED) != 0 ? CLKED : 0) |
 	    ((shift & BIOS_NLKED) != 0 ? NLKED : 0) |
 	    ((shift & BIOS_SLKED) != 0 ? SLKED : 0) |
 	    ((shift & BIOS_ALKED) != 0 ? ALKED : 0);
-#else
-	values->cursor_start = 0;
-	values->cursor_end = 32;
-	values->shift_state = 0;
 #endif
 	values->bell_pitch = BELL_PITCH;
 }
@@ -251,4 +226,4 @@ static driver_t sc_driver = {
 	sizeof(sc_softc_t),
 };
 
-DRIVER_MODULE(sc, isa, sc_driver, sc_devclass, 0, 0);
+DRIVER_MODULE(sc, isa, sc_driver, 0, 0);

@@ -1,5 +1,6 @@
 /*-
- * Copyright (c) 2000-2004 Mark R V Murray
+ * Copyright (c) 2017 Oliver Pinter
+ * Copyright (c) 2000-2015 Mark R V Murray
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -25,9 +26,6 @@
  *
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
@@ -37,119 +35,347 @@ __FBSDID("$FreeBSD$");
 #include <sys/kernel.h>
 #include <sys/kthread.h>
 #include <sys/lock.h>
-#include <sys/malloc.h>
 #include <sys/module.h>
-#include <sys/mutex.h>
+#include <sys/malloc.h>
 #include <sys/poll.h>
-#include <sys/priv.h>
 #include <sys/proc.h>
+#include <sys/random.h>
+#include <sys/sbuf.h>
 #include <sys/selinfo.h>
+#include <sys/sysctl.h>
+#include <sys/systm.h>
 #include <sys/uio.h>
 #include <sys/unistd.h>
 
-#include <machine/bus.h>
-#include <machine/cpu.h>
+#include <crypto/rijndael/rijndael-api-fst.h>
+#include <crypto/sha2/sha256.h>
 
+#include <dev/random/hash.h>
 #include <dev/random/randomdev.h>
+#include <dev/random/random_harvestq.h>
 
-#define RANDOM_MINOR	0
+#define	RANDOM_UNIT	0
 
-static d_close_t random_close;
-static d_read_t random_read;
-static d_write_t random_write;
-static d_ioctl_t random_ioctl;
-static d_poll_t random_poll;
+/*
+ * In loadable random, the core randomdev.c / random(9) routines have static
+ * visibility and an alternative name to avoid conflicting with the function
+ * pointers of the real names in the core kernel.  random_alg_context_init
+ * installs pointers to the loadable static names into the core kernel's
+ * function pointers at SI_SUB_RANDOM:SI_ORDER_SECOND.
+ */
+#if defined(RANDOM_LOADABLE)
+static int (read_random_uio)(struct uio *, bool);
+static void (read_random)(void *, u_int);
+static bool (is_random_seeded)(void);
+#endif
+
+static d_read_t randomdev_read;
+static d_write_t randomdev_write;
+static d_poll_t randomdev_poll;
+static d_ioctl_t randomdev_ioctl;
 
 static struct cdevsw random_cdevsw = {
-	.d_version = D_VERSION,
-	.d_close = random_close,
-	.d_read = random_read,
-	.d_write = random_write,
-	.d_ioctl = random_ioctl,
-	.d_poll = random_poll,
 	.d_name = "random",
+	.d_version = D_VERSION,
+	.d_read = randomdev_read,
+	.d_write = randomdev_write,
+	.d_poll = randomdev_poll,
+	.d_ioctl = randomdev_ioctl,
 };
-
-struct random_systat random_systat;
 
 /* For use with make_dev(9)/destroy_dev(9). */
 static struct cdev *random_dev;
 
-/* Used to fake out unused random calls in random_systat */
-void
-random_null_func(void)
+#if defined(RANDOM_LOADABLE)
+static void
+random_alg_context_init(void *dummy __unused)
 {
+	_read_random_uio = (read_random_uio);
+	_read_random = (read_random);
+	_is_random_seeded = (is_random_seeded);
 }
+SYSINIT(random_device, SI_SUB_RANDOM, SI_ORDER_SECOND, random_alg_context_init,
+    NULL);
+#endif
 
+static struct selinfo rsel;
+
+/*
+ * This is the read uio(9) interface for random(4).
+ */
 /* ARGSUSED */
 static int
-random_close(struct cdev *dev __unused, int flags, int fmt __unused,
-    struct thread *td)
+randomdev_read(struct cdev *dev __unused, struct uio *uio, int flags)
 {
-	if ((flags & FWRITE) && (priv_check(td, PRIV_RANDOM_RESEED) == 0)
-	    && (securelevel_gt(td->td_ucred, 0) == 0)) {
-		(*random_systat.reseed)();
-		random_systat.seeded = 1;
-		arc4rand(NULL, 0, 1);	/* Reseed arc4random as well. */
-	}
 
-	return (0);
+	return ((read_random_uio)(uio, (flags & O_NONBLOCK) != 0));
 }
 
-/* ARGSUSED */
+/*
+ * If the random device is not seeded, blocks until it is seeded.
+ *
+ * Returns zero when the random device is seeded.
+ *
+ * If the 'interruptible' parameter is true, and the device is unseeded, this
+ * routine may be interrupted.  If interrupted, it will return either ERESTART
+ * or EINTR.
+ */
+#define SEEDWAIT_INTERRUPTIBLE		true
+#define SEEDWAIT_UNINTERRUPTIBLE	false
 static int
-random_read(struct cdev *dev __unused, struct uio *uio, int flag)
+randomdev_wait_until_seeded(bool interruptible)
 {
-	int c, error = 0;
-	void *random_buf;
+	int error, spamcount, slpflags;
 
-	/* Blocking logic */
-	if (!random_systat.seeded)
-		error = (*random_systat.block)(flag);
+	slpflags = interruptible ? PCATCH : 0;
 
-	/* The actual read */
-	if (!error) {
-
-		random_buf = (void *)malloc(PAGE_SIZE, M_TEMP, M_WAITOK);
-
-		while (uio->uio_resid > 0 && !error) {
-			c = MIN(uio->uio_resid, PAGE_SIZE);
-			c = (*random_systat.read)(random_buf, c);
-			error = uiomove(random_buf, c, uio);
+	error = 0;
+	spamcount = 0;
+	while (!p_random_alg_context->ra_seeded()) {
+		/* keep tapping away at the pre-read until we seed/unblock. */
+		p_random_alg_context->ra_pre_read();
+		/* Only bother the console every 10 seconds or so */
+		if (spamcount == 0)
+			printf("random: %s unblock wait\n", __func__);
+		spamcount = (spamcount + 1) % 100;
+		error = tsleep(p_random_alg_context, slpflags, "randseed",
+		    hz / 10);
+		if (error == ERESTART || error == EINTR) {
+			KASSERT(interruptible,
+			    ("unexpected wake of non-interruptible sleep"));
+			break;
 		}
-
-		free(random_buf, M_TEMP);
-
+		/* Squash tsleep timeout condition */
+		if (error == EWOULDBLOCK)
+			error = 0;
+		KASSERT(error == 0, ("unexpected tsleep error %d", error));
 	}
-
 	return (error);
 }
 
+int
+(read_random_uio)(struct uio *uio, bool nonblock)
+{
+	/* 16 MiB takes about 0.08 s CPU time on my 2017 AMD Zen CPU */
+#define SIGCHK_PERIOD (16 * 1024 * 1024)
+	const size_t sigchk_period = SIGCHK_PERIOD;
+	CTASSERT(SIGCHK_PERIOD % PAGE_SIZE == 0);
+#undef SIGCHK_PERIOD
+
+	uint8_t *random_buf;
+	size_t total_read, read_len;
+	ssize_t bufsize;
+	int error;
+
+
+	KASSERT(uio->uio_rw == UIO_READ, ("%s: bogus write", __func__));
+	KASSERT(uio->uio_resid >= 0, ("%s: bogus negative resid", __func__));
+
+	p_random_alg_context->ra_pre_read();
+	error = 0;
+	/* (Un)Blocking logic */
+	if (!p_random_alg_context->ra_seeded()) {
+		if (nonblock)
+			error = EWOULDBLOCK;
+		else
+			error = randomdev_wait_until_seeded(
+			    SEEDWAIT_INTERRUPTIBLE);
+	}
+	if (error != 0)
+		return (error);
+
+	total_read = 0;
+
+	/* Easy to deal with the trivial 0 byte case. */
+	if (__predict_false(uio->uio_resid == 0))
+		return (0);
+
+	/*
+	 * If memory is plentiful, use maximally sized requests to avoid
+	 * per-call algorithm overhead.  But fall back to a single page
+	 * allocation if the full request isn't immediately available.
+	 */
+	bufsize = MIN(sigchk_period, (size_t)uio->uio_resid);
+	random_buf = malloc(bufsize, M_ENTROPY, M_NOWAIT);
+	if (random_buf == NULL) {
+		bufsize = PAGE_SIZE;
+		random_buf = malloc(bufsize, M_ENTROPY, M_WAITOK);
+	}
+
+	error = 0;
+	while (uio->uio_resid > 0 && error == 0) {
+		read_len = MIN((size_t)uio->uio_resid, bufsize);
+
+		p_random_alg_context->ra_read(random_buf, read_len);
+
+		/*
+		 * uiomove() may yield the CPU before each 'read_len' bytes (up
+		 * to bufsize) are copied out.
+		 */
+		error = uiomove(random_buf, read_len, uio);
+		total_read += read_len;
+
+		/*
+		 * Poll for signals every few MBs to avoid very long
+		 * uninterruptible syscalls.
+		 */
+		if (error == 0 && uio->uio_resid != 0 &&
+		    total_read % sigchk_period == 0) {
+			error = tsleep_sbt(p_random_alg_context, PCATCH,
+			    "randrd", SBT_1NS, 0, C_HARDCLOCK);
+			/* Squash tsleep timeout condition */
+			if (error == EWOULDBLOCK)
+				error = 0;
+		}
+	}
+
+	/*
+	 * Short reads due to signal interrupt should not indicate error.
+	 * Instead, the uio will reflect that the read was shorter than
+	 * requested.
+	 */
+	if (error == ERESTART || error == EINTR)
+		error = 0;
+
+	zfree(random_buf, M_ENTROPY);
+	return (error);
+}
+
+/*-
+ * Kernel API version of read_random().  This is similar to read_random_uio(),
+ * except it doesn't interface with uio(9).  It cannot assumed that random_buf
+ * is a multiple of RANDOM_BLOCKSIZE bytes.
+ *
+ * If the tunable 'kern.random.initial_seeding.bypass_before_seeding' is set
+ * non-zero, silently fail to emit random data (matching the pre-r346250
+ * behavior).  If read_random is called prior to seeding and bypassed because
+ * of this tunable, the condition is reported in the read-only sysctl
+ * 'kern.random.initial_seeding.read_random_bypassed_before_seeding'.
+ */
+void
+(read_random)(void *random_buf, u_int len)
+{
+
+	KASSERT(random_buf != NULL, ("No suitable random buffer in %s", __func__));
+	p_random_alg_context->ra_pre_read();
+
+	if (len == 0)
+		return;
+
+	/* (Un)Blocking logic */
+	if (__predict_false(!p_random_alg_context->ra_seeded())) {
+		if (random_bypass_before_seeding) {
+			if (!read_random_bypassed_before_seeding) {
+				if (!random_bypass_disable_warnings)
+					printf("read_random: WARNING: bypassing"
+					    " request for random data because "
+					    "the random device is not yet "
+					    "seeded and the knob "
+					    "'bypass_before_seeding' was "
+					    "enabled.\n");
+				read_random_bypassed_before_seeding = true;
+			}
+			/* Avoid potentially leaking stack garbage */
+			memset(random_buf, 0, len);
+			return;
+		}
+
+		(void)randomdev_wait_until_seeded(SEEDWAIT_UNINTERRUPTIBLE);
+	}
+	p_random_alg_context->ra_read(random_buf, len);
+}
+
+bool
+(is_random_seeded)(void)
+{
+	return (p_random_alg_context->ra_seeded());
+}
+
+static __inline void
+randomdev_accumulate(uint8_t *buf, u_int count)
+{
+	static u_int destination = 0;
+	static struct harvest_event event;
+	static struct randomdev_hash hash;
+	static uint32_t entropy_data[RANDOM_KEYSIZE_WORDS];
+	uint32_t timestamp;
+	int i;
+
+	/* Extra timing here is helpful to scrape scheduler jitter entropy */
+	randomdev_hash_init(&hash);
+	timestamp = random_get_cyclecount();
+	randomdev_hash_iterate(&hash, &timestamp, sizeof(timestamp));
+	randomdev_hash_iterate(&hash, buf, count);
+	timestamp = random_get_cyclecount();
+	randomdev_hash_iterate(&hash, &timestamp, sizeof(timestamp));
+	randomdev_hash_finish(&hash, entropy_data);
+	for (i = 0; i < RANDOM_KEYSIZE_WORDS; i += sizeof(event.he_entropy)/sizeof(event.he_entropy[0])) {
+		event.he_somecounter = random_get_cyclecount();
+		event.he_size = sizeof(event.he_entropy);
+		event.he_source = RANDOM_RANDOMDEV;
+		event.he_destination = destination++; /* Harmless cheating */
+		memcpy(event.he_entropy, entropy_data + i, sizeof(event.he_entropy));
+		p_random_alg_context->ra_event_processor(&event);
+	}
+	explicit_bzero(&event, sizeof(event));
+	explicit_bzero(entropy_data, sizeof(entropy_data));
+}
+
 /* ARGSUSED */
 static int
-random_write(struct cdev *dev __unused, struct uio *uio, int flag __unused)
+randomdev_write(struct cdev *dev __unused, struct uio *uio, int flags __unused)
 {
+	uint8_t *random_buf;
 	int c, error = 0;
-	void *random_buf;
+	ssize_t nbytes;
 
-	random_buf = (void *)malloc(PAGE_SIZE, M_TEMP, M_WAITOK);
-
-	while (uio->uio_resid > 0) {
-		c = MIN((int)uio->uio_resid, PAGE_SIZE);
+	random_buf = malloc(PAGE_SIZE, M_ENTROPY, M_WAITOK);
+	nbytes = uio->uio_resid;
+	while (uio->uio_resid > 0 && error == 0) {
+		c = MIN(uio->uio_resid, PAGE_SIZE);
 		error = uiomove(random_buf, c, uio);
 		if (error)
 			break;
-		(*random_systat.write)(random_buf, c);
+		randomdev_accumulate(random_buf, c);
 	}
-
-	free(random_buf, M_TEMP);
-
+	if (nbytes != uio->uio_resid && (error == ERESTART || error == EINTR))
+		/* Partial write, not error. */
+		error = 0;
+	free(random_buf, M_ENTROPY);
 	return (error);
 }
 
 /* ARGSUSED */
 static int
-random_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t addr __unused,
+randomdev_poll(struct cdev *dev __unused, int events, struct thread *td __unused)
+{
+
+	if (events & (POLLIN | POLLRDNORM)) {
+		if (p_random_alg_context->ra_seeded())
+			events &= (POLLIN | POLLRDNORM);
+		else
+			selrecord(td, &rsel);
+	}
+	return (events);
+}
+
+/* This will be called by the entropy processor when it seeds itself and becomes secure */
+void
+randomdev_unblock(void)
+{
+
+	selwakeuppri(&rsel, PUSER);
+	wakeup(p_random_alg_context);
+	printf("random: unblocking device.\n");
+#ifndef RANDOM_FENESTRASX
+	/* Do random(9) a favour while we are about it. */
+	(void)atomic_cmpset_int(&arc4rand_iniseed_state, ARC4_ENTR_NONE, ARC4_ENTR_HAVE);
+#endif
+}
+
+/* ARGSUSED */
+static int
+randomdev_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t addr __unused,
     int flags __unused, struct thread *td __unused)
 {
 	int error = 0;
@@ -162,62 +388,42 @@ random_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t addr __unused,
 	default:
 		error = ENOTTY;
 	}
+
 	return (error);
 }
 
 /* ARGSUSED */
 static int
-random_poll(struct cdev *dev __unused, int events, struct thread *td)
-{
-	int revents = 0;
-
-	if (events & (POLLIN | POLLRDNORM)) {
-		if (random_systat.seeded)
-			revents = events & (POLLIN | POLLRDNORM);
-		else
-			revents = (*random_systat.poll) (events,td);
-	}
-	return (revents);
-}
-
-/* ARGSUSED */
-static int
-random_modevent(module_t mod __unused, int type, void *data __unused)
+randomdev_modevent(module_t mod __unused, int type, void *data __unused)
 {
 	int error = 0;
 
 	switch (type) {
 	case MOD_LOAD:
-		random_ident_hardware(&random_systat);
-		(*random_systat.init)();
-
-		if (bootverbose)
-			printf("random: <entropy source, %s>\n",
-			    random_systat.ident);
-
+		printf("random: entropy device external interface\n");
 		random_dev = make_dev_credf(MAKEDEV_ETERNAL_KLD, &random_cdevsw,
-		    RANDOM_MINOR, NULL, UID_ROOT, GID_WHEEL, 0666, "random");
-		make_dev_alias(random_dev, "urandom");	/* XXX Deprecated */
-
+		    RANDOM_UNIT, NULL, UID_ROOT, GID_WHEEL, 0644, "random");
+		make_dev_alias(random_dev, "urandom"); /* compatibility */
 		break;
-
 	case MOD_UNLOAD:
-		(*random_systat.deinit)();
-
-		destroy_dev(random_dev);
-
+		error = EBUSY;
 		break;
-
 	case MOD_SHUTDOWN:
 		break;
-
 	default:
 		error = EOPNOTSUPP;
 		break;
-
 	}
 	return (error);
 }
 
-DEV_MODULE(random, random_modevent, NULL);
-MODULE_VERSION(random, 1);
+static moduledata_t randomdev_mod = {
+	"random_device",
+	randomdev_modevent,
+	0
+};
+
+DECLARE_MODULE(random_device, randomdev_mod, SI_SUB_DRIVERS, SI_ORDER_FIRST);
+MODULE_VERSION(random_device, 1);
+MODULE_DEPEND(random_device, crypto, 1, 1, 1);
+MODULE_DEPEND(random_device, random_harvestq, 1, 1, 1);

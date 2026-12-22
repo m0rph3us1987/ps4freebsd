@@ -9,11 +9,7 @@
 .\" 2. Redistributions in binary form must reproduce the above copyright
 .\"    notice, this list of conditions and the following disclaimer in the
 .\"    documentation and/or other materials provided with the distribution.
-.\" 3. All advertising materials mentioning features or use of this software
-.\"    must display the following acknowledgement:
-.\"	This product includes software developed by the University of
-.\"	California, Berkeley and its contributors.
-.\" 4. Neither the name of the University nor the names of its contributors
+.\" 3. Neither the name of the University nor the names of its contributors
 .\"    may be used to endorse or promote products derived from this software
 .\"    without specific prior written permission.
 .\"
@@ -29,10 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.\"     From: @(#)send.2	8.2 (Berkeley) 2/21/94
-.\" $FreeBSD$
-.\"
-.Dd December 15, 2006
+.Dd February 2, 2024
 .Dt SCTP_SENDMSG 3
 .Os
 .Sh NAME
@@ -103,13 +96,13 @@ is set to
 the message is not transmitted.
 .Pp
 No indication of failure to deliver is implicit in a
-.Xr sctp_sendmsg 3
+.Fn sctp_sendmsg
 call.
 Locally detected errors are indicated by a return value of -1.
 .Pp
 If no space is available at the socket to hold
 the message to be transmitted, then
-.Xr sctp_sendmsg 3
+.Fn sctp_sendmsg
 normally blocks, unless the socket has been placed in
 non-blocking I/O mode.
 The
@@ -318,10 +311,10 @@ is not connected and is a one-to-one style socket.
 .Xr getsockopt 2 ,
 .Xr recv 2 ,
 .Xr select 2 ,
+.Xr sendmsg 2 ,
 .Xr socket 2 ,
 .Xr write 2 ,
 .Xr sctp_connectx 3 ,
-.Xr sendmsg 3 ,
 .Xr sctp 4
 .Sh BUGS
 Because in the one-to-many style socket

@@ -1,7 +1,8 @@
-/* $FreeBSD$ */
 
 /*-
- * Copyright (c) 2002 M Warner Losh.  All rights reserved.
+ * SPDX-License-Identifier: BSD-4-Clause AND BSD-2-Clause
+ *
+ * Copyright (c) 2002 M. Warner Losh <imp@FreeBSD.org>
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -120,10 +121,10 @@ void exca_removal(struct exca_softc *);
 void exca_reset(struct exca_softc *, device_t child);
 
 /* bus/device interfaces */
-int exca_activate_resource(struct exca_softc *exca, device_t child, int type,
-    int rid, struct resource *res);
-int exca_deactivate_resource(struct exca_softc *exca, device_t child, int type,
-    int rid, struct resource *res);
+int exca_activate_resource(struct exca_softc *exca, device_t child,
+    struct resource *res);
+int exca_deactivate_resource(struct exca_softc *exca, device_t child,
+    struct resource *res);
 
 static __inline uint8_t
 exca_getb(struct exca_softc *sc, int reg)
@@ -149,4 +150,17 @@ exca_clrb(struct exca_softc *sc, int reg, uint8_t mask)
 	exca_putb(sc, reg, exca_getb(sc, reg) & ~mask);
 }
 
+enum {
+	EXCA_IVAR_SLOT = 100,
+};
+
+#define EXCA_ACCESSOR(A, B, T)						\
+static inline int							\
+exca_get_ ## A(device_t dev, T *t)					\
+{									\
+	return BUS_READ_IVAR(device_get_parent(dev), dev,		\
+	    EXCA_IVAR_ ## B, (uintptr_t *) t);			\
+}
+
+EXCA_ACCESSOR(slot,		SLOT,			uint32_t)
 #endif /* !_SYS_DEV_EXCA_EXCAVAR_H */

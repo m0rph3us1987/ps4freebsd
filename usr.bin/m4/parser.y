@@ -14,16 +14,14 @@
  * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
- *
- * $FreeBSD$
  */
+
 #include <math.h>
 #include <stdint.h>
 #define YYSTYPE	int32_t
 extern int32_t end_result;
 extern int yylex(void);
 extern int yyerror(const char *);
-extern int yyparse(void);
 %}
 %token NUMBER
 %token ERROR

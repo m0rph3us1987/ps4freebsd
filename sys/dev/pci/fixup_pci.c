@@ -1,4 +1,6 @@
 /*-
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
  * Copyright (c) 1994,1995 Stefan Esser, Wolfgang StanglMeier
  * Copyright (c) 2000 Michael Smith <msmith@freebsd.org>
  * Copyright (c) 2000 BSDi
@@ -28,9 +30,6 @@
  * SUCH DAMAGE.
  */
 
-#include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include <sys/param.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
@@ -56,8 +55,7 @@ static void	fixc1_nforce2(device_t dev);
 static device_method_t fixup_pci_methods[] = {
     /* Device interface */
     DEVMETHOD(device_probe,		fixup_pci_probe),
-    DEVMETHOD(device_attach,		bus_generic_attach),
-    { 0, 0 }
+    DEVMETHOD_END
 };
 
 static driver_t fixup_pci_driver = {
@@ -66,9 +64,7 @@ static driver_t fixup_pci_driver = {
     0,
 };
 
-static devclass_t fixup_pci_devclass;
-
-DRIVER_MODULE(fixup_pci, pci, fixup_pci_driver, fixup_pci_devclass, 0, 0);
+DRIVER_MODULE(fixup_pci, pci, fixup_pci_driver, 0, 0);
 
 static int
 fixup_pci_probe(device_t dev)
@@ -92,13 +88,13 @@ fixwsc_natoma(device_t dev)
     pmccfg = pci_read_config(dev, 0x50, 2);
 #if defined(SMP)
     if (pmccfg & 0x8000) {
-	printf("Correcting Natoma config for SMP\n");
+	device_printf(dev, "correcting Natoma config for SMP\n");
 	pmccfg &= ~0x8000;
 	pci_write_config(dev, 0x50, pmccfg, 2);
     }
 #else
     if ((pmccfg & 0x8000) == 0) {
-	printf("Correcting Natoma config for non-SMP\n");
+	device_printf(dev, "correcting Natoma config for non-SMP\n");
 	pmccfg |= 0x8000;
 	pci_write_config(dev, 0x50, pmccfg, 2);
     }
@@ -132,7 +128,8 @@ fixc1_nforce2(device_t dev)
 	    pci_get_function(dev) == 0) {
 		val = pci_read_config(dev, 0x6c, 4);
 		if (val & 0x000e0000) {
-			printf("Correcting nForce2 C1 CPU disconnect hangs\n");
+			device_printf(dev, 
+			    "correcting nForce2 C1 CPU disconnect hangs\n");
 			val &= ~0x000e0000;
 			pci_write_config(dev, 0x6c, val, 4);
 		}

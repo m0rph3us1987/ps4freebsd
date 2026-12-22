@@ -23,7 +23,6 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-# $FreeBSD$
 #
 
 #include <sys/bus.h>
@@ -42,7 +41,6 @@ CODE {
 
 	static void
 	null_post_xfer(device_t dev)
-
 	{
 	}
 

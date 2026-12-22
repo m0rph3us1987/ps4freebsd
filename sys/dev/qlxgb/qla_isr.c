@@ -1,5 +1,7 @@
-/*
- * Copyright (c) 2010-2011 Qlogic Corporation
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2011-2013 Qlogic Corporation
  * All rights reserved.
  *
  *  Redistribution and use in source and binary forms, with or without
@@ -31,8 +33,6 @@
  */
 
 #include <sys/cdefs.h>
-__FBSDID("$FreeBSD$");
-
 #include "qla_os.h"
 #include "qla_reg.h"
 #include "qla_hw.h"
@@ -56,12 +56,12 @@ qla_rx_intr(qla_host_t *ha, uint64_t data, uint32_t sds_idx,
 	uint32_t idx, length, status, ring;
 	qla_rx_buf_t *rxb;
 	struct mbuf *mp;
-	struct ifnet *ifp = ha->ifp;
+	if_t ifp = ha->ifp;
 	qla_sds_t *sdsp;
 	struct ether_vlan_header *eh;
-	
+
 	sdsp = &ha->hw.sds[sds_idx];
-	
+
 	ring = (uint32_t)Q8_STAT_DESC_TYPE(data);
 	idx = (uint32_t)Q8_STAT_DESC_HANDLE(data);
 	length = (uint32_t)Q8_STAT_DESC_TOTAL_LENGTH(data);
@@ -111,11 +111,11 @@ qla_rx_intr(qla_host_t *ha, uint64_t data, uint32_t sds_idx,
 		sdsp->rxjb_free = rxb;
 		sdsp->rxj_free++;
 	}
-	
+
 	mp->m_len = length;
 	mp->m_pkthdr.len = length;
 	mp->m_pkthdr.rcvif = ifp;
-	
+
 	eh = mtod(mp, struct ether_vlan_header *);
 
 	if (eh->evl_encap_proto == htons(ETHERTYPE_VLAN)) {
@@ -137,10 +137,13 @@ qla_rx_intr(qla_host_t *ha, uint64_t data, uint32_t sds_idx,
 		mp->m_pkthdr.csum_flags = 0;
 	}
 
+#if defined(INET) || defined(INET6)
 	if (lro->lro_cnt && (tcp_lro_rx(lro, mp, 0) == 0)) {
-		/* LRO packet has been successfuly queued */
-	} else {
-		(*ifp->if_input)(ifp, mp);
+		/* LRO packet has been successfully queued */
+	} else
+#endif
+	{
+		if_input(ifp, mp);
 	}
 
 	if (sdsp->rx_free > std_replenish)
@@ -172,7 +175,6 @@ qla_replenish_jumbo_rx(qla_host_t *ha, qla_sds_t *sdsp)
 
 		sdsp->rxjb_free = rxb->next;
 		sdsp->rxj_free--;
-
 
 		if (qla_get_mbuf(ha, rxb, NULL, RDS_RING_INDEX_JUMBO) == 0) {
 			qla_set_hw_rcv_desc(ha, RDS_RING_INDEX_JUMBO,
@@ -267,7 +269,6 @@ qla_rcv_isr(qla_host_t *ha, uint32_t sds_idx, uint32_t count)
 	uint32_t comp_idx, desc_count;
 	q80_stat_desc_t *sdesc;
 	struct lro_ctrl *lro;
-	struct lro_entry *queued;
 	uint32_t ret = 0;
 
 	dev = ha->pci_dev;
@@ -288,7 +289,6 @@ qla_rcv_isr(qla_host_t *ha, uint32_t sds_idx, uint32_t count)
 	lro = &hw->sds[sds_idx].lro;
 
 	while (count--) {
-
 		sdesc = (q80_stat_desc_t *)
 				&hw->sds[sds_idx].sds_ring_base[comp_idx];
 
@@ -302,7 +302,6 @@ qla_rcv_isr(qla_host_t *ha, uint32_t sds_idx, uint32_t count)
 		desc_count = Q8_STAT_DESC_COUNT((sdesc->data[0]));
 
 		switch (Q8_STAT_DESC_OPCODE((sdesc->data[0]))) {
-
 		case Q8_STAT_DESC_OPCODE_RCV_PKT:
 		case Q8_STAT_DESC_OPCODE_SYN_OFFLOAD:
 			qla_rx_intr(ha, (sdesc->data[0]), sds_idx, lro);
@@ -324,11 +323,9 @@ qla_rcv_isr(qla_host_t *ha, uint32_t sds_idx, uint32_t count)
 		}
 	}
 
-	while((!SLIST_EMPTY(&lro->lro_active))) {
-		queued = SLIST_FIRST(&lro->lro_active);
-		SLIST_REMOVE_HEAD(&lro->lro_active, next);
-		tcp_lro_flush(lro, queued);
-	}
+#if defined(INET) || defined(INET6)
+	tcp_lro_flush_all(lro);
+#endif
 
 	if (hw->sds[sds_idx].sdsr_next != comp_idx) {
 		QL_UPDATE_SDS_CONSUMER_INDEX(ha, sds_idx, comp_idx);
@@ -384,14 +381,12 @@ qla_rcv(void *context, int pending)
 {
 	qla_ivec_t *ivec = context;
 	qla_host_t *ha;
-	device_t dev;
 	qla_hw_t *hw;
 	uint32_t sds_idx;
 	uint32_t ret;
-	struct ifnet *ifp;
+	if_t ifp;
 
 	ha = ivec->ha;
-	dev = ha->pci_dev;
 	hw = &ha->hw;
 	sds_idx = ivec->irq_rid - 1;
 	ifp = ha->ifp;
@@ -400,7 +395,7 @@ qla_rcv(void *context, int pending)
 		if (sds_idx == 0) {
 			if (qla_le32_to_host(*(hw->tx_cons)) != hw->txr_comp) {
 				taskqueue_enqueue(ha->tx_tq, &ha->tx_task);
-			} else if ((ifp->if_snd.ifq_head != NULL) &&
+			} else if (!if_sendq_empty(ifp) &&
 					QL_RUNNING(ifp)) {
 				taskqueue_enqueue(ha->tx_tq, &ha->tx_task);
 			}
@@ -413,4 +408,3 @@ qla_rcv(void *context, int pending)
 
 	QL_ENABLE_INTERRUPTS(ha, sds_idx);
 }
-

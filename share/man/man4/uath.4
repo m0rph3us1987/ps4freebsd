@@ -1,4 +1,6 @@
 .\"
+.\" SPDX-License-Identifier: ISC
+.\"
 .\" Copyright (c) 2006
 .\"     Damien Bergamini <damien.bergamini@free.fr>
 .\"
@@ -14,33 +16,23 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.\" $FreeBSD$
-.\"
 .Dd April 7, 2009
 .Dt UATH 4
 .Os
 .Sh NAME
 .Nm uath
-.Nd Atheros USB IEEE 802.11a/b/g wireless network device
+.Nd Atheros USB IEEE 802.11a/b/g wireless network driver
 .Sh SYNOPSIS
-To compile this driver into the kernel,
-place the following lines in your
-kernel configuration file:
-.Bd -ragged -offset indent
-.Cd "device ehci"
-.Cd "device uhci"
-.Cd "device ohci"
-.Cd "device usb"
-.Cd "device uath"
-.Cd "device wlan"
-.Ed
+.Cd device ehci
+.Cd device uhci
+.Cd device ohci
+.Cd device usb
+.Cd device uath
+.Cd device wlan
 .Pp
-Alternatively, to load the driver as a
-module at boot time, place the following line in
+.In
 .Xr loader.conf 5 :
-.Bd -literal -offset indent
-if_uath_load="YES"
-.Ed
+.Cd if_uath_load="YES"
 .Sh DESCRIPTION
 The
 .Nm
@@ -68,24 +60,12 @@ mode operation.
 Only one virtual interface may be configured at any time.
 For more information on configuring this device, see
 .Xr ifconfig 8 .
-.Sh FIRMWARE
-.Nm
-requires firmware that is downloaded to the device.
-This is normally done by the
-.Xr uathload 8
-utility that is launched by
-.Xr devd 8
-when the device is inserted.
-.Xr uathload 
-includes the firmware in the binary program.
-This firmware is licensed for general use and is included in the base system.
 .Sh HARDWARE
 The
 .Nm
 driver should work with the following adapters:
-.Pp
-.Bl -column -compact "TRENDware International TEW-444UB" "AR5005UX" -offset 6n
-.It Em "Adapter	Chipset"
+.Bl -column "TRENDware International TEW-444UB" "AR5005UX"
+.It Em "Adapter" Ta Em "Chipset"
 .\".It Belkin F6D3050	AR5005UX
 .It Li "Compex WLU108AG" Ta AR5005UX
 .It Li "Compex WLU108G" Ta AR5005UG
@@ -117,9 +97,17 @@ driver should work with the following adapters:
 .\".It Li "ZyXEL G-200 v2" Ta AR5005UG
 .It Li "ZyXEL XtremeMIMO M-202" Ta AR5005UX
 .El
-.Pp
-An up to date list can be found at
-.Pa http://customerproducts.atheros.com/customerproducts/default.asp .
+.Sh FILES
+.Nm
+requires firmware that is downloaded to the device.
+This is normally done by the
+.Xr uathload 8
+utility that is launched by
+.Xr devd 8
+when the device is inserted.
+.Xr uathload 8
+includes the firmware in the binary program.
+This firmware is licensed for general use and is included in the base system.
 .Sh EXAMPLES
 Join an existing BSS network (i.e., connect to an access point):
 .Bd -literal -offset indent
@@ -176,11 +164,11 @@ driver first appeared in
 The
 .Nm
 driver was written by
-.An Weongyo Jeong Aq weongyo@FreeBSD.org
+.An Weongyo Jeong Aq Mt weongyo@FreeBSD.org
 and
-.An Sam Leffler Aq sam@FreeBSD.org .
+.An Sam Leffler Aq Mt sam@FreeBSD.org .
 It is distantly related to a driver written by
-.An Damien Bergamini Aq damien@openbsd.org .
+.An Damien Bergamini Aq Mt damien@openbsd.org .
 .Sh CAVEATS
 Atheros proprietary 108 Mbps mode (aka Super AG mode) is not supported.
 .Pp

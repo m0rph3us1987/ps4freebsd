@@ -1,11 +1,11 @@
 /*
- * $FreeBSD$
  *
  * linux-like bidirectional lists
  */
 
 #ifndef _MYLIST_H
 #define _MYLIST_H
+/* not just a head, also the link field for a list entry */
 struct list_head {
         struct list_head *prev, *next;
 };
@@ -21,7 +21,7 @@ __list_add(struct list_head *o, struct list_head *prev,
         o->prev = prev;
         prev->next = o;
 }
- 
+
 static inline void
 list_add_tail(struct list_head *o, struct list_head *head)
 {
