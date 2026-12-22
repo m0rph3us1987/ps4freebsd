@@ -3055,9 +3055,11 @@ _dtrace_tools= cddl/lib/libctf cddl/lib/libspl cddl/usr.bin/ctfconvert \
 # which is required for EFI boot programs.
 _elftctools=	lib/libelftc \
 		lib/libpe \
-		usr.bin/elfcopy \
 		usr.bin/elfctl \
 		usr.bin/elfdump
+.if !defined(NO_CROSS_ARCHIVE_TOOLS)
+_elftctools+=	usr.bin/elfcopy
+.endif
 # If we're given an XNM we don't need to build standard binary utilities.
 .if ${XNM:M/*} == ""
 _elftctools+=	usr.bin/nm \
@@ -3082,7 +3084,8 @@ _clang_libs=	lib/clang
 _usb_tools=	stand/usb/tools
 .endif
 
-.if ${BUILD_WITH_STRICT_TMPPATH} != 0 || defined(BOOTSTRAP_ALL_TOOLS)
+.if (${BUILD_WITH_STRICT_TMPPATH} != 0 || defined(BOOTSTRAP_ALL_TOOLS)) && \
+    !defined(NO_CROSS_ARCHIVE_TOOLS)
 _ar=usr.bin/ar
 .endif
 

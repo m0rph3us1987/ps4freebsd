@@ -42,6 +42,9 @@
 #include <machine/bus.h>
 #include <sys/rman.h>
 #include <dev/pci/pcivar.h>
+#ifdef PS4_PLATFORM
+#include <dev/ps4/aeolia_pcie.h>
+#endif
 #include <dev/pci/pcireg.h>
 #include <dev/iommu/iommu.h>
 #include "ahci.h"
@@ -55,6 +58,9 @@ static const struct {
 	const char	*name;
 	int		quirks;
 } ahci_ids[] = {
+#ifdef PS4_PLATFORM
+	{0x909f104d, 0x00, "Sony Aeolia", AHCI_Q_NOMSI},
+#endif
 	{0x43801002, 0x00, "AMD SB600",
 	    AHCI_Q_NOMSI | AHCI_Q_ATI_PMP_BUG | AHCI_Q_MAXIO_64K},
 	{0x43901002, 0x00, "AMD SB7x0/SB8x0/SB9x0",
@@ -487,6 +493,10 @@ ahci_pci_attach(device_t dev)
 	     ahci_ids[i].rev > revid))
 		i++;
 	ctlr->quirks = ahci_ids[i].quirks;
+#ifdef PS4_PLATFORM
+	if (devid == PCI_DEVID_AEOLIA_AAHCI)
+		ctlr->dma_lowaddr = 0x7fffffff;
+#endif
 
 	if (ctlr->quirks & AHCI_Q_IOMMU_BUSWIDE) {
 		/*
@@ -663,8 +673,27 @@ no_msix:
 		}
 	}
 
+#ifdef PS4_PLATFORM
+	if (devid == PCI_DEVID_AEOLIA_AAHCI) {
+		int rid;
+
+		error = apcie_assign_msi(dev, AEOLIA_FUNC_ID_AHCI, &rid);
+		if (error != 0) {
+			ahci_free_mem(dev);
+			return (error);
+		}
+	}
+#endif
 	error = ahci_attach(dev);
+#ifdef PS4_PLATFORM
+	if (error == 0 && devid == PCI_DEVID_AEOLIA_AAHCI)
+		apcie_unmask_msi(AEOLIA_FUNC_ID_AHCI);
+#endif
 	if (error != 0) {
+#ifdef PS4_PLATFORM
+		if (devid == PCI_DEVID_AEOLIA_AAHCI)
+			apcie_release_msi(dev, AEOLIA_FUNC_ID_AHCI);
+#endif
 		if (ctlr->msi > 0)
 			pci_release_msi(dev);
 		ahci_free_mem(dev);
@@ -677,6 +706,10 @@ ahci_pci_detach(device_t dev)
 {
 
 	ahci_detach(dev);
+#ifdef PS4_PLATFORM
+	if (pci_get_devid(dev) == PCI_DEVID_AEOLIA_AAHCI)
+		apcie_release_msi(dev, AEOLIA_FUNC_ID_AHCI);
+#endif
 	pci_release_msi(dev);
 	return (0);
 }

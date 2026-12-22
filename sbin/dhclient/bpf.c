@@ -344,8 +344,7 @@ send_packet_priv(struct interface_info *interface, struct imsg_hdr *hdr, int fd)
 	struct dhcp_packet raw;
 	size_t len;
 	struct in_addr from, to;
-	size_t bufp = 0;
-	int result;
+	int result, bufp = 0;
 
 	if (hdr->len < sizeof(*hdr) + sizeof(size_t))
 		error("corrupted message received");

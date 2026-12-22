@@ -59,7 +59,11 @@ SLIST_HEAD(uart_devinfo_list, uart_devinfo) uart_sysdevs =
 static MALLOC_DEFINE(M_UART, "UART", "UART driver");
 
 #ifndef	UART_POLL_FREQ
+#ifdef PS4_PLATFORM
+#define	UART_POLL_FREQ		1000
+#else
 #define	UART_POLL_FREQ		50
+#endif
 #endif
 static int uart_poll_freq = UART_POLL_FREQ;
 SYSCTL_INT(_debug, OID_AUTO, uart_poll_freq, CTLFLAG_RDTUN, &uart_poll_freq,
@@ -430,7 +434,7 @@ uart_intr(void *arg)
 
 	cnt = 0;
 	testintr = sc->sc_testintr;
-	while ((!testintr || cnt < 20) && (ipend = UART_IPEND(sc)) != 0) {
+	while (((!testintr && !sc->sc_polled) || cnt < 20) && (ipend = UART_IPEND(sc)) != 0) {
 		cnt++;
 		if (ipend & SER_INT_OVERRUN)
 			uart_intr_overrun(sc);
@@ -444,8 +448,12 @@ uart_intr(void *arg)
 			uart_intr_txidle(sc);
 	}
 
-	if (sc->sc_polled) {
-		callout_reset(&sc->sc_timer, hz / uart_poll_freq,
+	if (sc->sc_polled && !testintr) {
+		int pticks = hz / uart_poll_freq;
+
+		if (pticks < 1)
+			pticks = 1;
+		callout_reset(&sc->sc_timer, pticks,
 		    (callout_func_t *)uart_intr, sc);
 	}
 
@@ -553,6 +561,7 @@ uart_bus_probe(device_t dev, int regshft, int regiowidth, int rclk, int rid, int
 	sc->sc_bas.regiowidth = regiowidth;
 	sc->sc_bas.rclk = (rclk == 0) ? sc->sc_class->uc_rclk : rclk;
 	sc->sc_bas.busy_detect = !!(quirks & UART_F_BUSY_DETECT);
+	sc->sc_polled = (quirks & UART_F_FORCE_POLL) != 0;
 
 	SLIST_FOREACH(sysdev, &uart_sysdevs, next) {
 		if (chan == sysdev->bas.chan &&
@@ -691,7 +700,8 @@ uart_bus_attach(device_t dev)
 	 * conditions. We may have broken H/W and polling is probably the
 	 * safest thing to do.
 	 */
-	if (filt != FILTER_SCHEDULE_THREAD && !uart_force_poll) {
+	if (filt != FILTER_SCHEDULE_THREAD && !uart_force_poll &&
+	    !sc->sc_polled) {
 		sc->sc_ires = bus_alloc_resource_any(dev, SYS_RES_IRQ,
 		    &sc->sc_irid, RF_ACTIVE | RF_SHAREABLE);
 	}
@@ -713,10 +723,14 @@ uart_bus_attach(device_t dev)
 		}
 	}
 	if (sc->sc_ires == NULL) {
+		int pticks = hz / uart_poll_freq;
+
+		if (pticks < 1)
+			pticks = 1;
 		/* No interrupt resource. Force polled mode. */
 		sc->sc_polled = 1;
 		callout_init(&sc->sc_timer, 1);
-		callout_reset(&sc->sc_timer, hz / uart_poll_freq,
+		callout_reset(&sc->sc_timer, pticks,
 		    (callout_func_t *)uart_intr, sc);
 	}
 

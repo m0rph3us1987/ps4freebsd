@@ -183,6 +183,19 @@ acpi_timer_attach(device_t dev)
     if (sc->reg == NULL)
 	return (ENXIO);
 
+#ifdef PS4_PLATFORM
+    if (vm_guest == VM_GUEST_NO) {
+	uint32_t first = bus_read_4(sc->reg, 0);
+
+	/* Some Aeolia ACPI tables describe a timer that does not count. */
+	DELAY(10);
+	if (bus_read_4(sc->reg, 0) == first) {
+	    bus_release_resource(dev, sc->reg);
+	    return (ENXIO);
+	}
+    }
+#endif
+
     /* Register resume and suspend event handlers. */
     eh = EVENTHANDLER_REGISTER(power_suspend, acpi_timer_suspend_handler,
 	sc, EVENTHANDLER_PRI_LAST);

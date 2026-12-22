@@ -97,6 +97,9 @@
 #include <vm/vm_param.h>
 
 #include <isa/isareg.h>
+#ifdef PS4_PLATFORM
+#include <dev/ps4/aeolia_pcie.h>
+#endif
 
 #include <contrib/dev/acpica/include/acpi.h>
 
@@ -505,6 +508,9 @@ cpu_reset_real(void)
 	int b;
 
 	disable_intr();
+#ifdef PS4_PLATFORM
+	apcie_icc_reboot();
+#endif
 #ifdef CPU_ELAN
 	if (elan_mmcr != NULL)
 		elan_mmcr->RESCFG = 1;

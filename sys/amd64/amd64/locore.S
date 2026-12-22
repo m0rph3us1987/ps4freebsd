@@ -60,6 +60,12 @@
  */
 ENTRY(btext)
 
+#ifdef PS4_PLATFORM
+	/* Early UART breadcrumb 'K' via 1:1 identity map (Aeolia UART 0xd0340000). */
+	movl	$0xd0340000, %eax
+	movl	$'K', (%rax)
+#endif
+
 	/* Don't trust what the loader gives for rflags. */
 	pushq	$PSL_KERNEL
 	popfq

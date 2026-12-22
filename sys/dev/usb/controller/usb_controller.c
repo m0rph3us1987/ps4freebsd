@@ -127,6 +127,9 @@ DRIVER_MODULE(usbus, ohci, usb_driver, 0, 0);
 DRIVER_MODULE(usbus, uhci, usb_driver, 0, 0);
 DRIVER_MODULE(usbus, ehci, usb_driver, 0, 0);
 DRIVER_MODULE(usbus, xhci, usb_driver, 0, 0);
+#ifdef PS4_PLATFORM
+DRIVER_MODULE(usbus, aeolia_xhci, usb_driver, 0, 0);
+#endif
 
 /* Device Only Drivers */
 DRIVER_MODULE(usbus, musbotg, usb_driver, 0, 0);

@@ -1,0 +1,111 @@
+#
+# PS4 -- Trimmed FreeBSD 15 kernel configuration for Sony PlayStation 4 (Aeolia)
+#
+# Standalone configuration containing only the subsystems and drivers present
+# on PS4 hardware (no GENERIC server/VM/legacy-PC driver bloat).
+#
+
+cpu		HAMMER
+ident		PS4
+
+makeoptions	DEBUG=-g		# Keep kernel.debug for crash analysis
+
+# Core scheduler, SMP, and PS4 platform support
+options 	SCHED_ULE		# ULE scheduler
+options 	PREEMPTION		# Enable kernel thread preemption
+options 	SMP			# Symmetric MultiProcessor Kernel (8 Jaguar cores)
+options 	PS4_PLATFORM		# PS4 Aeolia/Liverpool platform support
+options 	PRINTF_BUFR_SIZE=128	# Prevent printf output being interspersed
+options 	INCLUDE_CONFIG_FILE	# Include this file in kernel
+
+# Networking
+options 	INET			# IPv4
+options 	INET6			# IPv6
+
+# Filesystems
+options 	FFS			# Berkeley Fast Filesystem (UFS/UFS2)
+options 	SOFTUPDATES		# FFS soft updates support
+options 	UFS_ACL			# Access control lists
+options 	UFS_DIRHASH		# Fast directory lookups
+options 	MSDOSFS			# FAT32 (USB drives)
+options 	EXT2FS			# EXT2/EXT4 (bootstrap md_root.img)
+options 	NULLFS			# Loopback mounts (installer / jails)
+options 	TMPFS			# In-memory /tmp and /var/run
+options 	PROCFS			# Process filesystem (requires PSEUDOFS)
+options 	PSEUDOFS		# Pseudo-filesystem framework
+options 	MD_ROOT			# Memory disk root (supports MFS_IMAGE)
+
+# GEOM storage & PS4 /user decryption
+options 	GEOM_LABEL		# Filesystem / partition labels
+options 	GEOM_PS4CRYPT		# PS4 AES-128-XTS /user partition
+
+# POSIX, Capsicum, desktop IPC, and ABI compatibility
+options 	SYSVSHM			# Shared memory (Xorg MIT-SHM)
+options 	SYSVSEM			# Semaphores
+options 	SYSVMSG			# Message queues
+options 	_KPOSIX_PRIORITY_SCHEDULING
+options 	CAPABILITY_MODE		# Capsicum (required by FreeBSD 15 userland)
+options 	CAPABILITIES
+options 	KBD_INSTALL_CDEV	# Keyboard cdev entries
+options 	COMPAT_FREEBSD9		# Compat for existing PS4 bootstrap / userland
+options 	COMPAT_FREEBSD10
+options 	COMPAT_FREEBSD11
+options 	COMPAT_FREEBSD12
+options 	COMPAT_FREEBSD13
+options 	COMPAT_FREEBSD14
+
+# Lightweight kernel debugging
+options 	KDB			# Kernel debugger framework
+options 	DDB			# Interactive debugger on UART console
+options 	KDB_TRACE		# Print stack trace on panic
+
+# Bus & PS4 platform drivers
+device		acpi			# ACPI MADT (LAPIC & SMP discovery)
+device		pci			# Aeolia & Liverpool PCIe bus
+device		ps4bus			# PS4 UART, Aeolia PCIe/ICC, FB, WiFi, BT
+device		uart			# Aeolia MMIO UART console
+
+# Storage (Aeolia AHCI + SCEI USB-SATA / USB mass storage)
+device		ahci			# Aeolia AHCI SATA controller
+device		scbus			# CAM SCSI bus
+device		ada			# SATA direct access
+device		da			# USB mass storage / internal SCEI USB-SATA HDD
+device		cd			# Optical drive
+device		pass			# CAM passthrough
+
+# USB 3.0 (Aeolia xHCI) & input
+device		xhci			# Aeolia xHCI USB 3.0 controller
+device		usb			# USB core
+device		umass			# USB mass storage
+device		hid			# Generic HID parser (required by ukbd/ums/uhid)
+device		kbdmux			# Keyboard multiplexer
+device		ukbd			# USB keyboard
+device		ums			# USB mouse
+device		uhid			# USB HID (DualShock 4, etc.)
+options 	EVDEV_SUPPORT		# evdev in input drivers (Xorg/libinput)
+device		evdev			# Input event interface
+device		uinput			# Userspace input injection
+
+# Display (Liverpool DCE8 + MN86471A HDMI framebuffer)
+device		vt			# Newcons graphical console & /dev/fb0
+
+# Audio (Liverpool HDA -> HDMI & Optical S/PDIF)
+device		sound			# Generic OSS sound driver (/dev/dsp*)
+device		snd_hda			# AMD Liverpool High Definition Audio
+
+# Network (Aeolia Yukon2 GbE) & SDIO (Marvell SD8797 WiFi/BT)
+device		miibus			# MII PHY support
+device		msk			# Aeolia Marvell Yukon Optima Prime GbE
+device		sdhci			# Aeolia SDHCI host controller
+device		mmc			# MMC/SD/SDIO bus
+
+# Crypto (required by GEOM_PS4CRYPT; AES-NI accelerated on Jaguar)
+device		crypto			# OpenCrypto framework
+device		aesni			# Hardware AES-NI acceleration
+
+# Pseudo devices
+device		loop			# Network loopback
+device		ether			# Ethernet layer
+device		bpf			# Berkeley packet filter (required for DHCP)
+device		md			# Memory disks (md0, system.img, install.img)
+device		pty			# Legacy BSD ptys (POSIX pts is built-in)

@@ -153,6 +153,13 @@ AcpiOsInstallInterruptHandler(UINT32 InterruptNumber,
 	ai->ai_irq = bus_alloc_resource_any(sc->acpi_dev, SYS_RES_IRQ,
 	    &ai->ai_rid, RF_SHAREABLE | RF_ACTIVE);
 	if (ai->ai_irq == NULL) {
+#ifdef PS4_PLATFORM
+		if (ai->ai_number == AcpiGbl_FADT.SciInterrupt) {
+			device_printf(sc->acpi_dev,
+			    "Aeolia has no legacy SCI routing\n");
+			return_ACPI_STATUS (AE_OK);
+		}
+#endif
 		device_printf(sc->acpi_dev, "could not allocate interrupt\n");
 		goto error;
 	}

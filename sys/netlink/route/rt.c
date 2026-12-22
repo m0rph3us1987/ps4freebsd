@@ -951,14 +951,6 @@ create_nexthop_from_attrs(struct nl_parsed_route *attrs,
 	return (nh);
 }
 
-/* pre-2.6.19 Linux API compatibility: prefer RTA_TABLE, fall back to rtm_table */
-static inline void
-old_linux_compat(struct nl_parsed_route *attrs)
-{
-	if (attrs->rtm_table > 0 && attrs->rta_table == 0)
-		attrs->rta_table = attrs->rtm_table;
-}
-
 static int
 rtnl_handle_newroute(struct nlmsghdr *hdr, struct nlpcb *nlp,
     struct nl_pstate *npt)
@@ -978,7 +970,9 @@ rtnl_handle_newroute(struct nlmsghdr *hdr, struct nlpcb *nlp,
 		return (EINVAL);
 	}
 
-	old_linux_compat(&attrs);
+	/* pre-2.6.19 Linux API compatibility */
+	if (attrs.rtm_table > 0 && attrs.rta_table == 0)
+		attrs.rta_table = attrs.rtm_table;
 	if (attrs.rta_table >= V_rt_numfibs || attrs.rtm_family >= AF_MAX) {
 		NLMSG_REPORT_ERR_MSG(npt, "invalid fib");
 		return (EINVAL);
@@ -1042,7 +1036,6 @@ rtnl_handle_delroute(struct nlmsghdr *hdr, struct nlpcb *nlp,
 		return (ESRCH);
 	}
 
-	old_linux_compat(&attrs);
 	if (attrs.rta_table >= V_rt_numfibs || attrs.rtm_family >= AF_MAX) {
 		NLMSG_REPORT_ERR_MSG(npt, "invalid fib");
 		return (EINVAL);
@@ -1066,7 +1059,6 @@ rtnl_handle_getroute(struct nlmsghdr *hdr, struct nlpcb *nlp, struct nl_pstate *
 	if (error != 0)
 		return (error);
 
-	old_linux_compat(&attrs);
 	if (attrs.rta_table >= V_rt_numfibs || attrs.rtm_family >= AF_MAX) {
 		NLMSG_REPORT_ERR_MSG(npt, "invalid fib");
 		return (EINVAL);

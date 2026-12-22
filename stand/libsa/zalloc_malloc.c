@@ -74,9 +74,6 @@ Malloc_align(size_t bytes, size_t alignment)
 {
 	Guard *res;
 
-	if (bytes > SIZE_MAX - MALLOCALIGN - 1 - BLKEXTENDMASK)
-		return (NULL);
-
 #ifdef USEENDGUARD
 	bytes += MALLOCALIGN + 1;
 #else
@@ -84,7 +81,7 @@ Malloc_align(size_t bytes, size_t alignment)
 #endif
 
 	while ((res = znalloc(&MallocPool, bytes, alignment)) == NULL) {
-		size_t incr = (bytes + BLKEXTENDMASK) & ~BLKEXTENDMASK;
+		int incr = (bytes + BLKEXTENDMASK) & ~BLKEXTENDMASK;
 		char *base;
 
 		if ((base = sbrk(incr)) == (char *)-1)
@@ -157,11 +154,8 @@ Free(void *ptr, const char *file, int line)
 void *
 Calloc(size_t n1, size_t n2, const char *file, int line)
 {
-	size_t bytes;
+	uintptr_t bytes = (uintptr_t)n1 * (uintptr_t)n2;
 	void *res;
-
-	if (ckd_mul(&bytes, n1, n2))
-		return (NULL);
 
 	if ((res = Malloc(bytes, file, line)) != NULL) {
 		bzero(res, bytes);

@@ -570,7 +570,7 @@ sdhci_read_block_pio(struct sdhci_slot *slot)
 	buffer = slot->curcmd->data->data;
 	buffer += slot->offset;
 	/* Transfer one block at a time. */
-#ifdef MMCCAM
+#if defined(MMCCAM) || defined(PS4_PLATFORM)
 	if (slot->curcmd->data->flags & MMC_DATA_BLOCK_SIZE)
 		left = min(slot->curcmd->data->block_size,
 		    slot->curcmd->data->len - slot->offset);
@@ -596,6 +596,7 @@ sdhci_read_block_pio(struct sdhci_slot *slot)
 	} else {
 		RD_MULTI_4(slot, SDHCI_BUFFER,
 		    (uint32_t *)buffer, left >> 2);
+		buffer += left & ~(size_t)3;
 		left &= 3;
 	}
 	/* Handle uneven size case. */
@@ -619,7 +620,7 @@ sdhci_write_block_pio(struct sdhci_slot *slot)
 	buffer = slot->curcmd->data->data;
 	buffer += slot->offset;
 	/* Transfer one block at a time. */
-#ifdef MMCCAM
+#if defined(MMCCAM) || defined(PS4_PLATFORM)
 	if (slot->curcmd->data->flags & MMC_DATA_BLOCK_SIZE) {
 		left = min(slot->curcmd->data->block_size,
 		    slot->curcmd->data->len - slot->offset);
@@ -631,10 +632,7 @@ sdhci_write_block_pio(struct sdhci_slot *slot)
 	/* Handle unaligned and aligned buffer cases. */
 	if ((intptr_t)buffer & 3) {
 		while (left > 3) {
-			data = buffer[0] +
-			    (buffer[1] << 8) +
-			    (buffer[2] << 16) +
-			    (buffer[3] << 24);
+			data = le32dec(buffer);
 			left -= 4;
 			buffer += 4;
 			WR4(slot, SDHCI_BUFFER, data);
@@ -642,15 +640,14 @@ sdhci_write_block_pio(struct sdhci_slot *slot)
 	} else {
 		WR_MULTI_4(slot, SDHCI_BUFFER,
 		    (uint32_t *)buffer, left >> 2);
+		buffer += left & ~(size_t)3;
 		left &= 3;
 	}
 	/* Handle uneven size case. */
 	if (left > 0) {
-		while (left > 0) {
-			data <<= 8;
-			data += *(buffer++);
-			left--;
-		}
+		data = 0;
+		for (size_t i = 0; i < left; i++)
+			data |= (uint32_t)(uint8_t)buffer[i] << (8 * i);
 		WR4(slot, SDHCI_BUFFER, data);
 	}
 }
@@ -825,7 +822,8 @@ sdhci_dma_alloc(struct sdhci_slot *slot)
 	 * be aligned to the SDMA boundary.
 	 */
 	err = bus_dma_tag_create(bus_get_dma_tag(slot->bus), slot->sdma_bbufsz,
-	    0, BUS_SPACE_MAXADDR_32BIT, BUS_SPACE_MAXADDR, NULL, NULL,
+	    0, slot->dma_lowaddr != 0 ? slot->dma_lowaddr :
+	    BUS_SPACE_MAXADDR_32BIT, BUS_SPACE_MAXADDR, NULL, NULL,
 	    slot->sdma_bbufsz, 1, slot->sdma_bbufsz, BUS_DMA_ALLOCNOW,
 	    NULL, NULL, &slot->dmatag);
 	if (err != 0) {
@@ -1969,7 +1967,7 @@ sdhci_start_data(struct sdhci_slot *slot, const struct mmc_data *data)
 		slot->flags &= ~SDHCI_USE_DMA;
 	/* Some controllers require even block sizes. */
 	if ((slot->quirks & SDHCI_QUIRK_32BIT_DMA_SIZE) &&
-	    ((data->len) & 0x3))
+	    ((data->len | data->block_size) & 0x3) != 0)
 		slot->flags &= ~SDHCI_USE_DMA;
 	/* Load DMA buffer. */
 	if (slot->flags & SDHCI_USE_DMA) {
@@ -1996,7 +1994,7 @@ sdhci_start_data(struct sdhci_slot *slot, const struct mmc_data *data)
 	}
 	/* Current data offset for both PIO and DMA. */
 	slot->offset = 0;
-#ifdef MMCCAM
+#if defined(MMCCAM) || defined(PS4_PLATFORM)
 	if (data->flags & MMC_DATA_BLOCK_SIZE) {
 		/* Set block size and request border interrupts on the SDMA boundary. */
 		blksz = SDHCI_MAKE_BLKSZ(slot->sdma_boundary, data->block_size);
@@ -2358,15 +2356,32 @@ sdhci_acmd_irq(struct sdhci_slot *slot, uint16_t acmd_err)
 void
 sdhci_generic_intr(struct sdhci_slot *slot)
 {
+#ifdef PS4_PLATFORM
+	void (*card_callback)(void *) = NULL;
+	void *card_arg = NULL;
+	int iter;
+#endif
 	uint32_t intmask, present;
 	uint16_t val16;
 
 	SDHCI_LOCK(slot);
+#ifdef PS4_PLATFORM
+	/*
+	 * Aeolia SDHCI uses edge-triggered MSI; drain all interrupt status
+	 * bits that assert while servicing CARD_INT / CMD / DATA so no
+	 * completion edge is ever lost.
+	 */
+	for (iter = 0; iter < 64; iter++) {
+#endif
 	/* Read slot interrupt status. */
 	intmask = RD4(slot, SDHCI_INT_STATUS);
 	if (intmask == 0 || intmask == 0xffffffff) {
+#ifdef PS4_PLATFORM
+		break;
+#else
 		SDHCI_UNLOCK(slot);
 		return;
+#endif
 	}
 	if (__predict_false(sdhci_debug > 2))
 		slot_printf(slot, "Interrupt %#x\n", intmask);
@@ -2397,6 +2412,19 @@ sdhci_generic_intr(struct sdhci_slot *slot)
 		    (SDHCI_INT_CARD_INSERT | SDHCI_INT_CARD_REMOVE));
 		sdhci_handle_card_present_locked(slot, present);
 	}
+#ifdef PS4_PLATFORM
+	if ((intmask & SDHCI_INT_CARD_INT) != 0 &&
+	    slot->card_irq_cb != NULL) {
+		card_callback = slot->card_irq_cb;
+		card_arg = slot->card_irq_arg;
+		slot->intmask &= ~SDHCI_INT_CARD_INT;
+		WR4(slot, SDHCI_SIGNAL_ENABLE, slot->intmask);
+		WR4(slot, SDHCI_INT_ENABLE,
+		    RD4(slot, SDHCI_INT_ENABLE) & ~SDHCI_INT_CARD_INT);
+		WR4(slot, SDHCI_INT_STATUS, SDHCI_INT_CARD_INT);
+		intmask &= ~SDHCI_INT_CARD_INT;
+	}
+#endif
 	/* Handle command interrupts. */
 	if (intmask & SDHCI_INT_CMD_MASK) {
 		WR4(slot, SDHCI_INT_STATUS, intmask & SDHCI_INT_CMD_MASK);
@@ -2431,9 +2459,37 @@ sdhci_generic_intr(struct sdhci_slot *slot)
 		    intmask);
 		sdhci_dumpregs(slot);
 	}
+#ifdef PS4_PLATFORM
+	}
+#endif
 
 	SDHCI_UNLOCK(slot);
+#ifdef PS4_PLATFORM
+	if (card_callback != NULL)
+		card_callback(card_arg);
+#endif
 }
+
+#ifdef PS4_PLATFORM
+void
+sdhci_set_card_irq(struct sdhci_slot *slot, bool enable)
+{
+	uint32_t status_mask;
+
+	SDHCI_LOCK(slot);
+	status_mask = RD4(slot, SDHCI_INT_ENABLE);
+	if (enable) {
+		status_mask |= SDHCI_INT_CARD_INT;
+		slot->intmask |= SDHCI_INT_CARD_INT;
+	} else {
+		status_mask &= ~SDHCI_INT_CARD_INT;
+		slot->intmask &= ~SDHCI_INT_CARD_INT;
+	}
+	WR4(slot, SDHCI_INT_ENABLE, status_mask);
+	WR4(slot, SDHCI_SIGNAL_ENABLE, slot->intmask);
+	SDHCI_UNLOCK(slot);
+}
+#endif
 
 int
 sdhci_generic_read_ivar(device_t bus, device_t child, int which,

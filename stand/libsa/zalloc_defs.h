@@ -39,7 +39,6 @@
 #define	DMALLOCDEBUG		/* add debugging code to gather stats */
 #define	ZALLOCDEBUG
 
-#include <sys/ckdint.h>
 #include <sys/stdint.h>
 #include "stand.h"
 #include "zalloc_mem.h"

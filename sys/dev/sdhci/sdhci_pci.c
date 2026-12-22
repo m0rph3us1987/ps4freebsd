@@ -42,6 +42,10 @@
 
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
+#ifdef PS4_PLATFORM
+#include <dev/ps4/aeolia_pcie.h>
+#include <dev/ps4/ps4_sdio.h>
+#endif
 
 #include <machine/bus.h>
 #include <machine/resource.h>
@@ -310,6 +314,12 @@ sdhci_pci_probe(device_t dev)
 	class = pci_get_class(dev);
 	subclass = pci_get_subclass(dev);
 
+#ifdef PS4_PLATFORM
+	if (model == PCI_DEVID_AEOLIA_SDHCI) {
+		device_set_desc(dev, "Sony Aeolia SDIO controller");
+		return (BUS_PROBE_SPECIFIC);
+	}
+#endif
 	result = ENXIO;
 	for (i = 0; sdhci_devices[i].model != 0; i++) {
 		if (sdhci_devices[i].model == model &&
@@ -360,6 +370,15 @@ sdhci_pci_attach(device_t dev)
 	slots = pci_read_config(dev, PCI_SLOT_INFO, 1);
 	bar = PCI_SLOT_INFO_FIRST_BAR(slots);
 	slots = PCI_SLOT_INFO_SLOTS(slots);
+#ifdef PS4_PLATFORM
+	if (model == PCI_DEVID_AEOLIA_SDHCI) {
+		slots = 1;
+		bar = 0;
+		sc->quirks |= SDHCI_QUIRK_ALL_SLOTS_NON_REMOVABLE |
+		    SDHCI_QUIRK_FORCE_DMA | SDHCI_QUIRK_32BIT_DMA_SIZE |
+		    SDHCI_QUIRK_BROKEN_AUTO_STOP;
+	}
+#endif
 	if (slots > 6 || bar > 5) {
 		device_printf(dev, "Incorrect slots information (%d, %d).\n",
 		    slots, bar);
@@ -368,12 +387,23 @@ sdhci_pci_attach(device_t dev)
 	/* Allocate IRQ. */
 	i = 1;
 	rid = 0;
+#ifdef PS4_PLATFORM
+	if (model == PCI_DEVID_AEOLIA_SDHCI) {
+		err = apcie_assign_msi(dev, AEOLIA_FUNC_ID_SDHCI, &rid);
+		if (err != 0)
+			return (err);
+	} else
+#endif
 	if (sdhci_enable_msi != 0 && pci_alloc_msi(dev, &i) == 0)
 		rid = 1;
 	sc->irq_res = bus_alloc_resource_any(dev, SYS_RES_IRQ, &rid,
 		RF_ACTIVE | (rid != 0 ? 0 : RF_SHAREABLE));
 	if (sc->irq_res == NULL) {
 		device_printf(dev, "Can't allocate IRQ\n");
+#ifdef PS4_PLATFORM
+		if (model == PCI_DEVID_AEOLIA_SDHCI)
+			apcie_release_msi(dev, AEOLIA_FUNC_ID_SDHCI);
+#endif
 		pci_release_msi(dev);
 		return (ENOMEM);
 	}
@@ -392,6 +422,10 @@ sdhci_pci_attach(device_t dev)
 		}
 
 		slot->quirks = sc->quirks;
+#ifdef PS4_PLATFORM
+		if (model == PCI_DEVID_AEOLIA_SDHCI)
+			slot->dma_lowaddr = 0x7fffffff;
+#endif
 
 		if (sdhci_init_slot(dev, slot, i) != 0)
 			continue;
@@ -404,7 +438,24 @@ sdhci_pci_attach(device_t dev)
 	    NULL, sdhci_pci_intr, sc, &sc->intrhand);
 	if (err)
 		device_printf(dev, "Can't setup IRQ\n");
+#ifdef PS4_PLATFORM
+	if (model == PCI_DEVID_AEOLIA_SDHCI && (err != 0 || sc->num_slots == 0)) {
+		if (sc->intrhand != NULL)
+			bus_teardown_intr(dev, sc->irq_res, sc->intrhand);
+		if (sc->num_slots != 0)
+			sdhci_cleanup_slot(&sc->slots[0]);
+		if (sc->mem_res[0] != NULL)
+			bus_release_resource(dev, sc->mem_res[0]);
+		bus_release_resource(dev, sc->irq_res);
+		apcie_release_msi(dev, AEOLIA_FUNC_ID_SDHCI);
+		return (err != 0 ? err : ENXIO);
+	}
+#endif
 	pci_enable_busmaster(dev);
+#ifdef PS4_PLATFORM
+	if (model == PCI_DEVID_AEOLIA_SDHCI)
+		apcie_unmask_msi(AEOLIA_FUNC_ID_SDHCI);
+#endif
 	/* Process cards detection. */
 	for (i = 0; i < sc->num_slots; i++) {
 		sdhci_start_slot(&sc->slots[i]);
@@ -419,6 +470,11 @@ sdhci_pci_detach(device_t dev)
 	struct sdhci_pci_softc *sc = device_get_softc(dev);
 	int i;
 
+#ifdef PS4_PLATFORM
+	/* The soldered SDIO card has a permanent radio worker. */
+	if (pci_get_devid(dev) == PCI_DEVID_AEOLIA_SDHCI)
+		return (EBUSY);
+#endif
 	bus_teardown_intr(dev, sc->irq_res, sc->intrhand);
 	bus_release_resource(dev, SYS_RES_IRQ,
 	    rman_get_rid(sc->irq_res), sc->irq_res);
@@ -532,4 +588,30 @@ SDHCI_DEPEND(sdhci_pci);
 
 #ifndef MMCCAM
 MMC_DECLARE_BRIDGE(sdhci_pci);
+#endif
+
+#ifdef PS4_PLATFORM
+void
+sdhci_ps4_set_card_irq(device_t dev, void (*callback)(void *), void *arg)
+{
+	struct sdhci_pci_softc *sc = device_get_softc(dev);
+	struct sdhci_slot *slot = &sc->slots[0];
+
+	if (sc->num_slots == 0)
+		return;
+	mtx_lock(&slot->mtx);
+	slot->card_irq_arg = arg;
+	slot->card_irq_cb = callback;
+	mtx_unlock(&slot->mtx);
+}
+
+void
+sdhci_ps4_enable_card_irq(device_t dev, int enable)
+{
+	struct sdhci_pci_softc *sc = device_get_softc(dev);
+	struct sdhci_slot *slot = &sc->slots[0];
+
+	if (sc->num_slots != 0)
+		sdhci_set_card_irq(slot, enable != 0);
+}
 #endif

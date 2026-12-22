@@ -519,6 +519,7 @@ struct ahci_controller {
 	uint32_t		emloc;		/* EM buffer location */
 	int			quirks;
 	int			numirqs;
+	bus_addr_t		dma_lowaddr;
 	int			channels;
 	uint32_t		ichannels;
 	int			ccc;		/* CCC timeout */

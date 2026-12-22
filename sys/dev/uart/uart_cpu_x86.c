@@ -33,6 +33,9 @@
 #include <sys/bus.h>
 
 #include <machine/bus.h>
+#ifdef PS4_PLATFORM
+#include <machine/ps4_console.h>
+#endif
 
 #include <dev/uart/uart.h>
 #include <dev/uart/uart_cpu.h>
@@ -63,6 +66,24 @@ uart_cpu_getdev(int devtype, struct uart_devinfo *di)
 	/* Check the environment. */
 	if (uart_getenv(devtype, di, class) == 0)
 		return (0);
+
+#ifdef PS4_PLATFORM
+	if (late_console && vm_guest == VM_GUEST_NO &&
+	    devtype == UART_DEV_CONSOLE &&
+	    bus_space_map(uart_bus_space_mem, PS4_UART_BASE, PS4_UART_SIZE,
+	    0, &di->bas.bsh) == 0) {
+		di->ops = uart_getops(class);
+		di->bas.bst = uart_bus_space_mem;
+		di->bas.regshft = PS4_UART_REGSHFT;
+		di->bas.regiowidth = PS4_UART_REGIOWIDTH;
+		di->bas.rclk = PS4_UART_RCLK;
+		di->baudrate = PS4_UART_BAUD;
+		di->databits = 8;
+		di->stopbits = 1;
+		di->parity = UART_PARITY_NONE;
+		return (0);
+	}
+#endif
 
 #ifdef DEV_ACPI
 	/*

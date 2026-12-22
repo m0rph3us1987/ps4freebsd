@@ -241,7 +241,13 @@ xhci_pci_match(device_t self)
 static int
 xhci_pci_probe(device_t self)
 {
-	const char *desc = xhci_pci_match(self);
+	const char *desc;
+
+#ifdef PS4_PLATFORM
+	if (pci_get_devid(self) == 0x90a4104d)
+		return (ENXIO);
+#endif
+	desc = xhci_pci_match(self);
 
 	if (desc) {
 		device_set_desc(self, desc);

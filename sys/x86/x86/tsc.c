@@ -45,6 +45,9 @@
 #include <sys/smp.h>
 #include <sys/vdso.h>
 #include <machine/clock.h>
+#ifdef PS4_PLATFORM
+#include <machine/bus.h>
+#endif
 #include <machine/cputypes.h>
 #include <machine/fpu.h>
 #include <machine/md_var.h>
@@ -360,6 +363,14 @@ probe_tsc_freq_early(void)
 		break;
 	}
 
+#ifdef PS4_PLATFORM
+	if (vm_guest == VM_GUEST_NO) {
+		/* Aeolia has no 8254. Seed DELAY until clock calibration. */
+		tsc_freq = 1594000000;
+		tsc_is_invariant = 1;
+		return;
+	}
+#endif
 	if (tsc_freq_cpuid_vm()) {
 		if (bootverbose)
 			printf(
@@ -770,6 +781,41 @@ tsc_init(void)
  * are available.  At this point timehands are not set up, so we read the
  * highest-quality timecounter directly rather than using (s)binuptime().
  */
+#ifdef PS4_PLATFORM
+static uint64_t
+ps4_tsc_calibrate(void)
+{
+	const bus_addr_t timer_base = 0xd0281000;
+	const bus_size_t counter = 0x28;
+	bus_space_handle_t handle;
+	uint64_t begin, deadline;
+	uint32_t first, ticks;
+
+	if (bus_space_map(X86_BUS_SPACE_MEM, timer_base, PAGE_SIZE, 0,
+	    &handle) != 0)
+		return (tsc_freq);
+
+	/* Start the Aeolia 32.768 kHz EMC counter. */
+	bus_space_write_4(X86_BUS_SPACE_MEM, handle, 0,
+	    bus_space_read_4(X86_BUS_SPACE_MEM, handle, 0) | 1);
+	bus_space_write_4(X86_BUS_SPACE_MEM, handle, 0x84,
+	    bus_space_read_4(X86_BUS_SPACE_MEM, handle, 0x84) | 1);
+
+	first = bus_space_read_4(X86_BUS_SPACE_MEM, handle, counter);
+	begin = rdtsc_ordered();
+	deadline = begin + tsc_freq / 10;
+	do {
+		ticks = bus_space_read_4(X86_BUS_SPACE_MEM, handle, counter) -
+		    first;
+	} while (ticks < 1024 && rdtsc_ordered() < deadline);
+	begin = rdtsc_ordered() - begin;
+	bus_space_unmap(X86_BUS_SPACE_MEM, handle, PAGE_SIZE);
+	if (ticks < 1024)
+		return (tsc_freq);
+	return (begin * 32768 / ticks);
+}
+#endif
+
 void
 tsc_calibrate(void)
 {
@@ -777,6 +823,12 @@ tsc_calibrate(void)
 
 	if (tsc_disabled)
 		return;
+#ifdef PS4_PLATFORM
+	if (vm_guest == VM_GUEST_NO) {
+		tsc_update_freq(ps4_tsc_calibrate());
+		goto calibrated;
+	}
+#endif
 	if (tsc_early_calib_exact)
 		goto calibrated;
 

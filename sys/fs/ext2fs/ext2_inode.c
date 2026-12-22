@@ -600,6 +600,9 @@ ext2_inactive(struct vop_inactive_args *ap)
 	struct thread *td = curthread;
 	int mode, error = 0;
 
+	if (ip == NULL)
+		return (0);
+
 	/*
 	 * Ignore inodes related to stale file handles.
 	 */

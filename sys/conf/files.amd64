@@ -452,3 +452,13 @@ subr_clockcalib.o		standard				\
 	compile-with	"${CC} -c ${CFLAGS:C/^-O2$/-O3/:N-nostdinc} ${WERROR} -mmmx -msse -msse2 ${.IMPSRC}" \
 	no-implicit-rule						\
 	clean		"subr_clockcalib.o"
+
+# Sony PlayStation 4
+dev/uart/uart_bus_ps4.c		optional ps4bus uart
+dev/ps4/aeolia_pcie.c		optional ps4bus pci xhci
+dev/ps4/ps4_fb.c			optional ps4bus pci vt
+dev/ps4/if_mwifiex.c		optional ps4bus mmc sdhci
+dev/ps4/ps4_bt.c			optional ps4bus mmc sdhci
+dev/ps4/sd8797_fw.S		optional ps4bus mmc sdhci \
+	dependency "$S/dev/ps4/sd8797_uapsta.bin"
+geom/ps4crypt/g_ps4crypt.c	optional geom_ps4crypt crypto

@@ -744,6 +744,12 @@ pci_read_device(device_t pcib, device_t bus, int d, int b, int s, int f)
 		return (NULL);
 
 	did = REG(PCIR_DEVICE, 2);
+#ifdef PS4_PLATFORM
+	/* Aeolia mirrors its first slot into unused slots on bus zero. */
+	if (d == 0 && b == 0 && vid == 0x104d &&
+	    (s > 1 || (s == 1 && (f != 2 || did != 0x909f))))
+		return (NULL);
+#endif
 
 	return (pci_fill_devinfo(pcib, bus, d, b, s, f, vid, did));
 }

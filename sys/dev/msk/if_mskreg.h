@@ -907,6 +907,8 @@
 #define CHIP_ID_YUKON_UL_2	0xba /* Chip ID for YUKON-2 Ultra 2 */
 #define CHIP_ID_YUKON_UNKNOWN	0xbb
 #define CHIP_ID_YUKON_OPT	0xbc /* Chip ID for YUKON-2 Optima */
+#define CHIP_ID_YUKON_PRM	0xbd /* Chip ID for YUKON-2 Optima Prime */
+#define CHIP_ID_YUKON_OP_2	0xbe /* Chip ID for YUKON-2 Optima 2 */
 
 #define	CHIP_REV_YU_XL_A0	0 /* Chip Rev. for Yukon-2 A0 */
 #define	CHIP_REV_YU_XL_A1	1 /* Chip Rev. for Yukon-2 A1 */

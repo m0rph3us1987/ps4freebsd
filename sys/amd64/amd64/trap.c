@@ -87,6 +87,9 @@ PMC_SOFT_DEFINE( , , page_fault, write);
 #include <machine/intr_machdep.h>
 #include <x86/apicreg.h>
 #include <x86/apicvar.h>
+#ifdef PS4_PLATFORM
+extern volatile char *lapic_map;
+#endif
 #include <x86/mca.h>
 #include <machine/md_var.h>
 #include <machine/pcb.h>
@@ -405,6 +408,31 @@ trap(struct trapframe *frame)
 	}
 
 	if (type == T_RESERVED) {
+#ifdef PS4_PLATFORM
+		if (cold && lapic_map != NULL) {
+			uint32_t isr[8];
+			uint32_t any = 0;
+			int i;
+
+			for (i = 0; i < 8; i++) {
+				isr[i] = *(volatile uint32_t *)(lapic_map +
+				    0x100 + i * 0x10);
+				any |= isr[i];
+			}
+			if (any != 0) {
+				static int stale_irq_count;
+
+				if (stale_irq_count++ < 32) {
+					printf("PS4: EOI stale LAPIC ISR "
+					    "(%08x %08x %08x %08x %08x %08x %08x %08x)\n",
+					    isr[0], isr[1], isr[2], isr[3],
+					    isr[4], isr[5], isr[6], isr[7]);
+					lapic_eoi();
+					return;
+				}
+			}
+		}
+#endif
 		trap_fatal(frame, 0);
 		return;
 	}

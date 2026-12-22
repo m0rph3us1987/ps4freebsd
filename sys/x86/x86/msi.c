@@ -59,6 +59,9 @@
 #include <x86/iommu/iommu_intrmap.h>
 #include <machine/specialreg.h>
 #include <dev/pci/pcivar.h>
+#ifdef PS4_PLATFORM
+#include <dev/ps4/aeolia_pcie.h>
+#endif
 
 /* Fields in address for Intel MSI messages. */
 #define	MSI_INTEL_ADDR_DEST		0x000ff000
@@ -296,8 +299,13 @@ msi_assign_cpu(struct intsrc *isrc, u_int apic_id)
 		for (i = 0; i < msi->msi_count; i++)
 			apic_enable_vector(apic_id, vector + i);
 	}
-	error = BUS_REMAP_INTR(device_get_parent(msi->msi_dev), msi->msi_dev,
-	    msi->msi_irq);
+#ifdef PS4_PLATFORM
+	if (apcie_remap_msi(msi->msi_irq, INTEL_ADDR(msi), INTEL_DATA(msi)))
+		error = 0;
+	else
+#endif
+		error = BUS_REMAP_INTR(device_get_parent(msi->msi_dev),
+		    msi->msi_dev, msi->msi_irq);
 	if (error == 0) {
 		if (bootverbose) {
 			printf("msi: Assigning %s IRQ %d to local APIC %u vector %u\n",

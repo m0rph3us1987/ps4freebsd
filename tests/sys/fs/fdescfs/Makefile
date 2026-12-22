@@ -4,6 +4,6 @@ TESTSDIR=	${TESTSBASE}/sys/fs/fdescfs
 
 ATF_TESTS_C+=	fdescfs_test
 
-LIBADD+=	pthread util
+LIBADD+=	util
 
 .include <bsd.test.mk>

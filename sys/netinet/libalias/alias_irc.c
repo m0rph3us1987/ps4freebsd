@@ -83,13 +83,14 @@
 #define IRC_CONTROL_PORT_NUMBER_2 6668
 
 #define PKTSIZE (IP_MAXPACKET + 1)
+char *newpacket;
 
 /* Local defines */
 #define DBprintf(a)
 
 static void
 AliasHandleIrcOut(struct libalias *, struct ip *, struct alias_link *,
-    char *newpacket, int maxpacketsize);
+    int maxpacketsize);
 
 static int
 fingerprint(struct libalias *la, struct alias_data *ah)
@@ -105,13 +106,11 @@ fingerprint(struct libalias *la, struct alias_data *ah)
 static int
 protohandler(struct libalias *la, struct ip *pip, struct alias_data *ah)
 {
-	char *newpacket;
-
 	newpacket = malloc(PKTSIZE);
-	if (newpacket == NULL)
-		return (ENOMEM);
-	AliasHandleIrcOut(la, pip, ah->lnk, newpacket, ah->maxpktsize);
-	free(newpacket);
+	if (newpacket) {
+		AliasHandleIrcOut(la, pip, ah->lnk, ah->maxpktsize);
+		free(newpacket);
+	}
 	return (0);
 }
 
@@ -164,7 +163,6 @@ static void
 AliasHandleIrcOut(struct libalias *la,
     struct ip *pip,		/* IP packet to examine */
     struct alias_link *lnk,	/* Which link are we on? */
-    char *newpacket,
     int maxsize			/* Maximum size of IP packet including
 				 * headers */
 )

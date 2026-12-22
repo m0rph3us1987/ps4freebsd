@@ -895,8 +895,21 @@ add_route_flags_mpath(struct rib_head *rnh, struct rtentry *rt,
 		}
 		return (error);
 	}
+	error = change_route_conditional(rnh, rt, rnd_orig, &rnd_new, rc);
+	if (error != 0)
+		return (error);
 
-	return (change_route_conditional(rnh, rt, rnd_orig, &rnd_new, rc));
+	if (V_fib_hash_outbound == 0 && NH_IS_NHGRP(rc->rc_nh_new)) {
+		/*
+		 * First multipath route got installed. Enable local
+		 * outbound connections hashing.
+		 */
+		if (bootverbose)
+			printf("FIB: enabled flowid calculation for locally-originated packets\n");
+		V_fib_hash_outbound = 1;
+	}
+
+	return (0);
 }
 #endif
 

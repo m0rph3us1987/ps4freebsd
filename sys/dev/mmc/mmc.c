@@ -70,6 +70,11 @@
 #include <dev/mmc/mmc_private.h>
 #include <dev/mmc/mmc_subr.h>
 #include <dev/mmc/mmcreg.h>
+#ifdef PS4_PLATFORM
+#include <dev/pci/pcivar.h>
+#include <dev/ps4/aeolia_pcie.h>
+#include <dev/ps4/ps4_sdio.h>
+#endif
 #include <dev/mmc/mmcbrvar.h>
 #include <dev/mmc/mmcvar.h>
 
@@ -2031,6 +2036,227 @@ mmc_delete_cards(struct mmc_softc *sc, bool final)
 	return (err);
 }
 
+#ifdef PS4_PLATFORM
+static int
+mmc_sdio_cmd52_read(struct mmc_softc *sc, uint8_t func, uint32_t addr,
+    uint8_t *val)
+{
+	struct mmc_command cmd;
+	int err;
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.opcode = SD_IO_RW_DIRECT;
+	cmd.arg = ((uint32_t)(func & 7) << 28) | ((addr & 0x1ffff) << 9);
+	cmd.flags = MMC_RSP_R5 | MMC_CMD_AC;
+	err = mmc_wait_for_cmd(sc->dev, sc->dev, &cmd, CMD_RETRIES);
+	if (err == MMC_ERR_NONE && val != NULL)
+		*val = (uint8_t)(cmd.resp[0] & 0xff);
+	return (err);
+}
+
+static int
+mmc_sdio_cmd52_write(struct mmc_softc *sc, uint8_t func, uint32_t addr,
+    uint8_t val)
+{
+	struct mmc_command cmd;
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.opcode = SD_IO_RW_DIRECT;
+	cmd.arg = (1u << 31) | ((uint32_t)(func & 7) << 28) |
+	    ((addr & 0x1ffff) << 9) | val;
+	cmd.flags = MMC_RSP_R5 | MMC_CMD_AC;
+	return (mmc_wait_for_cmd(sc->dev, sc->dev, &cmd, 0));
+}
+
+static int
+mmc_probe_sdio(struct mmc_softc *sc)
+{
+	struct mmc_command cmd;
+	uint32_t rocr, ocr, resp, cis_ptr;
+	uint16_t rca, vendor = 0, prod = 0;
+	uint8_t b0, b1, b2, cccr, code, link, buf[4] = { 0 };
+	int err, i, funcs;
+
+	/* SDIO soft reset (CCCR_ABORT = 0x06, RES = 0x08). */
+	(void)mmc_sdio_cmd52_write(sc, 0, 0x06, 0x08);
+	mmc_ms_delay(10);
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.opcode = IO_SEND_OP_COND;
+	cmd.arg = 0;
+	cmd.flags = MMC_RSP_R3 | MMC_CMD_BCR;
+	err = mmc_wait_for_cmd(sc->dev, sc->dev, &cmd, CMD_RETRIES);
+	if (err != MMC_ERR_NONE) {
+		device_printf(sc->dev, "SDIO CMD5 failed: err=%d\n", err);
+		return (0);
+	}
+
+	rocr = cmd.resp[0];
+	funcs = (rocr >> 28) & 7;
+	ocr = mmc_select_vdd(sc, rocr & 0x00ffffff);
+	device_printf(sc->dev,
+	    "SDIO card detected: funcs=%d rocr=0x%08x vdd_ocr=0x%08x\n",
+	    funcs, rocr, ocr);
+	if (funcs == 0 || ocr == 0)
+		return (0);
+
+	mmcbr_set_ocr(sc->dev, ocr);
+	for (i = 0; i < 100; i++) {
+		memset(&cmd, 0, sizeof(cmd));
+		cmd.opcode = IO_SEND_OP_COND;
+		cmd.arg = ocr;
+		cmd.flags = MMC_RSP_R3 | MMC_CMD_BCR;
+		err = mmc_wait_for_cmd(sc->dev, sc->dev, &cmd, CMD_RETRIES);
+		if (err != MMC_ERR_NONE)
+			return (0);
+		if (cmd.resp[0] & (1u << 31))
+			break;
+		mmc_ms_delay(10);
+	}
+	if ((cmd.resp[0] & (1u << 31)) == 0) {
+		device_printf(sc->dev, "SDIO card never became ready\n");
+		return (0);
+	}
+
+	if (mmc_send_relative_addr(sc, &resp) != MMC_ERR_NONE)
+		return (0);
+	rca = resp >> 16;
+	if (mmc_select_card(sc, rca) != MMC_ERR_NONE)
+		return (0);
+
+	cccr = 0;
+	b0 = b1 = b2 = 0;
+	mmc_sdio_cmd52_read(sc, 0, 0x00, &cccr);
+	mmc_sdio_cmd52_read(sc, 0, 0x09, &b0);
+	mmc_sdio_cmd52_read(sc, 0, 0x0a, &b1);
+	mmc_sdio_cmd52_read(sc, 0, 0x0b, &b2);
+	cis_ptr = b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16);
+
+	if (cis_ptr >= 0x1000 && cis_ptr < 0x17000) {
+		uint32_t p = cis_ptr;
+		for (i = 0; i < 32; i++) {
+			if (mmc_sdio_cmd52_read(sc, 0, p++, &code) != MMC_ERR_NONE)
+				break;
+			if (code == 0xff)
+				break;
+			if (code == 0x00)
+				continue;
+			if (mmc_sdio_cmd52_read(sc, 0, p++, &link) != MMC_ERR_NONE)
+				break;
+			if (code == 0x20 && link >= 4) {
+				int j;
+				for (j = 0; j < 4; j++)
+					mmc_sdio_cmd52_read(sc, 0, p + j, &buf[j]);
+				vendor = buf[0] | ((uint16_t)buf[1] << 8);
+				prod = buf[2] | ((uint16_t)buf[3] << 8);
+				break;
+			}
+			p += link;
+		}
+	}
+
+	device_printf(sc->dev,
+	    "SDIO rca=0x%04x cccr=0x%02x cis=0x%06x manfid=0x%04x:0x%04x\n",
+	    rca, cccr, cis_ptr, vendor, prod);
+	if (vendor == 0x02df)
+		ps4_mwifiex_attach(sc->dev, device_get_parent(sc->dev),
+		    vendor, prod);
+	return (1);
+}
+
+int
+ps4_sdio_cmd52_read(device_t mmc_dev, uint8_t func, uint32_t addr,
+    uint8_t *val)
+{
+	struct mmc_softc *sc = device_get_softc(mmc_dev);
+	int err;
+
+	if (mmc_acquire_bus(mmc_dev, mmc_dev) != 0)
+		return (MMC_ERR_FAILED);
+	err = mmc_sdio_cmd52_read(sc, func, addr, val);
+	mmc_release_bus(mmc_dev, mmc_dev);
+	return (err);
+}
+
+int
+ps4_sdio_cmd52_write(device_t mmc_dev, uint8_t func, uint32_t addr,
+    uint8_t val)
+{
+	struct mmc_softc *sc = device_get_softc(mmc_dev);
+	int err;
+
+	if (mmc_acquire_bus(mmc_dev, mmc_dev) != 0)
+		return (MMC_ERR_FAILED);
+	err = mmc_sdio_cmd52_write(sc, func, addr, val);
+	mmc_release_bus(mmc_dev, mmc_dev);
+	return (err);
+}
+
+int
+ps4_sdio_cmd53(device_t mmc_dev, int write, uint8_t func, uint32_t addr,
+    int incr, int blk_mode, void *buf, size_t blksz, size_t count)
+{
+	struct mmc_softc *sc = device_get_softc(mmc_dev);
+	struct mmc_command cmd;
+	struct mmc_data data;
+	int err;
+
+	if (count == 0 || count > 512 ||
+	    (blk_mode && (blksz == 0 || blksz > 512)))
+		return (MMC_ERR_INVALID);
+
+	memset(&cmd, 0, sizeof(cmd));
+	memset(&data, 0, sizeof(data));
+
+	cmd.opcode = SD_IO_RW_EXTENDED;
+	cmd.arg = ((uint32_t)(write ? 1 : 0) << 31) |
+	    ((uint32_t)(func & 7) << 28) |
+	    ((uint32_t)(blk_mode ? 1 : 0) << 27) |
+	    ((uint32_t)(incr ? 1 : 0) << 26) |
+	    ((addr & 0x1ffff) << 9) |
+	    ((count == 512) ? 0 : (uint32_t)(count & 0x1ff));
+	cmd.flags = MMC_RSP_R5 | MMC_CMD_ADTC;
+	cmd.data = &data;
+
+	data.data = buf;
+	data.flags = MMC_DATA_BLOCK_SIZE |
+	    (write ? MMC_DATA_WRITE : MMC_DATA_READ);
+	if (blk_mode) {
+		data.block_size = blksz;
+		data.block_count = count;
+		data.len = blksz * count;
+		if (count > 1)
+			data.flags |= MMC_DATA_MULTI;
+	} else {
+		data.block_size = count;
+		data.block_count = 1;
+		data.len = count;
+	}
+
+	if (mmc_acquire_bus(mmc_dev, mmc_dev) != 0)
+		return (MMC_ERR_FAILED);
+	err = mmc_wait_for_cmd(sc->dev, sc->dev, &cmd, 0);
+	mmc_release_bus(mmc_dev, mmc_dev);
+	return (err);
+}
+
+int
+ps4_sdio_set_bus(device_t mmc_dev, int width4, uint32_t clock, int hs)
+{
+
+	if (mmc_acquire_bus(mmc_dev, mmc_dev) != 0)
+		return (MMC_ERR_FAILED);
+	mmcbr_set_bus_width(mmc_dev, width4 ? bus_width_4 : bus_width_1);
+	mmcbr_set_timing(mmc_dev, hs ? bus_timing_hs : bus_timing_normal);
+	if (clock != 0)
+		mmcbr_set_clock(mmc_dev, clock);
+	mmcbr_update_ios(mmc_dev);
+	mmc_release_bus(mmc_dev, mmc_dev);
+	return (0);
+}
+
+#endif
+
 static void
 mmc_go_discovery(struct mmc_softc *sc)
 {
@@ -2050,6 +2276,16 @@ mmc_go_discovery(struct mmc_softc *sc)
 		if (bootverbose || mmc_debug)
 			device_printf(sc->dev, "Probing bus\n");
 		mmc_idle_cards(sc);
+#ifdef PS4_PLATFORM
+		if (device_get_devclass(device_get_parent(device_get_parent(dev))) ==
+		    devclass_find("pci") &&
+		    pci_get_devid(device_get_parent(dev)) == PCI_DEVID_AEOLIA_SDHCI) {
+			if (!mmc_probe_sdio(sc))
+				mmc_power_down(sc);
+			sc->squelched--;
+			return;
+		}
+#endif
 		err = mmc_send_if_cond(sc, 1);
 		if ((bootverbose || mmc_debug) && err == 0)
 			device_printf(sc->dev,

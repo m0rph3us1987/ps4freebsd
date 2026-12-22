@@ -371,6 +371,7 @@ struct sdhci_slot {
 	bus_dma_tag_t	dmatag;
 	bus_dmamap_t	dmamap;
 	u_char		*dmamem;
+	bus_addr_t	dma_lowaddr;
 	bus_addr_t	paddr;		/* DMA buffer address */
 	uint32_t	sdma_bbufsz;	/* SDMA bounce buffer size */
 	uint8_t		sdma_boundary;	/* SDMA boundary */
@@ -389,6 +390,10 @@ struct sdhci_slot {
 	struct mmc_data *tune_data;	/* Tuning data of tuning command */
 	uint32_t	retune_ticks;	/* Re-tuning callout ticks [hz] */
 	uint32_t	intmask;	/* Current interrupt mask */
+#ifdef PS4_PLATFORM
+	void		(*card_irq_cb)(void *);
+	void		*card_irq_arg;
+#endif
 	uint32_t	clock;		/* Current clock freq. */
 	size_t		offset;		/* Data buffer offset */
 	uint8_t		hostctrl;	/* Current host control register */
@@ -442,6 +447,9 @@ int sdhci_generic_get_ro(device_t brdev, device_t reqdev);
 int sdhci_generic_acquire_host(device_t brdev, device_t reqdev);
 int sdhci_generic_release_host(device_t brdev, device_t reqdev);
 void sdhci_generic_intr(struct sdhci_slot *slot);
+#ifdef PS4_PLATFORM
+void sdhci_set_card_irq(struct sdhci_slot *slot, bool enable);
+#endif
 uint32_t sdhci_generic_min_freq(device_t brdev, struct sdhci_slot *slot);
 bool sdhci_generic_get_card_present(device_t brdev, struct sdhci_slot *slot);
 void sdhci_generic_set_uhs_timing(device_t brdev, struct sdhci_slot *slot);

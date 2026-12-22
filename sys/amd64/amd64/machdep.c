@@ -1351,6 +1351,24 @@ amd64_loadaddr(void)
 	return (*pde & PG_FRAME);
 }
 
+#ifdef PS4_PLATFORM
+#include <machine/ps4_console.h>
+
+static void
+ps4_boot_mark(int ch, int use_dmap)
+{
+	uintptr_t base = use_dmap ? PHYS_TO_DMAP(PS4_UART_BASE) :
+	    (uintptr_t)PS4_UART_BASE;
+	volatile uint32_t *lsr = (volatile uint32_t *)(base + 0x14);
+	volatile uint32_t *thr = (volatile uint32_t *)(base + 0x00);
+	int spin = 100000;
+
+	while (((*lsr) & 0x20) == 0 && --spin > 0)
+		continue;
+	*thr = (uint32_t)ch;
+}
+#endif
+
 u_int64_t
 hammer_time(u_int64_t modulep, u_int64_t physfree)
 {
@@ -1362,6 +1380,9 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 	struct region_descriptor r_gdt;
 	size_t kstack0_sz;
 
+#ifdef PS4_PLATFORM
+	ps4_boot_mark('H', 0);
+#endif
 	TSRAW(&thread0, TS_ENTER, __func__, NULL);
 
 	kernphys = amd64_loadaddr();
@@ -1370,6 +1391,9 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 
 	/* Initializes preload_kmdp */
 	init_ops.parse_preload_data(modulep);
+#ifdef PS4_PLATFORM
+	ps4_boot_mark('P', 0);
+#endif
 
 	efi_boot = preload_search_info(preload_kmdp, MODINFO_METADATA |
 	    MODINFOMD_EFI_MAP) != NULL;
@@ -1536,6 +1560,9 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 		r_idt.rd_base = (long) idt;
 		lidt(&r_idt);
 	}
+#ifdef PS4_PLATFORM
+	ps4_boot_mark('I', 0);
+#endif
 
 	TUNABLE_INT_FETCH("hw.ibrs_disable", &hw_ibrs_disable);
 	TUNABLE_INT_FETCH("machdep.mitigations.ibrs.disable", &hw_ibrs_disable);
@@ -1574,6 +1601,9 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 	 * initialization can use DELAY().
 	 */
 	clock_init();
+#ifdef PS4_PLATFORM
+	ps4_boot_mark('C', 0);
+#endif
 
 	initializecpu();	/* Initialize CPU registers */
 
@@ -1607,7 +1637,13 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 		amd64_kdb_init();
 	}
 
+#ifdef PS4_PLATFORM
+	ps4_boot_mark('G', 0);
+#endif
 	getmemsize(physfree);
+#ifdef PS4_PLATFORM
+	ps4_boot_mark('M', 1);
+#endif
 	init_param2(physmem);
 
 	/* now running on new page tables, configured,and u/iom is accessible */
@@ -1619,6 +1655,11 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 
 	if (late_console)
 		cninit();
+#ifdef PS4_PLATFORM
+	ps4_boot_mark('U', 1);
+	ps4_boot_mark('\r', 1);
+	ps4_boot_mark('\n', 1);
+#endif
 
 	/*
 	 * Dump the boot metadata. We have to wait for cninit() since console
@@ -1693,6 +1734,37 @@ hammer_time(u_int64_t modulep, u_int64_t physfree)
 
 	kasan_init();
 	kmsan_init();
+
+#ifdef PS4_PLATFORM
+	/*
+	 * Quiesce the Orbis Radeon GPU Interrupt Handler (IH) ring and
+	 * AMD IOMMU before VM allocates physical memory, otherwise the GPU
+	 * keeps DMA-writing 60 Hz IH ring entries over kernel structures.
+	 */
+	{
+		volatile uint32_t *gpu =
+		    (volatile uint32_t *)PHYS_TO_DMAP(0xe4800000UL);
+		volatile uint64_t *iommu =
+		    (volatile uint64_t *)PHYS_TO_DMAP(0xfc000000UL);
+		uint32_t ih_rb_cntl, ih_rb_base, ih_cntl, intr_cntl;
+
+		ih_rb_cntl = gpu[0x3e00 / 4];
+		ih_rb_base = gpu[0x3e04 / 4];
+		ih_cntl    = gpu[0x3e18 / 4];
+		intr_cntl  = gpu[0x5468 / 4];
+
+		gpu[0x3e00 / 4] = ih_rb_cntl & ~((1u << 0) | (1u << 8));
+		gpu[0x3e18 / 4] = ih_cntl & ~(1u << 0);
+		gpu[0x3e08 / 4] = 0;
+		gpu[0x3e0c / 4] = 0;
+		gpu[0x5468 / 4] = intr_cntl & ~(1u << 8);
+		iommu[0x18 / 8] = 0;
+		mfence();
+
+		printf("PS4: quiesced GPU IH (cntl=0x%08x base=0x%08x ih=0x%08x)\n",
+		    ih_rb_cntl, ih_rb_base, ih_cntl);
+	}
+#endif
 
 	TSEXIT();
 
