@@ -32,7 +32,9 @@ chapter differs.
 
 * `python3` (drives `tools/build/make.py`; it also bootstraps `bmake` from
   `contrib/bmake`, so a system `bmake` is *not* required).
-* `bison` and `flex` for the host tools that are built from source.
+* `bison` and `flex` for the host tools that are built from source, plus
+  `gawk` and `byacc` if a host tool complains about a missing yacc/awk
+  variant.
 * A C/C++ capable host compiler for those host tools (`cc`/`gcc`).
 * ~3 GB of free disk space in the object directory.
 
