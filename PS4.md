@@ -26,8 +26,8 @@ sudo ./setup.sh        # installs bmake, bison, flex, gawk, byacc, binutils, ...
 
 The tree also ships self contained copies of the tools that are frequently
 missing on a stock Linux host in `hostbuild/tools/bin` (`bmake`, `byacc`,
-`gawk`, `awk`); they are put on `PATH` by the build script when the host does
-not provide them.
+`gawk`, `awk`); the build script prepends that directory to `PATH`, so the
+shipped copies take precedence over the host ones.
 
 Manual equivalent:
 
@@ -86,6 +86,16 @@ $MAKEOBJDIRPREFIX/sys/PS4/kernel.manifest # entry point, image digest, load info
 
 `kernel.image` is the file that is handed to the device; the loader parses it
 as a plain ELF image and takes the entry point from the ELF header.
+
+Note that the loader test suite defaults to
+`../../freebsd-obj/sys/PS4/kernel.image`, i.e. it expects the object tree in
+`../freebsd-obj`. Either build with `MAKEOBJDIRPREFIX=../freebsd-obj` or
+pass the image explicitly:
+
+```sh
+cd ../freebsdloader
+make test KERNEL_IMAGE=$HOME/freebsd-obj/sys/PS4/kernel.image
+```
 
 ### 1.5 Building the bootstrap image (md0 content)
 
