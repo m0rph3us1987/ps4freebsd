@@ -204,7 +204,7 @@ __FBSDID("$FreeBSD$");
 #define HDMI_AUDIO_PACKET_CONTROL	0x7038
 #define  HDMI_AUDIO_DELAY_EN(x)		(((x) & 3u) << 4)
 #define  HDMI_AUDIO_PACKETS_PER_LINE(x)	(((x) & 0x1fu) << 16)
-#define AFMT_AUDIO_PACKET_CONTROL2	0x7080
+#define AFMT_AUDIO_PACKET_CONTROL2	0x705c
 #define  AFMT_AUDIO_CHANNEL_ENABLE(x)	(((x) & 0xffu) << 8)
 #define AFMT_60958_0			0x7104
 #define  AFMT_60958_CS_CHANNEL_L(x)	(((x) & 0xfu) << 20)
@@ -284,6 +284,8 @@ __FBSDID("$FreeBSD$");
 #define MN_CMD_WAIT_SET_MINOR		2
 #define MN_CMD_WAIT_CLR_MAJOR		3
 #define MN_CMD_WAIT_CLR_MINOR		3
+#define MN_CMD_DELAY_MAJOR		3
+#define MN_CMD_DELAY_MINOR		1
 
 #define MN_UPDCTRL			0x7011
 #define  MN_UPDCTRL_ALLUPD		(1u << 7)
@@ -625,6 +627,28 @@ mn_cq_wait_clear(struct mn_cq *q, uint16_t addr, uint8_t mask)
 	*q->p++ = mask;
 }
 
+static void
+mn_cq_delay(struct mn_cq *q, uint16_t time)
+{
+
+	mn_cq_cmd(q, MN_CMD_DELAY_MAJOR, MN_CMD_DELAY_MINOR);
+	*q->p++ = 0;
+	*q->p++ = (uint8_t)(time & 0xff);
+	*q->p++ = (uint8_t)(time >> 8);
+	*q->p++ = 0;
+}
+
+static void
+mn_cq_audio_ctrl(struct mn_cq *q, uint16_t addr, uint8_t value)
+{
+
+	mn_cq_cmd(q, 2, 1);
+	*q->p++ = 1;
+	*q->p++ = (uint8_t)(addr >> 8);
+	*q->p++ = (uint8_t)(addr & 0xff);
+	*q->p++ = value;
+}
+
 static int
 mn_cq_exec(struct mn_cq *q)
 {
@@ -809,6 +833,14 @@ mn86471a_enable_audio(struct ps4fb_softc *sc)
 	mn_cq_mask(q, 0x70b0, 0x01, 0x21);	/* LPCM mode */
 	mn_cq_mask(q, 0x70ba, 0x00, 0x88);
 	mn_cq_mask(q, 0x70b9, 0x01, 0x01);	/* LPCM enable bit */
+	mn_cq_audio_ctrl(q, 0x7ed8, 0x01);
+	mn_cq_mask(q, 0x70b4, 0x00, 0x3e);
+	mn_cq_writereg(q, 0x70b5, 0x79);
+	mn_cq_writereg(q, 0x70ab, 0x00);
+	mn_cq_mask(q, 0x70b6, 0x02, 0x3f);
+	mn_cq_mask(q, 0x70b7, 0x0b, 0x0f);
+	mn_cq_writereg(q, 0x70ac, 0x00);
+	mn_cq_writereg(q, 0x70bd, 0x00);
 
 	/* Commit audio configuration + Audio InfoFrame update. */
 	mn_cq_writereg(q, 0x7204, 0x10);
@@ -817,10 +849,11 @@ mn86471a_enable_audio(struct ps4fb_softc *sc)
 	mn_cq_wait_set(q, 0x7096, 0x80);
 	mn_cq_writereg(q, 0x7096, 0xff);
 
-	/* Enable HDMI Audio InfoFrame, reset audio FIFO, and unmute + enable ASP. */
 	mn_cq_mask(q, MN_INFENA, MN_INFENA_AUDIEN, MN_INFENA_AUDIEN);
+	mn_cq_delay(q, 0x1e);
+	mn_cq_writereg(q, 0x70b1, 0xc0);
 	mn_cq_mask(q, MN_TSRST, MN_TSRST_FIFOSRST, MN_TSRST_FIFOSRST);
-	mn_cq_mask(q, 0x70b1, 0xc0, 0xc4);
+	mn_cq_mask(q, 0x70b1, 0x40, 0x40);
 
 	ret = mn_cq_exec(q);
 	free(q, M_TEMP);
@@ -896,7 +929,14 @@ ps4fb_init_dce8_audio(struct ps4fb_softc *sc)
 	dentist = ps4fb_rreg(sc, DENTIST_DISPCLK_CNTL);
 	raw_div = (dentist >> 24) & 0x7fu;
 	dfs_div = ps4fb_decode_dfs_div(raw_div);
-	dto_mod = (dfs_div != 0) ? (uint32_t)(360000000ULL / dfs_div) : 654545u;
+	/*
+	 * Liverpool's effective audio DTO source differs from the generic
+	 * 3.6 GHz DCE8 fallback.  At divider 550, 580410 gives DP audio
+	 * M/N = 4972/32768 on a 162 MHz link (48 kHz PCM); the generic
+	 * value 654545 gave M = 4408 and audible crackle.
+	 */
+	dto_mod = (dfs_div != 0) ?
+	    (uint32_t)(319225500ULL / dfs_div) : 580410u;
 
 	ps4fb_wreg(sc, DCCG_AUDIO_DTO_SOURCE,
 	    DCCG_AUDIO_DTO_SEL | ((uint32_t)sc->active_crtc & 0x7u));
