@@ -1253,11 +1253,14 @@ ps4fb_program_crtc(struct ps4fb_softc *sc)
 static void
 ps4fb_identify(driver_t *driver, device_t parent)
 {
+	device_t drmn;
 	uint16_t vid, did;
 
 	if (ps4fb_disabled != 0)
 		return;
-	if (device_find_child(parent, "drmn", -1) != NULL)
+	/* vgapci creates an unattached drmn child even without DRM loaded. */
+	drmn = device_find_child(parent, "drmn", -1);
+	if (drmn != NULL && device_is_attached(drmn))
 		return;
 	if (device_find_child(parent, "ps4fb", -1) != NULL)
 		return;
@@ -1274,9 +1277,11 @@ ps4fb_identify(driver_t *driver, device_t parent)
 static int
 ps4fb_probe(device_t dev)
 {
+	device_t drmn;
 
+	drmn = device_find_child(device_get_parent(dev), "drmn", -1);
 	if (ps4fb_disabled != 0 ||
-	    device_find_child(device_get_parent(dev), "drmn", -1) != NULL)
+	    (drmn != NULL && device_is_attached(drmn)))
 		return (ENXIO);
 	device_set_desc(dev, "Sony PS4 Liverpool GPU HDMI Framebuffer");
 	return (BUS_PROBE_DEFAULT);
