@@ -318,7 +318,13 @@ static uint64_t ps4_vram_size = PS4_VRAM_MAX_SIZE;
 static uint64_t ps4_vram_mc_base = PS4_VRAM_FALLBACK_MC;
 static u_int ps4_vram_mb = (u_int)(PS4_VRAM_MAX_SIZE >> 20);
 
+/* Leave the GPU PCI function free for a DRM driver when explicitly requested. */
+static int ps4fb_disabled;
+TUNABLE_INT("hw.ps4fb.disabled", &ps4fb_disabled);
+
 SYSCTL_NODE(_hw, OID_AUTO, ps4, CTLFLAG_RD, 0, "Sony PS4 hardware");
+SYSCTL_INT(_hw_ps4, OID_AUTO, fb_disabled, CTLFLAG_RWTUN,
+    &ps4fb_disabled, 0, "Disable early PS4 framebuffer");
 SYSCTL_UQUAD(_hw_ps4, OID_AUTO, vram_base, CTLFLAG_RD,
     &ps4_vram_phys_base, 0, "Reserved GPU VRAM physical base address");
 SYSCTL_UQUAD(_hw_ps4, OID_AUTO, vram_size, CTLFLAG_RD,
@@ -1258,6 +1264,10 @@ ps4fb_identify(driver_t *driver, device_t parent)
 {
 	uint16_t vid, did;
 
+	if (ps4fb_disabled != 0)
+		return;
+	if (device_find_child(parent, "drmn", -1) != NULL)
+		return;
 	if (device_find_child(parent, "ps4fb", -1) != NULL)
 		return;
 
@@ -1274,6 +1284,9 @@ static int
 ps4fb_probe(device_t dev)
 {
 
+	if (ps4fb_disabled != 0 ||
+	    device_find_child(device_get_parent(dev), "drmn", -1) != NULL)
+		return (ENXIO);
 	device_set_desc(dev, "Sony PS4 Liverpool GPU HDMI Framebuffer");
 	return (BUS_PROBE_DEFAULT);
 }

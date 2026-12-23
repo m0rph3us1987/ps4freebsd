@@ -34,6 +34,9 @@
 #include <sys/types.h>
 #include <sys/malloc.h>
 #include <sys/firmware.h>
+#include <sys/fcntl.h>
+#include <sys/namei.h>
+#include <sys/vnode.h>
 #include <sys/queue.h>
 #include <sys/taskqueue.h>
 
@@ -54,6 +57,74 @@ struct lkpi_fw_task {
 	void			*drv;
 	void(*cont)(const struct linuxkpi_firmware *, void *);
 };
+
+/* The PS4 payload places Liverpool images on the mounted FreeBSD root. */
+static int
+linuxkpi_liverpool_firmware(const char *name, struct linuxkpi_firmware *lfw)
+{
+	static const char prefix[] = "radeon/liverpool_";
+	static const char *const dirs[] = {
+	    "/boot/firmware/liverpool/",
+	    "/host/data/freebsd/firmware/liverpool/",
+	    "/data/freebsd/firmware/liverpool/",
+	};
+	struct nameidata nd;
+	struct vattr attr;
+	struct thread *td;
+	char path[80];
+	const char *base;
+	void *data;
+	ssize_t resid;
+	size_t i;
+	int error, flags;
+
+	if (strncmp(name, prefix, sizeof(prefix) - 1) != 0)
+		return (ENOENT);
+	base = name + sizeof("radeon/") - 1;
+	if (strlen(base) > 31 || strchr(base, '/') != NULL)
+		return (EINVAL);
+	td = curthread;
+	for (i = 0; i < nitems(dirs); i++) {
+		if (snprintf(path, sizeof(path), "%s%s", dirs[i], base) >=
+		    (int)sizeof(path))
+			return (ENAMETOOLONG);
+		NDINIT(&nd, LOOKUP, FOLLOW, UIO_SYSSPACE, path);
+		flags = FREAD;
+		error = vn_open(&nd, &flags, 0, NULL);
+		if (error == 0)
+			break;
+	}
+	if (error != 0)
+		return (error);
+	NDFREE_PNBUF(&nd);
+	if (nd.ni_vp->v_type != VREG) {
+		error = EINVAL;
+		goto close;
+	}
+	error = VOP_GETATTR(nd.ni_vp, &attr, td->td_ucred);
+	if (error != 0)
+		goto close;
+	if (attr.va_size < 256 || attr.va_size > 1024 * 1024) {
+		error = EINVAL;
+		goto close;
+	}
+	data = malloc(attr.va_size, M_LKPI_FW, M_WAITOK);
+	error = vn_rdwr(UIO_READ, nd.ni_vp, data, attr.va_size, 0,
+	    UIO_SYSSPACE, IO_NODELOCKED, td->td_ucred, NOCRED, &resid, td);
+	if (error == 0 && resid != 0)
+		error = EIO;
+	if (error != 0)
+		free(data, M_LKPI_FW);
+	else {
+		lfw->owned_data = data;
+		lfw->data = data;
+		lfw->size = attr.va_size;
+	}
+close:
+	VOP_UNLOCK(nd.ni_vp);
+	vn_close(nd.ni_vp, FREAD, td->td_ucred, td);
+	return (error);
+}
 
 static int
 _linuxkpi_request_firmware(const char *fw_name, const struct linuxkpi_firmware **fw,
@@ -76,6 +147,13 @@ _linuxkpi_request_firmware(const char *fw_name, const struct linuxkpi_firmware *
 
 	KASSERT(gfp == GFP_KERNEL, ("%s: gfp %#x\n", __func__, gfp));
 	lfw = malloc(sizeof(*lfw), M_LKPI_FW, M_WAITOK | M_ZERO);
+
+	if (linuxkpi_liverpool_firmware(fw_name, lfw) == 0) {
+		device_printf(dev->bsddev,
+		    "successfully loaded firmware image '%s'\n", fw_name);
+		*fw = lfw;
+		return (0);
+	}
 
 	/*
 	 * Linux can have a path in the firmware which is hard to replicate
@@ -217,6 +295,8 @@ linuxkpi_release_firmware(const struct linuxkpi_firmware *fw)
 
 	if (fw->fbdfw)
 		firmware_put(fw->fbdfw, FIRMWARE_UNLOAD);
+	if (fw->owned_data)
+		free(fw->owned_data, M_LKPI_FW);
 	free(__DECONST(void *, fw), M_LKPI_FW);
 }
 

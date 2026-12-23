@@ -45,6 +45,7 @@ struct linuxkpi_firmware {
 
 	/* This is LinuxKPI implementation private. */
 	const struct firmware	*fbdfw;
+	void			*owned_data;
 };
 
 int linuxkpi_request_firmware_nowait(struct module *, bool, const char *,
