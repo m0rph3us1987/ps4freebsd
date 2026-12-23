@@ -1,0 +1,53 @@
+diff -ru mesa-orig/include/pci_ids/radeonsi_pci_ids.h mesa-src/include/pci_ids/radeonsi_pci_ids.h
+--- mesa-orig/include/pci_ids/radeonsi_pci_ids.h	2026-09-02 17:40:02.000000000 +0200
++++ mesa-src/include/pci_ids/radeonsi_pci_ids.h	2026-12-23 10:38:12.893162787 +0100
+@@ -157,3 +157,6 @@
+ CHIPSET(0x67B9, HAWAII)
+ CHIPSET(0x67BA, HAWAII)
+ CHIPSET(0x67BE, HAWAII)
++
++/* Sony PlayStation 4 (Liverpool, GCN1/Aruba class) */
++CHIPSET(0x9920, ARUBA)
+diff -ru mesa-orig/src/amd/common/amd_family.c mesa-src/src/amd/common/amd_family.c
+--- mesa-orig/src/amd/common/amd_family.c	2026-09-02 17:40:02.000000000 +0200
++++ mesa-src/src/amd/common/amd_family.c	2026-12-23 10:34:16.781357369 +0100
+@@ -12,6 +12,7 @@
+ {
+    switch (family) {
+ #define CASE(name) case CHIP_##name: return #name
++   CASE(ARUBA);
+    CASE(TAHITI);
+    CASE(PITCAIRN);
+    CASE(VERDE);
+diff -ru mesa-orig/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c mesa-src/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c
+--- mesa-orig/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c	2026-09-02 17:40:02.000000000 +0200
++++ mesa-src/src/gallium/winsys/radeon/drm/radeon_drm_winsys.c	2026-12-23 10:38:07.573257087 +0100
+@@ -254,6 +254,11 @@
+       return false;
+    }
+ 
++   /* The radeon kernel driver does not report a marketing name; make sure
++    * the field is not left uninitialised.
++    */
++   memset(ws->info.marketing_name, 0, sizeof(ws->info.marketing_name));
++
+    switch (ws->info.family) {
+    default:
+    case CHIP_UNKNOWN:
+@@ -318,9 +323,15 @@
+       ws->info.gfx_level = EVERGREEN;
+       break;
+    case CHIP_CAYMAN:
+-   case CHIP_ARUBA:
+       ws->info.gfx_level = CAYMAN;
+       break;
++   case CHIP_ARUBA:
++      /* The PS4 GPU (Liverpool) is a GCN1 part, like Tahiti (GFX6).
++       * ac_get_gfx_level() maps ARUBA to GFX6 as well; the legacy r600
++       * view (CAYMAN) cannot be used by radeonsi/ACO.
++       */
++      ws->info.gfx_level = GFX6;
++      break;
+    case CHIP_TAHITI:
+    case CHIP_PITCAIRN:
+    case CHIP_VERDE:
