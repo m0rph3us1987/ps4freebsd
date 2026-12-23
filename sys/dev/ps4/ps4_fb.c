@@ -402,7 +402,7 @@ struct ps4fb_softc {
 	bool			hpd_running;
 	bool			fb_registered;
 	volatile u_int		detaching;
-	uint8_t			init_tmon;
+	bool			hdmi_enabled;
 };
 
 static inline uint32_t
@@ -664,25 +664,6 @@ mn_cq_exec(struct mn_cq *q)
 	if (res < 5 || q->rep.res1 != 0 || q->rep.res2 != 0)
 		return (-EIO);
 	return (res);
-}
-
-/*
- * Mute and power down HDMI TMDS output cleanly while disconnected / in standby.
- */
-static void
-mn86471a_disable_hdmi(struct ps4fb_softc *sc)
-{
-	struct mn_cq *q;
-
-	q = malloc(sizeof(*q), M_TEMP, M_WAITOK | M_ZERO);
-	mn_cq_init(q, 4);
-	mn_cq_writereg(q, MN_VMUTECNT,
-	    MN_VMUTECNT_LINEWIDTH_90 | MN_VMUTECNT_MUTE_NORMAL);
-	mn_cq_writereg(q, MN_INFENA, 0x00);
-	mn_cq_writereg(q, 0x7020, 0x20);
-	mn_cq_writereg(q, 0x700b, 0x00);
-	(void)mn_cq_exec(q);
-	free(q, M_TEMP);
 }
 
 /*
@@ -984,11 +965,11 @@ static void
 ps4fb_hpd_thread(void *arg)
 {
 	struct ps4fb_softc *sc = arg;
+	struct mn_cq *q;
 	uint8_t tmon, r700b, r7020, vmute, infena;
-	int last_hpd, need_reinit, hpd, drifted;
+	int drifted, fast_fails, ret;
 
-	last_hpd = (sc->init_tmon & MN_TMONREG_HPD) ? 1 : 0;
-	need_reinit = !last_hpd;
+	fast_fails = 0;
 
 	while (atomic_load_acq_int(&sc->detaching) == 0) {
 		pause("ps4hpd", hz / 4);
@@ -996,86 +977,57 @@ ps4fb_hpd_thread(void *arg)
 			break;
 
 		sx_xlock(&sc->mn_sx);
-		if (mn86471a_read_reg(MN_TMONREG, &tmon) != 0) {
+		if (mn86471a_read_reg(MN_TMONREG, &tmon) != 0 ||
+		    mn86471a_read_reg(0x700b, &r700b) != 0 ||
+		    mn86471a_read_reg(0x7020, &r7020) != 0 ||
+		    mn86471a_read_reg(MN_VMUTECNT, &vmute) != 0 ||
+		    mn86471a_read_reg(MN_INFENA, &infena) != 0) {
 			sx_xunlock(&sc->mn_sx);
 			continue;
 		}
-		hpd = (tmon & MN_TMONREG_HPD) ? 1 : 0;
-
-		if (!hpd) {
-			if (last_hpd) {
-				device_printf(sc->dev,
-				    "MN86471A: HDMI disconnected (tmon=0x%02x)\n",
-				    tmon);
-				mn86471a_disable_hdmi(sc);
-			}
-			need_reinit = 1;
-			last_hpd = 0;
-			sx_xunlock(&sc->mn_sx);
-			continue;
-		}
-
-		if (!last_hpd) {
+		/* TMONREG HPD can toggle without a real disconnect. */
+		drifted = r700b != 0x01 || r7020 != 0x21 ||
+		    (vmute & 0x0f) != 0 ||
+		    (infena & (MN_INFENA_AVIEN | MN_INFENA_AUDIEN)) !=
+		    (MN_INFENA_AVIEN | MN_INFENA_AUDIEN);
+		if (!sc->hdmi_enabled || (drifted && fast_fails >= 8)) {
+			fast_fails = 0;
 			device_printf(sc->dev,
-			    "MN86471A: HDMI connected (tmon=0x%02x)\n", tmon);
-			need_reinit = 1;
-			last_hpd = 1;
-		}
-
-		/* Also detect if Syscon or a brief HPD glitch disabled/muted TMDS. */
-		drifted = 0;
-		if (!need_reinit &&
-		    mn86471a_read_reg(0x700b, &r700b) == 0 &&
-		    mn86471a_read_reg(0x7020, &r7020) == 0 &&
-		    mn86471a_read_reg(MN_VMUTECNT, &vmute) == 0 &&
-		    mn86471a_read_reg(MN_INFENA, &infena) == 0) {
-			if (r700b != 0x01 || r7020 != 0x21 ||
-			    (vmute & 0x0fu) != 0 ||
-			    (infena & MN_INFENA_AVIEN) == 0) {
-				device_printf(sc->dev,
-				    "MN86471A: TMDS state drifted (tmon=0x%02x 700b=0x%02x 7020=0x%02x vmute=0x%02x inf=0x%02x), re-enabling\n",
-				    tmon, r700b, r7020, vmute, infena);
-				drifted = 1;
-			}
-		}
-
-		if (need_reinit || drifted) {
+			    "MN86471A: full HDMI enable (tmon=%02x 700b=%02x 7020=%02x vmute=%02x inf=%02x)\n",
+			    tmon, r700b, r7020, vmute, infena);
+			mn86471a_pre_enable(sc);
 			sx_xunlock(&sc->mn_sx);
-			/* Give monitor HDMI receiver time to settle on power-on. */
-			pause("ps4hpdw", (hz * 3) / 10);
+			pause("ps4hpdw", hz / 20);
 			if (atomic_load_acq_int(&sc->detaching) != 0)
 				break;
-
 			sx_xlock(&sc->mn_sx);
-			if (mn86471a_read_reg(MN_TMONREG, &tmon) == 0 &&
-			    (tmon & MN_TMONREG_HPD) != 0) {
-				mn86471a_pre_enable(sc);
-				sx_xunlock(&sc->mn_sx);
-				pause("ps4hpd2", hz / 20);
-				if (atomic_load_acq_int(&sc->detaching) != 0)
-					break;
-				sx_xlock(&sc->mn_sx);
-				if (mn86471a_enable_hdmi(sc, sc->hdmi_vic) == 0) {
-					(void)mn86471a_enable_audio(sc);
-					ps4fb_hdp_flush(sc);
-					need_reinit = 0;
-					r700b = r7020 = vmute = infena = 0xff;
-					(void)mn86471a_read_reg(MN_TMONREG, &tmon);
-					(void)mn86471a_read_reg(0x700b, &r700b);
-					(void)mn86471a_read_reg(0x7020, &r7020);
-					(void)mn86471a_read_reg(MN_VMUTECNT, &vmute);
-					(void)mn86471a_read_reg(MN_INFENA, &infena);
-					device_printf(sc->dev,
-					    "MN86471A: post-enable tmon=0x%02x 700b=0x%02x 7020=0x%02x vmute=0x%02x inf=0x%02x\n",
-					    tmon, r700b, r7020, vmute, infena);
-				} else {
-					sx_xunlock(&sc->mn_sx);
-					pause("ps4hpdr", 2 * hz);
-					continue;
-				}
+			ret = mn86471a_enable_hdmi(sc, sc->hdmi_vic);
+			sc->hdmi_enabled = ret == 0;
+			if (sc->hdmi_enabled) {
+				(void)mn86471a_enable_audio(sc);
+				ps4fb_hdp_flush(sc);
 			}
+		} else if (drifted) {
+			/* Syscon usually only mutes TMDS and clears the InfoFrame. */
+			q = malloc(sizeof(*q), M_TEMP, M_WAITOK | M_ZERO);
+			mn_cq_init(q, 4);
+			mn_cq_writereg(q, MN_VMUTECNT, MN_VMUTECNT_LINEWIDTH_90);
+			mn_cq_writereg(q, MN_INFENA,
+			    MN_INFENA_AVIEN | MN_INFENA_AUDIEN);
+			mn_cq_writereg(q, 0x7020, 0x21);
+			ret = mn_cq_exec(q);
+			free(q, M_TEMP);
+			if (ret < 0)
+				device_printf(sc->dev,
+				    "MN86471A: fast HDMI restore failed (%d)\n",
+				    ret);
+			fast_fails++;
+		} else {
+			fast_fails = 0;
 		}
 		sx_xunlock(&sc->mn_sx);
+		if (!sc->hdmi_enabled)
+			pause("ps4hpdr", 2 * hz);
 	}
 
 	mtx_lock(&sc->hpd_lock);
@@ -1114,7 +1066,6 @@ ps4fb_check_hdmi_bridge(struct ps4fb_softc *sc)
 	}
 
 	sc->hdmi_vic = vic & 0x7f;
-	sc->init_tmon = tmon;
 	device_printf(sc->dev,
 	    "MN86471A: HPD=%d RxSense=%d tmon=0x%02x vic=%u dp=%02x/%02x/%02x\n",
 	    (tmon & MN_TMONREG_HPD) ? 1 : 0,
@@ -1591,9 +1542,9 @@ ps4fb_attach(device_t dev)
 	ps4fb_init_dce8_audio(sc);
 	/* Bring up MN86471A HDMI TMDS transmitter, unmute video, and enable audio. */
 	sx_xlock(&sc->mn_sx);
-	if (mn86471a_enable_hdmi(sc, sc->hdmi_vic) == 0)
+	sc->hdmi_enabled = mn86471a_enable_hdmi(sc, sc->hdmi_vic) == 0;
+	if (sc->hdmi_enabled)
 		(void)mn86471a_enable_audio(sc);
-	(void)mn86471a_read_reg(MN_TMONREG, &sc->init_tmon);
 	sx_xunlock(&sc->mn_sx);
 
 	mtx_init(&sc->hpd_lock, "PS4 HDMI monitor", NULL, MTX_DEF);
