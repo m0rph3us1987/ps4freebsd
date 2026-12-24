@@ -4083,6 +4083,12 @@ msk_init_locked(struct msk_if_softc *sc_if)
 	/* Configure interrupt handling. */
 	if (sc_if->msk_port == MSK_PORT_A) {
 		sc->msk_intrmask |= Y2_IS_PORT_A;
+		/*
+		 * Aeolia keeps asserting PHY1 IRQ after the PHY status read.
+		 * Link state is polled by msk_tick(), so omit this source.
+		 */
+		if (pci_get_devid(sc->msk_dev) == PCI_DEVID_AEOLIA_AGBE)
+			sc->msk_intrmask &= ~Y2_IS_IRQ_PHY1;
 		sc->msk_intrhwemask |= Y2_HWE_L1_MASK;
 	} else {
 		sc->msk_intrmask |= Y2_IS_PORT_B;
